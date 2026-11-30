@@ -1,5 +1,9 @@
 # AgentDeck source baseline
 
+AgentDeck bundles `smol-toml` for Kimi Code configuration parsing. Its
+BSD-3-Clause license accompanies the parser in the VSIX, runtime archive,
+and installed companion at `dist/runtime/vendor/smol-toml/LICENSE`.
+
 The installed versions below are the behavioral references for integration.
 Use local builds when verifying parity, especially where they differ from an
 upstream release. The initial scaffold and Codex quota reader contain original
@@ -11,7 +15,6 @@ AgentDeck code and artwork.
 | Frenemy 2.0.0 and Snitch 0.1.1 | MIT, Zakariya Syed | Local live feeds, native hooks, delegation adapters, and durable workers. The installed Frenemy files differ from their manifest at 17 of 109 entries. |
 | Notifier 0.3.1 | MIT, Kamal Pulaparthi | Provider hooks, desktop alerts, sound, and notification preferences. |
 | Codex Accounts Manager 0.1.22 | MIT, wannanbigpig | Account imports, switching, per-account usage and resets, and backup/restore. |
+| `smol-toml` 1.9.1 (vendored dependency) | BSD-3-Clause, Cynthia Rey | TOML parsing for Kimi Code hook configuration (`dist/runtime/vendor/smol-toml/`). |
 
-When reusing upstream code, preserve its full license text and copyright notice
-in the repository and release artifacts that contain it. Carry over applicable
-Frenemy third-party notices and check media rights before including any assets.
+When reusing upstream code or vendored dependencies, preserve each project's full license text and copyright notice in the repository, VSIX, runtime tarball, and staged `~/.agentdeck/runtime/releases/<sha256>/` bundles (`LICENSE` + `THIRD-PARTY-NOTICES.md`). Carry over applicable Frenemy third-party notices and check media rights before including any assets.

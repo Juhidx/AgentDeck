@@ -1,7 +1,8 @@
-import { FileHandle, lstat, open, readdir } from 'node:fs/promises';
+import { FileHandle, lstat, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { QuotaWindow, CodexQuotaSnapshot } from '../shared/quotas';
 import { codexHome } from './paths';
+import { listCodexRollouts } from './rollouts';
 
 const maxRollouts = 16;
 const maxDayFolders = 7;
@@ -31,20 +32,7 @@ export async function readCodexQuotas(home = codexHome()): Promise<CodexQuotaSna
 }
 
 async function recentRollouts(sessions: string): Promise<string[]> {
-  const paths: string[] = [];
-  let days = 0;
-  collectDays: for (const year of await datedFolders(sessions, /^\d{4}$/)) {
-    for (const month of await datedFolders(join(sessions, year), /^\d{2}$/)) {
-      const monthPath = join(sessions, year, month);
-      for (const day of await datedFolders(monthPath, /^\d{2}$/)) {
-        const dayPath = join(monthPath, day);
-        for (const entry of await listDirectory(dayPath)) {
-          if (entry.isFile() && /^rollout-.+\.jsonl$/.test(entry.name)) paths.push(join(dayPath, entry.name));
-        }
-        if (++days === maxDayFolders) break collectDays;
-      }
-    }
-  }
+  const paths = await listCodexRollouts(sessions, maxDayFolders);
   const candidates: Array<{ path: string; modifiedAt: number }> = [];
   for (let index = 0; index < paths.length; index += 32) {
     const batch = await Promise.all(paths.slice(index, index + 32).map(async path => {
@@ -55,22 +43,6 @@ async function recentRollouts(sessions: string): Promise<string[]> {
   }
   return candidates.sort((left, right) => right.modifiedAt - left.modifiedAt)
     .slice(0, maxRollouts).map(candidate => candidate.path);
-}
-
-async function datedFolders(path: string, pattern: RegExp): Promise<string[]> {
-  return (await listDirectory(path))
-    .filter(entry => entry.isDirectory() && pattern.test(entry.name))
-    .map(entry => entry.name)
-    .sort().reverse();
-}
-
-async function listDirectory(path: string) {
-  try {
-    return await readdir(path, { withFileTypes: true });
-  } catch (error) {
-    if (isMissing(error)) return [];
-    throw error;
-  }
 }
 
 function isMissing(error: unknown): boolean {

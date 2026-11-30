@@ -2,24 +2,28 @@
   const liveList = document.getElementById('live-sessions');
   const liveFilter = document.getElementById('live-filter');
   const liveCount = document.getElementById('live-count');
+  const cursorActivity = document.getElementById('cursor-activity');
+  const kimiActivity = document.getElementById('kimi-activity');
   const historyList = document.getElementById('alert-history');
   const historyFilter = document.getElementById('alert-filter');
   const settingsForm = document.getElementById('alert-settings');
   const saveButton = document.getElementById('save-alerts');
   const feedback = document.getElementById('alert-feedback');
-  const providerNames = { codex: 'Codex', claude: 'Claude Code' };
+  const titleSettings = document.getElementById('title-settings');
+  const providerNames = { codex: 'Codex', claude: 'Claude Code', cursor: 'Cursor', kimi: 'Kimi Code' };
   const statusNames = {
     ready: 'Ready', active: 'Active', waiting: 'Needs input', finished: 'Finished',
     failed: 'Failed', interrupted: 'Interrupted', ended: 'Ended',
   };
   const eventNames = {
-    SessionStart: 'Session started', SessionEnd: 'Session ended', UserPromptSubmit: 'Prompt submitted',
-    PostToolUse: 'Tool finished', PostToolUseFailure: 'Tool failed', PermissionRequest: 'Approval requested',
-    SubagentStart: 'Subagent started', SubagentStop: 'Subagent finished', Stop: 'Turn finished',
-    StopFailure: 'Turn failed', Interrupt: 'Turn interrupted', Notification: 'Notification received',
+    sessionstart: 'Session started', sessionend: 'Session ended', userpromptsubmit: 'Prompt submitted', beforesubmitprompt: 'Prompt submitted',
+    turnstarted: 'Turn started', posttooluse: 'Tool finished', posttoolusefailure: 'Tool failed',
+    permissionrequest: 'Approval requested', permissionresult: 'Approval resolved',
+    subagentstart: 'Subagent started', subagentstop: 'Subagent stopped', stop: 'Turn ended',
+    stopfailure: 'Turn failed', interrupt: 'Turn interrupted', notification: 'Notification received',
   };
   const outcomeNames = {
-    disabled: 'Desktop alerts off', muted: 'Muted', filtered: 'Category turned off', 'short-turn': 'Below minimum duration',
+    disabled: 'Desktop alerts off', muted: 'Muted', focused: 'VS Code was focused', filtered: 'Category turned off', 'short-turn': 'Below minimum duration',
     queued: 'Queued', sending: 'Sending', sent: 'Sent to desktop', failed: 'Desktop delivery failed',
   };
   const changedSettings = new Set();
@@ -99,6 +103,11 @@
     const summary = document.createElement('summary');
     const provider = providerNames[row.provider] ?? row.provider;
     summary.append(textElement('strong', row.parentSessionId ? `${provider} subagent` : provider));
+    if (row.displayTitle) {
+      const title = textElement('span', row.displayTitle, 'session-title');
+      title.title = row.displayTitle;
+      summary.append(title);
+    }
     const status = textElement('span', statusNames[row.status] ?? row.status, 'session-status');
     status.dataset.status = row.status;
     summary.append(status);
@@ -118,9 +127,25 @@
   }
 
   function eventDetail(event) {
-    const detail = textElement('dd', `${eventNames[event.sourceEvent] ?? event.sourceEvent} · `);
+    const detail = textElement('dd', `${eventName(event)} · `);
     detail.append(timeElement(event.occurredAt));
     return detail;
+  }
+
+  function eventName(event) {
+    if (event.kind === 'agent.failed') return event.sourceEvent.toLowerCase() === 'subagentstop' ? 'Subagent failed' : 'Turn failed';
+    if (event.kind === 'agent.interrupted') return event.sourceEvent.toLowerCase() === 'subagentstop' ? 'Subagent interrupted' : 'Turn interrupted';
+    if (event.kind === 'agent.finished') return event.sourceEvent.toLowerCase() === 'subagentstop' ? 'Subagent finished' : 'Turn finished';
+    return eventNames[event.sourceEvent.toLowerCase()] ?? event.sourceEvent;
+  }
+
+  function showProviderActivity(element, provider) {
+    const rows = sessions.filter(row => row.provider === provider);
+    const active = rows.filter(row => row.status === 'active' || row.status === 'waiting').length;
+    const name = providerNames[provider];
+    if (active) element.textContent = `${active} active ${name} ${active === 1 ? 'session' : 'sessions'}`;
+    else if (rows.length) element.textContent = `Last activity ${new Date(rows[0].last.occurredAt).toLocaleString()}`;
+    else element.textContent = `Waiting for ${name} hook activity.`;
   }
 
   function renderHistory() {
@@ -135,7 +160,9 @@
     for (const record of records) {
       const { event } = record;
       const item = document.createElement('li');
-      const action = event.kind === 'agent.idle' ? 'Possible idle session' : eventNames[event.sourceEvent] ?? event.sourceEvent;
+      let action = event.kind === 'quota.reset' ? '' : eventName(event);
+      if (event.kind === 'agent.idle') action = 'Possible idle session';
+      if (event.kind === 'quota.reset') action = `${event.window === 'five-hour' ? '5-hour' : 'Weekly'} scheduled reset`;
       item.append(textElement('strong', `${providerNames[event.provider] ?? event.provider} · ${action}`));
       const meta = textElement('div', `${outcomeNames[record.delivery] ?? record.delivery} · `, 'muted');
       meta.append(timeElement(event.occurredAt));
@@ -163,6 +190,7 @@
     for (const button of liveFilter.querySelectorAll('button')) button.setAttribute('aria-pressed', String(button === selected));
     renderLive();
   });
+  titleSettings.addEventListener('click', () => vscode.postMessage('title-settings'));
   historyFilter.addEventListener('change', renderHistory);
   settingsForm.addEventListener('input', event => {
     if (!settingsLoaded || saving) return;
@@ -187,6 +215,11 @@
   window.addEventListener('message', ({ data }) => {
     if (data?.type === 'live') {
       sessions = data.rows;
+      renderLive();
+      showProviderActivity(cursorActivity, 'cursor');
+      showProviderActivity(kimiActivity, 'kimi');
+    } else if (data?.type === 'clear-titles') {
+      sessions = sessions.map(({ displayTitle, ...row }) => row);
       renderLive();
     } else if (data?.type === 'alerts') {
       history = data.snapshot.history;

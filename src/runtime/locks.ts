@@ -5,6 +5,10 @@ import { errorCode, RuntimeError } from './files';
 
 export class LockBusyError extends RuntimeError {}
 
+export async function lockIsHeld(path: string): Promise<boolean> {
+  return !(await recoverLock(path));
+}
+
 export async function withFileLock<T>(path: string, operation: () => Promise<T>): Promise<T> {
   const parent = dirname(path);
   await mkdir(parent, { recursive: true, mode: 0o700 });

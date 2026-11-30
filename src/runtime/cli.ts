@@ -4,11 +4,14 @@ async function main(args: string[]): Promise<void> {
   if (!command || command === '--help' || command === '-h') {
     process.stdout.write([
       'Usage: agentdeck quotas [--refresh] | events | sessions | alerts | --version',
+      '       agentdeck quotas claude',
+      '       agentdeck claude-statusline [config]',
       '       agentdeck alerts settings [key=value ...]',
       '       agentdeck runtime <install|status>',
-      '       agentdeck hooks <plan|apply> <codex|claude> [--replace-legacy]',
-      '       agentdeck hooks remove <codex|claude>',
-      '       agentdeck hooks rollback <codex|claude> <backup-id>',
+      '       agentdeck hooks <plan|apply> <codex|claude|cursor|kimi> [--replace-legacy]',
+      '       agentdeck hooks remove <codex|claude|cursor|kimi>',
+      '       agentdeck hooks rollback <codex|claude|cursor|kimi> <backup-id>',
+      '       Cursor hook commands also accept --workspace <path>.',
     ].join('\n') + '\n');
     return;
   }
@@ -23,6 +26,17 @@ async function main(args: string[]): Promise<void> {
     const { sharedCodexQuotas } = require('./quota-cache') as typeof import('./quota-cache');
     print(await sharedCodexQuotas(options[0] === '--refresh'));
     return;
+  }
+
+  if (command === 'quotas' && options.length === 1 && options[0] === 'claude') {
+    const { readClaudeQuotas } = require('./claude-quotas') as typeof import('./claude-quotas');
+    return print(await readClaudeQuotas());
+  }
+
+  if (command === 'claude-statusline') {
+    const { runClaudeStatusline, claudeStatuslineConfig } = require('./claude-statusline') as typeof import('./claude-statusline');
+    if (options.length === 0) return runClaudeStatusline();
+    if (options.length === 1 && options[0] === 'config') return print(await claudeStatuslineConfig());
   }
 
   if (command === 'events' && options.length === 0) {
@@ -49,7 +63,10 @@ async function main(args: string[]): Promise<void> {
         else if (/^\d+$/.test(raw)) value = Number(raw);
         return [name, value];
       }));
-      return print(await updateAlertSettings(update));
+      const settings = await updateAlertSettings(update);
+      const { startQuotaResetWatcher } = require('./quota-reset-watcher') as typeof import('./quota-reset-watcher');
+      await startQuotaResetWatcher().catch(() => undefined);
+      return print(settings);
     }
   }
 
@@ -58,15 +75,26 @@ async function main(args: string[]): Promise<void> {
     return deliverDesktopAlert(options[0]);
   }
 
+  if (command === 'watch-quota-resets' && options.length === 0) {
+    const { watchQuotaResets } = require('./quota-reset-watcher') as typeof import('./quota-reset-watcher');
+    return watchQuotaResets();
+  }
+
   if (command === 'runtime' && options.length === 1) {
     const { installedRuntime, installRuntime } = require('./install') as typeof import('./install');
     if (options[0] === 'status') return print(await installedRuntime());
-    if (options[0] === 'install') return print(await installRuntime(process.execPath));
+    if (options[0] === 'install') {
+      const installation = await installRuntime(process.execPath);
+      const { startQuotaResetWatcher } = require('./quota-reset-watcher') as typeof import('./quota-reset-watcher');
+      await startQuotaResetWatcher().catch(() => undefined);
+      return print(installation);
+    }
   }
 
   if (command === 'hook' && options.length === 2) {
     const [provider, event] = options;
-    if ((provider === 'codex' || provider === 'claude') && event) {
+    const { isHookProvider } = require('./hooks/events') as typeof import('./hooks/events');
+    if (isHookProvider(provider) && event) {
       const { dispatchHook } = require('./hooks/dispatch') as typeof import('./hooks/dispatch');
       await dispatchHook(provider, event);
     }
@@ -83,14 +111,22 @@ async function runHookConfig(options: string[]): Promise<boolean> {
   const [mode, provider, ...args] = options;
   const { isHookProvider } = require('./hooks/events') as typeof import('./hooks/events');
   if (!isHookProvider(provider)) return false;
+  let workspace: string | undefined;
+  const index = args.indexOf('--workspace');
+  if (index >= 0) {
+    const directory = args[index + 1];
+    if (provider !== 'cursor' || !directory || directory.startsWith('--')) return false;
+    workspace = directory;
+    args.splice(index, 2);
+  }
   const { configureHooks, rollbackHooks } = require('./hooks/config') as typeof import('./hooks/config');
   if (mode === 'plan' || mode === 'apply') {
     if (args.length > 0 && (args.length !== 1 || args[0] !== '--replace-legacy')) return false;
-    print(await configureHooks(provider, mode, args[0] === '--replace-legacy'));
+    print(await configureHooks(provider, mode, args[0] === '--replace-legacy', workspace));
   } else if (mode === 'remove' && args.length === 0) {
-    print(await configureHooks(provider, mode));
+    print(await configureHooks(provider, mode, false, workspace));
   } else if (mode === 'rollback' && args.length === 1 && args[0]) {
-    await rollbackHooks(provider, args[0]);
+    await rollbackHooks(provider, args[0], workspace);
     print({ restored: true });
   } else return false;
   return true;

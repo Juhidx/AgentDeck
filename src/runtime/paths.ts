@@ -9,6 +9,14 @@ export function claudeHome(): string {
   return resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'));
 }
 
+export function cursorHome(): string {
+  return resolve(process.env.CURSOR_HOME || join(homedir(), '.cursor'));
+}
+
+export function kimiHome(): string {
+  return resolve(process.env.KIMI_CODE_HOME || join(homedir(), '.kimi-code'));
+}
+
 export function agentDeckHome(): string {
   return resolve(process.env.AGENTDECK_HOME || join(homedir(), '.agentdeck'));
 }

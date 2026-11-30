@@ -11,3 +11,11 @@ export interface AgentEvent {
   toolCallId?: string;
   parentSessionId?: string;
 }
+
+export function eventIdentifier(value: unknown): string | undefined {
+  if (typeof value === 'string' && /^[a-z\d_.:-]{1,200}$/i.test(value)) return value;
+}
+
+export function isPromptEvent(event: Pick<AgentEvent, 'sourceEvent'>): boolean {
+  return event.sourceEvent === 'UserPromptSubmit' || event.sourceEvent === 'beforeSubmitPrompt' || event.sourceEvent === 'TurnStarted';
+}

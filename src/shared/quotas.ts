@@ -5,9 +5,31 @@ export interface QuotaWindow {
   resetsAt: string | null;
 }
 
+export type QuotaResetWindow = 'five-hour' | 'weekly';
+
+export function resetWindow(durationMinutes: number | null): QuotaResetWindow | undefined {
+  if (durationMinutes === 300) return 'five-hour';
+  if (durationMinutes === 10_080) return 'weekly';
+}
+
+export function quotaWindowName(window: QuotaResetWindow): string {
+  return window === 'five-hour' ? '5-hour' : 'Weekly';
+}
+
 export type CodexQuotaSnapshot =
   | { provider: 'codex'; status: 'available'; observedAt: string; windows: QuotaWindow[] }
   | { provider: 'codex'; status: 'no-data' | 'unreadable' };
+
+export interface ClaudeContextReading {
+  usedPercent: number;
+  capacityTokens: number | null;
+}
+
+export type ClaudeQuotaSnapshot =
+  | { provider: 'claude'; status: 'available'; observedAt: string; windows: QuotaWindow[]; context?: ClaudeContextReading }
+  | { provider: 'claude'; status: 'no-data' | 'unreadable' };
+
+export type UsageQuotaSnapshot = CodexQuotaSnapshot | ClaudeQuotaSnapshot;
 
 export function summarizeQuotaWindows(windows: QuotaWindow[], now = Date.now()): {
   usedPercent: number | null;

@@ -78,3 +78,11 @@ The extension-host smoke test is `test/vscode-smoke.cjs`. Run it from an
 isolated VS Code profile using `--extensionDevelopmentPath` for the built
 extension and `--extensionTestsPath` for the test file. Point `CODEX_HOME` at
 a fixture with a rollout that reports 42% usage.
+
+## Architecture & design references
+
+Before implementing new features or modifying cross-cutting contracts, consult:
+- `docs/ARCHITECTURE.md` — target module map, `~/.agentdeck/` & `~/.fleet/` schemas, CLI/settings tables, privacy & licensing rules.
+- `docs/FLOWS.md` — Mermaid flowcharts and state machines (hooks, live sessions, quotas/resets, multi-account, durable no-kill relay).
+- `docs/UI-DESIGN.md` & `docs/mockups/` — Option B single tabbed webview spec, typed RPC contract, theme tokens, status bar tooltip, and visual layout references.
+- `docs/ACCEPTANCE.md` — current codebase audit fixes (Milestone A) and pass/fail acceptance gates (Milestones B–G).

@@ -1,0 +1,109 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
+import { QuotaResetWindow, UsageQuotaSnapshot, resetWindow } from '../shared/quotas';
+import { errorCode, hash, json, object, RuntimeError, writeAtomically } from './files';
+import { LockBusyError, withFileLock } from './locks';
+import { agentDeckHome } from './paths';
+
+export interface ScheduledQuotaReset {
+  id: string;
+  profile: string;
+  provider: UsageQuotaSnapshot['provider'];
+  window: QuotaResetWindow;
+  resetsAt: number;
+  observedAt: number;
+  handled: boolean;
+}
+
+export const resetCatchUpMs = 30 * 60 * 1000;
+const scheduleRetention = 8 * 24 * 60 * 60 * 1000;
+const maxSchedules = 100;
+
+function schedulePath(home: string): string {
+  return join(home, 'quota-resets.json');
+}
+
+export async function readQuotaResets(home = agentDeckHome()): Promise<ScheduledQuotaReset[]> {
+  try {
+    const state: unknown = JSON.parse(await readFile(schedulePath(home), 'utf8'));
+    if (!Array.isArray(state)) throw new RuntimeError('The quota reset schedule has an invalid format.');
+    return state.filter(isScheduledReset).slice(0, maxSchedules).map(entry => ({ ...entry, provider: entry.provider ?? 'codex' }));
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+function isScheduledReset(value: unknown): value is Omit<ScheduledQuotaReset, 'provider'> & { provider?: ScheduledQuotaReset['provider'] } {
+  const entry = object(value);
+  return !!entry && typeof entry.id === 'string' && typeof entry.profile === 'string' &&
+    (entry.provider === undefined || entry.provider === 'codex' || entry.provider === 'claude') &&
+    (entry.window === 'five-hour' || entry.window === 'weekly') && typeof entry.handled === 'boolean' &&
+    typeof entry.resetsAt === 'number' && Number.isFinite(entry.resetsAt) &&
+    typeof entry.observedAt === 'number' && Number.isFinite(entry.observedAt);
+}
+
+export async function rememberQuotaResets(snapshot: UsageQuotaSnapshot, providerHome: string, home = agentDeckHome(), now = Date.now()): Promise<void> {
+  if (snapshot.status !== 'available') return;
+  const observedAt = Date.parse(snapshot.observedAt);
+  if (!Number.isFinite(observedAt)) return;
+  const provider = snapshot.provider;
+  const profile = hash(providerHome);
+  const observations: ScheduledQuotaReset[] = [];
+  for (const reading of snapshot.windows) {
+    const window = resetWindow(reading.durationMinutes);
+    if (!window || !reading.resetsAt) continue;
+    const resetsAt = Date.parse(reading.resetsAt);
+    if (!Number.isFinite(resetsAt) || resetsAt <= now || resetsAt <= observedAt || resetsAt - now > scheduleRetention) continue;
+    const id = `quota-${hash(json([provider, profile, window, resetsAt]))}`;
+    observations.push({ id, provider, profile, window, resetsAt, observedAt, handled: false });
+  }
+  if (!observations.length) return;
+
+  const existing = await readQuotaResets(home);
+  if (observations.every(value => existing.some(entry => entry.id === value.id && entry.observedAt >= value.observedAt))) return;
+  await editSchedule(home, entries => {
+    for (const next of observations) {
+      const sameScope = (entry: ScheduledQuotaReset) => entry.provider === provider && entry.profile === profile && entry.window === next.window;
+      const scope = entries.filter(sameScope);
+      if (scope.some(entry => entry.observedAt > next.observedAt)) continue;
+      const same = scope.find(entry => entry.id === next.id);
+      if (same) {
+        same.observedAt = Math.max(same.observedAt, next.observedAt);
+        continue;
+      }
+      // Replace a future deadline with a newer report. Keep due deadlines through the catch-up window.
+      entries = entries.filter(entry => !sameScope(entry) || entry.resetsAt <= now);
+      entries.push(next);
+    }
+    return entries.filter(entry => entry.resetsAt >= now - scheduleRetention)
+      .sort((left, right) => right.observedAt - left.observedAt).slice(0, maxSchedules);
+  });
+}
+
+export async function markQuotaResetHandled(id: string, home: string): Promise<void> {
+  await editSchedule(home, entries => {
+    const event = entries.find(entry => entry.id === id);
+    if (event) event.handled = true;
+    return entries;
+  });
+}
+
+async function editSchedule(home: string, update: (entries: ScheduledQuotaReset[]) => ScheduledQuotaReset[]): Promise<void> {
+  const path = schedulePath(home);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await withFileLock(`${path}.lock`, async () => {
+        const entries = await readQuotaResets(home);
+        const before = json(entries);
+        const after = json(update(entries));
+        if (before !== after) await writeAtomically(path, after);
+      });
+      return;
+    } catch (error) {
+      if (!(error instanceof LockBusyError) || attempt >= 5) throw error;
+      await setTimeout(20 + attempt * 10);
+    }
+  }
+}

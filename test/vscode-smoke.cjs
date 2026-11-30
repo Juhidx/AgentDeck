@@ -10,17 +10,41 @@ exports.run = async function () {
   await extension.activate();
   assert.equal(extension.isActive, true);
 
-  const snapshot = await vscode.commands.executeCommand('agentDeck.refresh');
+  let restoreQuotaUpdate;
+  let claudeReading;
+  if (process.env.AGENTDECK_SMOKE_CLAUDE === '1') {
+    const { Dashboard } = loadedModule(extension, 'dist', 'extension', 'dashboard.js');
+    const update = Dashboard.prototype.update;
+    Dashboard.prototype.update = function (snapshot) {
+      if (snapshot.provider === 'claude') claudeReading = snapshot;
+      return update.call(this, snapshot);
+    };
+    restoreQuotaUpdate = () => { Dashboard.prototype.update = update; };
+  }
+  let snapshot;
+  try {
+    snapshot = await vscode.commands.executeCommand('agentDeck.refresh');
+  } finally {
+    restoreQuotaUpdate?.();
+  }
   assert.equal(snapshot.status, 'available');
   assert.equal(snapshot.windows[0].usedPercent, 42);
+  if (restoreQuotaUpdate) {
+    assert.equal(claudeReading?.status, 'available');
+    assert.deepEqual(claudeReading.windows.map(window => window.usedPercent), [65, 89]);
+    assert.equal(claudeReading.context?.usedPercent, 37);
+    console.log('AgentDeck published Claude Code limits and context from the local status line.');
+  }
   const messages = [];
   let restoreActivity;
+  let activityPanel;
   if (process.env.AGENTDECK_SMOKE_ACTIVITY === '1') {
     const { ActivityPanel } = loadedModule(extension, 'dist', 'extension', 'activity.js');
     const setVisible = ActivityPanel.prototype.setVisible;
     const wrapped = new WeakSet();
     ActivityPanel.prototype.setVisible = function (visible) {
       if (visible && !wrapped.has(this)) {
+        activityPanel = this;
         wrapped.add(this);
         const send = this.send;
         this.send = message => { messages.push(message); send(message); };
@@ -44,6 +68,39 @@ exports.run = async function () {
       assert.ok(live?.rows.some(row => row.sessionId === 'view-smoke' && row.status === 'finished'));
       assert.ok(alerts?.snapshot.history.some(record => record.event.sessionId === 'view-smoke'));
       console.log('AgentDeck webview received Live sessions and Alerts history from the packaged runtime.');
+
+      if (process.env.AGENTDECK_SMOKE_CURSOR === '1') {
+        assert.ok(live.rows.some(row => row.provider === 'cursor' && row.sessionId === 'cursor-smoke' && row.status === 'finished'));
+        assert.ok(alerts.snapshot.history.some(record => record.event.provider === 'cursor' && record.event.sessionId === 'cursor-smoke'));
+        console.log('AgentDeck published the packaged Cursor session and completion alert.');
+      }
+      if (process.env.AGENTDECK_SMOKE_KIMI === '1') {
+        assert.ok(live.rows.some(row => row.provider === 'kimi' && row.sessionId === 'kimi-smoke' && row.status === 'waiting'));
+        assert.ok(alerts.snapshot.history.some(record => record.event.provider === 'kimi' && record.category === 'input' && record.event.sessionId === 'kimi-smoke'));
+        console.log('AgentDeck published the packaged Kimi session and approval alert.');
+      }
+
+      if (process.env.AGENTDECK_SMOKE_TITLES === '1') {
+        assert.ok(activityPanel, 'The packaged dashboard should have an activity panel');
+        const config = vscode.workspace.getConfiguration('agentDeck.live');
+        const target = vscode.ConfigurationTarget.Global;
+        const originalTitleSetting = config.inspect('showChatTitles')?.globalValue;
+        try {
+          await config.update('showChatTitles', true, target);
+          activityPanel.selectTab('live');
+          let found;
+          for (let attempt = 0; attempt < 40; attempt++) {
+            const message = messages.findLast(message => message.type === 'live');
+            found = message?.rows.find(row => row.sessionId === 'view-smoke')?.displayTitle;
+            if (found) break;
+            await setTimeout(150);
+          }
+          assert.equal(found, 'Summarize the build for [email]');
+          console.log('AgentDeck published a masked chat title after the VS Code setting was enabled.');
+        } finally {
+          await config.update('showChatTitles', originalTitleSetting, target);
+        }
+      }
     } finally {
       restoreActivity();
     }

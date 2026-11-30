@@ -17,7 +17,7 @@ interface EventFile {
 
 export async function storeEvent(event: AgentEvent, home = agentDeckHome()): Promise<void> {
   const paths = join(home, 'events');
-  const isToolEvent = ['PostToolUse', 'PostToolUseFailure', 'PermissionRequest'].includes(event.sourceEvent);
+  const isToolEvent = ['posttooluse', 'posttoolusefailure', 'permissionrequest', 'permissionresult'].includes(event.sourceEvent.toLowerCase());
   const hasStrongIdentity = isToolEvent ? !!event.toolCallId : !!event.turnId || !!event.parentSessionId;
   const identity = hasStrongIdentity
     ? hash(json([event.provider, event.sessionId, event.parentSessionId, event.sourceEvent,

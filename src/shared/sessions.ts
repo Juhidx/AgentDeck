@@ -1,4 +1,4 @@
-import { AgentEvent, Provider } from './events';
+import { AgentEvent, Provider, isPromptEvent } from './events';
 
 export type SessionStatus = 'ready' | 'active' | 'waiting' | 'finished' | 'failed' | 'interrupted' | 'ended';
 
@@ -6,6 +6,7 @@ export interface LiveSession {
   provider: Provider;
   sessionId: string;
   parentSessionId?: string;
+  displayTitle?: string;
   status: SessionStatus;
   startedAt: string;
   last: Pick<AgentEvent, 'kind' | 'sourceEvent' | 'occurredAt'>;
@@ -40,7 +41,7 @@ export function sessionRows(events: AgentEvent[]): LiveSession[] {
     const reopen = kind === 'session.started' && timeline?.row.status === 'ended';
     const closedTurns = reopen ? new Set<string>() : timeline?.closedTurns ?? new Set<string>();
     const seenTurns = reopen ? new Set<string>() : timeline?.seenTurns ?? new Set<string>();
-    const currentTurn = event.turnId ?? (reopen || sourceEvent === 'UserPromptSubmit' ? undefined : timeline?.currentTurn);
+    const currentTurn = event.turnId ?? (reopen || isPromptEvent(event) ? undefined : timeline?.currentTurn);
     if (currentTurn) seenTurns.add(currentTurn);
     if (currentTurn && terminal(nextStatus)) closedTurns.add(currentTurn);
     sessions.set(key, currentTurn ? { row, closedTurns, seenTurns, currentTurn } : { row, closedTurns, seenTurns });
@@ -50,13 +51,13 @@ export function sessionRows(events: AgentEvent[]): LiveSession[] {
 }
 
 function shouldIgnore(timeline: Timeline, event: AgentEvent): boolean {
-  if (event.kind === 'session.started') return terminal(timeline.row.status) && timeline.row.status !== 'ended';
+  if (event.kind === 'session.started') return timeline.row.status !== 'ready' && timeline.row.status !== 'ended';
   if (timeline.row.status === 'ended') return true;
   if (event.kind === 'session.ended') return false;
   if (event.turnId && event.turnId !== timeline.currentTurn && timeline.seenTurns.has(event.turnId)) return true;
   if (event.kind !== 'agent.active' && event.kind !== 'agent.needsInput' && event.kind !== 'agent.idle' && event.kind !== 'tool.failed') return false;
   if (event.turnId) return timeline.closedTurns.has(event.turnId);
-  return terminal(timeline.row.status) && event.sourceEvent !== 'UserPromptSubmit';
+  return terminal(timeline.row.status) && !isPromptEvent(event);
 }
 
 function terminal(status: SessionStatus): boolean {

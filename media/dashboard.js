@@ -1,6 +1,7 @@
 const vscode = acquireVsCodeApi();
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 const quotaReading = document.getElementById('quota-reading');
+const claudeReading = document.getElementById('claude-quota-reading');
 const refresh = document.getElementById('refresh');
 
 function selectTab(selected, focus = false) {
@@ -76,20 +77,56 @@ function renderWindow(window) {
 }
 
 window.addEventListener('message', ({ data: snapshot }) => {
-  if (!snapshot || snapshot.provider !== 'codex') return;
-  refresh.disabled = false;
+  if (!snapshot || (snapshot.provider !== 'codex' && snapshot.provider !== 'claude')) return;
+  const codex = snapshot.provider === 'codex';
+  const container = codex ? quotaReading : claudeReading;
+  if (codex) refresh.disabled = false;
   if (snapshot.status !== 'available') {
-    quotaReading.textContent = snapshot.status === 'unreadable'
-      ? 'Codex session logs could not be read.'
-      : 'No quota reading found in recent Codex session logs.';
+    container.textContent = codex
+      ? (snapshot.status === 'unreadable' ? 'Codex session logs could not be read.' : 'No quota reading found in recent Codex session logs.')
+      : (snapshot.status === 'unreadable' ? 'Stored Claude Code usage could not be read.' : 'Set up the AgentDeck status line in Claude Code to see usage.');
     return;
   }
 
   const observed = document.createElement('p');
   observed.className = 'muted';
-  observed.textContent = `Recorded ${new Date(snapshot.observedAt).toLocaleString()}`;
-  quotaReading.replaceChildren(...snapshot.windows.map(renderWindow), observed);
+  observed.textContent = `Last received ${new Date(snapshot.observedAt).toLocaleString()}`;
+  const sections = snapshot.windows.map(renderWindow);
+  if (snapshot.context) {
+    if (!snapshot.windows.length) {
+      const message = document.createElement('p');
+      message.className = 'muted';
+      message.textContent = 'Subscription limit readings are unavailable.';
+      sections.push(message);
+    }
+    sections.push(renderContext(snapshot.context));
+  }
+  container.replaceChildren(...sections, observed);
 });
+
+function renderContext(context) {
+  const group = document.createElement('div');
+  group.className = 'quota';
+  const label = document.createElement('div');
+  label.className = 'quota-label';
+  const name = document.createElement('span');
+  name.textContent = 'Context';
+  const usage = document.createElement('strong');
+  usage.textContent = `${Math.round(context.usedPercent)}% used`;
+  label.append(name, usage);
+  const progress = document.createElement('progress');
+  progress.value = context.usedPercent;
+  progress.max = 100;
+  progress.setAttribute('aria-label', 'Claude context usage');
+  group.append(label, progress);
+  if (context.capacityTokens !== null) {
+    const capacity = document.createElement('p');
+    capacity.className = 'muted';
+    capacity.textContent = `${context.capacityTokens.toLocaleString()} token context window`;
+    group.append(capacity);
+  }
+  return group;
+}
 
 refresh.addEventListener('click', () => {
   refresh.disabled = true;

@@ -6,10 +6,22 @@ import { readCodexQuotas } from './codex';
 import { hash, json, object, writeAtomically } from './files';
 import { withFileLock } from './locks';
 import { agentDeckHome, codexHome } from './paths';
+import { startQuotaResetWatcher } from './quota-reset-watcher';
+import { rememberQuotaResets } from './quota-resets';
 
 export async function sharedCodexQuotas(refresh = false): Promise<CodexQuotaSnapshot> {
   const provider = codexHome();
-  const directory = join(agentDeckHome(), 'quotas');
+  const home = agentDeckHome();
+  const snapshot = await loadCodexQuotas(provider, home, refresh);
+  if (snapshot.status === 'available') {
+    await rememberQuotaResets(snapshot, provider, home).catch(() => undefined);
+  }
+  await startQuotaResetWatcher(home).catch(() => undefined);
+  return snapshot;
+}
+
+async function loadCodexQuotas(provider: string, home: string, refresh: boolean): Promise<CodexQuotaSnapshot> {
+  const directory = join(home, 'quotas');
   const file = join(directory, `codex-${hash(provider)}.json`);
   const freshAfter = Date.now() - (refresh ? 500 : 15_000);
   const cached = await readCache(file, freshAfter);

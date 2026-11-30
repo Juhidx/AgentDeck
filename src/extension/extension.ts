@@ -1,8 +1,11 @@
 import * as vscode from 'vscode';
+import { readClaudeQuotas } from '../runtime/claude-quotas';
 import { syncInstalledRuntime } from '../runtime/install';
 import { sharedCodexQuotas } from '../runtime/quota-cache';
-import { CodexQuotaSnapshot, summarizeQuotaWindows } from '../shared/quotas';
+import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
+import { ClaudeQuotaSnapshot, CodexQuotaSnapshot, summarizeQuotaWindows } from '../shared/quotas';
 import { Dashboard } from './dashboard';
+import { EditorFocusReporter } from './focus';
 
 export function activate(context: vscode.ExtensionContext): void {
   const dashboard = new Dashboard(context.extensionUri);
@@ -16,34 +19,53 @@ export function activate(context: vscode.ExtensionContext): void {
   let pendingRefresh: Promise<CodexQuotaSnapshot> | undefined;
   let resetTimer: NodeJS.Timeout | undefined;
   let disposed = false;
+  let codexQuota: CodexQuotaSnapshot | undefined;
+  let claudeQuota: ClaudeQuotaSnapshot | undefined;
 
-  function display(snapshot: CodexQuotaSnapshot): CodexQuotaSnapshot {
-    if (disposed) return snapshot;
+  function display(): void {
+    if (disposed) return;
     clearTimeout(resetTimer);
-    dashboard.update(snapshot);
-    const nextResetAt = updateStatus(status, snapshot);
+    if (codexQuota) dashboard.update(codexQuota);
+    if (claudeQuota) dashboard.update(claudeQuota);
+    const nextResetAt = updateStatus(status, codexQuota, claudeQuota);
     if (nextResetAt !== null) {
       const delay = Math.max(1, Math.min(nextResetAt - Date.now(), 0x7fffffff));
-      resetTimer = setTimeout(() => display(snapshot), delay);
+      resetTimer = setTimeout(display, delay);
     }
-    return snapshot;
   }
 
   function refresh(force = true): Promise<CodexQuotaSnapshot> {
-    pendingRefresh ??= sharedCodexQuotas(force).then(display, () => {
+    const failed: CodexQuotaSnapshot = { provider: 'codex', status: 'unreadable' };
+    pendingRefresh ??= Promise.all([sharedCodexQuotas(force).catch(() => {
       if (!disposed) output.appendLine('Codex quota refresh failed.');
-      return display({ provider: 'codex', status: 'unreadable' });
+      return failed;
+    }), readClaudeQuotas()]).then(([codex, claude]) => {
+      codexQuota = codex;
+      claudeQuota = claude;
+      display();
+      return codex;
     }).finally(() => {
       pendingRefresh = undefined;
     });
     return pendingRefresh;
   }
 
+  const claudePoll = setInterval(() => {
+    if (pendingRefresh) return;
+    void readClaudeQuotas().then(snapshot => {
+      if (disposed || pendingRefresh || JSON.stringify(snapshot) === JSON.stringify(claudeQuota)) return;
+      claudeQuota = snapshot;
+      display();
+    });
+  }, 5000);
+
   context.subscriptions.push(
+    new EditorFocusReporter(),
     output,
     new vscode.Disposable(() => {
       disposed = true;
       clearTimeout(resetTimer);
+      clearInterval(claudePoll);
     }),
     status,
     vscode.window.registerWebviewViewProvider('agentDeck.dashboard', dashboard),
@@ -54,21 +76,28 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   void refresh(false);
-  void syncInstalledRuntime().catch(() => {
+  void syncInstalledRuntime().then(() => startQuotaResetWatcher()).catch(() => {
     output.appendLine('The companion runtime could not be synchronized. Run agentdeck runtime status to inspect it.');
   });
 }
 
-function updateStatus(status: vscode.StatusBarItem, snapshot: CodexQuotaSnapshot): number | null {
-  if (snapshot.status !== 'available') {
-    status.text = '$(dashboard) AgentDeck';
-    status.tooltip = snapshot.status === 'unreadable' ? 'Codex session logs could not be read' : 'No recent Codex quota reading';
-    return null;
+function updateStatus(status: vscode.StatusBarItem, codex: CodexQuotaSnapshot | undefined, claude: ClaudeQuotaSnapshot | undefined): number | null {
+  const labels: string[] = [];
+  const details: string[] = [];
+  let nextResetAt: number | null = null;
+  for (const snapshot of [codex, claude]) {
+    if (snapshot?.status !== 'available') continue;
+    const name = snapshot.provider === 'codex' ? 'Codex' : 'Claude';
+    if (snapshot.windows.length) {
+      const summary = summarizeQuotaWindows(snapshot.windows);
+      labels.push(summary.usedPercent === null ? `${name} reset due` : `${name} ${Math.round(summary.usedPercent)}% used`);
+      if (summary.nextResetAt !== null && (nextResetAt === null || summary.nextResetAt < nextResetAt)) nextResetAt = summary.nextResetAt;
+    } else if (snapshot.provider === 'claude' && snapshot.context) {
+      labels.push(`${name} context ${Math.round(snapshot.context.usedPercent)}%`);
+    }
+    details.push(`${name} last received ${new Date(snapshot.observedAt).toLocaleString()}`);
   }
-
-  const { usedPercent, nextResetAt } = summarizeQuotaWindows(snapshot.windows);
-  status.text = usedPercent === null ? '$(dashboard) Codex reset due' : `$(dashboard) Codex ${Math.round(usedPercent)}% used`;
-  const detail = usedPercent === null ? 'All recorded Codex windows reached their scheduled reset' : 'Highest recorded usage across current Codex windows';
-  status.tooltip = `${detail}\nRead from session logs at ${new Date(snapshot.observedAt).toLocaleString()}`;
+  status.text = `$(dashboard) ${labels.length ? labels.join(' · ') : 'AgentDeck'}`;
+  status.tooltip = details.length ? details.join('\n') : 'No recent quota readings';
   return nextResetAt;
 }

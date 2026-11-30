@@ -13,6 +13,11 @@ try {
 } catch {
   if (command === 'hook') {
     if (provider === 'codex' && (event === 'Stop' || event === 'SubagentStop')) process.stdout.write('{}\n');
+    if (provider === 'cursor') {
+      // This fallback is self-contained because the selected runtime could not be loaded.
+      if (event === 'subagentStart') process.stdout.write('{"permission":"allow"}\n');
+      if (event === 'stop' || event === 'subagentStop') process.stdout.write('{}\n');
+    }
   } else {
     process.stderr.write('AgentDeck could not load its installed runtime. Run agentdeck runtime install again.\n');
     process.exitCode = 1;

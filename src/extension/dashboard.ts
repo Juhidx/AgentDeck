@@ -1,18 +1,23 @@
 import * as vscode from 'vscode';
 import { object } from '../runtime/files';
-import { CodexQuotaSnapshot } from '../shared/quotas';
+import { UsageQuotaSnapshot } from '../shared/quotas';
 import { ActivityPanel } from './activity';
 
 export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable {
   private readonly refreshRequested = new vscode.EventEmitter<void>();
   readonly onRefresh = this.refreshRequested.event;
   private view: vscode.WebviewView | undefined;
-  private snapshot: CodexQuotaSnapshot | undefined;
+  private readonly quotas = new Map<UsageQuotaSnapshot['provider'], UsageQuotaSnapshot>();
   private readonly activity = new ActivityPanel(message => {
     if (this.view) void this.view.webview.postMessage(message);
   });
+  private readonly titleSettings = vscode.workspace.onDidChangeConfiguration(event => {
+    if (event.affectsConfiguration('agentDeck.live')) this.loadTitleOptions();
+  });
 
-  constructor(private readonly extensionUri: vscode.Uri) {}
+  constructor(private readonly extensionUri: vscode.Uri) {
+    this.loadTitleOptions();
+  }
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
@@ -26,6 +31,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         this.activity.setVisible(view.visible);
       }
       if (message === 'refresh') this.refreshRequested.fire();
+      if (message === 'title-settings') void vscode.commands.executeCommand('workbench.action.openSettings', 'agentDeck.live');
       const request = object(message);
       if (request?.type === 'select-tab' && typeof request.tab === 'string') this.activity.selectTab(request.tab);
       if (request?.type === 'save-alert-settings') void this.activity.saveSettings(request.settings);
@@ -49,18 +55,24 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     view.webview.html = dashboardHtml(view.webview.cspSource, script.toString(), activity.toString(), style.toString());
   }
 
-  update(snapshot: CodexQuotaSnapshot): void {
-    this.snapshot = snapshot;
-    this.sendSnapshot();
+  update(snapshot: UsageQuotaSnapshot): void {
+    this.quotas.set(snapshot.provider, snapshot);
+    if (this.view) void this.view.webview.postMessage(snapshot);
   }
 
   dispose(): void {
+    this.titleSettings.dispose();
     this.activity.setVisible(false);
     this.refreshRequested.dispose();
   }
 
+  private loadTitleOptions(): void {
+    const config = vscode.workspace.getConfiguration('agentDeck.live');
+    this.activity.setTitleOptions(config.get('showChatTitles', false), config.get('maskChatTitleEmails', true));
+  }
+
   private sendSnapshot(): void {
-    if (this.snapshot && this.view) void this.view.webview.postMessage(this.snapshot);
+    if (this.view) for (const snapshot of this.quotas.values()) void this.view.webview.postMessage(snapshot);
   }
 }
 
@@ -85,15 +97,24 @@ function dashboardHtml(source: string, script: string, activity: string, style: 
   </nav>
   <main>
     <section id="quotas" role="tabpanel" aria-labelledby="tab-quotas">
-      <header><h2>Codex</h2><button id="refresh" type="button">Refresh</button></header>
+      <header><h2>Quota usage</h2><button id="refresh" type="button">Refresh</button></header>
+      <h3>Codex</h3>
       <div id="quota-reading" role="status">Reading local session logs…</div>
+      <h3>Claude Code</h3>
+      <div id="claude-quota-reading" role="status">Reading local status line data…</div>
+      <h3>Cursor</h3>
+      <p id="cursor-activity" class="muted">Waiting for Cursor hook activity.</p>
+      <h3>Kimi Code</h3>
+      <p id="kimi-activity" class="muted">Waiting for Kimi Code hook activity.</p>
     </section>
     <section id="live" role="tabpanel" aria-labelledby="tab-live" hidden>
-      <h2>Sessions</h2>
+      <header><h2>Sessions</h2><button type="button" id="title-settings">Chat title settings</button></header>
       <div class="filters" id="live-filter" aria-label="Filter sessions by provider">
         <button type="button" data-provider="all" aria-pressed="true">All</button>
         <button type="button" data-provider="codex" aria-pressed="false">Codex</button>
         <button type="button" data-provider="claude" aria-pressed="false">Claude Code</button>
+        <button type="button" data-provider="cursor" aria-pressed="false">Cursor</button>
+        <button type="button" data-provider="kimi" aria-pressed="false">Kimi Code</button>
       </div>
       <div id="live-sessions">Reading local events…</div>
     </section>
@@ -103,18 +124,20 @@ function dashboardHtml(source: string, script: string, activity: string, style: 
         <label><input type="checkbox" name="desktopEnabled"> Desktop alerts</label>
         <label><input type="checkbox" name="muted"> Mute</label>
         <label><input type="checkbox" name="sound"> Sound</label>
+        <label><input type="checkbox" name="suppressWhenEditorFocused"> Suppress popups while VS Code is focused</label>
         <label>Minimum turn duration (seconds) <input type="number" name="minimumDurationSeconds" min="0" max="3600" step="1" required></label>
         <fieldset>
           <legend>Alert categories</legend>
           <label><input type="checkbox" name="completion"> Completion</label>
           <label><input type="checkbox" name="input"> Input</label>
           <label><input type="checkbox" name="failure"> Failure</label>
+          <label><input type="checkbox" name="quotaReset"> 5-hour and weekly quota resets</label>
         </fieldset>
         <button id="save-alerts" type="submit" disabled>Save alert settings</button>
         <p id="alert-feedback" class="muted" role="status"></p>
       </form>
       <header class="history-heading"><h2>History</h2>
-        <select id="alert-filter" aria-label="Filter alert history"><option value="all">All categories</option><option value="input">Input</option><option value="completion">Completion</option><option value="failure">Failure</option></select>
+        <select id="alert-filter" aria-label="Filter alert history"><option value="all">All categories</option><option value="input">Input</option><option value="completion">Completion</option><option value="failure">Failure</option><option value="quotaReset">Quota resets</option></select>
       </header>
       <div id="alert-history">Reading alert history…</div>
     </section>

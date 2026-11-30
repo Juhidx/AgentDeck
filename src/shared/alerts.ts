@@ -1,21 +1,34 @@
 import { AgentEvent, Provider } from './events';
+import { QuotaResetWindow, quotaWindowName } from './quotas';
 
-export type AlertCategory = 'completion' | 'input' | 'failure';
-export type AlertDelivery = 'disabled' | 'muted' | 'filtered' | 'short-turn' | 'queued' | 'sending' | 'sent' | 'failed';
+export type AlertCategory = 'completion' | 'input' | 'failure' | 'quotaReset';
+export type AlertDelivery = 'disabled' | 'muted' | 'focused' | 'filtered' | 'short-turn' | 'queued' | 'sending' | 'sent' | 'failed';
 
 export interface AlertSettings {
   desktopEnabled: boolean;
   muted: boolean;
   sound: boolean;
+  suppressWhenEditorFocused: boolean;
   minimumDurationSeconds: number;
   completion: boolean;
   input: boolean;
   failure: boolean;
+  quotaReset: boolean;
 }
+
+export interface QuotaResetEvent {
+  kind: 'quota.reset';
+  provider: Provider;
+  occurredAt: string;
+  window: QuotaResetWindow;
+  resetsAt: string;
+}
+
+export type AlertEvent = AgentEvent | QuotaResetEvent;
 
 export interface AlertRecord {
   id: string;
-  event: AgentEvent;
+  event: AlertEvent;
   category: AlertCategory;
   delivery: AlertDelivery;
 }
@@ -27,7 +40,7 @@ export interface AlertSnapshot {
 
 const providerNames: Record<Provider, string> = {
   antigravity: 'Antigravity', claude: 'Claude Code', codex: 'Codex',
-  copilot: 'GitHub Copilot', cursor: 'Cursor', kimi: 'Kimi',
+  copilot: 'GitHub Copilot', cursor: 'Cursor', kimi: 'Kimi Code',
 };
 
 export function alertCategory(kind: AgentEvent['kind']): AlertCategory | undefined {
@@ -36,13 +49,16 @@ export function alertCategory(kind: AgentEvent['kind']): AlertCategory | undefin
   if (kind === 'agent.failed' || kind === 'tool.failed') return 'failure';
 }
 
-export function alertText(event: AgentEvent): { title: string; body: string } {
+export function alertText(event: AlertEvent): { title: string; body: string } {
   const title = `AgentDeck · ${providerNames[event.provider]}`;
+  if (event.kind === 'quota.reset') {
+    return { title, body: `${quotaWindowName(event.window)} usage window reached its scheduled reset.` };
+  }
   const messages: Partial<Record<AgentEvent['kind'], string>> = {
     'agent.finished': event.parentSessionId ? 'Subagent finished.' : 'Turn finished.',
     'agent.needsInput': 'Waiting for input or approval.',
     'agent.idle': 'Session may be idle.',
-    'agent.failed': 'Turn failed.',
+    'agent.failed': event.parentSessionId ? 'Subagent failed.' : 'Turn failed.',
     'tool.failed': 'A tool failed.',
   };
   return { title, body: messages[event.kind] ?? 'Session activity.' };

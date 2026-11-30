@@ -51,14 +51,14 @@ h2 {
   margin: 0 0 0.7rem;
 }
 
-#refresh, #save-alerts, .filters button {
+#refresh, #save-alerts, #title-settings, .filters button {
   background: var(--vscode-button-secondaryBackground);
   color: var(--vscode-button-secondaryForeground);
   border: 1px solid var(--vscode-button-border, transparent);
   padding: 0.2rem 0.5rem;
 }
 
-#refresh:not(:disabled):hover, #save-alerts:not(:disabled):hover, .filters button:hover {
+#refresh:not(:disabled):hover, #save-alerts:not(:disabled):hover, #title-settings:hover, .filters button:hover {
   background: var(--vscode-button-secondaryHoverBackground);
 }
 
@@ -115,6 +115,12 @@ progress {
 }
 
 .session-card summary { cursor: pointer; }
+.session-title {
+  display: block;
+  overflow-wrap: anywhere;
+  padding: 0.25rem 0;
+}
+.session-card summary .session-title + .session-status { margin-left: 0; }
 .session-id { color: var(--vscode-descriptionForeground); }
 .session-status, .session-id { margin-left: 0.4rem; }
 .session-status[data-status="active"], .session-status[data-status="waiting"] { color: var(--vscode-editorWarning-foreground); }

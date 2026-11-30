@@ -1,12 +1,15 @@
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
-const { mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
+const { randomUUID } = require('node:crypto');
+const { mkdir, mkdtemp, readFile, rm, stat, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout } = require('node:timers/promises');
 const { sessionRows } = require('../dist/shared/sessions');
 const { readAlerts } = require('../dist/runtime/alerts/store');
+const { claimAlert, routeAgentEvent } = require('../dist/runtime/alerts/router');
+const { EditorFocusLease, hasFocusedEditor } = require('../dist/runtime/focus');
 const { ActivityPanel } = require('../dist/extension/activity');
 
 const cli = resolve(__dirname, '../dist/runtime/cli.js');
@@ -14,7 +17,7 @@ const cli = resolve(__dirname, '../dist/runtime/cli.js');
 async function tempHome(t) {
   const home = await mkdtemp(join(tmpdir(), 'AgentDeck activity '));
   t.after(() => rm(home, { recursive: true, force: true }));
-  return { home, env: { ...process.env, AGENTDECK_HOME: home } };
+  return { home, env: { ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude') } };
 }
 
 function runCli(env, ...args) {
@@ -155,4 +158,91 @@ test('dashboard activity refreshes on new events and persists only changed alert
   const activity = await eventually(() => messages.find(message => message.type === 'live' && message.rows.length > 0));
   assert.equal(activity.rows[0].sessionId, 'seen-live');
   assert.equal(activity.rows[0].status, 'active');
+});
+
+test('focused editors suppress alerts only while the preference and a live heartbeat are present', async t => {
+  const { home, env } = await tempHome(t);
+  const firstEditor = new EditorFocusLease(home);
+  const secondEditor = new EditorFocusLease(home);
+  await Promise.all([firstEditor.renew(), secondEditor.renew()]);
+  await writeFile(join(home, 'alerts.json'), JSON.stringify({ settings: { desktopEnabled: true }, history: [] }));
+  assert.equal((await readAlerts(home)).settings.suppressWhenEditorFocused, false);
+  const event = turnId => ({
+    provider: 'codex', kind: 'agent.finished', sourceEvent: 'Stop', sessionId: 'focus-fixture',
+    occurredAt: new Date().toISOString(), turnId,
+  });
+  const beforeFocusOptIn = await routeAgentEvent(event('before-opt-in'), home);
+  assert.equal(beforeFocusOptIn.delivery, 'queued');
+  runCli(env, 'alerts', 'settings', 'suppressWhenEditorFocused=true');
+  assert.equal(await claimAlert(beforeFocusOptIn.id, home), undefined);
+  assert.equal((await readAlerts(home)).history[0].delivery, 'focused');
+
+  await firstEditor.clear();
+  assert.equal((await routeAgentEvent(event('one-editor-left'), home)).delivery, 'focused');
+  assert.equal(await hasFocusedEditor(home, Date.now() + 11_000), false);
+  await secondEditor.clear();
+  assert.equal((await routeAgentEvent(event('no-editor-left'), home)).delivery, 'queued');
+
+  const exited = spawnSync(process.execPath, ['--version'], { env, encoding: 'utf8' });
+  assert.equal(exited.status, 0);
+  const stale = join(home, 'editor-focus', `${exited.pid}-${randomUUID()}.focus`);
+  await writeFile(stale, '');
+  assert.equal(await hasFocusedEditor(home), false);
+  await assert.rejects(stat(stale), { code: 'ENOENT' });
+});
+
+test('Live titles opt in, use the first provider prompt, mask emails and keep transcript content out of runtime state', async t => {
+  const { home, env } = await tempHome(t);
+  const original = Object.fromEntries(['AGENTDECK_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR'].map(key => [key, process.env[key]]));
+  for (const key of Object.keys(original)) process.env[key] = env[key];
+  const messages = [];
+  const panel = new ActivityPanel(message => messages.push(message));
+  t.after(() => {
+    panel.setVisible(false);
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const codexDirectory = join(env.CODEX_HOME, 'sessions', '2026', '11', '30');
+  const claudeDirectory = join(env.CLAUDE_CONFIG_DIR, 'projects', 'fixture project');
+  await Promise.all([mkdir(codexDirectory, { recursive: true }), mkdir(claudeDirectory, { recursive: true })]);
+  const codexLine = message => ({ type: 'event_msg', payload: { type: 'user_message', message } });
+  await writeFile(join(codexDirectory, 'rollout-2026-11-30T10-00-00-codex-title.jsonl'), [
+    codexLine('<environment_context>private fixture</environment_context>'),
+    codexLine('Review the build for person@example.com\nand summarize the differences'),
+    codexLine('Second Codex prompt'),
+  ].map(line => JSON.stringify(line)).join('\n'));
+  const fakeCredential = 'sk-' + 'a'.repeat(25);
+  await writeFile(join(claudeDirectory, 'claude-title.jsonl'), [
+    { type: 'user', message: { role: 'user', content: '<system-reminder>private fixture</system-reminder>' } },
+    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'tool output' }] } },
+    { type: 'user', message: { role: 'user', content: [{ type: 'text', text: `Investigate ${fakeCredential} ${'a'.repeat(100)}` }] } },
+    { type: 'user', content: 'Second Claude prompt' },
+  ].map(line => JSON.stringify(line)).join('\n'));
+  await hook(cli, env, 'codex', { hook_event_name: 'UserPromptSubmit', session_id: 'codex-title', turn_id: 'turn-1' });
+  await hook(cli, env, 'claude', { hook_event_name: 'UserPromptSubmit', session_id: 'claude-title', transcript_path: join(home, 'ignored.jsonl') });
+  panel.selectTab('live');
+  panel.setVisible(true);
+  const lastLive = () => messages.findLast(message => message.type === 'live');
+  const withoutOptIn = await eventually(lastLive);
+  assert.ok(withoutOptIn.rows.every(row => row.displayTitle === undefined));
+
+  panel.setTitleOptions(true, true);
+  const withTitles = await eventually(() => {
+    const rows = lastLive()?.rows;
+    return rows?.some(row => row.displayTitle) ? rows : undefined;
+  });
+  assert.equal(withTitles.find(row => row.provider === 'codex').displayTitle, 'Review the build for [email] and summarize the differences');
+  const claudeTitle = withTitles.find(row => row.provider === 'claude').displayTitle;
+  assert.ok(claudeTitle.startsWith('Investigate [redacted]') && claudeTitle.endsWith('…'));
+  assert.equal(claudeTitle.length, 80);
+  assert.doesNotMatch(JSON.stringify(runCli(env, 'events')), /displayTitle|person@example|private fixture/);
+  assert.ok(runCli(env, 'sessions').every(row => row.displayTitle === undefined));
+
+  panel.setTitleOptions(true, false);
+  await eventually(() => lastLive()?.rows.some(row => row.displayTitle?.includes('person@example.com')));
+  panel.setTitleOptions(false, true);
+  await eventually(() => lastLive()?.rows.every(row => row.displayTitle === undefined));
 });

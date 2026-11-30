@@ -1,16 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { access, mkdir, readFile, unlink } from 'node:fs/promises';
+import { access, lstat, mkdir, readFile, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { errorCodeSuffix, FileSnapshot, fingerprint, hash, json, object, readSnapshot, RuntimeError, writeAtomically } from '../files';
+import { errorCode, errorCodeSuffix, FileSnapshot, fingerprint, hash, json, object, readSnapshot, RuntimeError, writeAtomically } from '../files';
 import { withFileLock } from '../locks';
 import { installedRuntime, launcherPath } from '../install';
 import { agentDeckHome } from '../paths';
+import { planCursorConfig } from './cursor-config';
+import { planKimiConfig } from './kimi-config';
 import { HookProvider } from './events';
 import { buildHandler, configPath, isOwnedHandler, legacyOwner, registrations } from './registration';
 
-type Mode = 'plan' | 'apply' | 'remove';
+export type HookMode = 'plan' | 'apply' | 'remove';
 
-interface HookChange {
+export interface HookChange {
   action: 'add' | 'remove';
   event: string;
   matcher?: string;
@@ -25,12 +27,13 @@ interface HookPlan {
   backup?: string;
 }
 
-export async function configureHooks(provider: HookProvider, mode: Mode, replaceLegacy = false): Promise<HookPlan> {
-  const path = configPath(provider);
-  if (mode === 'plan') return (await planHooks(provider, mode, replaceLegacy)).plan;
+export async function configureHooks(provider: HookProvider, mode: HookMode, replaceLegacy = false, workspace?: string): Promise<HookPlan> {
+  const path = configPath(provider, workspace);
+  await verifyWorkspace(workspace);
+  if (mode === 'plan') return (await planHooks(provider, mode, replaceLegacy, path)).plan;
 
   return withFileLock(`${path}.agentdeck.lock`, async () => {
-    const update = await planHooks(provider, mode, replaceLegacy);
+    const update = await planHooks(provider, mode, replaceLegacy, path);
     if (mode === 'apply' && update.plan.legacy.length > 0 && !replaceLegacy) {
       throw new RuntimeError('Recognized legacy hooks are present. Preview with hooks plan and pass --replace-legacy for cutover.');
     }
@@ -54,19 +57,12 @@ export async function configureHooks(provider: HookProvider, mode: Mode, replace
   });
 }
 
-async function planHooks(provider: HookProvider, mode: Mode, replaceLegacy: boolean): Promise<{
+async function planHooks(provider: HookProvider, mode: HookMode, replaceLegacy: boolean, path: string): Promise<{
   plan: HookPlan;
   before: FileSnapshot;
   content?: string;
 }> {
-  const path = configPath(provider);
   const before = await readSnapshot(path);
-  const document = parseConfig(before);
-  const oldHooks = object(document.hooks) ?? {};
-  const hooks = { ...oldHooks };
-  const specs = registrations(provider);
-  const changes: HookChange[] = [];
-  const legacy: HookChange[] = [];
   const launcher = launcherPath();
   const runtime = mode === 'remove' ? null : await installedRuntime();
   if (mode === 'apply') {
@@ -74,6 +70,23 @@ async function planHooks(provider: HookProvider, mode: Mode, replaceLegacy: bool
     await access(launcher).catch(() => { throw new RuntimeError('The launcher is missing. Run agentdeck runtime install.'); });
   }
   const node = runtime?.node ?? process.execPath;
+  if (provider === 'kimi') {
+    const { changes, legacy, content } = planKimiConfig(before.content?.toString('utf8') ?? '', mode, replaceLegacy, node, launcher);
+    const plan: HookPlan = { path, changes, legacy };
+    return content === undefined ? { plan, before } : { plan, before, content };
+  }
+  const document = parseConfig(before);
+  if (provider === 'cursor') {
+    const { changes, legacy, content } = planCursorConfig(document, mode, replaceLegacy, node, launcher);
+    const plan: HookPlan = { path, changes, legacy };
+    return content === undefined ? { plan, before } : { plan, before, content };
+  }
+
+  const oldHooks = object(document.hooks) ?? {};
+  const hooks = { ...oldHooks };
+  const specs = registrations(provider);
+  const changes: HookChange[] = [];
+  const legacy: HookChange[] = [];
 
   for (const event of new Set(specs.map(spec => spec.event))) {
     const next = existingGroups(oldHooks[event], event).flatMap(group => {
@@ -137,9 +150,10 @@ function existingGroups(value: unknown, event: string): Array<Record<string, unk
   return value;
 }
 
-export async function rollbackHooks(provider: HookProvider, id: string): Promise<void> {
+export async function rollbackHooks(provider: HookProvider, id: string, workspace?: string): Promise<void> {
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) throw new RuntimeError('Invalid hook backup ID.');
-  const path = configPath(provider);
+  const path = configPath(provider, workspace);
+  await verifyWorkspace(workspace);
   const record = object(JSON.parse(await readFile(join(agentDeckHome(), 'hook-backups', `${id}.json`), 'utf8')));
   if (record?.path !== path || (record.before !== null && typeof record.before !== 'string') ||
       typeof record.after !== 'string' || typeof record.mode !== 'number' || !Number.isInteger(record.mode) ||
@@ -153,6 +167,16 @@ export async function rollbackHooks(provider: HookProvider, id: string): Promise
     if (fingerprint(current) !== record.after) throw new RuntimeError('Hook config changed after this backup. Rollback was skipped.');
     await replaceConfig(path, current, content, mode);
   });
+}
+
+async function verifyWorkspace(workspace: string | undefined): Promise<void> {
+  if (workspace === undefined) return;
+  const info = await lstat(workspace).catch(() => undefined);
+  if (!info?.isDirectory()) throw new RuntimeError('The selected Cursor workspace must be an existing directory.');
+  const cursorDirectory = await lstat(join(workspace, '.cursor')).catch(error => {
+    if (errorCode(error) !== 'ENOENT') throw error;
+  });
+  if (cursorDirectory && !cursorDirectory.isDirectory()) throw new RuntimeError('The workspace .cursor path must be a directory.');
 }
 
 async function replaceConfig(path: string, before: FileSnapshot, next: string | Buffer | null, mode: number): Promise<void> {

@@ -7,8 +7,8 @@ import { LockBusyError, withFileLock } from '../locks';
 import { agentDeckHome } from '../paths';
 
 const defaults: AlertSettings = {
-  desktopEnabled: false, muted: false, sound: false, minimumDurationSeconds: 0,
-  completion: true, input: true, failure: true,
+  desktopEnabled: false, muted: false, sound: false, suppressWhenEditorFocused: false, minimumDurationSeconds: 0,
+  completion: true, input: true, failure: true, quotaReset: true,
 };
 
 const historyLimit = 200;
@@ -35,9 +35,12 @@ export async function readAlerts(home = agentDeckHome()): Promise<AlertSnapshot>
 function isAlertRecord(value: unknown): value is AlertRecord {
   const record = object(value);
   const event = object(record?.event);
-  return typeof record?.id === 'string' && typeof record.category === 'string' && typeof record.delivery === 'string' &&
-    typeof event?.sessionId === 'string' && typeof event.provider === 'string' && typeof event.kind === 'string' &&
-    typeof event.sourceEvent === 'string' && typeof event.occurredAt === 'string';
+  if (typeof record?.id !== 'string' || typeof record.category !== 'string' || typeof record.delivery !== 'string' ||
+      typeof event?.provider !== 'string' || typeof event.occurredAt !== 'string') return false;
+  if (event.kind === 'quota.reset') {
+    return record.category === 'quotaReset' && (event.window === 'five-hour' || event.window === 'weekly') && typeof event.resetsAt === 'string';
+  }
+  return typeof event.sessionId === 'string' && typeof event.kind === 'string' && typeof event.sourceEvent === 'string';
 }
 
 export async function updateAlertSettings(update: unknown, home = agentDeckHome()): Promise<AlertSettings> {
@@ -59,7 +62,8 @@ function settingsPatch(input: unknown): Partial<AlertSettings> {
         throw new RuntimeError('Minimum turn duration must be a whole number from 0 to 3600 seconds.');
       }
       patch[key] = value;
-    } else if (key === 'desktopEnabled' || key === 'muted' || key === 'sound' || key === 'completion' || key === 'input' || key === 'failure') {
+    } else if (key === 'desktopEnabled' || key === 'muted' || key === 'sound' || key === 'suppressWhenEditorFocused' ||
+      key === 'completion' || key === 'input' || key === 'failure' || key === 'quotaReset') {
       if (typeof value !== 'boolean') throw new RuntimeError('Alert toggles require a boolean value.');
       patch[key] = value;
     } else {

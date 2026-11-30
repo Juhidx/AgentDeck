@@ -93,7 +93,9 @@ async function readScripts(base: string): Promise<Array<[string, Buffer]>> {
   for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
     const path = join(base, entry.name);
     if (entry.isDirectory()) files.push(...await readScripts(path));
-    if (entry.isFile() && entry.name.endsWith('.js')) files.push([path, await readFile(join(sourceRoot, path))]);
+    if (entry.isFile() && (entry.name.endsWith('.js') || entry.name === 'LICENSE')) {
+      files.push([path, await readFile(join(sourceRoot, path))]);
+    }
   }
   return files;
 }

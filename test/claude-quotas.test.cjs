@@ -1,0 +1,117 @@
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const { existsSync } = require('node:fs');
+const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join, resolve } = require('node:path');
+const { test } = require('node:test');
+const { normalizeClaudeStatusline } = require('../dist/runtime/claude-quotas');
+const { readAlerts } = require('../dist/runtime/alerts/store');
+const { processDueQuotaResets } = require('../dist/runtime/quota-reset-watcher');
+const { readQuotaResets, rememberQuotaResets } = require('../dist/runtime/quota-resets');
+
+const cli = resolve(__dirname, '../dist/runtime/cli.js');
+
+async function temporaryHomes(t) {
+  const root = await mkdtemp(join(tmpdir(), "AgentDeck's Claude limits "));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const env = { ...process.env, AGENTDECK_HOME: join(root, 'agentdeck'), CLAUDE_CONFIG_DIR: join(root, 'claude home') };
+  await mkdir(env.CLAUDE_CONFIG_DIR);
+  return env;
+}
+
+function run(program, args, env, input) {
+  const result = spawnSync(program, args, { env, input, encoding: 'utf8', timeout: 8000, windowsHide: true });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout;
+}
+
+function cliJson(env, ...args) {
+  return JSON.parse(run(process.execPath, [cli, ...args], env));
+}
+
+test('normalizes documented Claude status line fields and keeps unavailable windows separate from context', () => {
+  const now = Date.UTC(2026, 10, 30);
+  const reset = (now + 60_000) / 1000;
+  const reading = normalizeClaudeStatusline({
+    rate_limits: {
+      five_hour: { used_percentage: 42.5, resets_at: reset },
+      seven_day: { used_percentage: '91', resets_at: reset },
+    },
+    context_window: { used_percentage: 37, context_window_size: 200_000 },
+    workspace: { current_dir: 'fixture private path' },
+  }, now);
+  assert.deepEqual(reading, {
+    provider: 'claude', status: 'available', observedAt: new Date(now).toISOString(),
+    windows: [{ kind: 'primary', durationMinutes: 300, usedPercent: 42.5, resetsAt: new Date(reset * 1000).toISOString() }],
+    context: { usedPercent: 37, capacityTokens: 200_000 },
+  });
+  assert.deepEqual(normalizeClaudeStatusline({ context_window: { used_percentage: 0 } }, now).windows, []);
+  assert.equal(normalizeClaudeStatusline({ context_window: { used_percentage: null } }, now).context, null);
+  assert.equal(normalizeClaudeStatusline({ rate_limits: { spend_limit: { used_percentage: 23 } } }, now), undefined);
+});
+
+test('generated status line opens the stable launcher, captures readings and preserves Claude settings', async t => {
+  const env = await temporaryHomes(t);
+  const settingsFile = join(env.CLAUDE_CONFIG_DIR, 'settings.json');
+  const originalSettings = '{"statusLine":{"type":"command","command":"custom-status"}}';
+  await writeFile(settingsFile, originalSettings);
+  cliJson(env, 'runtime', 'install');
+  const { statusLine } = cliJson(env, 'claude-statusline', 'config');
+  assert.equal(statusLine.type, 'command');
+  const reset = Math.floor(Date.now() / 1000) + 300;
+  const payload = JSON.stringify({
+    rate_limits: { five_hour: { used_percentage: 65, resets_at: reset }, seven_day: { used_percentage: 89, resets_at: reset } },
+    context_window: { used_percentage: 37, context_window_size: 200_000 },
+    cwd: 'fixture private directory', transcript_path: 'fixture private transcript',
+  });
+  const windows = process.platform === 'win32';
+  const shell = windows ? join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '/bin/sh';
+  const shellArgs = windows ? ['-NoProfile', '-NonInteractive', '-Command', statusLine.command] : ['-c', statusLine.command];
+  assert.equal(run(shell, shellArgs, env, payload).trim(), 'Claude Code | 5h 65% | 7d 89% | Context 37%');
+  if (windows && process.env.ProgramFiles) {
+    const gitBash = join(process.env.ProgramFiles, 'Git', 'bin', 'bash.exe');
+    if (existsSync(gitBash)) {
+      assert.equal(run(gitBash, ['-c', statusLine.command], env, payload).trim(), 'Claude Code | 5h 65% | 7d 89% | Context 37%');
+    }
+  }
+
+  const snapshot = cliJson(env, 'quotas', 'claude');
+  assert.equal(snapshot.windows.length, 2);
+  assert.deepEqual(snapshot.context, { usedPercent: 37, capacityTokens: 200_000 });
+  assert.doesNotMatch(JSON.stringify(snapshot), /fixture private/);
+  const schedules = await readQuotaResets(env.AGENTDECK_HOME);
+  assert.deepEqual(schedules.map(entry => [entry.provider, entry.window]), [['claude', 'five-hour'], ['claude', 'weekly']]);
+  assert.equal(await readFile(settingsFile, 'utf8'), originalSettings);
+
+  const malformed = run(process.execPath, [cli, 'claude-statusline'], env, '{invalid');
+  assert.equal(malformed.trim(), 'Claude Code');
+  run(process.execPath, [cli, 'claude-statusline'], env, '{"context_window":{"used_percentage":null}}');
+  assert.equal(cliJson(env, 'quotas', 'claude').context, undefined);
+  assert.equal(cliJson(env, 'quotas', 'claude').windows.length, 2);
+  assert.equal(cliJson({ ...env, CLAUDE_CONFIG_DIR: join(env.CLAUDE_CONFIG_DIR, 'another profile') }, 'quotas', 'claude').status, 'no-data');
+});
+
+test('Claude and legacy Codex reset schedules with the same deadline produce independent alerts', async t => {
+  const env = await temporaryHomes(t);
+  const now = Date.now();
+  const reset = now + 5000;
+  const home = env.AGENTDECK_HOME;
+  const snapshot = {
+    provider: 'codex', status: 'available', observedAt: new Date(now).toISOString(), windows: [
+      { kind: 'primary', durationMinutes: 300, usedPercent: 50, resetsAt: new Date(reset).toISOString() },
+    ],
+  };
+  await rememberQuotaResets(snapshot, env.CLAUDE_CONFIG_DIR, home, now);
+  const file = join(home, 'quota-resets.json');
+  const stored = JSON.parse(await readFile(file, 'utf8'));
+  delete stored[0].provider;
+  await writeFile(file, JSON.stringify(stored));
+  await rememberQuotaResets({ ...snapshot, provider: 'claude' }, env.CLAUDE_CONFIG_DIR, home, now);
+  await processDueQuotaResets(home, reset);
+  await processDueQuotaResets(home, reset + 100);
+  const history = (await readAlerts(home)).history;
+  assert.deepEqual(history.map(entry => entry.event.provider).sort(), ['claude', 'codex']);
+  assert.equal(new Set(history.map(entry => entry.id)).size, 2);
+});

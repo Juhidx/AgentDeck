@@ -83,6 +83,14 @@ receive desktop and sound alerts while VS Code is closed.
     `Remove this row`).
 - **`Alerts` tab**: Sound, mute, focus-suppression, and minimum-duration
   controls plus filterable notification history across all 6 providers.
+- **Scheduled quota reset alerts**: When a supported provider reports the
+  next reset for a 5-hour or weekly usage window, AgentDeck must request a
+  desktop popup at that time, including while VS Code is closed and the
+  companion runtime is running. Respect desktop opt-in, mute, sound, focus
+  suppression, and a quota reset category toggle. Show which window reached
+  its scheduled reset and avoid duplicate alerts across windows and restarts.
+  Use the latest observed reset time. A scheduled reset is separate from
+  grant redemption and does not confirm the provider refreshed the balance.
 - **`Relay` tab**: Frenemy cross-agent delegation status, MCP adapter health,
   and durable async job inspection/management.
 - **Status Bar**: Unified status bar with threshold warning colors, rich
@@ -248,3 +256,11 @@ than a requirement to preserve four separate internal codebases.
    packaged VSIX and runtime on each supported platform. Verify delivery
    with VS Code closed, hook compatibility after upgrade, and attribution
    in both release artifacts.
+
+## Design & engineering references
+
+Detailed technical contracts implementing these requirements live under `docs/`:
+- [Architecture](docs/ARCHITECTURE.md) — module boundaries, canonical schemas, CLI & settings reference, multi-window & security invariants.
+- [Core flows & state machines](docs/FLOWS.md) — hook contracts, session lifecycle, quota/reset pipeline, multi-account switching, and durable no-kill delegation.
+- [UI design & visual mockups](docs/UI-DESIGN.md) (`docs/mockups/`) — Option B tabbed webview layout, typed RPC contract, theme tokens, and status bar specs.
+- [Verification & acceptance gates](docs/ACCEPTANCE.md) — audit fixes (Milestone A) and concrete pass/fail criteria per milestone (Milestones B–G).

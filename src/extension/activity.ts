@@ -3,21 +3,29 @@ import { join } from 'node:path';
 import { alertPath, readAlerts, updateAlertSettings } from '../runtime/alerts/store';
 import { readSessions } from '../runtime/live';
 import { agentDeckHome } from '../runtime/paths';
+import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
+import { readSessionTitles, supportsTitle, titleKey } from '../runtime/session-titles';
 import { AlertSettings, AlertSnapshot } from '../shared/alerts';
 import { LiveSession } from '../shared/sessions';
 
 type ActivityMessage = { type: 'live'; rows: LiveSession[] } | { type: 'alerts'; snapshot: AlertSnapshot } |
   { type: 'alert-settings-saved'; settings: AlertSettings } |
-  { type: 'live-error' | 'alerts-error' | 'alert-settings-error' };
+  { type: 'live-error' | 'alerts-error' | 'alert-settings-error' | 'clear-titles' };
 
 export class ActivityPanel {
   private readonly home = agentDeckHome();
   private watching = false;
   private showingAlerts = false;
+  private showingLive = false;
   private reading = false;
   private timer: NodeJS.Timeout | undefined;
   private eventStamp: string | undefined;
   private alertStamp: string | undefined;
+  private titlesEnabled = false;
+  private maskTitleEmails = true;
+  private titleGeneration = 0;
+  private titleRetryAt: number | undefined;
+  private readonly titles = new Map<string, string>();
 
   constructor(private readonly send: (message: ActivityMessage) => void) {}
 
@@ -33,13 +41,31 @@ export class ActivityPanel {
 
   selectTab(tab: string): void {
     this.showingAlerts = tab === 'alerts';
+    const live = tab === 'live';
+    if (live !== this.showingLive) this.eventStamp = undefined;
+    this.showingLive = live;
     if (this.showingAlerts) this.alertStamp = undefined;
     if (this.watching) void this.poll();
+  }
+
+  setTitleOptions(enabled: boolean, maskEmails: boolean): void {
+    if (enabled === this.titlesEnabled && maskEmails === this.maskTitleEmails) return;
+    this.titlesEnabled = enabled;
+    this.maskTitleEmails = maskEmails;
+    this.titleGeneration++;
+    this.titles.clear();
+    this.titleRetryAt = undefined;
+    this.eventStamp = undefined;
+    if (this.watching) {
+      this.send({ type: 'clear-titles' });
+      void this.poll();
+    }
   }
 
   async saveSettings(update: unknown): Promise<void> {
     try {
       const settings = await updateAlertSettings(update, this.home);
+      await startQuotaResetWatcher(this.home).catch(() => undefined);
       this.alertStamp = undefined;
       if (this.watching) {
         this.send({ type: 'alert-settings-saved', settings });
@@ -66,14 +92,44 @@ export class ActivityPanel {
   private async updateLive(): Promise<void> {
     try {
       const next = await stamp(join(this.home, 'events'));
-      if (next === this.eventStamp) return;
+      const liveTab = this.showingLive;
+      const showTitles = liveTab && this.titlesEnabled;
+      const retry = showTitles && this.titleRetryAt !== undefined && Date.now() >= this.titleRetryAt;
+      if (next === this.eventStamp && !retry) return;
+      const generation = this.titleGeneration;
       const rows = await readSessions(this.home);
       if (!this.watching) return;
+      if (showTitles && this.showingLive && generation === this.titleGeneration) await this.resolveTitles(rows);
+      if (generation !== this.titleGeneration || liveTab !== this.showingLive) return;
+      if (!this.watching) return;
       this.eventStamp = next;
-      this.send({ type: 'live', rows });
+      this.send({ type: 'live', rows: showTitles && this.showingLive ? rows.map(row => {
+        const displayTitle = this.titles.get(titleKey(row));
+        return displayTitle ? { ...row, displayTitle } : row;
+      }) : rows });
     } catch {
       if (this.watching) this.send({ type: 'live-error' });
     }
+  }
+
+  private async resolveTitles(rows: LiveSession[]): Promise<void> {
+    const candidates = rows.filter(supportsTitle).slice(0, 100);
+    const keys = new Set(candidates.map(titleKey));
+    for (const key of this.titles.keys()) {
+      if (!keys.has(key)) this.titles.delete(key);
+    }
+    const missing = candidates.filter(row => !this.titles.has(titleKey(row)));
+    if (missing.length === 0) {
+      this.titleRetryAt = undefined;
+      return;
+    }
+    if (this.titleRetryAt !== undefined && Date.now() < this.titleRetryAt) return;
+
+    const generation = this.titleGeneration;
+    const matches = await readSessionTitles(missing, this.maskTitleEmails);
+    if (generation !== this.titleGeneration) return;
+    for (const [key, title] of matches) this.titles.set(key, title);
+    this.titleRetryAt = matches.size < missing.length ? Date.now() + 5000 : undefined;
   }
 
   private async updateAlerts(): Promise<void> {
