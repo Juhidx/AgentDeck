@@ -1,0 +1,63 @@
+import { mkdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
+import { CodexQuotaSnapshot, QuotaWindow } from '../shared/quotas';
+import { readCodexQuotas } from './codex';
+import { hash, json, object, writeAtomically } from './files';
+import { withFileLock } from './locks';
+import { agentDeckHome, codexHome } from './paths';
+
+export async function sharedCodexQuotas(refresh = false): Promise<CodexQuotaSnapshot> {
+  const provider = codexHome();
+  const directory = join(agentDeckHome(), 'quotas');
+  const file = join(directory, `codex-${hash(provider)}.json`);
+  const freshAfter = Date.now() - (refresh ? 500 : 15_000);
+  const cached = await readCache(file, freshAfter);
+  if (cached) return cached;
+
+  try {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    return await withFileLock(`${file}.lock`, async () => {
+      const latest = await readCache(file, freshAfter);
+      if (latest) return latest;
+      const snapshot = await readCodexQuotas(provider);
+      await writeAtomically(file, json({ checkedAt: Date.now(), snapshot })).catch(() => undefined);
+      return snapshot;
+    });
+  } catch {
+    // Another window may be collecting. Prefer its result, then read directly if the cache is unavailable.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await setTimeout(40);
+      const latest = await readCache(file, freshAfter);
+      if (latest) return latest;
+    }
+    return readCodexQuotas(provider);
+  }
+}
+
+async function readCache(path: string, freshAfter: number): Promise<CodexQuotaSnapshot | undefined> {
+  try {
+    const envelope = object(JSON.parse(await readFile(path, 'utf8')));
+    const now = Date.now();
+    if (typeof envelope?.checkedAt !== 'number' || envelope.checkedAt < freshAfter || envelope.checkedAt > now) return;
+    const value = object(envelope.snapshot);
+    if (value?.provider !== 'codex') return;
+    if (value.status === 'no-data' || value.status === 'unreadable') return { provider: 'codex', status: value.status };
+    if (value.status !== 'available' || typeof value.observedAt !== 'string' || !Array.isArray(value.windows)) return;
+    const windows = value.windows.map(parseWindow);
+    if (!windows.length || !windows.every(window => window !== undefined)) return;
+    return { provider: 'codex', status: 'available', observedAt: value.observedAt, windows };
+  } catch {
+    return undefined;
+  }
+}
+
+function parseWindow(raw: unknown): QuotaWindow | undefined {
+  const window = object(raw);
+  if (window?.kind !== 'primary' && window?.kind !== 'secondary') return;
+  const { kind, usedPercent, durationMinutes, resetsAt } = window;
+  if (typeof usedPercent !== 'number' || usedPercent < 0 || usedPercent > 100) return;
+  if (durationMinutes !== null && (typeof durationMinutes !== 'number' || durationMinutes <= 0)) return;
+  if (resetsAt !== null && typeof resetsAt !== 'string') return;
+  return { kind, usedPercent, durationMinutes, resetsAt };
+}

@@ -1,0 +1,87 @@
+import { randomUUID } from 'node:crypto';
+import { AlertCategory, AlertDelivery, AlertRecord, AlertSettings, alertCategory } from '../../shared/alerts';
+import { AgentEvent } from '../../shared/events';
+import { recentEvents } from '../event-store';
+import { agentDeckHome } from '../paths';
+import { editAlerts } from './store';
+
+const permissionOverlapMs = 3000;
+
+export async function routeAgentEvent(event: AgentEvent, home = agentDeckHome()): Promise<AlertRecord | undefined> {
+  const category = alertCategory(event.kind);
+  if (!category) return;
+
+  return editAlerts(home, async state => {
+    const duplicate = state.history.find(record => sameAlert(record.event, event));
+    if (duplicate) {
+      // Capture the tool ID when the richer permission event arrives after a generic notification.
+      const enrich = !duplicate.event.toolCallId && !!event.toolCallId;
+      if (enrich) duplicate.event = event;
+      return { value: undefined, changed: enrich };
+    }
+
+    const delivery = await deliveryFor(event, category, state.settings, home);
+    const alert: AlertRecord = { id: randomUUID(), event, category, delivery };
+    state.history.unshift(alert);
+    return { value: alert, changed: true };
+  });
+}
+
+function sameAlert(previous: AgentEvent, current: AgentEvent): boolean {
+  if (previous.provider !== current.provider || previous.sessionId !== current.sessionId || previous.kind !== current.kind) return false;
+  if (current.toolCallId && previous.toolCallId) return current.toolCallId === previous.toolCallId;
+  if (current.turnId && previous.turnId && current.turnId !== previous.turnId) return false;
+  if (current.kind === 'agent.needsInput') {
+    return current.provider === 'claude' && current.sourceEvent !== previous.sourceEvent &&
+      Math.abs(Date.parse(current.occurredAt) - Date.parse(previous.occurredAt)) <= permissionOverlapMs;
+  }
+  if (current.kind === 'tool.failed') return false;
+  if (current.turnId && previous.turnId) return current.turnId === previous.turnId;
+  return !!current.parentSessionId && current.parentSessionId === previous.parentSessionId;
+}
+
+function suppressed(category: AlertCategory, settings: AlertSettings): AlertDelivery | undefined {
+  if (settings.muted) return 'muted';
+  if (!settings[category]) return 'filtered';
+  if (!settings.desktopEnabled) return 'disabled';
+}
+
+async function deliveryFor(event: AgentEvent, category: AlertCategory, settings: AlertSettings, home: string): Promise<AlertDelivery> {
+  const reason = suppressed(category, settings);
+  if (reason) return reason;
+  if (category === 'completion' && settings.minimumDurationSeconds > 0) {
+    const duration = await turnDuration(event, home);
+    if (duration !== undefined && duration < settings.minimumDurationSeconds) return 'short-turn';
+  }
+  return 'queued';
+}
+
+async function turnDuration(event: AgentEvent, home: string): Promise<number | undefined> {
+  const finished = Date.parse(event.occurredAt);
+  for (const earlier of await recentEvents(home, 100)) {
+    const time = Date.parse(earlier.occurredAt);
+    if (time >= finished || earlier.provider !== event.provider || earlier.sessionId !== event.sessionId) continue;
+    if (earlier.turnId && event.turnId && earlier.turnId !== event.turnId) continue;
+    if (earlier.kind === 'agent.finished' || earlier.kind === 'agent.failed' || earlier.kind === 'session.ended') return;
+    if (earlier.sourceEvent === 'UserPromptSubmit' || earlier.sourceEvent === 'SubagentStart') return (finished - time) / 1000;
+  }
+}
+
+export async function claimAlert(id: string, home: string): Promise<{ alert: AlertRecord; sound: boolean } | undefined> {
+  return editAlerts(home, async state => {
+    const alert = state.history.find(record => record.id === id);
+    if (alert?.delivery !== 'queued') return { value: undefined, changed: false };
+    const reason = suppressed(alert.category, state.settings);
+    alert.delivery = reason ?? 'sending';
+    return { value: reason ? undefined : { alert, sound: state.settings.sound }, changed: true };
+  });
+}
+
+export async function finishAlert(id: string, delivery: 'sent' | 'failed', home: string): Promise<void> {
+  await editAlerts(home, async state => {
+    const alert = state.history.find(record => record.id === id);
+    if (alert?.delivery !== 'sending' && alert?.delivery !== 'queued') return { value: undefined, changed: false };
+    alert.delivery = delivery;
+    return { value: undefined, changed: true };
+  });
+}

@@ -1,0 +1,146 @@
+body {
+  margin: 0;
+  color: var(--vscode-sideBar-foreground, var(--vscode-foreground));
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+}
+
+nav {
+  display: flex;
+  padding: 0 0.5rem;
+  border-bottom: 1px solid var(--vscode-sideBarSectionHeader-border, transparent);
+  overflow-x: auto;
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+}
+
+button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+[role="tab"] {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: inherit;
+  padding: 0.6rem 0.5rem;
+  flex: 1;
+}
+
+[aria-selected="true"] {
+  border-bottom-color: var(--vscode-focusBorder);
+}
+
+main {
+  padding: 0.85rem;
+}
+
+header, .quota-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+h2 {
+  font-size: 1.15em;
+  margin: 0 0 0.7rem;
+}
+
+#refresh, #save-alerts, .filters button {
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+  border: 1px solid var(--vscode-button-border, transparent);
+  padding: 0.2rem 0.5rem;
+}
+
+#refresh:not(:disabled):hover, #save-alerts:not(:disabled):hover, .filters button:hover {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+
+#refresh:disabled, #save-alerts:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.quota {
+  padding: 0.6rem 0;
+  border-top: 1px solid var(--vscode-sideBarSectionHeader-border, transparent);
+}
+
+progress {
+  width: 100%;
+  height: 0.5rem;
+  accent-color: var(--vscode-progressBar-background);
+}
+
+.muted {
+  color: var(--vscode-descriptionForeground);
+  margin: 0.35rem 0 0;
+}
+
+.badge {
+  padding: 0 0.3rem;
+  margin-left: 0.15rem;
+  border-radius: 0.5rem;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.7rem;
+}
+
+.filters button[aria-pressed="true"] {
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+}
+
+.session-list, .alert-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.session-card, .alert-list li {
+  border-top: 1px solid var(--vscode-sideBarSectionHeader-border, var(--vscode-panel-border));
+  padding: 0.55rem 0;
+}
+
+.session-card summary { cursor: pointer; }
+.session-id { color: var(--vscode-descriptionForeground); }
+.session-status, .session-id { margin-left: 0.4rem; }
+.session-status[data-status="active"], .session-status[data-status="waiting"] { color: var(--vscode-editorWarning-foreground); }
+.session-status[data-status="failed"] { color: var(--vscode-errorForeground); }
+.session-card dt { color: var(--vscode-descriptionForeground); }
+.session-card dd { margin: 0.15rem 0 0.55rem; }
+.subagents { padding-left: 0.75rem; }
+
+#alert-settings {
+  display: grid;
+  gap: 0.35rem;
+}
+
+#alert-settings fieldset {
+  border: 1px solid var(--vscode-panel-border);
+  padding: 0.4rem;
+  margin: 0;
+}
+
+#alert-settings fieldset label { display: block; }
+#alert-settings input[type="number"], #alert-filter {
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  border: 1px solid var(--vscode-input-border, transparent);
+  font: inherit;
+}
+
+#save-alerts { justify-self: start; }
+.history-heading { margin-top: 0.8rem; flex-wrap: wrap; }

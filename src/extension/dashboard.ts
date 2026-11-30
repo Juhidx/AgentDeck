@@ -1,0 +1,125 @@
+import * as vscode from 'vscode';
+import { object } from '../runtime/files';
+import { CodexQuotaSnapshot } from '../shared/quotas';
+import { ActivityPanel } from './activity';
+
+export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable {
+  private readonly refreshRequested = new vscode.EventEmitter<void>();
+  readonly onRefresh = this.refreshRequested.event;
+  private view: vscode.WebviewView | undefined;
+  private snapshot: CodexQuotaSnapshot | undefined;
+  private readonly activity = new ActivityPanel(message => {
+    if (this.view) void this.view.webview.postMessage(message);
+  });
+
+  constructor(private readonly extensionUri: vscode.Uri) {}
+
+  resolveWebviewView(view: vscode.WebviewView): void {
+    this.view = view;
+    const media = vscode.Uri.joinPath(this.extensionUri, 'media');
+    view.webview.options = { enableScripts: true, localResourceRoots: [media] };
+    let ready = false;
+    const messages = view.webview.onDidReceiveMessage((message: unknown) => {
+      if (message === 'ready') {
+        ready = true;
+        this.sendSnapshot();
+        this.activity.setVisible(view.visible);
+      }
+      if (message === 'refresh') this.refreshRequested.fire();
+      const request = object(message);
+      if (request?.type === 'select-tab' && typeof request.tab === 'string') this.activity.selectTab(request.tab);
+      if (request?.type === 'save-alert-settings') void this.activity.saveSettings(request.settings);
+    });
+    const visibility = view.onDidChangeVisibility(() => {
+      if (this.view === view && ready) this.activity.setVisible(view.visible);
+    });
+    const disposal = view.onDidDispose(() => {
+      messages.dispose();
+      visibility.dispose();
+      disposal.dispose();
+      if (this.view === view) {
+        this.view = undefined;
+        this.activity.setVisible(false);
+      }
+    });
+
+    const script = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'dashboard.js'));
+    const activity = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'activity.js'));
+    const style = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'dashboard.css'));
+    view.webview.html = dashboardHtml(view.webview.cspSource, script.toString(), activity.toString(), style.toString());
+  }
+
+  update(snapshot: CodexQuotaSnapshot): void {
+    this.snapshot = snapshot;
+    this.sendSnapshot();
+  }
+
+  dispose(): void {
+    this.activity.setVisible(false);
+    this.refreshRequested.dispose();
+  }
+
+  private sendSnapshot(): void {
+    if (this.snapshot && this.view) void this.view.webview.postMessage(this.snapshot);
+  }
+}
+
+function dashboardHtml(source: string, script: string, activity: string, style: string): string {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${source}; style-src ${source};">
+  <link rel="stylesheet" href="${style}">
+  <script src="${script}" defer></script>
+  <script src="${activity}" defer></script>
+  <title>AgentDeck</title>
+</head>
+<body>
+  <nav role="tablist" aria-label="AgentDeck sections">
+    <button id="tab-quotas" role="tab" aria-controls="quotas" aria-selected="true">Quotas</button>
+    <button id="tab-live" role="tab" aria-controls="live" aria-selected="false" tabindex="-1">Live <span id="live-count" class="badge" hidden></span></button>
+    <button id="tab-alerts" role="tab" aria-controls="alerts" aria-selected="false" tabindex="-1">Alerts</button>
+    <button id="tab-relay" role="tab" aria-controls="relay" aria-selected="false" tabindex="-1">Relay</button>
+  </nav>
+  <main>
+    <section id="quotas" role="tabpanel" aria-labelledby="tab-quotas">
+      <header><h2>Codex</h2><button id="refresh" type="button">Refresh</button></header>
+      <div id="quota-reading" role="status">Reading local session logs…</div>
+    </section>
+    <section id="live" role="tabpanel" aria-labelledby="tab-live" hidden>
+      <h2>Sessions</h2>
+      <div class="filters" id="live-filter" aria-label="Filter sessions by provider">
+        <button type="button" data-provider="all" aria-pressed="true">All</button>
+        <button type="button" data-provider="codex" aria-pressed="false">Codex</button>
+        <button type="button" data-provider="claude" aria-pressed="false">Claude Code</button>
+      </div>
+      <div id="live-sessions">Reading local events…</div>
+    </section>
+    <section id="alerts" role="tabpanel" aria-labelledby="tab-alerts" hidden>
+      <h2>Notifications</h2>
+      <form id="alert-settings">
+        <label><input type="checkbox" name="desktopEnabled"> Desktop alerts</label>
+        <label><input type="checkbox" name="muted"> Mute</label>
+        <label><input type="checkbox" name="sound"> Sound</label>
+        <label>Minimum turn duration (seconds) <input type="number" name="minimumDurationSeconds" min="0" max="3600" step="1" required></label>
+        <fieldset>
+          <legend>Alert categories</legend>
+          <label><input type="checkbox" name="completion"> Completion</label>
+          <label><input type="checkbox" name="input"> Input</label>
+          <label><input type="checkbox" name="failure"> Failure</label>
+        </fieldset>
+        <button id="save-alerts" type="submit" disabled>Save alert settings</button>
+        <p id="alert-feedback" class="muted" role="status"></p>
+      </form>
+      <header class="history-heading"><h2>History</h2>
+        <select id="alert-filter" aria-label="Filter alert history"><option value="all">All categories</option><option value="input">Input</option><option value="completion">Completion</option><option value="failure">Failure</option></select>
+      </header>
+      <div id="alert-history">Reading alert history…</div>
+    </section>
+    <section id="relay" role="tabpanel" aria-labelledby="tab-relay" hidden><p>Relay job tracking is planned.</p></section>
+  </main>
+</body>
+</html>`;
+}

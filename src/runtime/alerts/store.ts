@@ -1,0 +1,90 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
+import { AlertRecord, AlertSettings, AlertSnapshot } from '../../shared/alerts';
+import { errorCode, json, object, RuntimeError, writeAtomically } from '../files';
+import { LockBusyError, withFileLock } from '../locks';
+import { agentDeckHome } from '../paths';
+
+const defaults: AlertSettings = {
+  desktopEnabled: false, muted: false, sound: false, minimumDurationSeconds: 0,
+  completion: true, input: true, failure: true,
+};
+
+const historyLimit = 200;
+
+export function alertPath(home = agentDeckHome()): string {
+  return join(home, 'alerts.json');
+}
+
+export async function readAlerts(home = agentDeckHome()): Promise<AlertSnapshot> {
+  let source: string;
+  try {
+    source = await readFile(alertPath(home), 'utf8');
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return { settings: { ...defaults }, history: [] };
+    throw error;
+  }
+
+  const state = object(JSON.parse(source));
+  if (!state || !Array.isArray(state.history)) throw new RuntimeError('AgentDeck alert history has an invalid format.');
+  const history = state.history.filter(isAlertRecord).slice(0, historyLimit);
+  return { settings: { ...defaults, ...settingsPatch(state.settings) }, history };
+}
+
+function isAlertRecord(value: unknown): value is AlertRecord {
+  const record = object(value);
+  const event = object(record?.event);
+  return typeof record?.id === 'string' && typeof record.category === 'string' && typeof record.delivery === 'string' &&
+    typeof event?.sessionId === 'string' && typeof event.provider === 'string' && typeof event.kind === 'string' &&
+    typeof event.sourceEvent === 'string' && typeof event.occurredAt === 'string';
+}
+
+export async function updateAlertSettings(update: unknown, home = agentDeckHome()): Promise<AlertSettings> {
+  const patch = settingsPatch(update);
+  return editAlerts(home, async state => {
+    if (Object.keys(patch).length === 0) return { value: state.settings, changed: false };
+    state.settings = { ...state.settings, ...patch };
+    return { value: state.settings, changed: true };
+  });
+}
+
+function settingsPatch(input: unknown): Partial<AlertSettings> {
+  const values = object(input);
+  if (!values) throw new RuntimeError('Expected an object containing alert settings.');
+  const patch: Partial<AlertSettings> = {};
+  for (const [key, value] of Object.entries(values)) {
+    if (key === 'minimumDurationSeconds') {
+      if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 3600) {
+        throw new RuntimeError('Minimum turn duration must be a whole number from 0 to 3600 seconds.');
+      }
+      patch[key] = value;
+    } else if (key === 'desktopEnabled' || key === 'muted' || key === 'sound' || key === 'completion' || key === 'input' || key === 'failure') {
+      if (typeof value !== 'boolean') throw new RuntimeError('Alert toggles require a boolean value.');
+      patch[key] = value;
+    } else {
+      throw new RuntimeError('Unknown alert setting.');
+    }
+  }
+  return patch;
+}
+
+export async function editAlerts<T>(home: string, edit: (state: AlertSnapshot) => Promise<{ value: T; changed: boolean }>): Promise<T> {
+  const path = alertPath(home);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await withFileLock(`${path}.lock`, async () => {
+        const state = await readAlerts(home);
+        const { value, changed } = await edit(state);
+        if (changed) {
+          state.history.length = Math.min(state.history.length, historyLimit);
+          await writeAtomically(path, json(state));
+        }
+        return value;
+      });
+    } catch (error) {
+      if (!(error instanceof LockBusyError) || attempt >= 7) throw error;
+      await setTimeout(20 + attempt * 5);
+    }
+  }
+}

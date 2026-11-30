@@ -1,0 +1,59 @@
+{
+  "name": "agentdeck",
+  "displayName": "AgentDeck",
+  "description": "Quotas, live activity, alerts, and relay for coding agents.",
+  "version": "0.1.0",
+  "publisher": "juhidx",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Juhidx/AgentDeck.git"
+  },
+  "engines": {
+    "node": ">=20",
+    "vscode": "^1.96.0"
+  },
+  "extensionKind": ["ui"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": true },
+    "virtualWorkspaces": true
+  },
+  "categories": ["Other"],
+  "main": "./dist/extension/extension.js",
+  "bin": { "agentdeck": "./dist/runtime/cli.js" },
+  "files": ["dist/extension", "dist/runtime", "dist/shared", "media", "docs/SOURCE-BASELINE.md", "docs/HOOK-MIGRATION.md", "LICENSE"],
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        { "id": "agentDeck", "title": "AgentDeck", "icon": "media/agentdeck.svg" }
+      ]
+    },
+    "views": {
+      "agentDeck": [
+        { "id": "agentDeck.dashboard", "name": "Dashboard", "type": "webview" }
+      ]
+    },
+    "commands": [
+      { "command": "agentDeck.open", "title": "AgentDeck: Open Dashboard" },
+      { "command": "agentDeck.refresh", "title": "AgentDeck: Refresh Quotas" }
+    ]
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test test/codex.test.cjs test/hooks.test.cjs test/activity.test.cjs",
+    "vscode:prepublish": "npm run build",
+    "package:vsix": "vsce package --no-dependencies --out dist/agentdeck.vsix",
+    "package:runtime": "npm run build && npm pack --pack-destination dist"
+  },
+  "devDependencies": {
+    "@types/node": "20.19.43",
+    "@types/vscode": "1.96.0",
+    "@vscode/vsce": "3.9.2",
+    "typescript": "5.9.3"
+  },
+  "overrides": {
+    "@vscode/vsce": { "glob": "14.0.7", "minimatch": "11.0.2" }
+  }
+}

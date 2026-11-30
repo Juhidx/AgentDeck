@@ -1,0 +1,386 @@
+const assert = require('node:assert/strict');
+const { spawn, spawnSync } = require('node:child_process');
+const fs = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join, resolve } = require('node:path');
+const { test } = require('node:test');
+const { configureHooks } = require('../dist/runtime/hooks/config');
+const { installRuntime } = require('../dist/runtime/install');
+const { recentEvents, storeEvent } = require('../dist/runtime/event-store');
+
+const workspace = resolve(__dirname, '..');
+const cli = join(workspace, 'dist', 'runtime', 'cli.js');
+
+async function temporaryHomes(t) {
+  const home = await fs.mkdtemp(join(tmpdir(), "AgentDeck's hooks test "));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const env = {
+    ...process.env,
+    AGENTDECK_HOME: join(home, 'runtime home'),
+    CODEX_HOME: join(home, 'codex home'),
+    CLAUDE_CONFIG_DIR: join(home, 'claude home'),
+  };
+  await Promise.all([env.CODEX_HOME, env.CLAUDE_CONFIG_DIR].map(path => fs.mkdir(path)));
+  return { home, env, launcher: join(env.AGENTDECK_HOME, 'launcher.cjs') };
+}
+
+function run(env, ...args) {
+  const result = spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8', timeout: 8000 });
+  assert.ifError(result.error);
+  return result;
+}
+
+function success(result) {
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+async function readJson(path) {
+  return JSON.parse(await fs.readFile(path, 'utf8'));
+}
+
+test('keeps the launcher and registered command usable through a runtime upgrade', async t => {
+  const { home, env, launcher } = await temporaryHomes(t);
+  const original = success(run(env, 'runtime', 'install'));
+  success(run(env, 'hooks', 'apply', 'claude'));
+  const config = join(env.CLAUDE_CONFIG_DIR, 'settings.json');
+  const configBefore = await fs.readFile(config);
+  const launcherBefore = await fs.stat(launcher);
+
+  const upgrade = join(home, 'new extension');
+  for (const directory of ['runtime', 'shared']) {
+    await fs.cp(join(workspace, 'dist', directory), join(upgrade, 'dist', directory), { recursive: true });
+  }
+  await fs.copyFile(join(workspace, 'LICENSE'), join(upgrade, 'LICENSE.txt'));
+  await fs.writeFile(join(upgrade, 'package.json'), '{"version":"0.2.0"}');
+  const install = spawnSync(process.execPath, [join(upgrade, 'dist', 'runtime', 'cli.js'), 'runtime', 'install'], {
+    env, encoding: 'utf8', timeout: 8000,
+  });
+  assert.notEqual(success(install).release, original.release);
+  assert.equal((await fs.stat(launcher)).mtimeMs, launcherBefore.mtimeMs);
+  assert.deepEqual(await fs.readFile(config), configBefore);
+
+  const expired = join(env.AGENTDECK_HOME, 'runtime', 'releases', '0'.repeat(64));
+  await fs.mkdir(expired);
+  const oldTime = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+  await fs.utimes(expired, oldTime, oldTime);
+  await fs.appendFile(join(upgrade, 'dist', 'runtime', 'launcher.js'), '\n// Updated launcher fixture.\n');
+  const installModule = join(upgrade, 'dist', 'runtime', 'install.js');
+  const synchronize = spawnSync(process.execPath, ['-e', 'require(process.argv[1]).syncInstalledRuntime().catch(error => { console.error(error); process.exitCode = 1; })', installModule], {
+    env, encoding: 'utf8', timeout: 8000,
+  });
+  assert.equal(synchronize.status, 0, synchronize.stderr);
+  assert.match(await fs.readFile(launcher, 'utf8'), /Updated launcher fixture/);
+  assert.deepEqual(await fs.readFile(config), configBefore);
+  await assert.rejects(fs.stat(expired), { code: 'ENOENT' });
+  await fs.rm(upgrade, { recursive: true });
+
+  const version = spawnSync(process.execPath, [launcher, '--version'], { env, encoding: 'utf8', timeout: 8000 });
+  assert.equal(version.status, 0, version.stderr);
+  assert.equal(version.stdout.trim(), '0.2.0');
+});
+
+test('Claude cutover replaces Frenemy substart and subdone and preserves custom sibling hooks', async t => {
+  const { env } = await temporaryHomes(t);
+  const path = join(env.CLAUDE_CONFIG_DIR, 'settings.json');
+  const reporter = 'node "C:/Some User/.local/share/frenemy/2.0.0/snitch/hooks/claude-beat.mjs"';
+  const userHook = { type: 'command', command: 'node "C:/Some User/custom/claude-beat.mjs" substart' };
+  const source = { hooks: {
+    SubagentStart: [{ matcher: '*', hooks: [userHook, { type: 'command', command: `${reporter} substart` }] }],
+    SubagentStop: [{ hooks: [{ type: 'command', command: `${reporter} subdone` }] }],
+  } };
+  await fs.writeFile(path, JSON.stringify(source));
+  const expected = ['SubagentStart', 'SubagentStop'];
+  const plan = success(run(env, 'hooks', 'plan', 'claude', '--replace-legacy'));
+  assert.deepEqual(plan.legacy.map(entry => entry.event), expected);
+  success(run(env, 'runtime', 'install'));
+  assert.match(run(env, 'hooks', 'apply', 'claude').stderr, /legacy hooks/);
+  const applied = success(run(env, 'hooks', 'apply', 'claude', '--replace-legacy'));
+  const active = await readJson(path);
+  assert.deepEqual(active.hooks.SubagentStart[0], { matcher: '*', hooks: [userHook] });
+  assert.equal(active.hooks.SubagentStart.length, 2);
+  assert.equal(active.hooks.SubagentStop.length, 1);
+  success(run(env, 'hooks', 'rollback', 'claude', applied.backup));
+  assert.deepEqual(await readJson(path), source);
+});
+
+test('previews Codex cutover, removes only recognized helpers and reruns idempotently', async t => {
+  const { env } = await temporaryHomes(t);
+  const config = join(env.CODEX_HOME, 'hooks.json');
+  const notifierPath = join(env.CODEX_HOME, 'extensions', 'kamalpulaparthi.notifier-0.3.1', 'bin', 'notifier.js');
+  const notifier = `${JSON.stringify(process.execPath)} ${JSON.stringify(notifierPath)} dispatch codex`;
+  const frenemyPath = 'C:/Users/example/.local/share/frenemy/2.0.0/snitch/hooks/agent-beat.mjs';
+  const keep = { type: 'command', command: 'notify-mine', commandWindows: 'notify-mine.exe' };
+  const similar = { type: 'command', command: `${JSON.stringify(process.execPath)} "C:/other/bin/notifier.js" dispatch codex` };
+  const source = {
+    description: 'private settings',
+    hooks: {
+      Stop: [{ matcher: 'custom', hooks: [keep, { type: 'command', command: notifier, commandWindows: notifier }] }],
+      PostToolUse: [{ hooks: [{ type: 'command', command: `node "${frenemyPath}" codex` }, similar] }],
+      PreToolUse: [{ matcher: 'Bash', hooks: [keep] }],
+    },
+  };
+  await fs.writeFile(config, JSON.stringify(source));
+  const plan = success(run(env, 'hooks', 'plan', 'codex', '--replace-legacy'));
+  assert.equal(plan.legacy.length, 2);
+  assert.match(plan.notice, /\/hooks/);
+  assert.ok(plan.changes.some(change => change.action === 'remove' && change.owner === 'Frenemy'));
+  await assert.rejects(fs.stat(env.AGENTDECK_HOME), { code: 'ENOENT' });
+  assert.deepEqual(await readJson(config), source);
+
+  success(run(env, 'runtime', 'install'));
+  assert.match(run(env, 'hooks', 'apply', 'codex').stderr, /legacy hooks/);
+  const first = success(run(env, 'hooks', 'apply', 'codex', '--replace-legacy'));
+  const installed = await readJson(config);
+  assert.equal(installed.description, source.description);
+  assert.deepEqual(installed.hooks.PreToolUse, source.hooks.PreToolUse);
+  assert.deepEqual(installed.hooks.Stop[0], { matcher: 'custom', hooks: [keep] });
+  assert.equal(installed.hooks.Stop.length, 2);
+  assert.deepEqual(installed.hooks.PostToolUse[0].hooks, [similar]);
+  assert.equal(installed.hooks.PostToolUse[1].hooks[0].async, true);
+  assert.equal(installed.hooks.Stop[1].hooks[0].async, undefined);
+  assert.equal(installed.hooks.Interrupt[0].hooks[0].timeout, 3);
+  assert.equal(installed.hooks.SessionEnd[0].hooks[0].timeout, 3);
+  const second = success(run(env, 'hooks', 'apply', 'codex', '--replace-legacy'));
+  assert.deepEqual(second.changes, []);
+  assert.equal(second.backup, undefined);
+  success(run(env, 'hooks', 'rollback', 'codex', first.backup));
+  assert.equal(await fs.readFile(config, 'utf8'), JSON.stringify(source));
+});
+
+test('Claude uninstall preserves permissions, third-party handlers, and matchers', async t => {
+  const { env } = await temporaryHomes(t);
+  const path = join(env.CLAUDE_CONFIG_DIR, 'settings.json');
+  const ownedByUser = { type: 'command', command: 'third-party hook-user-prompt.cjs' };
+  const source = {
+    permissions: { deny: ['Read(./secrets)'] },
+    hooks: {
+      UserPromptSubmit: [{ hooks: [ownedByUser] }],
+      PreToolUse: [{ matcher: 'AskUserQuestion', hooks: [ownedByUser] }],
+      Notification: [{ matcher: 'idle_prompt', hooks: [ownedByUser] }],
+    },
+  };
+  await fs.writeFile(path, JSON.stringify(source));
+  success(run(env, 'runtime', 'install'));
+  const applied = success(run(env, 'hooks', 'apply', 'claude'));
+  const installed = await readJson(path);
+  assert.equal(installed.hooks.Notification.length, 3);
+  assert.ok(installed.hooks.StopFailure && installed.hooks.PostToolUseFailure && installed.hooks.SubagentStart);
+  await fs.writeFile(path, JSON.stringify({ ...installed, model: 'user-change' }));
+  assert.match(run(env, 'hooks', 'rollback', 'claude', applied.backup).stderr, /changed after this backup/);
+  success(run(env, 'hooks', 'remove', 'claude'));
+  assert.deepEqual(await readJson(path), { ...source, model: 'user-change' });
+});
+
+test('a failed or contended migration leaves the config intact and retains a backup', async t => {
+  const { env } = await temporaryHomes(t);
+  success(run(env, 'runtime', 'install'));
+  const lock = join(env.CLAUDE_CONFIG_DIR, 'settings.json.agentdeck.lock');
+  const path = join(env.CLAUDE_CONFIG_DIR, 'settings.json');
+  await fs.writeFile(lock, String(process.pid));
+  await fs.writeFile(path, '{"hooks":');
+  assert.match(run(env, 'hooks', 'apply', 'claude').stderr, /holds/);
+  await fs.unlink(lock);
+  assert.match(run(env, 'hooks', 'apply', 'claude').stderr, /invalid JSON/);
+  assert.equal(await fs.readFile(path, 'utf8'), '{"hooks":');
+
+  const original = '{"model":"old"}';
+  await fs.writeFile(path, original);
+  const previousEnv = process.env;
+  process.env = env;
+  t.after(() => { process.env = previousEnv; });
+  const realRename = fs.rename;
+  const rename = t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === path) throw Object.assign(new Error('simulated file in use'), { code: 'EPERM' });
+    return realRename(from, to);
+  });
+  await assert.rejects(configureHooks('claude', 'apply'), /\(EPERM\)\. Backup [a-f0-9-]+/);
+  rename.mock.restore();
+  assert.equal(await fs.readFile(path, 'utf8'), original);
+
+  const externalEdit = '{"model":"changed while applying"}';
+  const realLink = fs.link;
+  const link = t.mock.method(fs, 'link', async (from, to) => {
+    if (to.startsWith(join(env.AGENTDECK_HOME, 'hook-backups'))) await fs.writeFile(path, externalEdit);
+    await realLink(from, to);
+  });
+  await assert.rejects(configureHooks('claude', 'apply'), /Another program changed the hook config/);
+  link.mock.restore();
+  assert.equal(await fs.readFile(path, 'utf8'), externalEdit);
+
+  const applied = success(run(env, 'hooks', 'apply', 'claude'));
+  success(run(env, 'hooks', 'rollback', 'claude', applied.backup));
+  assert.equal(await fs.readFile(path, 'utf8'), externalEdit);
+});
+
+test('restricted hard links fall back for the launcher, backups, configs, and deduplicated events', async t => {
+  const { env, launcher } = await temporaryHomes(t);
+  const previousEnv = process.env;
+  process.env = env;
+  t.after(() => { process.env = previousEnv; });
+  const denied = t.mock.method(fs, 'link', async () => {
+    throw Object.assign(new Error('hard links denied'), { code: 'EPERM' });
+  });
+  await installRuntime(process.execPath);
+  assert.ok((await fs.stat(launcher)).isFile());
+  const applied = await configureHooks('codex', 'apply');
+  assert.ok(await readJson(join(env.AGENTDECK_HOME, 'hook-backups', `${applied.backup}.json`)));
+  assert.ok((await readJson(join(env.CODEX_HOME, 'hooks.json'))).hooks.Stop);
+
+  const event = { provider: 'codex', sourceEvent: 'Stop', kind: 'agent.finished',
+    sessionId: 'fixture', turnId: 'turn', occurredAt: new Date().toISOString() };
+  await Promise.all([storeEvent(event), storeEvent(event)]);
+  assert.deepEqual(await recentEvents(), [event]);
+  assert.ok(denied.mock.callCount() >= 5);
+});
+
+test('a crashed owner can be recovered and a live owner retains its lock', async t => {
+  const { env } = await temporaryHomes(t);
+  const path = join(env.CLAUDE_CONFIG_DIR, 'settings.json.agentdeck.lock');
+  const locks = join(workspace, 'dist', 'runtime', 'locks.js');
+  const child = spawnSync(process.execPath, ['-e', 'require(process.argv[1]).withFileLock(process.argv[2], () => process.exit(0))', locks, path], {
+    env, encoding: 'utf8', timeout: 8000,
+  });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal((await fs.readdir(path)).length, 1);
+  success(run(env, 'runtime', 'install'));
+  success(run(env, 'hooks', 'apply', 'claude'));
+  await assert.rejects(fs.stat(path), { code: 'ENOENT' });
+  await fs.writeFile(path, String(child.pid));
+  success(run(env, 'hooks', 'apply', 'claude'));
+  await assert.rejects(fs.stat(path), { code: 'ENOENT' });
+
+  const { withFileLock } = require(locks);
+  await withFileLock(path, async () => {
+    assert.match(run(env, 'hooks', 'apply', 'claude').stderr, /holds/);
+    assert.equal((await fs.readdir(path)).length, 1);
+  });
+});
+
+test('Windows retries transient rename failures and rechecks concurrent changes', { skip: process.platform !== 'win32' }, async t => {
+  const { home } = await temporaryHomes(t);
+  const { writeAtomically } = require('../dist/runtime/files');
+  const target = join(home, 'target');
+  await fs.writeFile(target, 'old');
+  const realRename = fs.rename;
+  let remaining = 2;
+  let confirmations = 0;
+  const rename = t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === target && remaining-- > 0) throw Object.assign(new Error('transient lock'), { code: 'EBUSY' });
+    return realRename(from, to);
+  });
+  await writeAtomically(target, 'new', { beforePublish: async () => { confirmations++; } });
+  assert.equal(confirmations, 3);
+  assert.equal(await fs.readFile(target, 'utf8'), 'new');
+  rename.mock.restore();
+});
+
+test('CLI reports a filesystem error code without exposing filesystem details', async t => {
+  const { env } = await temporaryHomes(t);
+  await fs.writeFile(env.AGENTDECK_HOME, 'fixture file');
+  const result = run(env, 'runtime', 'install');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\((?:ENOTDIR|EEXIST|ENOENT)\)/);
+  assert.doesNotMatch(result.stderr, /runtime home/);
+});
+
+test('event retention prunes old and excess records and recent reads skip corrupt or vanished files', async t => {
+  const { env } = await temporaryHomes(t);
+  const directory = join(env.AGENTDECK_HOME, 'events');
+  await fs.mkdir(directory, { recursive: true });
+  const now = Date.now();
+  const file = index => join(directory, `${index.toString(16).padStart(64, '0')}.json`);
+  for (let start = 0; start < 1005; start += 32) {
+    await Promise.all(Array.from({ length: Math.min(32, 1005 - start) }, async (_, offset) => {
+      const index = start + offset;
+      const date = new Date(now - (1005 - index) * 1000);
+      const record = { provider: 'codex', sourceEvent: 'Stop', kind: 'agent.finished',
+        sessionId: `fixture-${index}`, occurredAt: date.toISOString() };
+      await fs.writeFile(file(index), index === 1004 ? '{' : JSON.stringify(record));
+      await fs.utimes(file(index), date, date);
+    }));
+  }
+  const old = new Date(now - 8 * 24 * 60 * 60 * 1000);
+  await fs.utimes(file(0), old, old);
+
+  let reads = 0;
+  const realRead = fs.readFile;
+  const reader = t.mock.method(fs, 'readFile', async (path, ...args) => {
+    if (String(path).endsWith('.json')) reads++;
+    if (path === file(1003)) await fs.unlink(path);
+    return realRead(path, ...args);
+  });
+  const recent = await recentEvents(env.AGENTDECK_HOME);
+  reader.mock.restore();
+  assert.equal(recent.length, 50);
+  assert.equal(recent[0].sessionId, 'fixture-1002');
+  assert.equal(reads, 52);
+  assert.ok((await fs.readdir(directory)).filter(name => name.endsWith('.json')).length <= 1000);
+  await assert.rejects(fs.stat(file(0)), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(file(1)), { code: 'ENOENT' });
+});
+
+test('launcher records sanitized events concurrently and replies with neutral hook output', async t => {
+  const { env, launcher } = await temporaryHomes(t);
+  success(run(env, 'runtime', 'install'));
+  success(run(env, 'hooks', 'apply', 'codex'));
+  success(run(env, 'hooks', 'apply', 'claude'));
+  const event = {
+    hook_event_name: 'Stop', session_id: 'session-a', turn_id: 'turn-a',
+    last_assistant_message: 'private message', transcript_path: '/private/transcript', cwd: '/same/workspace',
+  };
+  const variants = [event, event, { ...event, session_id: 'session-b' }];
+  await Promise.all(variants.map(payload => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [launcher, 'hook', 'codex', 'Stop'], {
+      env: { ...env, AGENTDECK_HOME: '' }, stdio: ['pipe', 'pipe', 'pipe'], timeout: 8000,
+    });
+    let stdout = '';
+    let stderr = '';
+    child.on('error', reject);
+    child.stdin.on('error', reject);
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('close', code => {
+      try {
+        assert.equal(code, 0);
+        assert.equal(stdout.trim(), '{}');
+        assert.equal(stderr, '');
+        resolve();
+      } catch (error) { reject(error); }
+    });
+    child.stdin.end(JSON.stringify(payload));
+  })));
+
+  const { command, args } = (await readJson(join(env.CLAUDE_CONFIG_DIR, 'settings.json'))).hooks.Notification[0].hooks[0];
+  const notification = spawnSync(command, args, {
+    env, encoding: 'utf8', input: '{"hook_event_name":"Notification","session_id":"session-c","notification_type":"permission_prompt"}',
+    timeout: 8000,
+  });
+  assert.equal(notification.status, 0, notification.stderr);
+  assert.equal(notification.stdout, '');
+
+  const { hooks: codexHooks } = await readJson(join(env.CODEX_HOME, 'hooks.json'));
+  const codexCommand = codexHooks.SubagentStop[0].hooks[0];
+  const win = process.platform === 'win32';
+  const shell = win ? join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '/bin/sh';
+  const shellArgs = win ? ['-NoProfile', '-NonInteractive', '-Command', codexCommand.commandWindows] : ['-c', codexCommand.command];
+  const shellResult = spawnSync(shell, shellArgs, {
+    env, encoding: 'utf8', timeout: 8000,
+    input: '{"hook_event_name":"SubagentStop","session_id":"session-a","turn_id":"turn-a","agent_id":"agent-a"}',
+  });
+  assert.equal(shellResult.status, 0, shellResult.stderr);
+  assert.equal(shellResult.stdout.trim(), '{}');
+
+  const recorded = success(run(env, 'events'));
+  assert.deepEqual(recorded.map(item => item.sessionId).sort(), ['agent-a', 'session-a', 'session-b', 'session-c']);
+  assert.equal(recorded.find(item => item.sessionId === 'agent-a').parentSessionId, 'session-a');
+  assert.equal(recorded.find(item => item.sessionId === 'session-c').kind, 'agent.needsInput');
+  assert.doesNotMatch(JSON.stringify(recorded), /private|workspace/);
+
+  const subagent = spawnSync(process.execPath, [launcher, 'hook', 'codex', 'SubagentStop'], {
+    env, encoding: 'utf8', input: 'malformed', timeout: 8000,
+  });
+  assert.equal(subagent.status, 0);
+  assert.equal(subagent.stdout.trim(), '{}');
+  assert.equal(subagent.stderr, '');
+});

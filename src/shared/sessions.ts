@@ -1,0 +1,78 @@
+import { AgentEvent, Provider } from './events';
+
+export type SessionStatus = 'ready' | 'active' | 'waiting' | 'finished' | 'failed' | 'interrupted' | 'ended';
+
+export interface LiveSession {
+  provider: Provider;
+  sessionId: string;
+  parentSessionId?: string;
+  status: SessionStatus;
+  startedAt: string;
+  last: Pick<AgentEvent, 'kind' | 'sourceEvent' | 'occurredAt'>;
+  previous?: LiveSession['last'];
+}
+
+interface Timeline {
+  row: LiveSession;
+  currentTurn?: string;
+  closedTurns: Set<string>;
+  seenTurns: Set<string>;
+}
+
+export function sessionRows(events: AgentEvent[]): LiveSession[] {
+  const sessions = new Map<string, Timeline>();
+  for (const event of [...events].sort((left, right) => left.occurredAt.localeCompare(right.occurredAt))) {
+    const key = `${event.provider}:${event.sessionId}`;
+    const timeline = sessions.get(key);
+    const { kind, sourceEvent, occurredAt } = event;
+    if (timeline && shouldIgnore(timeline, event)) continue;
+
+    const nextStatus = statusFor(event, timeline?.row.status);
+    const row: LiveSession = {
+      provider: event.provider, sessionId: event.sessionId, status: nextStatus,
+      startedAt: kind === 'session.started' ? occurredAt : timeline?.row.startedAt ?? occurredAt,
+      last: { kind, sourceEvent, occurredAt },
+    };
+    const parent = event.parentSessionId ?? timeline?.row.parentSessionId;
+    if (parent) row.parentSessionId = parent;
+    if (timeline) row.previous = timeline.row.last;
+
+    const reopen = kind === 'session.started' && timeline?.row.status === 'ended';
+    const closedTurns = reopen ? new Set<string>() : timeline?.closedTurns ?? new Set<string>();
+    const seenTurns = reopen ? new Set<string>() : timeline?.seenTurns ?? new Set<string>();
+    const currentTurn = event.turnId ?? (reopen || sourceEvent === 'UserPromptSubmit' ? undefined : timeline?.currentTurn);
+    if (currentTurn) seenTurns.add(currentTurn);
+    if (currentTurn && terminal(nextStatus)) closedTurns.add(currentTurn);
+    sessions.set(key, currentTurn ? { row, closedTurns, seenTurns, currentTurn } : { row, closedTurns, seenTurns });
+  }
+  return [...sessions.values()].map(({ row }) => row)
+    .sort((left, right) => right.last.occurredAt.localeCompare(left.last.occurredAt));
+}
+
+function shouldIgnore(timeline: Timeline, event: AgentEvent): boolean {
+  if (event.kind === 'session.started') return terminal(timeline.row.status) && timeline.row.status !== 'ended';
+  if (timeline.row.status === 'ended') return true;
+  if (event.kind === 'session.ended') return false;
+  if (event.turnId && event.turnId !== timeline.currentTurn && timeline.seenTurns.has(event.turnId)) return true;
+  if (event.kind !== 'agent.active' && event.kind !== 'agent.needsInput' && event.kind !== 'agent.idle' && event.kind !== 'tool.failed') return false;
+  if (event.turnId) return timeline.closedTurns.has(event.turnId);
+  return terminal(timeline.row.status) && event.sourceEvent !== 'UserPromptSubmit';
+}
+
+function terminal(status: SessionStatus): boolean {
+  return status === 'finished' || status === 'failed' || status === 'interrupted' || status === 'ended';
+}
+
+function statusFor(event: AgentEvent, current: SessionStatus | undefined): SessionStatus {
+  switch (event.kind) {
+    case 'session.started': return event.parentSessionId ? 'active' : 'ready';
+    case 'session.ended': return 'ended';
+    case 'agent.finished': return 'finished';
+    case 'agent.active': return 'active';
+    case 'agent.needsInput': return 'waiting';
+    case 'agent.idle': return current === 'waiting' ? 'waiting' : 'ready';
+    case 'agent.failed': return 'failed';
+    case 'agent.interrupted': return 'interrupted';
+    case 'tool.failed': return current ?? 'active';
+  }
+}

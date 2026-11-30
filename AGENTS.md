@@ -1,0 +1,80 @@
+# AgentDeck development guide
+
+AgentDeck has two entry points. The VS Code extension owns views, commands,
+status bar items, and editor settings. The companion runtime owns provider
+hooks, desktop notifications, and CLI or MCP delegation. Keep the runtime
+usable with VS Code closed. Keep shared event types and logic independent of
+the VS Code API.
+
+## Write code people can follow
+
+- Use names that explain what a value represents or what a function does.
+  Follow provider terminology at the adapter boundary and use consistent
+  AgentDeck terms in shared code.
+- Prefer straightforward control flow. Use early returns for invalid input or
+  unavailable providers. Keep success and failure paths easy to find.
+- Keep each module focused on a responsibility a reader can name. Split code
+  when it clarifies ownership, isolates provider quirks, or makes behavior
+  easier to test. Use judgment about file and function length.
+- Keep provider-specific payloads, config syntax, and hook responses in the
+  provider adapter. Convert to shared types at the boundary so callers can
+  work with quotas, sessions, jobs, and notifications consistently.
+- Reuse existing code when it represents the same behavior. Add an abstraction
+  when it makes the callers easier to understand or prevents a shared rule
+  from drifting.
+- Comment on constraints that the code cannot express, such as why a hook
+  needs a particular stdout response or why an event can arrive twice. Keep
+  comments and names current when behavior changes.
+
+## Preserve behavior across boundaries
+
+- Keep commands and settings predictable. When changing a stored format,
+  support existing data or provide a migration.
+- Make hook setup repeatable. Identify entries by ownership, preserve user
+  hooks and matchers, and account for interrupted or concurrent updates.
+  Verify the provider's stdout and exit-code contract.
+- Keep raw credentials, prompts, and transcripts out of shared events and
+  routine logs. Keep provider credentials within their owning adapter.
+- Point installed hooks and MCP entries at a stable per-user runtime launcher
+  path rather than a versioned VS Code extension directory so extension
+  updates never break registered hooks.
+- Support Windows natively alongside macOS and Linux: avoid POSIX-only shell
+  assumptions, handle spaces in paths, `.exe`/`.cmd` shims, and Windows
+  file-locking quirks, and honor `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and similar
+  overrides.
+- Preserve MIT copyright notices and third-party attribution when porting code
+  from Quota Nexus, Frenemy/Snitch, Notifier, or Codex Accounts Manager, and verify rights before
+  reusing any third-party logos or audio assets.
+
+## Verify changes through their entry points
+
+Run the relevant checks and test the normal entry point for the changed
+behavior. Never let tests or development runs mutate real user config
+directories (`~/.agentdeck`, `~/.codex`, `~/.claude`, `~/.gemini`, `~/.cursor`, `~/.fleet`,
+`~/.vscode`) unless explicitly requested; isolate them with temporary
+directories and env overrides. For hook changes, use fixture configs to cover
+preservation of unrelated handlers, repeated installation, duplicate events,
+and rollback after a failed migration.
+Review the diff for unrelated changes and report which checks ran and what
+remains unverified.
+
+## Workspace and checks
+
+- `src/extension/` owns VS Code activation and dashboard integration.
+- `src/runtime/` owns the standalone CLI and local provider readers.
+- `src/shared/` holds normalized data types, independent of VS Code.
+- `media/` contains the dashboard's local webview assets.
+- `test/` contains tests that run against temporary provider homes.
+
+Run `npm ci` to install the pinned development dependencies. Use
+`npm run typecheck`, `npm test`, and `npm run build` for local checks.
+Use `npm run package:vsix` and `npm run package:runtime` to produce archives in
+`dist/`. To try the CLI without reading real provider data, set `CODEX_HOME`
+and `AGENTDECK_HOME` to temporary directories before running
+`node dist/runtime/cli.js quotas`. Set `CLAUDE_CONFIG_DIR` as well for hook
+tests. See `docs/HOOK-MIGRATION.md` for CLI setup and rollback commands.
+
+The extension-host smoke test is `test/vscode-smoke.cjs`. Run it from an
+isolated VS Code profile using `--extensionDevelopmentPath` for the built
+extension and `--extensionTestsPath` for the test file. Point `CODEX_HOME` at
+a fixture with a rollout that reports 42% usage.
