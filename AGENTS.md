@@ -86,3 +86,9 @@ Before implementing new features or modifying cross-cutting contracts, consult:
 - `docs/FLOWS.md` — Mermaid flowcharts and state machines (hooks, live sessions, quotas/resets, multi-account, durable no-kill relay).
 - `docs/UI-DESIGN.md` & `docs/mockups/` — Option B single tabbed webview spec, typed RPC contract, theme tokens, status bar tooltip, and visual layout references.
 - `docs/ACCEPTANCE.md` — current codebase audit fixes (Milestone A) and pass/fail acceptance gates (Milestones B–G).
+
+## Git workflow
+
+- Never commit directly to `main`. Always create a dedicated branch (e.g., `feat/<topic>`, `fix/<topic>`, `docs/<topic>`) from up-to-date `main` before making changes.
+- Keep commits focused and verify tests/checks on the branch before merging.
+- After work is verified and passing, merge the branch back into `main`, delete the merged branch, and push when requested.
