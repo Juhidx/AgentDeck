@@ -65,8 +65,8 @@ Replace ad-hoc string messages and provider sniffing (`dashboard.ts` / `media/da
 ### Extension → Webview (`ExtensionToWebview`)
 | `type` | Payload | Purpose |
 | :--- | :--- | :--- |
-| `init` | `{ quotas, sessions, alerts, accounts, relay, uiPrefs, runtimeStatus, lastUpdatedAt }` | Atomic hydration right after `ready`. **Must flush immediately from cached/in-memory state** — never block webview mount waiting on remote OAuth/API fetches; send follow-up `*:update` messages as fresh reads resolve. |
-| `quotas:update` | `{ snapshots: Record<Provider, ProviderQuotaSnapshot>, updatedAt: string }` | Incremental or manual refresh of provider quota/context/reset-grant state. |
+| `init` | `{ cards: AccountQuotaCardSnapshot[], sessions: LiveSession[], alerts: AlertSnapshot, accounts: Record<MultiAccountProvider, ProviderAccountsState>, relay: { adapters: McpAdapterStatus[], jobs: DurableJobSummary[], advisories: QuotaAdvisory[] }, uiPrefs: SidebarUiPrefs, runtimeStatus: RuntimeStatusSummary, lastUpdatedAt: string }` | Atomic hydration right after `ready`. **Must flush immediately from cached/in-memory state** — never block webview mount waiting on remote OAuth/API fetches; send follow-up `*:update` messages as fresh reads resolve. |
+| `quotas:update` | `{ cards: AccountQuotaCardSnapshot[], updatedAt: string }` | Incremental or manual refresh of **all visible account cards** keyed by `(provider, accountId)` — carries every saved account's independent bars, pace ticks, `resetGrants[]`, active-card `context`, `observedAt`, and degraded `hint` (e.g., 2× Codex, 2× Antigravity, 2× Claude Code, plus Copilot, Cursor, Kimi). |
 | `live:update` | `{ rows: LiveSession[], activeCount: number }` | Updated live session & subagent tree (triggered by `events/.seq` or `~/.fleet` change). |
 | `alerts:update` | `{ snapshot: AlertSnapshot }` | Synced shared alert settings, snooze state, and history. |
 | `accounts:update` | `{ providers: Record<'codex' \| 'claude' \| 'antigravity', ProviderAccountsState> }` | Updated saved accounts, active account, lock expiry, and auto-switch policy. |
@@ -78,7 +78,7 @@ Replace ad-hoc string messages and provider sniffing (`dashboard.ts` / `media/da
 | :--- | :--- | :--- |
 | `ready` | `{}` | Webview mounted and listeners attached. |
 | `tab:select` | `{ tab: 'quotas' \| 'live' \| 'alerts' \| 'relay' }` | Sync active tab for smart polling / lazy hydration. |
-| `quotas:refresh` | `{ provider?: Provider }` | Force refresh all or one provider (always resolves with `quotas:update` or `ui:feedback` so Refresh never stays disabled). |
+| `quotas:refresh` | `{ provider?: Provider, accountId?: string }` | Force refresh all cards, one provider's saved accounts, or one account card (always resolves with `quotas:update` or `ui:feedback` so Refresh never stays disabled). |
 | `quotas:selectConversation` | `{ provider: Provider, conversationId: string }` | Switch displayed context window conversation in the 10-conv dropdown. |
 | `ui:toggleCard` | `{ provider: Provider, accountId?: string, expanded: boolean }` | Persist collapse/expand preference independently per saved account card (`accountId` defaults to `'default'`). |
 | `ui:togglePercentMode` | `{}` | Toggle global `Used` vs `Left` display mode. |
@@ -234,7 +234,7 @@ To preserve the simplicity and instant responsiveness of the Activity Bar sideba
 ### 7.1 Two-Level Navigation & View Availability
 
 1. **Primary Bar — Provider Switcher (`role="tablist"`):** `[CC] Claude Code` · `[CX] Codex` · `[AG] Antigravity` · `[CP] Copilot` · `[CR] Cursor` · `[KM] Kimi Code` | `Compare` (shown when `>=2` providers have indexed data), paired with a compact utility strip (`Index Status / Progress + Cancel`, `Refresh`, `Auto-Refresh Pause`, `Timezone · Currency`).
-2. **Always-Visible Multi-Account Strip (shown whenever the selected provider has `>1` saved accounts — never hidden in a dropdown):** Compact horizontal pill bar directly under the Provider Switcher listing `All Accounts` plus each saved account with its live weekly remaining/used % badge (e.g., `[All Accounts]` · `[● Juho (Plus) · 84% wk]` · `[○ Juho (Work) · 31% wk]`), allowing instant single-click filtering of quota timelines and weekly value without hiding any account.
+2. **Always-Visible Multi-Account Strip (shown whenever the selected provider has `>1` saved accounts — never hidden in a dropdown):** Compact horizontal pill bar directly under the Provider Switcher listing `All Accounts` plus each saved account with its live weekly remaining/used % badge (e.g., `[All Accounts]` · `[● Juho (Plus) · 84% wk]` · `[○ Juho (Work) · 31% wk]`), allowing instant single-click filtering of quota timelines and Weekly API-Equivalent Value via `analytics:selectAccount` while annotating home-wide token/project logs transparently when provider transcripts do not carry per-account IDs.
 3. **Secondary Bar — Contextual Analytical Views (`role="tablist"`):** Dynamically exposes only tabs backed by each provider's `AnalyticsCapabilities` (never rendering fabricated token/cost tabs):
 
 | View Tab | Claude Code | Codex | Antigravity | Copilot | Cursor / Kimi | Compare |
@@ -260,10 +260,38 @@ To preserve the simplicity and instant responsiveness of the Activity Bar sideba
 
 ### 7.3 Scoped Explorer RPC Contract (`src/shared/rpc.ts`)
 
-| Direction | Message `type` | Purpose |
+#### Host → Explorer (`AnalyticsExtensionToWebview`)
+| `type` | Payload | Purpose |
 | :--- | :--- | :--- |
-| Host → Explorer | `analytics:init` / `analytics:navigate` / `analytics:snapshot` / `analytics:progress` / `analytics:compare` | Non-blocking cache hydration, provider/tab deep-link switching, live incremental snapshot delivery, `250ms`-coalesced backfill progress, and side-by-side compare data. |
-| Host → Explorer | `analytics:exportPreview` / `analytics:advicePreview` / `analytics:adviceResult` / `analytics:inventory` / `analytics:preferences` / `analytics:feedback` | Immutable accepted SVG/Markdown preview artifacts, `WeakMap`-sealed exact BYOK request preview & result, value-free local data inventory, confirmed preferences, and inline errors. |
-| Explorer → Host | `analytics:ready` / `analytics:selectProvider` / `analytics:selectTab` / `analytics:refresh` / `analytics:cancelIndexing` | Mount handshake, lazy provider check, tab switching, foreground refresh, and safe worker cancellation. |
-| Explorer → Host | `analytics:openConversation` / `analytics:resumeSession` / `analytics:patchPreferences` / `analytics:refreshPricing` | Open separate script-disabled Conversation Viewer, resume Claude session, persist shared `preferences.json`, and trigger explicit manual LiteLLM pricing refresh. |
-| Explorer → Host | `analytics:previewExport` / `analytics:saveExport` / `analytics:publishGitHub` / `analytics:prepareAdvice` / `analytics:sendAdvice` / `analytics:feedbackAdvice` / `analytics:dataAction` | Preview-first local exports (with read-back byte check), optional explicit `public_repo` GitHub publish, `WeakMap`-sealed BYOK advice & local feedback/snooze, and modal-confirmed derived-data rebuild/clear. |
+| `analytics:init` | `{ activeProvider: Provider \| 'compare', activeAccountId: string \| 'all', activeTab: AnalyticsViewTab, accountsByProvider: Record<MultiAccountProvider, AccountSummary[]>, snapshots: Partial<Record<Provider, ProviderAnalyticsSnapshot>>, compare?: CompareAnalyticsSnapshot, preferences: AnalyticsPreferences, capabilities: Record<Provider, AnalyticsCapabilities> }` | Immediate non-blocking hydration from cached indices and saved account summaries (`<100ms` first paint). |
+| `analytics:navigate` | `{ provider?: Provider \| 'compare', accountId?: string \| 'all', tab?: AnalyticsViewTab }` | Deep-link navigation from sidebar `Deep Usage ↗` link, status bar tooltip, or Command Palette when panel is already open. |
+| `analytics:snapshot` | `{ provider: Provider, accountId: string \| 'all', snapshot: ProviderAnalyticsSnapshot, dataRevision: number }` | Incremental or refreshed analytical snapshot patched via scroll-deferred live DOM updates. |
+| `analytics:progress` | `{ provider: Provider, progress: IndexingProgress }` | `250ms`-coalesced background backfill status (`"Indexed subtotal"` + cancelable pass state). |
+| `analytics:compare` | `{ compare: CompareAnalyticsSnapshot }` | Side-by-side non-summing multi-provider comparison snapshot. |
+| `analytics:exportPreview` | `{ previewId: string, format: 'svg-heatmap' \| 'svg-amount' \| 'svg-card' \| 'markdown' \| 'csv' \| 'json', content: string, dataRevision: number, pricingRevision: number }` | Immutable accepted preview artifact sealed to exact revision hashes before local save or GitHub publish. |
+| `analytics:advicePreview` | `{ sealId: string, endpoint: string, bodyJson: string, sha256: string, metricCount: number, includesPromptSamples: boolean }` | Exact UTF-8 preview of a host `WeakMap`-sealed opt-in BYOK request (`PreparedAiInvocation`). |
+| `analytics:adviceResult` | `{ sealId: string, status: 'ok' \| 'error' \| 'invalidated', recommendations?: AdviceRecommendation[], error?: string }` | Confirmed BYOK advice output or seal-invalidation/sanitized error status. |
+| `analytics:inventory` | `{ entries: LocalDataInventoryEntry[] }` | Value-free live local derived-data inventory (category, location class, schema, size, counts, date range, network behavior). |
+| `analytics:preferences` | `{ preferences: AnalyticsPreferences }` | Confirmed update to shared `~/.agentdeck/analytics/preferences.json`. |
+| `analytics:feedback` | `{ scope: string, level: 'info' \| 'warn' \| 'error', message: string }` | Inline non-blocking feedback (always re-enables pending controls). |
+
+#### Explorer → Host (`AnalyticsWebviewToExtension`)
+| `type` | Payload | Purpose |
+| :--- | :--- | :--- |
+| `analytics:ready` | `{}` | Explorer webview mounted and listeners attached. |
+| `analytics:selectProvider` | `{ provider: Provider \| 'compare' }` | Switch primary provider tab (triggers lazy incremental freshness check). |
+| `analytics:selectAccount` | `{ provider: Provider, accountId: string \| 'all' }` | Filter quota timelines and Weekly API-Equivalent Value to one saved account or `all` (retaining transparent home-wide scope note on token logs). |
+| `analytics:selectTab` | `{ tab: AnalyticsViewTab }` | Switch secondary analytical view tab (`today`, `30d`, `allTime`, `sessions`, `projects`, `insights`, `branches`, `export`, `milestones`, `settings`). |
+| `analytics:refresh` | `{ provider?: Provider, force?: boolean }` | Trigger foreground incremental refresh. |
+| `analytics:cancelIndexing` | `{ provider?: Provider }` | Cancel active worker indexing pass cleanly (leaving last atomic checkpoint intact). |
+| `analytics:openConversation` | `{ provider: Provider, sessionKey: string }` | Open separate **`enableScripts: false`** `ConversationViewer` panel (10-round cap, secret-redacted). |
+| `analytics:resumeSession` | `{ provider: 'claude', sessionId: string, target: 'extension' \| 'cli' }` | Resume a Claude session in the extension or terminal CLI. |
+| `analytics:patchPreferences` | `{ patch: Partial<AnalyticsPreferences> }` | Persist shared `~/.agentdeck/analytics/preferences.json` (in-memory re-projection on timezone/currency change). |
+| `analytics:refreshPricing` | `{}` | Explicit manual single-flight LiteLLM pricing catalog refresh. |
+| `analytics:previewExport` | `{ kind: 'activity-heatmap' \| 'amount-heatmap' \| 'share-card' \| 'markdown' \| 'csv' \| 'json', options: ExportOptions }` | Materialize zero-network preview from indexed aggregates and seal `previewId`. |
+| `analytics:saveExport` | `{ previewId: string }` | Verify `previewId` freshness, save via `writeAtomically`, and verify post-write `Buffer.equals` read-back. |
+| `analytics:publishGitHub` | `{ previewId: string, owner: string, repo: string, branch: string, path: string }` | Optional explicit `public_repo`-scoped GitHub publish after `private === false` check and modal confirmation. |
+| `analytics:prepareAdvice` | `{ provider: Provider, mode: 'advice' \| 'optimizer', includePromptSamples: boolean }` | Build and `WeakMap`-seal exact BYOK UTF-8 request buffer for user inspection. |
+| `analytics:sendAdvice` | `{ sealId: string }` | Transmit exact `WeakMap`-sealed buffer using `SecretStorage` key (rejected if consent or data revision changed). |
+| `analytics:feedbackAdvice` | `{ adviceId: string, verdict: 'helpful' \| 'not-helpful' \| 'applied' \| 'snooze', snoozeDays?: number }` | Record bounded local feedback/snooze/effectiveness state in `advice-feedback.json`. |
+| `analytics:dataAction` | `{ action: 'rebuildIndex' \| 'clearQuotaHistory' \| 'clearAdvice' \| 'clearByokKey' \| 'resetUi' \| 'clearAllDerived', provider?: Provider }` | Execute modal-confirmed derived-data maintenance (never modifies provider source logs or Claude credentials). |

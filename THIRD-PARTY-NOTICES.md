@@ -134,8 +134,8 @@ SOFTWARE.
 
 ## Claude Code Usage 2.5.2
 
-Behavioral reference for Antigravity CLI quota reads and Claude Code usage
-transport compatibility.
+AgentDeck uses this reference for software behavior and analytical semantics,
+including Antigravity CLI quota reads and Claude Code usage transport compatibility.
 
 ~~~text
 MIT License
