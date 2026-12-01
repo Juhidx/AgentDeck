@@ -7,6 +7,8 @@ async function main(args: string[]): Promise<void> {
       '       agentdeck events | sessions | alerts | --version',
       '       agentdeck claude-statusline [config]',
       '       agentdeck alerts settings [key=value ...]',
+      '       agentdeck accounts list <codex|claude|antigravity>',
+      '       agentdeck accounts import <codex|claude> [--label <label>]',
       '       agentdeck runtime <install|status>',
       '       agentdeck uninstall [--workspace <path>]',
       '       agentdeck hooks <plan|apply> <codex|claude|cursor|kimi> [--replace-legacy]',
@@ -107,9 +109,22 @@ async function main(args: string[]): Promise<void> {
   }
 
   if (command === 'hooks' && await runHookConfig(options)) return;
+  if (command === 'accounts' && await runAccounts(options)) return;
 
   process.stderr.write('Unknown arguments. Run agentdeck --help for usage.\n');
   process.exitCode = 2;
+}
+
+async function runAccounts(options: string[]): Promise<boolean> {
+  const [action, provider, ...args] = options;
+  const { createAccountVaultRegistry } = require('./accounts/registry') as typeof import('./accounts/registry');
+  const vault = provider && createAccountVaultRegistry(undefined, message => process.stderr.write(`Warning: ${message}\n`)).find(provider);
+  if (!vault) return false;
+  if (action === 'list' && args.length === 0) print(await vault.list());
+  else if (action === 'import' && (args.length === 0 || (args.length === 2 && args[0] === '--label' && args[1] && !args[1].startsWith('--')))) {
+    print(await vault.importCurrent(args[1]));
+  } else return false;
+  return true;
 }
 
 async function runHookConfig(options: string[]): Promise<boolean> {

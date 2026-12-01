@@ -1,9 +1,11 @@
 const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
 const { mkdir, readFile, rm, writeFile } = require('node:fs/promises');
 const { once } = require('node:events');
 const { createServer } = require('node:http');
 const { join } = require('node:path');
 const { setTimeout } = require('node:timers/promises');
+const { promisify } = require('node:util');
 const vscode = require('vscode');
 
 exports.run = async function () {
@@ -23,6 +25,7 @@ exports.run = async function () {
     assert.match(runtime.node, /[\\/]node(?:js)?(?:\.exe)?$/i);
     assert.match(await readFile(launcherPath(), 'utf8'), /current\.json/);
     console.log('AgentDeck bootstrapped the companion with standalone Node.');
+    if (process.env.AGENTDECK_SMOKE_ACCOUNTS === '1') await verifyAccountImport(runtime.node, launcherPath());
   }
 
   let restoreQuotaUpdate;
@@ -201,6 +204,28 @@ exports.run = async function () {
     assert.fail('VS Code did not synchronize the installed runtime');
   }
 };
+
+async function verifyAccountImport(node, launcher) {
+  assert.ok(process.env.CODEX_HOME && process.env.AGENTDECK_HOME, 'Use dedicated Codex and AgentDeck fixture roots');
+  const auth = join(process.env.CODEX_HOME, 'auth.json');
+  const credential = JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: 'fixture-companion-account-token' } });
+  const run = promisify(execFile);
+  const command = (...args) => run(node, [launcher, 'accounts', ...args], { timeout: 8000, windowsHide: true });
+  await writeFile(auth, credential, { flag: 'wx' });
+  try {
+    const imported = await command('import', 'codex', '--label', 'Smoke account');
+    const result = JSON.parse(imported.stdout);
+    const listed = JSON.parse((await command('list', 'codex')).stdout);
+    assert.equal(result.label, 'Smoke account');
+    assert.deepEqual(listed.accounts, [result]);
+    assert.equal(listed.activeAccountId, result.accountId);
+    assert.doesNotMatch(JSON.stringify(listed) + imported.stderr, /fixture-companion-account-token/);
+    assert.equal(await readFile(auth, 'utf8'), credential);
+    console.log('AgentDeck companion imported and listed a fixture account through its stable launcher.');
+  } finally {
+    await rm(auth, { force: true });
+  }
+}
 
 async function verifyCopilot(extension, initial) {
   const config = vscode.workspace.getConfiguration('agentDeck.copilot');

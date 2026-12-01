@@ -4,6 +4,7 @@ import { hash, json, object } from '../files';
 import { agentDeckHome, codexHome } from '../paths';
 import { sharedCodexQuotas } from '../quota-cache';
 import { defaultQuotaAccount, quotaSnapshotPath } from '../quota-scope';
+import { codexTokenClaims } from '../sources/codex-auth';
 import { availableGrants, cachedGrants, fetchUsage, readProviderJson, usageGrant, usageRequestTimeoutMs, usageRetryAt, usageTimestamp, validBearer } from './provider-usage';
 import { SharedQuotaCache } from './shared-cache';
 
@@ -61,7 +62,7 @@ async function readCodexSignIn(profile: string, now: number) {
   const tokens = object(auth?.tokens);
   const token = tokens?.access_token;
   if (auth?.auth_mode === 'apikey' || !validBearer(token)) return;
-  const claims = jwtClaims(token);
+  const claims = codexTokenClaims(token);
   if (typeof claims?.exp === 'number' && claims.exp * 1000 <= now) return;
   const claimName = 'https://api.openai.com/auth';
   const authClaim = object(claims?.[claimName]);
@@ -70,16 +71,6 @@ async function readCodexSignIn(profile: string, now: number) {
   const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
   if (accountId) headers['ChatGPT-Account-Id'] = accountId;
   return { token, accountId, headers };
-}
-
-function jwtClaims(token: string): Record<string, unknown> | undefined {
-  const payload = token.split('.')[1];
-  if (!payload) return;
-  try {
-    return object(JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')));
-  } catch {
-    // Opaque access tokens can still be validated by the provider.
-  }
 }
 
 export function normalizeCodexGrants(payload: unknown, now = Date.now()): UsageResetGrant[] {

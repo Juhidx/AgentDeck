@@ -156,6 +156,30 @@ existing access credential and keeps tokens and grant IDs out of quota data.
 [Codex reset-credit reader](https://github.com/openai/codex/blob/main/codex-rs/backend-client/src/client/rate_limit_resets.rs)
 [Claude usage limit resets](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset)
 
+## Import current accounts
+
+The standalone companion can save the current file-based Codex or Claude Code
+subscription sign-in and list the saved accounts.
+
+```text
+agentdeck accounts import codex --label "Work"
+agentdeck accounts import claude --label "Personal"
+agentdeck accounts list codex
+agentdeck accounts list claude
+```
+
+Import reads `CODEX_HOME/auth.json` or `CLAUDE_CONFIG_DIR/.credentials.json`
+and leaves the provider file intact. Each provider has a versioned account
+index and separate credential snapshots under `AGENTDECK_HOME/accounts/`.
+AgentDeck uses the existing profile sign-in to identify a matching saved
+account when listing and masks email addresses in labels.
+
+On macOS this command supports custom file-based Claude profiles. Antigravity
+sign-ins are managed by its local hub. On Windows the vault inherits filesystem
+ACLs and import prints a warning when the vault is outside the user profile.
+If an index is damaged, AgentDeck preserves up to three private quarantine
+copies and blocks imports until the index is repaired.
+
 ## GitHub Copilot Premium usage
 
 The Quotas tab shows the Premium allowance as requests or AI credits, with a
