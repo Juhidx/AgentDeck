@@ -78,6 +78,24 @@ progress {
   accent-color: var(--vscode-progressBar-background);
 }
 
+.quota-track {
+  position: relative;
+}
+
+.quota-track progress {
+  display: block;
+}
+
+.quota-pace-tick {
+  position: absolute;
+  top: 50%;
+  width: 2px;
+  height: 10px;
+  transform: translate(-50%, -50%);
+  background: var(--vscode-foreground);
+  pointer-events: none;
+}
+
 .muted {
   color: var(--vscode-descriptionForeground);
   margin: 0.35rem 0 0;

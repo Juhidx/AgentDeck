@@ -25,12 +25,14 @@ exports.run = async function () {
 
   let restoreQuotaUpdate;
   let claudeReading;
-  if (process.env.AGENTDECK_SMOKE_CLAUDE === '1') {
+  let codexPace;
+  if (process.env.AGENTDECK_SMOKE_CLAUDE === '1' || process.env.AGENTDECK_SMOKE_PACE === '1') {
     const { Dashboard } = loadedModule(extension, 'dist', 'extension', 'dashboard.js');
     const update = Dashboard.prototype.update;
-    Dashboard.prototype.update = function (snapshot) {
+    Dashboard.prototype.update = function (snapshot, ...args) {
       if (snapshot.provider === 'claude') claudeReading = snapshot;
-      return update.call(this, snapshot);
+      update.call(this, snapshot, ...args);
+      if (snapshot.provider === 'codex') codexPace = this.quotas.get('codex')?.pace?.primary;
     };
     restoreQuotaUpdate = () => { Dashboard.prototype.update = update; };
   }
@@ -42,11 +44,17 @@ exports.run = async function () {
   }
   assert.equal(snapshot.status, 'available');
   assert.equal(snapshot.windows[0].usedPercent, 42);
-  if (restoreQuotaUpdate) {
+  if (process.env.AGENTDECK_SMOKE_CLAUDE === '1') {
     assert.equal(claudeReading?.status, 'available');
     assert.deepEqual(claudeReading.windows.map(window => window.usedPercent), [65, 89]);
     assert.equal(claudeReading.context?.usedPercent, 37);
     console.log('AgentDeck published Claude Code limits and context from the local status line.');
+  }
+  if (process.env.AGENTDECK_SMOKE_PACE === '1') {
+    assert.ok(codexPace?.elapsedPercent > 0 && codexPace.elapsedPercent < 100);
+    assert.equal(codexPace.burnRatePerHour, 24);
+    assert.deepEqual(codexPace.forecast, { kind: 'lasts' });
+    console.log('AgentDeck published Codex quota pace and burn-rate forecast.');
   }
   const messages = [];
   let restoreActivity;

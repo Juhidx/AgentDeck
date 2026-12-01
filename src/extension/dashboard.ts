@@ -1,13 +1,15 @@
 import * as vscode from 'vscode';
 import { object } from '../runtime/files';
-import { UsageQuotaSnapshot } from '../shared/quotas';
+import { QuotaPace, QuotaSample, QuotaWindow, UsageQuotaSnapshot, calculateQuotaPace } from '../shared/quotas';
 import { ActivityPanel } from './activity';
+
+type DashboardQuota = UsageQuotaSnapshot & { pace?: Partial<Record<QuotaWindow['kind'], QuotaPace>> };
 
 export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable {
   private readonly refreshRequested = new vscode.EventEmitter<void>();
   readonly onRefresh = this.refreshRequested.event;
   private view: vscode.WebviewView | undefined;
-  private readonly quotas = new Map<UsageQuotaSnapshot['provider'], UsageQuotaSnapshot>();
+  private readonly quotas = new Map<UsageQuotaSnapshot['provider'], DashboardQuota>();
   private readonly activity = new ActivityPanel(message => {
     if (this.view) void this.view.webview.postMessage(message);
   });
@@ -55,9 +57,23 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     view.webview.html = dashboardHtml(view.webview.cspSource, script.toString(), activity.toString(), style.toString());
   }
 
-  update(snapshot: UsageQuotaSnapshot): void {
-    this.quotas.set(snapshot.provider, snapshot);
-    if (this.view) void this.view.webview.postMessage(snapshot);
+  update(snapshot: UsageQuotaSnapshot, history: readonly QuotaSample[] = []): void {
+    const pace: DashboardQuota['pace'] = {};
+    if (snapshot.status === 'available') {
+      for (const window of snapshot.windows) {
+        // A context-only Claude statusline update can carry forward the previous quota values.
+        const resetAt = Date.parse(window.resetsAt ?? '');
+        const snapshotTime = Date.parse(snapshot.observedAt);
+        const lastSample = snapshot.provider === 'claude' ? history.filter(sample => sample.kind === window.kind &&
+          sample.resetsAt === resetAt && sample.usedPercent === window.usedPercent && sample.observedAt <= snapshotTime).at(-1) : undefined;
+        const observedAt = lastSample ? new Date(lastSample.observedAt).toISOString() : snapshot.observedAt;
+        const estimate = calculateQuotaPace(window, observedAt, history);
+        if (estimate) pace[window.kind] = estimate;
+      }
+    }
+    const message = { ...snapshot, pace };
+    this.quotas.set(snapshot.provider, message);
+    if (this.view) void this.view.webview.postMessage(message);
   }
 
   dispose(): void {

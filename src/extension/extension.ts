@@ -2,11 +2,15 @@ import * as vscode from 'vscode';
 import { readClaudeQuotas } from '../runtime/claude-quotas';
 import { removeInstalledHooks } from '../runtime/hooks/config';
 import { syncInstalledRuntime } from '../runtime/install';
+import { claudeHome, codexHome } from '../runtime/paths';
 import { sharedCodexQuotas } from '../runtime/quota-cache';
+import { QuotaHistory } from '../runtime/quota-history';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
-import { ClaudeQuotaSnapshot, CodexQuotaSnapshot, summarizeQuotaWindows } from '../shared/quotas';
+import { ClaudeQuotaSnapshot, CodexQuotaSnapshot, QuotaSample, summarizeQuotaWindows } from '../shared/quotas';
 import { Dashboard } from './dashboard';
 import { EditorFocusReporter } from './focus';
+
+const paceDisplayIntervalMs = 60_000;
 
 export function activate(context: vscode.ExtensionContext): void {
   const dashboard = new Dashboard(context.extensionUri);
@@ -22,15 +26,18 @@ export function activate(context: vscode.ExtensionContext): void {
   let disposed = false;
   let codexQuota: CodexQuotaSnapshot | undefined;
   let claudeQuota: ClaudeQuotaSnapshot | undefined;
+  const history = new QuotaHistory();
+  let codexHistory: QuotaSample[] = [];
+  let claudeHistory: QuotaSample[] = [];
 
   function display(): void {
     if (disposed) return;
     clearTimeout(resetTimer);
-    if (codexQuota) dashboard.update(codexQuota);
-    if (claudeQuota) dashboard.update(claudeQuota);
+    if (codexQuota) dashboard.update(codexQuota, codexHistory);
+    if (claudeQuota) dashboard.update(claudeQuota, claudeHistory);
     const nextResetAt = updateStatus(status, codexQuota, claudeQuota);
     if (nextResetAt !== null) {
-      const delay = Math.max(1, Math.min(nextResetAt - Date.now(), 0x7fffffff));
+      const delay = Math.max(1, Math.min(nextResetAt - Date.now(), paceDisplayIntervalMs));
       resetTimer = setTimeout(display, delay);
     }
   }
@@ -40,7 +47,11 @@ export function activate(context: vscode.ExtensionContext): void {
     pendingRefresh ??= Promise.all([sharedCodexQuotas(force).catch(() => {
       if (!disposed) output.appendLine('Codex quota refresh failed.');
       return failed;
-    }), readClaudeQuotas()]).then(([codex, claude]) => {
+    }), readClaudeQuotas()]).then(async ([codex, claude]) => {
+      [codexHistory, claudeHistory] = await Promise.all([
+        history.read('codex', codexHome()).catch(() => []),
+        history.read('claude', claudeHome()).catch(() => []),
+      ]);
       codexQuota = codex;
       claudeQuota = claude;
       display();
@@ -53,9 +64,13 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const claudePoll = setInterval(() => {
     if (pendingRefresh) return;
-    void readClaudeQuotas().then(snapshot => {
+    void readClaudeQuotas().then(async snapshot => {
       if (disposed || pendingRefresh || JSON.stringify(snapshot) === JSON.stringify(claudeQuota)) return;
+      const recent = await history.read('claude', claudeHome()).catch(() => []);
+      if (disposed || pendingRefresh || (claudeQuota?.status === 'available' && snapshot.status === 'available' &&
+          snapshot.observedAt < claudeQuota.observedAt)) return;
       claudeQuota = snapshot;
+      claudeHistory = recent;
       display();
     });
   }, 5000);

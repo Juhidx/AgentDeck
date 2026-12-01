@@ -6,6 +6,7 @@ import { readCodexQuotas } from './codex';
 import { json, object, writeAtomically } from './files';
 import { withFileLock } from './locks';
 import { agentDeckHome, codexHome } from './paths';
+import { QuotaHistory } from './quota-history';
 import { startQuotaResetWatcher } from './quota-reset-watcher';
 import { rememberQuotaResets } from './quota-resets';
 import { defaultQuotaAccount, quotaSnapshotPath } from './quota-scope';
@@ -13,7 +14,10 @@ import { defaultQuotaAccount, quotaSnapshotPath } from './quota-scope';
 export async function sharedCodexQuotas(refresh = false, accountId = defaultQuotaAccount): Promise<CodexQuotaSnapshot> {
   const provider = codexHome();
   const home = agentDeckHome();
-  const snapshot = await loadCodexQuotas(provider, quotaSnapshotPath(home, 'codex', provider, accountId), refresh);
+  const file = quotaSnapshotPath(home, 'codex', provider, accountId);
+  const snapshot = await loadCodexQuotas(provider, file, refresh, async collected => {
+    await new QuotaHistory(home).record(collected, provider, accountId).catch(() => undefined);
+  });
   if (snapshot.status === 'available') {
     await rememberQuotaResets(snapshot, provider, home, Date.now(), accountId).catch(() => undefined);
   }
@@ -21,7 +25,8 @@ export async function sharedCodexQuotas(refresh = false, accountId = defaultQuot
   return snapshot;
 }
 
-async function loadCodexQuotas(provider: string, file: string, refresh: boolean): Promise<CodexQuotaSnapshot> {
+async function loadCodexQuotas(provider: string, file: string, refresh: boolean,
+  record: (snapshot: CodexQuotaSnapshot) => Promise<void>): Promise<CodexQuotaSnapshot> {
   const freshAfter = Date.now() - (refresh ? 500 : 15_000);
   const cached = await readCache(file, freshAfter);
   if (cached) return cached;
@@ -32,6 +37,7 @@ async function loadCodexQuotas(provider: string, file: string, refresh: boolean)
       const latest = await readCache(file, freshAfter);
       if (latest) return latest;
       const snapshot = await readCodexQuotas(provider);
+      await record(snapshot);
       await writeAtomically(file, json({ checkedAt: Date.now(), snapshot })).catch(() => undefined);
       return snapshot;
     });

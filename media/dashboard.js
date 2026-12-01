@@ -43,7 +43,7 @@ function describeDuration(window) {
   return `${window.durationMinutes} minutes`;
 }
 
-function renderWindow(window) {
+function renderWindow(window, pace) {
   const reset = window.resetsAt ? new Date(window.resetsAt) : null;
   const resetDue = reset !== null && reset.getTime() <= Date.now();
   const group = document.createElement('div');
@@ -59,11 +59,24 @@ function renderWindow(window) {
 
   group.append(label);
   if (!resetDue) {
+    const track = document.createElement('div');
+    track.className = 'quota-track';
     const progress = document.createElement('progress');
     progress.value = window.usedPercent;
     progress.max = 100;
     progress.setAttribute('aria-label', `${period.textContent} usage`);
-    group.append(progress);
+    track.append(progress);
+    if (pace) {
+      const tick = document.createElement('span');
+      tick.className = 'quota-pace-tick';
+      tick.style.left = `${pace.elapsedPercent}%`;
+      tick.setAttribute('aria-hidden', 'true');
+      track.append(tick);
+      const details = quotaPaceDetails(pace);
+      group.title = `${period.textContent}: ${usage.textContent} · Resets ${reset.toLocaleString()} · ${details}`;
+      progress.setAttribute('aria-description', details);
+    }
+    group.append(track);
   }
 
   if (reset) {
@@ -74,6 +87,17 @@ function renderWindow(window) {
   }
 
   return group;
+}
+
+function quotaPaceDetails(pace) {
+  const elapsed = `${Math.round(pace.elapsedPercent)}% of the window elapsed`;
+  if (!pace.forecast) return elapsed;
+  if (pace.forecast.kind === 'stable') return `${elapsed} · Stable at current pace`;
+  const rate = `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(pace.burnRatePerHour)}%/hr`;
+  if (pace.forecast.kind === 'lasts') return `${elapsed} · ${rate} · At this pace it lasts until the reset`;
+  const minutes = Math.ceil(pace.forecast.minutes);
+  const time = minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  return `${elapsed} · ${rate} · At this pace it ${minutes === 0 ? 'has run out' : `runs out in ${time}`}`;
 }
 
 window.addEventListener('message', ({ data: snapshot }) => {
@@ -91,7 +115,7 @@ window.addEventListener('message', ({ data: snapshot }) => {
   const observed = document.createElement('p');
   observed.className = 'muted';
   observed.textContent = `Last received ${new Date(snapshot.observedAt).toLocaleString()}`;
-  const sections = snapshot.windows.map(renderWindow);
+  const sections = snapshot.windows.map(window => renderWindow(window, snapshot.pace?.[window.kind]));
   if (snapshot.context) {
     if (!snapshot.windows.length) {
       const message = document.createElement('p');

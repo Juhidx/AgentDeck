@@ -131,6 +131,16 @@ reset times, and context usage locally. Subscription windows appear only when
 Claude Code supplies them. The bridge uses the supported status line input and
 works with Claude Code's own sign-in. [Claude Code status line documentation](https://code.claude.com/docs/en/statusline).
 
+## Local quota history and pace
+
+Codex rollout readings and Claude Code status line updates keep a bounded
+history under `AGENTDECK_HOME/quotas/history/`. Each record contains the
+window, reset deadline, observation time, and usage percentage. The quota
+bars mark the share of the window that has elapsed. Hover over a bar for
+the burn rate and forecast when two observations from the same window span
+at least five minutes. These estimates use local readings and do not query
+the provider.
+
 ## Cursor hooks
 
 ```text
