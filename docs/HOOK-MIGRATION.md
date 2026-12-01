@@ -136,7 +136,9 @@ works with Claude Code's own sign-in. [Claude Code status line documentation](ht
 Codex context usage comes from the latest active token count and the reported
 model context capacity in each local rollout. The dashboard can show up to
 ten recent conversations by observation time, even when subscription limits
-are unavailable. Prompts and transcript paths stay out of quota snapshots.
+are unavailable. The selector uses the same masked titles and opt-out as the
+Live tab, with observation times as the fallback. Prompts, titles, and
+transcript paths stay out of quota snapshots.
 
 Codex rollout readings and Claude Code status line updates keep a bounded
 history under `AGENTDECK_HOME/quotas/history/`. Each record contains the

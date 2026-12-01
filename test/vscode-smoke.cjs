@@ -84,6 +84,26 @@ exports.run = async function () {
   await vscode.commands.executeCommand('agentDeck.open');
   console.log('AgentDeck extension activation, quota refresh, and dashboard command passed.');
 
+  if (process.env.AGENTDECK_SMOKE_CODEX_TITLES === '1') {
+    const { ActivityPanel } = loadedModule(extension, 'dist', 'extension', 'activity.js');
+    const readTitles = ActivityPanel.prototype.readTitles;
+    let title;
+    ActivityPanel.prototype.readTitles = async function (candidates) {
+      const titles = await readTitles.call(this, candidates);
+      title ??= titles?.get(`codex:${snapshot.context.active.sessionId}`);
+      return titles;
+    };
+    try {
+      await vscode.commands.executeCommand('agentDeck.refresh');
+      for (let attempt = 0; attempt < 40 && !title; attempt++) await setTimeout(150);
+      assert.equal(title, 'Review usage for [email]');
+      assert.equal(snapshot.context.active.displayTitle, undefined);
+      console.log('AgentDeck resolved a masked Codex context title without changing the quota snapshot.');
+    } finally {
+      ActivityPanel.prototype.readTitles = readTitles;
+    }
+  }
+
   if (restoreActivity) {
     try {
       for (let attempt = 0; attempt < 40; attempt++) {

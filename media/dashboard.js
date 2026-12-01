@@ -4,6 +4,8 @@ const quotaReading = document.getElementById('quota-reading');
 const claudeReading = document.getElementById('claude-quota-reading');
 const refresh = document.getElementById('refresh');
 let selectedCodexConversation;
+let lastCodexSnapshot;
+let codexTitles = {};
 
 function selectTab(selected, focus = false) {
   for (const tab of tabs) {
@@ -102,10 +104,25 @@ function quotaPaceDetails(pace) {
 }
 
 window.addEventListener('message', ({ data: snapshot }) => {
+  if (snapshot?.type === 'codex-context-titles' || snapshot?.type === 'clear-titles') {
+    const next = snapshot.type === 'clear-titles' ? {} : snapshot.titles;
+    if (JSON.stringify(next) === JSON.stringify(codexTitles)) return;
+    codexTitles = next;
+    if (lastCodexSnapshot) renderQuotaSnapshot(lastCodexSnapshot);
+    return;
+  }
   if (!snapshot || (snapshot.provider !== 'codex' && snapshot.provider !== 'claude')) return;
+  if (snapshot.provider === 'codex') {
+    lastCodexSnapshot = snapshot;
+    refresh.disabled = false;
+  }
+  renderQuotaSnapshot(snapshot);
+});
+
+function renderQuotaSnapshot(snapshot) {
   const codex = snapshot.provider === 'codex';
   const container = codex ? quotaReading : claudeReading;
-  if (codex) refresh.disabled = false;
+  const restoreFocus = codex && document.activeElement?.matches('.codex-context select');
   if (snapshot.status !== 'available') {
     container.textContent = codex
       ? (snapshot.status === 'unreadable' ? 'Codex session logs could not be read.' : 'No quota reading found in recent Codex session logs.')
@@ -127,7 +144,8 @@ window.addEventListener('message', ({ data: snapshot }) => {
     sections.push(codex ? renderCodexContext(snapshot.context) : renderContext(snapshot.context, 'Claude Code'));
   }
   container.replaceChildren(...sections, observed);
-});
+  if (restoreFocus) container.querySelector('.codex-context select')?.focus();
+}
 
 function renderCodexContext(context) {
   const group = document.createElement('div');
@@ -138,7 +156,8 @@ function renderCodexContext(context) {
   for (const [index, conversation] of context.conversations.entries()) {
     const option = document.createElement('option');
     option.value = conversation.sessionId;
-    option.textContent = `${index === 0 ? 'Latest · ' : ''}${new Date(conversation.observedAt).toLocaleString()}`;
+    const title = Object.hasOwn(codexTitles, conversation.sessionId) ? codexTitles[conversation.sessionId] : undefined;
+    option.textContent = `${index === 0 ? 'Latest · ' : ''}${title ?? new Date(conversation.observedAt).toLocaleString()}`;
     selection.append(option);
   }
   const selected = context.conversations.find(row => row.sessionId === selectedCodexConversation) ?? context.active;

@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { object } from '../runtime/files';
+import { titleKey } from '../runtime/session-titles';
 import { QuotaPace, QuotaSample, QuotaWindow, UsageQuotaSnapshot, calculateQuotaPace } from '../shared/quotas';
 import { ActivityPanel } from './activity';
 
@@ -39,7 +40,10 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       if (request?.type === 'save-alert-settings') void this.activity.saveSettings(request.settings);
     });
     const visibility = view.onDidChangeVisibility(() => {
-      if (this.view === view && ready) this.activity.setVisible(view.visible);
+      if (this.view === view && ready) {
+        this.activity.setVisible(view.visible);
+        if (view.visible) this.publishContextTitles();
+      }
     });
     const disposal = view.onDidDispose(() => {
       messages.dispose();
@@ -74,6 +78,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     const message = { ...snapshot, pace };
     this.quotas.set(snapshot.provider, message);
     if (this.view) void this.view.webview.postMessage(message);
+    if (snapshot.provider === 'codex') this.publishContextTitles();
   }
 
   dispose(): void {
@@ -85,10 +90,27 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private loadTitleOptions(): void {
     const config = vscode.workspace.getConfiguration('agentDeck.live');
     this.activity.setTitleOptions(config.get('showChatTitles', true), config.get('maskChatTitleEmails', true));
+    this.publishContextTitles();
   }
 
   private sendSnapshot(): void {
     if (this.view) for (const snapshot of this.quotas.values()) void this.view.webview.postMessage(snapshot);
+    this.publishContextTitles();
+  }
+
+  private publishContextTitles(): void {
+    const view = this.view;
+    const snapshot = this.quotas.get('codex');
+    if (!view?.visible || snapshot?.provider !== 'codex' || snapshot.status !== 'available' || !snapshot.context) return;
+    const candidates = snapshot.context.conversations.map(({ sessionId }) => ({ provider: 'codex' as const, sessionId }));
+    void this.activity.readTitles(candidates).then(matches => {
+      if (!matches || this.view !== view || !view.visible || snapshot !== this.quotas.get('codex')) return;
+      const entries = candidates.flatMap(candidate => {
+        const title = matches.get(titleKey(candidate));
+        return title ? [[candidate.sessionId, title]] : [];
+      });
+      void view.webview.postMessage({ type: 'codex-context-titles', titles: Object.fromEntries(entries) });
+    }).catch(() => undefined);
   }
 }
 

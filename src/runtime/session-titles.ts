@@ -2,11 +2,12 @@ import { lstat, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { eventIdentifier } from '../shared/events';
 import { LiveSession } from '../shared/sessions';
-import { object } from './files';
+import { localDirectory, object } from './files';
 import { claudeHome, codexHome } from './paths';
-import { listCodexRollouts, localDirectory, rolloutSessionId } from './rollouts';
+import { listCodexRollouts, rolloutSessionId } from './sources/codex-source';
 
 type TitleProvider = 'codex' | 'claude';
+export type TitleCandidate = Pick<LiveSession, 'provider' | 'sessionId' | 'parentSessionId'>;
 const maxTranscriptBytes = 512 * 1024;
 const maxTitleCharacters = 80;
 
@@ -14,29 +15,39 @@ export function titleKey(row: Pick<LiveSession, 'provider' | 'sessionId'>): stri
   return `${row.provider}:${row.sessionId}`;
 }
 
-export function supportsTitle(row: LiveSession): row is LiveSession & { provider: TitleProvider } {
+export function supportsTitle(row: TitleCandidate): row is TitleCandidate & { provider: TitleProvider } {
   return !row.parentSessionId && (row.provider === 'codex' || row.provider === 'claude') && eventIdentifier(row.sessionId) !== undefined;
 }
 
 export class SessionTitleReader {
   private readonly transcripts = new Map<string, { path: string; mtime: number; title: string | undefined }>();
-  private readonly nextScan = new Map<TitleProvider, number>();
+  private readonly missingRetryAt = new Map<string, number>();
 
   constructor(private readonly maskEmails: boolean) {}
 
-  async read(rows: LiveSession[]): Promise<Map<string, string>> {
+  async read(rows: readonly TitleCandidate[]): Promise<Map<string, string>> {
     const candidates = rows.filter(supportsTitle);
     const titles = new Map<string, string>();
     for (const [provider, find] of [['codex', codexFiles], ['claude', claudeFiles]] as const) {
-      const missing = candidates.filter(row => row.provider === provider && !this.transcripts.has(titleKey(row)));
-      if (!missing.length || Date.now() < (this.nextScan.get(provider) ?? 0)) continue;
-      this.nextScan.set(provider, Date.now() + 30_000);
+      const now = Date.now();
+      const missing = candidates.filter(row => row.provider === provider && !this.transcripts.has(titleKey(row)) &&
+        now >= (this.missingRetryAt.get(titleKey(row)) ?? 0));
+      if (!missing.length) continue;
+      for (const row of missing) this.missingRetryAt.set(titleKey(row), now + 30_000);
       const matches = await find(new Set(missing.map(row => row.sessionId))).catch(() => new Map<string, string>());
-      for (const [id, path] of matches) this.transcripts.set(`${provider}:${id}`, { path, mtime: -1, title: undefined });
+      for (const [id, path] of matches) {
+        const key = `${provider}:${id}`;
+        this.missingRetryAt.delete(key);
+        this.transcripts.set(key, { path, mtime: -1, title: undefined });
+      }
     }
     for (const key of this.transcripts.keys()) {
       if (this.transcripts.size <= 200) break;
       this.transcripts.delete(key);
+    }
+    for (const key of this.missingRetryAt.keys()) {
+      if (this.missingRetryAt.size <= 200) break;
+      this.missingRetryAt.delete(key);
     }
     for (const row of candidates) {
       const key = titleKey(row);
