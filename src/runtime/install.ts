@@ -87,6 +87,7 @@ async function readBundle(): Promise<Array<[string, Buffer]>> {
   const license = await isMissing(join(sourceRoot, 'LICENSE')) ? 'LICENSE.txt' : 'LICENSE';
   return [
     ['LICENSE', await readFile(join(sourceRoot, license))],
+    ['THIRD-PARTY-NOTICES.md', await readFile(join(sourceRoot, 'THIRD-PARTY-NOTICES.md'))],
     ...await readScripts(join('dist', 'runtime')),
     ...await readScripts(join('dist', 'shared')),
   ];

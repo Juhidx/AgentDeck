@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { readClaudeQuotas } from '../runtime/claude-quotas';
+import { removeInstalledHooks } from '../runtime/hooks/config';
 import { syncInstalledRuntime } from '../runtime/install';
 import { sharedCodexQuotas } from '../runtime/quota-cache';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
@@ -73,6 +74,18 @@ export function activate(context: vscode.ExtensionContext): void {
     dashboard,
     vscode.commands.registerCommand('agentDeck.open', () => vscode.commands.executeCommand('agentDeck.dashboard.focus')),
     vscode.commands.registerCommand('agentDeck.refresh', () => refresh()),
+    vscode.commands.registerCommand('agentDeck.uninstall', async () => {
+      const remove = 'Remove Hooks';
+      const choice = await vscode.window.showWarningMessage('Remove AgentDeck hooks from user settings and open local folders?', { modal: true }, remove);
+      if (choice !== remove) return;
+      const workspaces = vscode.workspace.workspaceFolders?.flatMap(folder => folder.uri.scheme === 'file' ? [folder.uri.fsPath] : []) ?? [];
+      try {
+        const plans = await removeInstalledHooks(workspaces);
+        void vscode.window.showInformationMessage(plans.length ? `Removed AgentDeck hooks from ${plans.length} configuration files.` : 'No AgentDeck hooks were found.');
+      } catch {
+        void vscode.window.showErrorMessage('AgentDeck could not remove all hook registrations. Check your provider configurations and try again.');
+      }
+    }),
   );
 
   void refresh(false);

@@ -42,6 +42,7 @@ export class HookMigrationService {
     const path = adapter.configPath(workspace);
     await adapter.verifyWorkspace(workspace);
     if (mode === 'plan') return (await this.prepareUpdate(adapter, mode, replaceLegacy, path)).plan;
+    if (mode === 'remove' && (await readSnapshot(path)).content === null) return { path, changes: [], legacy: [] };
 
     return withFileLock(`${path}.agentdeck.lock`, async () => {
       const update = await this.prepareUpdate(adapter, mode, replaceLegacy, path);
@@ -133,6 +134,22 @@ export class HookMigrationService {
 }
 
 export const defaultHookMigrationService = new HookMigrationService();
+
+export async function removeInstalledHooks(workspaces: readonly string[] = []): Promise<HookPlan[]> {
+  const adapters = defaultHookRegistry.list();
+  for (const adapter of adapters.filter(candidate => candidate.supportsWorkspace)) {
+    for (const workspace of workspaces) await adapter.verifyWorkspace(workspace);
+  }
+  const removed: HookPlan[] = [];
+  for (const adapter of adapters) {
+    const scopes = adapter.supportsWorkspace ? [undefined, ...workspaces] : [undefined];
+    for (const workspace of scopes) {
+      const result = await defaultHookMigrationService.configure(adapter.provider, 'remove', false, workspace);
+      if (result.changes.length) removed.push(result);
+    }
+  }
+  return removed;
+}
 
 export async function configureHooks(
   provider: HookProvider,

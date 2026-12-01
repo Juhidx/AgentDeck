@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { AgentEvent, eventIdentifier } from '../../shared/events';
 import { FileSnapshot, json, object, RuntimeError } from '../files';
 
@@ -70,6 +71,10 @@ export abstract class HookProviderAdapter {
 
   stdoutResponse(_eventName: string): string | undefined {
     return undefined;
+  }
+
+  inputTimeoutMs(_eventName: string): number {
+    return 1500;
   }
 
   abstract normalizeEvent(eventName: string, input: unknown, now?: () => string): AgentEvent | undefined;
@@ -182,27 +187,35 @@ export abstract class GroupedJsonHookAdapter extends JsonHookAdapter {
     const legacy: HookChange[] = [];
 
     for (const event of new Set(specs.map(spec => spec.event))) {
+      const missing = new Set(specs.filter(spec => spec.event === event).map(spec => spec.matcher));
       const next = this.existingGroups(oldHooks[event], event).flatMap(group => {
         const matcher = typeof group.matcher === 'string' ? { matcher: group.matcher } : {};
-        const handlers = group.hooks.filter(handler => {
+        const handlers = group.hooks.flatMap(handler => {
           const owned = this.isOwnedHandler(handler, event, launcher);
+          if (owned && mode !== 'remove' && missing.delete(matcher.matcher)) {
+            const desired = this.buildHandler(event, node, launcher);
+            if (isDeepStrictEqual(handler, desired)) return [handler];
+            changes.push({ action: 'remove', event, ...matcher, owner: 'AgentDeck' },
+              { action: 'add', event, ...matcher, owner: 'AgentDeck' });
+            return [desired];
+          }
           const previous = this.detectLegacyOwner(handler);
           if (previous) legacy.push({ action: 'remove', event, ...matcher, owner: previous });
           const removed = owned ? 'AgentDeck' : (replaceLegacy && mode !== 'remove' ? previous : undefined);
           if (removed) {
             changes.push({ action: 'remove', event, ...matcher, owner: removed });
-            return false;
+            return [];
           }
-          return true;
+          return [handler];
         });
-        if (handlers.length === group.hooks.length) return [group];
+        if (isDeepStrictEqual(handlers, group.hooks)) return [group];
         if (handlers.length === 0 && Object.keys(group).every(key => key === 'hooks' || key === 'matcher')) return [];
         return [{ ...group, hooks: handlers }];
       });
 
       if (mode !== 'remove') {
-        for (const spec of specs.filter(spec => spec.event === event)) {
-          const matcher = spec.matcher === undefined ? {} : { matcher: spec.matcher };
+        for (const value of missing) {
+          const matcher = value === undefined ? {} : { matcher: value };
           next.push({ ...matcher, hooks: [this.buildHandler(event, node, launcher)] });
           changes.push({ action: 'add', event, owner: 'AgentDeck', ...matcher });
         }

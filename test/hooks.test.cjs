@@ -52,6 +52,7 @@ test('keeps the launcher and registered command usable through a runtime upgrade
     await fs.cp(join(workspace, 'dist', directory), join(upgrade, 'dist', directory), { recursive: true });
   }
   await fs.copyFile(join(workspace, 'LICENSE'), join(upgrade, 'LICENSE.txt'));
+  await fs.copyFile(join(workspace, 'THIRD-PARTY-NOTICES.md'), join(upgrade, 'THIRD-PARTY-NOTICES.md'));
   await fs.writeFile(join(upgrade, 'package.json'), '{"version":"0.2.0"}');
   const install = spawnSync(process.execPath, [join(upgrade, 'dist', 'runtime', 'cli.js'), 'runtime', 'install'], {
     env, encoding: 'utf8', timeout: 8000,
@@ -267,6 +268,68 @@ test('lock publish retry exhaustion reports LockBusyError and removes the staged
   await assert.rejects(withFileLock(path, () => assert.fail('Unexpected lock acquisition')), LockBusyError);
   assert.equal(publish.mock.callCount(), 3);
   assert.deepEqual((await fs.readdir(home)).sort(), ['claude home', 'codex home']);
+});
+
+test('legacy matching accepts installed Node paths and preserves owned Codex entries in place', async t => {
+  const { env } = await temporaryHomes(t);
+  const { legacyHookMatcher } = require('../dist/runtime/hooks/legacy');
+  const cmd = '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\fixture\\.local\\share\\frenemy\\2.0.0\\snitch\\hooks\\claude-beat.mjs" substart';
+  assert.equal(legacyHookMatcher.matchFrenemyBeatCommand(cmd, 'claude-beat', /^substart$/), 'Frenemy');
+  const notifier = '/usr/bin/node /home/fixture/.vscode/extensions/kamalpulaparthi.notifier-0.3.1/bin/notifier.js dispatch codex';
+  assert.equal(legacyHookMatcher.matchNotifierCommand(notifier, 'codex'), 'Notifier');
+  assert.equal(legacyHookMatcher.matchNotifierCommand(`${notifier} && echo extra`, 'codex'), undefined);
+  const { windowsShellCommand, matchesWindowsShellArguments } = require('../dist/runtime/command-line');
+  const args = ['C:\\nodejs\\node.exe', 'C:\\agentdeck\\launcher.cjs', 'hook', 'kimi', 'Stop'];
+  const direct = windowsShellCommand(args);
+  assert.equal(direct, 'C:/nodejs/node.exe C:/agentdeck/launcher.cjs hook kimi Stop');
+  assert.ok(matchesWindowsShellArguments(direct, args.slice(1)));
+
+  success(run(env, 'runtime', 'install'));
+  success(run(env, 'hooks', 'apply', 'codex'));
+  const path = join(env.CODEX_HOME, 'hooks.json');
+  const config = await readJson(path);
+  config.hooks.Stop.push({ hooks: [{ type: 'command', command: 'my-custom-stop-handler' }] });
+  const bytes = JSON.stringify(config);
+  await fs.writeFile(path, bytes);
+  assert.deepEqual(success(run(env, 'hooks', 'apply', 'codex')).changes, []);
+  assert.equal(await fs.readFile(path, 'utf8'), bytes);
+});
+
+test('uninstall removes owned user and selected workspace hooks and preserves unrelated config', async t => {
+  const { env, home } = await temporaryHomes(t);
+  env.CURSOR_HOME = join(home, 'cursor');
+  env.KIMI_CODE_HOME = join(home, 'kimi');
+  const workspaceHome = join(home, 'project');
+  await fs.mkdir(workspaceHome);
+  const config = join(env.CLAUDE_CONFIG_DIR, 'settings.json');
+  const original = { permissions: { allow: ['Read'] }, hooks: { Stop: [{ hooks: [{ type: 'command', command: 'user-only' }] }] } };
+  await fs.writeFile(config, JSON.stringify(original));
+  success(run(env, 'runtime', 'install'));
+  success(run(env, 'hooks', 'apply', 'claude'));
+  success(run(env, 'hooks', 'apply', 'cursor', '--workspace', workspaceHome));
+  const installed = await fs.readFile(config, 'utf8');
+  assert.notEqual(run(env, 'uninstall', '--workspace', join(home, 'missing project')).status, 0);
+  assert.equal(await fs.readFile(config, 'utf8'), installed);
+  const removed = success(run(env, 'uninstall', '--workspace', workspaceHome));
+  assert.equal(removed.length, 2);
+  assert.ok(removed.every(plan => plan.backup));
+  assert.deepEqual(await readJson(config), original);
+  assert.deepEqual(success(run(env, 'uninstall', '--workspace', workspaceHome)), []);
+  await assert.rejects(fs.stat(env.KIMI_CODE_HOME), { code: 'ENOENT' });
+});
+
+test('Codex short-budget hooks exit neutrally when the input pipe stays open', async t => {
+  const { env } = await temporaryHomes(t);
+  const child = spawn(process.execPath, [cli, 'hook', 'codex', 'SessionEnd'], { env, timeout: 2800 });
+  t.after(() => child.kill());
+  let stdout = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  child.stdin.write('{"partial":');
+  const { code, signal } = await new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code, signal) => resolve({ code, signal }));
+  });
+  assert.deepEqual({ code, signal, stdout }, { code: 0, signal: null, stdout: '' });
 });
 
 test('Windows retries transient rename failures and rechecks concurrent changes', { skip: process.platform !== 'win32' }, async t => {
