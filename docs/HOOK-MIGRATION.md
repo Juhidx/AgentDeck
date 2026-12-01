@@ -76,7 +76,7 @@ and Claude Code transcripts by default. **Chat title settings** can hide them
 or change email masking. Titles stay in the editor view.
 Codex quota snapshots use a shared per-profile cache across the CLI and editor
 windows. Use `agentdeck quotas --refresh` to request a fresh read.
-VS Code refreshes Codex, Claude Code, and GitHub Copilot usage once per minute by
+VS Code checks Codex, Claude Code, GitHub Copilot, and Antigravity usage once per minute by
 default. `agentDeck.refresh.activeIntervalMs` changes the background cadence,
 and `agentDeck.refresh.pauseWhenUnfocused` controls whether the window pauses
 it on blur. The scheduler checks known reset deadlines and briefly retries if
@@ -162,6 +162,26 @@ GitHub does not document that endpoint as a public REST API, so quota
 availability depends on the plan, token access, and response format.
 This collector supports GitHub.com.
 [VS Code entitlement endpoint](https://github.com/microsoft/vscode/blob/main/extensions/copilot/CONTRIBUTING.md)
+
+## Antigravity model quotas
+
+The Quotas tab shows the Gemini and Claude/GPT allowances reported by the
+running local Antigravity hub. Each pool can report a five-hour limit, a weekly
+limit, and their reset times. AgentDeck shares recent reads across VS Code
+windows and the CLI, with a two-minute background cache, a 15-second manual
+refresh floor, and an early refresh at a known reset.
+
+```text
+agentdeck quotas antigravity --refresh
+```
+
+By default AgentDeck reads hub discovery files under `~/.gemini/antigravity`
+and `~/.gemini/antigravity-cli`. Use `ANTIGRAVITY_HOME` to point both entry
+points at a different provider root. The VS Code application setting
+`agentDeck.antigravity.dataDirectory` overrides that path for the editor.
+Set `agentDeck.antigravity.enable` to `false` to hide the editor row and stop
+collection. Hub requests go to loopback and the cache stores normalized quota
+readings. [Antigravity model quota documentation](https://antigravity.google/docs/cli/commands/usage)
 
 ## Local quota history, pace, and context
 

@@ -7,6 +7,7 @@ const settings = { activeIntervalMs: 60_000, pauseWhenUnfocused: true };
 const empty = {
   codex: { provider: 'codex', status: 'no-data' }, claude: { provider: 'claude', status: 'no-data' },
   copilot: { provider: 'copilot', status: 'auth-required' },
+  antigravity: { provider: 'antigravity', status: 'unavailable' },
 };
 
 function fakeClock() {

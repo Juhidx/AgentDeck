@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict');
-const { readFile } = require('node:fs/promises');
+const { mkdir, readFile, rm, writeFile } = require('node:fs/promises');
+const { once } = require('node:events');
+const { createServer } = require('node:http');
 const { join } = require('node:path');
 const { setTimeout } = require('node:timers/promises');
 const vscode = require('vscode');
@@ -48,8 +50,12 @@ exports.run = async function () {
   assert.deepEqual(allQuotas.codex, snapshot);
   assert.equal(allQuotas.claude.provider, 'claude');
   assert.equal(allQuotas.copilot.provider, 'copilot');
+  assert.equal(allQuotas.antigravity.provider, 'antigravity');
   if (process.env.AGENTDECK_SMOKE_COPILOT === '1') {
     await verifyCopilot(extension, allQuotas.copilot);
+  }
+  if (process.env.AGENTDECK_SMOKE_ANTIGRAVITY === '1') {
+    await verifyAntigravity(extension, allQuotas.antigravity);
   }
   if (process.env.AGENTDECK_SMOKE_CODEX_CONTEXT === '1') {
     assert.equal(snapshot.context.active.usedPercent, 25);
@@ -233,6 +239,43 @@ async function verifyCopilot(extension, initial) {
     CopilotAuth.prototype.token = token;
     CopilotQuotaCollector.prototype.read = read;
     Dashboard.prototype.update = update;
+  }
+}
+
+async function verifyAntigravity(extension, initial) {
+  assert.deepEqual(initial, { provider: 'antigravity', status: 'unavailable' });
+  assert.ok(process.env.ANTIGRAVITY_HOME, 'Point Antigravity discovery at a dedicated fixture root');
+  const directory = join(process.env.ANTIGRAVITY_HOME, 'daemon');
+  const groups = [
+    { displayName: 'Gemini Models', buckets: [{ window: '5h', remainingFraction: 0.6 }] },
+    { displayName: 'Claude and GPT models', buckets: [{ window: 'weekly', remainingFraction: 0.2 }] },
+  ];
+  const server = createServer((request, response) => {
+    request.resume();
+    response.end(JSON.stringify({ response: { groups } }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = server.address().port;
+  const hub = join(directory, `hub_${port}.json`);
+  const { Dashboard } = loadedModule(extension, 'dist', 'extension', 'dashboard.js');
+  const { update } = Dashboard.prototype;
+  let reading;
+  Dashboard.prototype.update = function (snapshot, ...args) {
+    if (snapshot.provider === 'antigravity') reading = snapshot;
+    return update.call(this, snapshot, ...args);
+  };
+  try {
+    await mkdir(directory, { recursive: true });
+    await writeFile(hub, JSON.stringify({ pid: process.pid, httpPort: port, csrfToken: 'smoke-token' }));
+    const { antigravity } = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    assert.deepEqual(antigravity.windows.map(window => [window.pool, window.usedPercent]), [['gemini', 40], ['claude-gpt', 80]]);
+    assert.deepEqual(reading, antigravity);
+    console.log('AgentDeck published both quota pools from a local Antigravity fixture hub.');
+  } finally {
+    Dashboard.prototype.update = update;
+    await rm(hub, { force: true });
+    await new Promise(resolve => server.close(resolve));
   }
 }
 

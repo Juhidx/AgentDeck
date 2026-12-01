@@ -17,6 +17,13 @@ export function kimiHome(): string {
   return resolve(process.env.KIMI_CODE_HOME || join(homedir(), '.kimi-code'));
 }
 
+export function antigravityHomes(override = process.env.ANTIGRAVITY_HOME ?? ''): string[] {
+  const root = override.trim();
+  if (root) return [resolve(root)];
+  const gemini = join(homedir(), '.gemini');
+  return [join(gemini, 'antigravity'), join(gemini, 'antigravity-cli')];
+}
+
 export function agentDeckHome(): string {
   return resolve(process.env.AGENTDECK_HOME || join(homedir(), '.agentdeck'));
 }

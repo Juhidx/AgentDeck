@@ -3,7 +3,7 @@ async function main(args: string[]): Promise<void> {
   const [command, ...options] = args;
   if (!command || command === '--help' || command === '-h') {
     process.stdout.write([
-      'Usage: agentdeck quotas [codex|claude|copilot] [--refresh]',
+      'Usage: agentdeck quotas [codex|claude|copilot|antigravity] [--refresh]',
       '       agentdeck events | sessions | alerts | --version',
       '       agentdeck claude-statusline [config]',
       '       agentdeck alerts settings [key=value ...]',

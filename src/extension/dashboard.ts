@@ -64,7 +64,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
 
   update(snapshot: UsageQuotaSnapshot, history: readonly QuotaSample[] = []): void {
     const pace: DashboardQuota['pace'] = {};
-    if (snapshot.status === 'available') {
+    if (snapshot.status === 'available' && snapshot.provider !== 'antigravity') {
       for (const window of snapshot.windows) {
         // A context-only Claude statusline update can carry forward the previous quota values.
         const resetAt = Date.parse(window.resetsAt ?? '');
@@ -149,6 +149,10 @@ function dashboardHtml(source: string, script: string, activity: string, style: 
       <section id="copilot-quota" aria-labelledby="copilot-heading" hidden>
         <h3 id="copilot-heading">GitHub Copilot</h3>
         <div id="copilot-quota-reading" role="status"></div>
+      </section>
+      <section id="antigravity-quota" aria-labelledby="antigravity-heading" hidden>
+        <h3 id="antigravity-heading">Antigravity</h3>
+        <div id="antigravity-quota-reading" role="status"></div>
       </section>
       <h3>Cursor</h3>
       <p id="cursor-activity" class="muted">Waiting for Cursor hook activity.</p>

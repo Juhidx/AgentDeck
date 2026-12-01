@@ -4,6 +4,8 @@ const quotaReading = document.getElementById('quota-reading');
 const claudeReading = document.getElementById('claude-quota-reading');
 const copilotQuota = document.getElementById('copilot-quota');
 const copilotReading = document.getElementById('copilot-quota-reading');
+const antigravityQuota = document.getElementById('antigravity-quota');
+const antigravityReading = document.getElementById('antigravity-quota-reading');
 const refresh = document.getElementById('refresh');
 const refreshFeedback = document.getElementById('refresh-feedback');
 let selectedCodexConversation;
@@ -124,6 +126,10 @@ window.addEventListener('message', ({ data: snapshot }) => {
     renderCopilotQuota(snapshot);
     return;
   }
+  if (snapshot?.provider === 'antigravity') {
+    renderAntigravityQuota(snapshot);
+    return;
+  }
   if (!snapshot || (snapshot.provider !== 'codex' && snapshot.provider !== 'claude')) return;
   if (snapshot.provider === 'codex') {
     lastCodexSnapshot = snapshot;
@@ -165,6 +171,26 @@ function renderCopilotQuota(snapshot) {
     quota.append(reset);
   }
   copilotReading.replaceChildren(quota, observed);
+}
+
+function renderAntigravityQuota(snapshot) {
+  antigravityQuota.hidden = snapshot.disabled === true;
+  if (snapshot.status !== 'available') {
+    antigravityReading.textContent = 'Quota usage is unavailable from the local Antigravity hub.';
+    return;
+  }
+  const groups = [];
+  for (const [pool, label] of [['gemini', 'Gemini'], ['claude-gpt', 'Claude and GPT']]) {
+    const windows = snapshot.windows.filter(window => window.pool === pool);
+    if (!windows.length) continue;
+    const heading = document.createElement('h4');
+    heading.textContent = label;
+    groups.push(heading, ...windows.map(window => renderWindow(window)));
+  }
+  const observed = document.createElement('p');
+  observed.className = 'muted';
+  observed.textContent = `Last received ${new Date(snapshot.observedAt).toLocaleString()}`;
+  antigravityReading.replaceChildren(...groups, observed);
 }
 
 function renderQuotaSnapshot(snapshot) {

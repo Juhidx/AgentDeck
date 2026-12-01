@@ -195,10 +195,12 @@ test('the registry isolates provider failures and refreshes the available provid
     codex: { collect: async () => { throw new Error('fixture failure'); } },
     claude: { collect: async force => { calls.push(force); return { provider: 'claude', status: 'no-data' }; } },
     copilot: { collect: async () => authRequired },
+    antigravity: { collect: async () => ({ provider: 'antigravity', status: 'unavailable' }) },
   }, provider => failures.push(provider));
   assert.equal(registry.has('toString'), false);
   assert.deepEqual(await registry.collectAll(true), {
     codex: { provider: 'codex', status: 'unreadable' }, claude: { provider: 'claude', status: 'no-data' }, copilot: authRequired,
+    antigravity: { provider: 'antigravity', status: 'unavailable' },
   });
   assert.deepEqual(failures, ['codex']);
   assert.deepEqual(calls, [true]);

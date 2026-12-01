@@ -1,7 +1,9 @@
 import * as vscode from 'vscode';
 import { removeInstalledHooks } from '../runtime/hooks/config';
 import { syncInstalledRuntime } from '../runtime/install';
+import { antigravityHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
+import { AntigravityQuotaCollector } from '../runtime/quotas/antigravity';
 import { CopilotAuth, readGhToken, readLocalCopilotToken } from '../runtime/quotas/copilot-auth';
 import { CopilotQuotaCollector } from '../runtime/quotas/copilot';
 import { createQuotaCollectorRegistry } from '../runtime/quotas/registry';
@@ -23,8 +25,15 @@ export function activate(context: vscode.ExtensionContext): void {
   let disposed = false;
   const copilotAuth = new CopilotAuth([readEditorGitHubToken, readGhToken, readLocalCopilotToken]);
   const copilot = new CopilotQuotaCollector({ auth: copilotAuth, enabled: copilotEnabled });
-  const registry = createQuotaCollectorRegistry(copilot, provider => {
-    if (!disposed) output.appendLine(`${quotaProviderNames[provider]} quota refresh failed.`);
+  const antigravity = new AntigravityQuotaCollector({
+    enabled: () => vscode.workspace.getConfiguration('agentDeck.antigravity').get('enable', true),
+    roots: () => antigravityHomes(vscode.workspace.getConfiguration('agentDeck.antigravity').get('dataDirectory', '').trim() || undefined),
+  });
+  const registry = createQuotaCollectorRegistry({
+    copilot, antigravity,
+    onFailure: provider => {
+      if (!disposed) output.appendLine(`${quotaProviderNames[provider]} quota refresh failed.`);
+    },
   });
   const scheduler = new QuotaRefreshScheduler(async force => {
     const snapshots = await registry.collectAll(force);
@@ -51,7 +60,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.onDidChangeWindowState(state => scheduler.setFocus(state.focused)),
     vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration('agentDeck.refresh')) scheduler.configure(refreshSettings());
-      if (event.affectsConfiguration('agentDeck.copilot.enable')) void scheduler.refreshAfterCurrent().catch(onRefreshFailure);
+      if (event.affectsConfiguration('agentDeck.copilot.enable') || event.affectsConfiguration('agentDeck.antigravity')) {
+        void scheduler.refreshAfterCurrent().catch(onRefreshFailure);
+      }
     }),
     vscode.authentication.onDidChangeSessions(event => {
       if (event.provider.id === 'github' && copilotEnabled()) void scheduler.refreshAfterCurrent().catch(onRefreshFailure);

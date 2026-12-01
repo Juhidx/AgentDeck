@@ -52,12 +52,24 @@ export type CopilotQuotaSnapshot =
   }
   | { provider: 'copilot'; status: 'auth-required' | 'unavailable' | 'unreadable'; disabled?: true };
 
-export type UsageQuotaSnapshot = CodexQuotaSnapshot | ClaudeQuotaSnapshot | CopilotQuotaSnapshot;
+export type AntigravityQuotaPool = 'gemini' | 'claude-gpt';
+
+export interface AntigravityQuotaWindow extends QuotaWindow {
+  pool: AntigravityQuotaPool;
+}
+
+export type AntigravityQuotaSnapshot =
+  | { provider: 'antigravity'; status: 'available'; observedAt: string; windows: AntigravityQuotaWindow[] }
+  | { provider: 'antigravity'; status: 'unavailable' | 'unreadable'; disabled?: true };
+
+export type UsageQuotaSnapshot = CodexQuotaSnapshot | ClaudeQuotaSnapshot | CopilotQuotaSnapshot | AntigravityQuotaSnapshot;
 export type QuotaProvider = UsageQuotaSnapshot['provider'];
 export type QuotaProviderSnapshot<P extends QuotaProvider> = Extract<UsageQuotaSnapshot, { provider: P }>;
 export type QuotaSnapshots = { [P in QuotaProvider]: QuotaProviderSnapshot<P> };
 
-export const quotaProviderNames = { codex: 'Codex', claude: 'Claude', copilot: 'Copilot' } satisfies Record<QuotaProvider, string>;
+export const quotaProviderNames = {
+  codex: 'Codex', claude: 'Claude', copilot: 'Copilot', antigravity: 'Antigravity',
+} satisfies Record<QuotaProvider, string>;
 
 export interface QuotaSample {
   kind: QuotaWindow['kind'];
