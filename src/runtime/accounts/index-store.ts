@@ -51,7 +51,7 @@ export class AccountIndexStore {
     const reading = await this.read();
     if ('state' in reading) return reading.state;
     await this.quarantine(reading.corrupt).catch(() => undefined);
-    throw new RuntimeError('The account index is damaged. Restore a valid index before importing accounts.');
+    throw new RuntimeError('The account index is damaged. Restore a valid index before changing saved accounts.');
   }
 
   async save(state: ProviderAccountsState): Promise<void> {

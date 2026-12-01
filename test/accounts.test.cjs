@@ -200,3 +200,138 @@ test('Windows profile checks handle case differences, sibling profiles and other
   assert.equal(isInsideWindowsProfile('C:\\Users\\ReaderBackup\\vault', user), false);
   assert.equal(isInsideWindowsProfile('D:\\AgentDeck', user), false);
 });
+
+async function twoCodexAccounts(t, clock = Date.now) {
+  const setup = await fixture(t);
+  const { home, codex, codexAuth, accountDir } = setup;
+  const vault = new FileAccountVault(new CodexCredentialFile(() => codex), home, undefined, clock);
+  const firstBytes = codexCredentials();
+  const secondBytes = codexCredentials('fixture-second-token', 'another-provider-user');
+  await writeFile(codexAuth, firstBytes);
+  const first = await vault.importCurrent('First');
+  await writeFile(codexAuth, secondBytes);
+  const second = await vault.importCurrent('Second');
+  return {
+    ...setup, vault, first, second, firstBytes, secondBytes,
+    backups: join(accountDir('codex'), 'backups'), pending: join(accountDir('codex'), 'switch.pending.json'),
+    index: join(accountDir('codex'), 'index.json'),
+  };
+}
+
+test('CLI switches accounts, keeps an exact backup, and leaves rotated credentials alone on a no-op', async t => {
+  const { first, codexAuth, firstBytes, secondBytes, backups, run } = await twoCodexAccounts(t);
+  const result = run('switch', 'codex', first.accountId);
+  const switched = fromCli(result);
+  assert.deepEqual(switched.account, first);
+  assert.equal(switched.changed, true);
+  assert.match(switched.backupId, /^\d{8}T\d{6}Z-[\da-f]{12}$/);
+  assert.equal(await readFile(join(backups, switched.backupId + '.json'), 'utf8'), secondBytes);
+  assert.equal(await readFile(codexAuth, 'utf8'), firstBytes);
+  assert.equal(fromCli(run('list', 'codex')).activeAccountId, first.accountId);
+  assert.doesNotMatch(result.stdout + result.stderr, /fixture-(codex|second|provider|workspace)/);
+
+  const rotated = codexCredentials('fixture-new-access-token');
+  await writeFile(codexAuth, rotated);
+  assert.deepEqual(fromCli(run('switch', 'codex', first.accountId)), { account: first, changed: false });
+  assert.equal(await readFile(codexAuth, 'utf8'), rotated);
+  assert.equal((await readdir(backups)).length, 1);
+});
+
+test('Claude switching supports a missing active credential file', async t => {
+  const { claudeAuth, run } = await fixture(t);
+  const bytes = JSON.stringify({ claudeAiOauth: { accessToken: fakeClaudeToken, refreshToken: fakeClaudeRefresh, expiresAt: Date.now() + 100_000 } });
+  await writeFile(claudeAuth, bytes);
+  const saved = fromCli(run('import', 'claude'));
+  await rm(claudeAuth);
+  const switched = fromCli(run('switch', 'claude', saved.accountId));
+  assert.deepEqual(switched, { account: saved, changed: true });
+  assert.equal(await readFile(claudeAuth, 'utf8'), bytes);
+});
+
+test('switch refuses Codex profiles configured for a different credential store', async t => {
+  const { first, codex, codexAuth, backups, secondBytes, run } = await twoCodexAccounts(t);
+  const config = join(codex, 'config.toml');
+  for (const mode of ['keyring', 'auto', 'ephemeral']) {
+    await writeFile(config, `cli_auth_credentials_store = "${mode}"\n`);
+    const result = run('switch', 'codex', first.accountId);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /requires the file-based Codex credential store/);
+    assert.equal(await readFile(codexAuth, 'utf8'), secondBytes);
+    await assert.rejects(lstat(backups), { code: 'ENOENT' });
+  }
+  await writeFile(config, 'cli_auth_credentials_store = "file"\n');
+  assert.equal(fromCli(run('switch', 'codex', first.accountId)).changed, true);
+});
+
+test('switch refuses both a corrupt credential and a different account copied into the saved file', async t => {
+  const { accountDir, first, codexAuth, backups, secondBytes, run } = await twoCodexAccounts(t);
+  const target = join(accountDir('codex'), 'secrets', first.accountId + '.json');
+  for (const [invalid, error] of [['{ bad file', /credentials are malformed/], [secondBytes, /does not match the selected account/]]) {
+    await writeFile(target, invalid);
+    const result = run('switch', 'codex', first.accountId);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, error);
+    assert.equal(await readFile(codexAuth, 'utf8'), secondBytes);
+    await assert.rejects(lstat(backups), { code: 'ENOENT' });
+  }
+});
+
+test('a provider write before the atomic swap preserves the newer sign-in', async t => {
+  const { first, codexAuth, vault, pending, index, second } = await twoCodexAccounts(t);
+  const external = codexCredentials('fixture-external-token', 'external-provider-user');
+  const write = files.writeAtomically;
+  t.mock.method(files, 'writeAtomically', async (path, data, options) => {
+    if (path === codexAuth) await writeFile(codexAuth, external);
+    return write(path, data, options);
+  });
+  await assert.rejects(vault.switchTo(first.accountId), /sign-in changed during the switch/);
+  assert.equal(await readFile(codexAuth, 'utf8'), external);
+  assert.equal(JSON.parse(await readFile(index, 'utf8')).activeAccountId, second.accountId);
+  await assert.rejects(lstat(pending), { code: 'ENOENT' });
+});
+
+test('failed switch metadata publication restores the backed-up credential and leaves the index intact', async t => {
+  const { first, second, codexAuth, vault, pending, index, secondBytes } = await twoCodexAccounts(t);
+  const write = files.writeAtomically;
+  t.mock.method(files, 'writeAtomically', async (path, data, options) => {
+    if (path === index) throw Object.assign(new Error('Fixture index failure'), { code: 'EIO' });
+    return write(path, data, options);
+  });
+  await assert.rejects(vault.switchTo(first.accountId), { code: 'EIO' });
+  assert.equal(await readFile(codexAuth, 'utf8'), secondBytes);
+  assert.equal(JSON.parse(await readFile(index, 'utf8')).activeAccountId, second.accountId);
+  await assert.rejects(lstat(pending), { code: 'ENOENT' });
+});
+
+test('retry completes metadata for an interrupted switch with the expected credential', async t => {
+  const { first, second, codexAuth, vault, pending, index, firstBytes, secondBytes, backups } = await twoCodexAccounts(t);
+  const write = files.writeAtomically;
+  const inject = t.mock.method(files, 'writeAtomically', async (path, data, options) => {
+    if (path === index || (path === codexAuth && data.toString('utf8') === secondBytes)) {
+      throw Object.assign(new Error('Fixture interrupted switch'), { code: 'EIO' });
+    }
+    return write(path, data, options);
+  });
+  await assert.rejects(vault.switchTo(first.accountId), /rollback could not finish/);
+  assert.equal(await readFile(codexAuth, 'utf8'), firstBytes);
+  assert.equal(JSON.parse(await readFile(index, 'utf8')).activeAccountId, second.accountId);
+  assert.doesNotMatch(await readFile(pending, 'utf8'), /fixture-(codex|second|provider|workspace)/);
+  await assert.rejects(vault.importCurrent(), /previous switch is pending/);
+  inject.mock.restore();
+  assert.deepEqual(await vault.switchTo(first.accountId), { account: first, changed: false });
+  assert.equal(JSON.parse(await readFile(index, 'utf8')).activeAccountId, first.accountId);
+  assert.equal((await readdir(backups)).length, 1);
+  await assert.rejects(lstat(pending), { code: 'ENOENT' });
+});
+
+test('switch backup retention keeps the ten newest generated backups', async t => {
+  let time = Date.UTC(2026, 11, 1, 6);
+  const { first, second, vault, backups } = await twoCodexAccounts(t, () => time);
+  const created = [];
+  for (let index = 0; index < 12; index++) {
+    time += 1000;
+    const { backupId } = await vault.switchTo(index % 2 === 0 ? first.accountId : second.accountId);
+    created.push(backupId + '.json');
+  }
+  assert.deepEqual((await readdir(backups)).sort(), created.slice(-10).sort());
+});

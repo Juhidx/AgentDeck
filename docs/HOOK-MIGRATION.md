@@ -180,6 +180,26 @@ ACLs and import prints a warning when the vault is outside the user profile.
 If an index is damaged, AgentDeck preserves up to three private quarantine
 copies and blocks imports until the index is repaired.
 
+Use an account ID from `accounts list` to replace the configured provider
+sign-in with a saved snapshot.
+
+```text
+agentdeck accounts switch codex <account-id>
+agentdeck accounts switch claude <account-id>
+```
+
+Switching validates the saved credential and checks for concurrent provider
+changes before publishing it. When a provider file already exists, AgentDeck
+saves its exact bytes under `accounts/<provider>/backups/` and keeps the ten
+newest backups. The command returns a backup ID when it saves one. A failed
+index update rolls back the credential change. Retry an interrupted switch
+with the same provider profile so AgentDeck can reconcile the recorded change.
+A switch to the already active account keeps its current credential bytes.
+
+Codex switching supports the default file store or an explicit
+`cli_auth_credentials_store = "file"` in `config.toml`.
+[Codex credential store configuration](https://github.com/openai/codex/blob/main/codex-rs/config/src/config_toml.rs)
+
 ## GitHub Copilot Premium usage
 
 The Quotas tab shows the Premium allowance as requests or AI credits, with a

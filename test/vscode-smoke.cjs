@@ -222,6 +222,16 @@ async function verifyAccountImport(node, launcher) {
     assert.doesNotMatch(JSON.stringify(listed) + imported.stderr, /fixture-companion-account-token/);
     assert.equal(await readFile(auth, 'utf8'), credential);
     console.log('AgentDeck companion imported and listed a fixture account through its stable launcher.');
+    const alternate = JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: 'fixture-companion-alternate-token' } });
+    await writeFile(auth, alternate);
+    await command('import', 'codex');
+    const switched = JSON.parse((await command('switch', 'codex', result.accountId)).stdout);
+    assert.deepEqual(switched.account, result);
+    assert.equal(switched.changed, true);
+    assert.match(switched.backupId, /^\d{8}T\d{6}Z-[\da-f]{12}$/);
+    assert.equal(await readFile(auth, 'utf8'), credential);
+    assert.equal(await readFile(join(process.env.AGENTDECK_HOME, 'accounts', 'codex', 'backups', switched.backupId + '.json'), 'utf8'), alternate);
+    console.log('AgentDeck companion switched a fixture account and kept a pre-switch backup.');
   } finally {
     await rm(auth, { force: true });
   }

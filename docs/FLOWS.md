@@ -206,7 +206,7 @@ flowchart TD
 
     TARGET --> PROV{"Provider swap model"}
     PROV -- "Antigravity (hub-managed)" --> AG_SW["Launch guided Antigravity account sign-in -> rescan agy hub -> update accounts/antigravity/index.json -> emit autoSwitch + refresh UI"]
-    PROV -- "Codex / Claude (credential-swapped)" --> LOCK["Acquire accounts/{provider}/switch.lock"]
+    PROV -- "Codex / Claude (credential-swapped)" --> LOCK["Acquire accounts/{provider}/write.lock"]
     LOCK --> SNAP["Backup active credential to backups/{YYYYMMDDTHHMMSSZ}-{shortId}.json (keep newest 10)"]
     SNAP --> VERIFY["Verify target secret parses cleanly (Codex-only: optional background token refresh if enabled; Claude stays strictly read-only)"]
     VERIFY -- Invalid or corrupt --> ABORT["Abort safely — active credential untouched, report sanitized error"]

@@ -30,3 +30,9 @@ export interface ProviderAccountsState {
   policy: AutoSwitchPolicy;
   accounts: AccountSummary[];
 }
+
+export interface AccountSwitchResult {
+  account: AccountSummary;
+  changed: boolean;
+  backupId?: string;
+}

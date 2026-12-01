@@ -9,6 +9,7 @@ async function main(args: string[]): Promise<void> {
       '       agentdeck alerts settings [key=value ...]',
       '       agentdeck accounts list <codex|claude|antigravity>',
       '       agentdeck accounts import <codex|claude> [--label <label>]',
+      '       agentdeck accounts switch <codex|claude> <account-id>',
       '       agentdeck runtime <install|status>',
       '       agentdeck uninstall [--workspace <path>]',
       '       agentdeck hooks <plan|apply> <codex|claude|cursor|kimi> [--replace-legacy]',
@@ -123,6 +124,8 @@ async function runAccounts(options: string[]): Promise<boolean> {
   if (action === 'list' && args.length === 0) print(await vault.list());
   else if (action === 'import' && (args.length === 0 || (args.length === 2 && args[0] === '--label' && args[1] && !args[1].startsWith('--')))) {
     print(await vault.importCurrent(args[1]));
+  } else if (action === 'switch' && args.length === 1 && args[0]) {
+    print(await vault.switchTo(args[0]));
   } else return false;
   return true;
 }

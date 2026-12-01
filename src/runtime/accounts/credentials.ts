@@ -21,24 +21,65 @@ export interface CapturedCredential {
 export interface CredentialFileSource {
   readonly provider: 'codex' | 'claude';
   readonly name: string;
+  activePath(): string;
+  switchPath(): Promise<string>;
   capture(now: number): Promise<CapturedCredential>;
+  inspect(content: Buffer, now: number): CapturedCredential;
 }
 
-export class CodexCredentialFile implements CredentialFileSource {
+abstract class ProviderCredentialFile implements CredentialFileSource {
+  abstract readonly provider: 'codex' | 'claude';
+  abstract readonly name: string;
+  abstract activePath(): string;
+  abstract inspect(content: Buffer, now: number): CapturedCredential;
+
+  async switchPath(): Promise<string> {
+    return this.activePath();
+  }
+
+  async capture(now: number): Promise<CapturedCredential> {
+    const content = await readAccountFile(this.activePath(), credentialFileLimit);
+    if (!content) throw new RuntimeError(`No ${this.name} credentials file was found.`);
+    return this.inspect(content, now);
+  }
+}
+
+export class CodexCredentialFile extends ProviderCredentialFile {
   readonly provider = 'codex';
   readonly name = 'Codex';
 
-  constructor(private readonly profile = codexHome) {}
+  constructor(private readonly profile = codexHome) { super(); }
 
-  async capture(now: number): Promise<CapturedCredential> {
-    const saved = await readCredential(join(this.profile(), 'auth.json'), 'Codex');
-    if (!saved) throw new RuntimeError('No Codex ChatGPT credentials file was found.');
-    const tokens = object(saved.body?.tokens);
+  activePath(): string {
+    return join(this.profile(), 'auth.json');
+  }
+
+  override async switchPath(): Promise<string> {
+    const profile = this.profile();
+    const config = await readAccountFile(join(profile, 'config.toml'), credentialFileLimit);
+    if (config) {
+      const { parse } = require('../vendor/smol-toml') as { parse: (input: string) => unknown };
+      let storageMode: unknown;
+      try {
+        storageMode = object(parse(config.toString('utf8').replace(/^\uFEFF/, '')))?.cli_auth_credentials_store;
+      } catch {
+        throw new RuntimeError('The Codex configuration is malformed.');
+      }
+      if (storageMode !== undefined && storageMode !== 'file') {
+        throw new RuntimeError('Account switching requires the file-based Codex credential store.');
+      }
+    }
+    return join(profile, 'auth.json');
+  }
+
+  inspect(content: Buffer, now: number): CapturedCredential {
+    const body = parseCredential(content, this.name);
+    const tokens = object(body?.tokens);
     const access = tokens?.access_token;
-    const authMode = saved.body?.auth_mode;
+    const authMode = body?.auth_mode;
     if (!validBearer(access) || (authMode !== undefined && authMode !== 'chatgpt' && authMode !== 'chatgptAuthTokens' &&
         authMode !== 'chatgpt_auth_tokens')) {
-      throw new RuntimeError('Import requires a Codex ChatGPT sign-in.');
+      throw new RuntimeError('The credential must contain a Codex ChatGPT sign-in.');
     }
     const accessClaims = codexTokenClaims(access);
     const idClaims = codexTokenClaims(tokens?.id_token);
@@ -49,37 +90,38 @@ export class CodexCredentialFile implements CredentialFileSource {
     // Claims are hints for local deduplication. No authentication decision is based on them.
     const identity = workspace && user ? json(['workspace-user', workspace, user]) :
       owner ? json(['login', owner]) : json(['credential', validBearer(tokens?.refresh_token) ? tokens.refresh_token : access]);
-    return captured(saved.content, identity, expireAt(accessClaims?.exp, 1000), accountPlan(accountClaims?.chatgpt_plan_type), now);
+    return captured(content, identity, expireAt(accessClaims?.exp, 1000), accountPlan(accountClaims?.chatgpt_plan_type), now);
   }
 }
 
-export class ClaudeCredentialFile implements CredentialFileSource {
+export class ClaudeCredentialFile extends ProviderCredentialFile {
   readonly provider = 'claude';
   readonly name = 'Claude Code';
 
-  constructor(private readonly profile = claudeHome) {}
+  constructor(private readonly profile = claudeHome) { super(); }
 
-  async capture(now: number): Promise<CapturedCredential> {
+  activePath(): string {
     const profile = this.profile();
     if (useClaudeKeychain(profile)) {
       // The default macOS profile can have a stale file alongside its active Keychain entry.
-      throw new RuntimeError('Import from the default Claude Code macOS profile requires Keychain support.');
+      throw new RuntimeError('The default Claude Code macOS profile requires Keychain support.');
     }
-    const saved = await readCredential(join(profile, '.credentials.json'), 'Claude Code');
-    if (!saved) throw new RuntimeError('No Claude Code credentials file was found.');
-    const oauth = object(saved.body?.claudeAiOauth);
+    return join(profile, '.credentials.json');
+  }
+
+  inspect(content: Buffer, now: number): CapturedCredential {
+    const body = parseCredential(content, this.name);
+    const oauth = object(body?.claudeAiOauth);
     const access = oauth?.accessToken;
-    if (!validBearer(access)) throw new RuntimeError('Import requires a Claude Code subscription sign-in.');
+    if (!validBearer(access)) throw new RuntimeError('The credential must contain a Claude Code subscription sign-in.');
     const identity = json(['credential', validBearer(oauth?.refreshToken) ? oauth.refreshToken : access]);
-    return captured(saved.content, identity, expireAt(oauth?.expiresAt, 1), accountPlan(oauth?.subscriptionType), now);
+    return captured(content, identity, expireAt(oauth?.expiresAt, 1), accountPlan(oauth?.subscriptionType), now);
   }
 }
 
-async function readCredential(path: string, name: string) {
-  const content = await readAccountFile(path, credentialFileLimit);
-  if (!content) return;
+function parseCredential(content: Buffer, name: string): Record<string, unknown> | undefined {
   try {
-    return { content, body: object(JSON.parse(content.toString('utf8').replace(/^\uFEFF/, ''))) };
+    return object(JSON.parse(content.toString('utf8').replace(/^\uFEFF/, '')));
   } catch {
     throw new RuntimeError(`${name} credentials are malformed.`);
   }
