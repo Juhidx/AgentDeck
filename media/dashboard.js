@@ -8,9 +8,9 @@ const antigravityQuota = document.getElementById('antigravity-quota');
 const antigravityReading = document.getElementById('antigravity-quota-reading');
 const refresh = document.getElementById('refresh');
 const refreshFeedback = document.getElementById('refresh-feedback');
-let selectedCodexConversation;
-let lastCodexSnapshot;
-let codexTitles = {};
+const selectedConversations = new Map();
+const contextSnapshots = new Map();
+const contextTitles = new Map();
 
 function selectTab(selected, focus = false) {
   for (const tab of tabs) {
@@ -115,11 +115,16 @@ window.addEventListener('message', ({ data: snapshot }) => {
     refreshFeedback.hidden = false;
     return;
   }
-  if (snapshot?.type === 'codex-context-titles' || snapshot?.type === 'clear-titles') {
-    const next = snapshot.type === 'clear-titles' ? {} : snapshot.titles;
-    if (JSON.stringify(next) === JSON.stringify(codexTitles)) return;
-    codexTitles = next;
-    if (lastCodexSnapshot) renderQuotaSnapshot(lastCodexSnapshot);
+  if (snapshot?.type === 'context-titles' || snapshot?.type === 'clear-titles') {
+    const providers = snapshot.type === 'clear-titles' ? [...contextTitles.keys()] : [snapshot.provider];
+    for (const provider of providers) {
+      const next = snapshot.type === 'clear-titles' ? undefined : snapshot.titles;
+      if (JSON.stringify(next) === JSON.stringify(contextTitles.get(provider))) continue;
+      if (next) contextTitles.set(provider, next);
+      else contextTitles.delete(provider);
+      const reading = contextSnapshots.get(provider);
+      if (reading) (provider === 'codex' ? renderQuotaSnapshot : renderAntigravityQuota)(reading);
+    }
     return;
   }
   if (snapshot?.provider === 'copilot') {
@@ -127,12 +132,13 @@ window.addEventListener('message', ({ data: snapshot }) => {
     return;
   }
   if (snapshot?.provider === 'antigravity') {
+    contextSnapshots.set(snapshot.provider, snapshot);
     renderAntigravityQuota(snapshot);
     return;
   }
   if (!snapshot || (snapshot.provider !== 'codex' && snapshot.provider !== 'claude')) return;
   if (snapshot.provider === 'codex') {
-    lastCodexSnapshot = snapshot;
+    contextSnapshots.set(snapshot.provider, snapshot);
     refresh.disabled = false;
     refreshFeedback.hidden = true;
   }
@@ -179,6 +185,7 @@ function renderAntigravityQuota(snapshot) {
     antigravityReading.textContent = 'Quota usage is unavailable from the local Antigravity hub.';
     return;
   }
+  const restoreFocus = antigravityReading.contains(document.activeElement) && document.activeElement?.matches('.conversation-context select');
   const groups = [];
   for (const [pool, label] of [['gemini', 'Gemini'], ['claude-gpt', 'Claude and GPT']]) {
     const windows = snapshot.windows.filter(window => window.pool === pool);
@@ -189,14 +196,18 @@ function renderAntigravityQuota(snapshot) {
   }
   const observed = document.createElement('p');
   observed.className = 'muted';
-  observed.textContent = `Last received ${new Date(snapshot.observedAt).toLocaleString()}`;
+  const source = snapshot.source === 'cli' ? ' from Antigravity CLI' : '';
+  observed.textContent = `Last received${source} ${new Date(snapshot.observedAt).toLocaleString()}`;
+  if (!groups.length) groups.push('Quota usage is unavailable from the local Antigravity hub.');
+  if (snapshot.context) groups.push(renderConversationContext(snapshot.context, 'antigravity', 'Antigravity'));
   antigravityReading.replaceChildren(...groups, observed);
+  if (restoreFocus) antigravityReading.querySelector('.conversation-context select')?.focus();
 }
 
 function renderQuotaSnapshot(snapshot) {
   const codex = snapshot.provider === 'codex';
   const container = codex ? quotaReading : claudeReading;
-  const restoreFocus = codex && document.activeElement?.matches('.codex-context select');
+  const restoreFocus = codex && container.contains(document.activeElement) && document.activeElement?.matches('.conversation-context select');
   if (snapshot.status !== 'available') {
     container.textContent = codex
       ? (snapshot.status === 'unreadable' ? 'Codex session logs could not be read.' : 'No quota reading found in recent Codex session logs.')
@@ -215,33 +226,35 @@ function renderQuotaSnapshot(snapshot) {
       message.textContent = 'Subscription limit readings are unavailable.';
       sections.push(message);
     }
-    sections.push(codex ? renderCodexContext(snapshot.context) : renderContext(snapshot.context, 'Claude Code'));
+    sections.push(codex ? renderConversationContext(snapshot.context, 'codex', 'Codex') : renderContext(snapshot.context, 'Claude Code'));
   }
   container.replaceChildren(...sections, observed);
-  if (restoreFocus) container.querySelector('.codex-context select')?.focus();
+  if (restoreFocus) container.querySelector('.conversation-context select')?.focus();
 }
 
-function renderCodexContext(context) {
+function renderConversationContext(context, provider, label) {
   const group = document.createElement('div');
-  group.className = 'codex-context';
+  group.className = 'conversation-context';
   const selection = document.createElement('select');
-  selection.setAttribute('aria-label', 'Codex context conversation');
+  selection.setAttribute('aria-label', `${label} context conversation`);
   const readout = document.createElement('div');
+  const titles = contextTitles.get(provider) ?? {};
   for (const [index, conversation] of context.conversations.entries()) {
     const option = document.createElement('option');
     option.value = conversation.sessionId;
-    const title = Object.hasOwn(codexTitles, conversation.sessionId) ? codexTitles[conversation.sessionId] : undefined;
+    const title = Object.hasOwn(titles, conversation.sessionId) ? titles[conversation.sessionId] : undefined;
     option.textContent = `${index === 0 ? 'Latest · ' : ''}${title ?? new Date(conversation.observedAt).toLocaleString()}`;
     selection.append(option);
   }
-  const selected = context.conversations.find(row => row.sessionId === selectedCodexConversation) ?? context.active;
+  const selected = context.conversations.find(row => row.sessionId === selectedConversations.get(provider)) ?? context.active;
   selection.value = selected.sessionId;
-  readout.append(renderContext(selected, 'Codex'));
+  readout.append(renderContext(selected, label));
   selection.addEventListener('change', () => {
     const conversation = context.conversations.find(row => row.sessionId === selection.value);
     if (!conversation) return;
-    selectedCodexConversation = conversation.sessionId === context.active.sessionId ? undefined : conversation.sessionId;
-    readout.replaceChildren(renderContext(conversation, 'Codex'));
+    if (conversation.sessionId === context.active.sessionId) selectedConversations.delete(provider);
+    else selectedConversations.set(provider, conversation.sessionId);
+    readout.replaceChildren(renderContext(conversation, label));
   });
   group.append(readout, selection);
   return group;
@@ -255,13 +268,15 @@ function renderContext(context, provider) {
   const name = document.createElement('span');
   name.textContent = 'Context';
   const usage = document.createElement('strong');
-  usage.textContent = `${Math.round(context.usedPercent)}% used`;
+  usage.textContent = context.usedPercent === null ? `${context.usedTokens.toLocaleString()} input tokens` : `${Math.round(context.usedPercent)}% used`;
   label.append(name, usage);
+  group.append(label);
+  if (context.usedPercent === null) return group;
   const progress = document.createElement('progress');
   progress.value = context.usedPercent;
   progress.max = 100;
   progress.setAttribute('aria-label', `${provider} context usage`);
-  group.append(label, progress);
+  group.append(progress);
   if (context.capacityTokens !== null) {
     const capacity = document.createElement('p');
     capacity.className = 'muted';

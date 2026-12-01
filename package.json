@@ -89,6 +89,12 @@
           "default": "",
           "scope": "application",
           "description": "Antigravity data root. Leave empty to use ANTIGRAVITY_HOME or the default provider directories."
+        },
+        "agentDeck.antigravity.cliFallback": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Run the installed Antigravity CLI usage command when the local hub cannot provide quotas."
         }
       }
     },

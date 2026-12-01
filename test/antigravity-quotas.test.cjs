@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
-const { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } = require('node:fs/promises');
+const { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } = require('node:fs/promises');
 const { createServer } = require('node:http');
 const { once } = require('node:events');
 const { tmpdir } = require('node:os');
@@ -9,6 +9,8 @@ const { test } = require('node:test');
 const { promisify } = require('node:util');
 const { AntigravityQuotaCollector, normalizeAntigravityQuota } = require('../dist/runtime/quotas/antigravity');
 const { AntigravityHubSource } = require('../dist/runtime/sources/antigravity-source');
+const { agyUsageInvocation } = require('../dist/runtime/sources/antigravity-cli');
+const { SessionTitleReader } = require('../dist/runtime/session-titles');
 const { readQuotaResets } = require('../dist/runtime/quota-resets');
 const { processDueQuotaResets } = require('../dist/runtime/quota-reset-watcher');
 const { readAlerts } = require('../dist/runtime/alerts/store');
@@ -146,6 +148,76 @@ test('both Antigravity pools deduplicate reset and low-quota alerts independentl
   for (const category of ['quotaReset', 'lowQuota']) {
     assert.deepEqual(history.filter(record => record.category === category).map(record => record.event.pool).sort(), ['claude-gpt', 'gemini']);
   }
+});
+
+test('Antigravity context caps recent transcripts and publishes only normalized counters', async t => {
+  const home = await temporaryFixture(t);
+  const provider = join(home, 'provider');
+  for (let index = 0; index < 12; index++) {
+    const directory = join(provider, 'brain', `session-${index}`, '.system_generated', 'logs');
+    await mkdir(directory, { recursive: true });
+    const transcript = join(directory, 'transcript.jsonl');
+    await writeFile(transcript, [
+      JSON.stringify({ type: 'USER_INPUT', content: '<USER_REQUEST>Review mail for reader@example.test</USER_REQUEST><ADDITIONAL_METADATA>private' }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 3000, cache_read_tokens: 2000, output_tokens: 500,
+        ...(index === 11 && { model_context_window: 10000 }) }),
+      '{"type":"PLANNER_RESPONSE"', '',
+    ].join('\n'));
+    await utimes(transcript, new Date(now + index * 1000), new Date(now + index * 1000));
+  }
+  const escaped = join(provider, 'brain', 'escaped');
+  const outside = join(home, 'outside');
+  await mkdir(join(outside, 'logs'), { recursive: true });
+  await writeFile(join(outside, 'logs', 'transcript.jsonl'), '{"type":"PLANNER_RESPONSE","input_tokens":12345}');
+  await mkdir(escaped);
+  await symlink(outside, join(escaped, '.system_generated'), process.platform === 'win32' ? 'junction' : 'dir');
+  const collector = new AntigravityQuotaCollector({ home, roots: () => [provider], cliFallback: () => false });
+  const snapshot = await collector.collect();
+  assert.equal(snapshot.status, 'available');
+  assert.deepEqual(snapshot.windows, []);
+  assert.equal(snapshot.context.conversations.length, 10);
+  assert.deepEqual(snapshot.context.active, {
+    sessionId: 'session-11', observedAt: new Date(now + 11000).toISOString(),
+    usedTokens: 5000, capacityTokens: 10000, usedPercent: 50,
+  });
+  assert.equal(snapshot.context.conversations[1].usedPercent, null);
+  assert.ok(snapshot.context.conversations.every(row => row.sessionId !== 'escaped'));
+  assert.doesNotMatch(JSON.stringify(snapshot), /reader@example|private|transcript/);
+  const titles = await new SessionTitleReader(true, () => [provider]).read([{ provider: 'antigravity', sessionId: 'session-11' }]);
+  assert.equal(titles.get('antigravity:session-11'), 'Review mail for [email]');
+});
+
+test('Windows usage shims quote absolute paths and reject shell metacharacters', () => {
+  assert.deepEqual(agyUsageInvocation('C:\\Program Files\\Antigravity\\agy.cmd', 'win32', 'C:\\Windows'), {
+    file: 'C:\\Windows\\System32\\cmd.exe',
+    args: ['/d', '/s', '/c', '""C:\\Program Files\\Antigravity\\agy.cmd" -p /usage --output-format json"'],
+    windowsVerbatimArguments: true,
+  });
+  for (const unsafe of ['agy.cmd', 'C:\\Bad&More\\agy.cmd', 'C:\\Bad%PATH%\\agy.bat', 'C:\\Bad!\\agy.cmd']) {
+    assert.equal(agyUsageInvocation(unsafe, 'win32'), undefined);
+  }
+});
+
+test('the opted-in CLI fallback reads structured usage from a temporary executable', async t => {
+  const root = await temporaryFixture(t);
+  const bin = join(root, 'fixture bin');
+  await mkdir(bin);
+  const payload = JSON.stringify({ status: 'SUCCESS', command: { data: { groups: [{
+    name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: 0.6 }],
+  }] } } });
+  await writeFile(join(bin, 'usage.json'), payload);
+  const windows = process.platform === 'win32';
+  const executable = join(bin, windows ? 'agy.cmd' : 'agy');
+  await writeFile(executable, windows ? '@type "%~dp0usage.json"\r\n' : '#!/bin/sh\n/bin/cat "${0%/*}/usage.json"\n');
+  if (!windows) await chmod(executable, 0o700);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PATH'));
+  Object.assign(env, { PATH: bin, AGENTDECK_HOME: join(root, 'agentdeck'), ANTIGRAVITY_HOME: join(root, 'provider'), AGENTDECK_ANTIGRAVITY_CLI: '0' });
+  const collect = () => run(process.execPath, [cli, 'quotas', 'antigravity'], { env, timeout: 10_000 });
+  assert.deepEqual(JSON.parse((await collect()).stdout), unavailable);
+  env.AGENTDECK_ANTIGRAVITY_CLI = '1';
+  const snapshot = JSON.parse((await collect()).stdout);
+  assert.equal(snapshot.source, 'cli');
+  assert.equal(snapshot.windows[0].usedPercent, 40);
 });
 
 test('CLI queries only the advertised loopback hub and caches normalized readings', async t => {

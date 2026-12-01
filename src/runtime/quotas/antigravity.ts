@@ -6,7 +6,8 @@ import { checkLowQuota } from '../quota-low';
 import { startQuotaResetWatcher } from '../quota-reset-watcher';
 import { rememberQuotaResets } from '../quota-resets';
 import { defaultQuotaAccount, quotaSnapshotPath } from '../quota-scope';
-import { AntigravityHubSource, antigravityRequestTimeoutMs } from '../sources/antigravity-source';
+import { AntigravityHubSource, antigravityRequestTimeoutMs, readAntigravityContext } from '../sources/antigravity-source';
+import { AntigravityCliQuotaSource, antigravityCliTimeoutMs } from '../sources/antigravity-cli';
 import { SharedQuotaCache } from './shared-cache';
 
 const refreshIntervalMs = 120_000;
@@ -18,6 +19,8 @@ interface AntigravityCollectorOptions {
   home?: string;
   roots?: () => readonly string[];
   source?: AntigravityHubSource;
+  cli?: AntigravityCliQuotaSource;
+  cliFallback?: () => boolean;
   clock?: () => number;
   enabled?: () => boolean;
 }
@@ -29,26 +32,42 @@ export class AntigravityQuotaCollector {
   constructor(private readonly options: AntigravityCollectorOptions = {}) {}
 
   async collect(force = false): Promise<AntigravityQuotaSnapshot> {
-    const { roots = antigravityHomes, source = new AntigravityHubSource(), clock = Date.now, enabled = () => true } = this.options;
+    const { roots = antigravityHomes, enabled = () => true } = this.options;
     if (!enabled()) return disabled;
     const dataRoots = roots();
+    const profile = json(dataRoots);
+    const [snapshot, context] = await Promise.all([
+      this.collectQuota(force, dataRoots, profile, enabled),
+      readAntigravityContext(dataRoots),
+    ]);
+    if (!enabled()) return disabled;
+    if (!context) {
+      if (snapshot.status === 'available') this.historyProfiles.set(snapshot, profile);
+      return snapshot;
+    }
+    if (snapshot.status !== 'available') {
+      return { provider: this.provider, status: 'available', observedAt: context.active.observedAt, windows: [], context };
+    }
+    const combined = { ...snapshot, context };
+    this.historyProfiles.set(combined, profile);
+    return combined;
+  }
+
+  private async collectQuota(force: boolean, dataRoots: readonly string[], profile: string,
+    enabled: () => boolean): Promise<AntigravityQuotaSnapshot> {
+    const { source = new AntigravityHubSource(), clock = Date.now } = this.options;
     const hub = await source.discover(dataRoots);
     if (!enabled()) return disabled;
-    if (!hub) return unavailable;
-
     const home = this.options.home ?? agentDeckHome();
-    const profile = json(dataRoots);
     const file = quotaSnapshotPath(home, this.provider, profile, defaultQuotaAccount);
     const cache = new SharedQuotaCache(file, parseAntigravitySnapshot, {
-      busySnapshot: unavailable, clock, waitMs: antigravityRequestTimeoutMs + 500,
+      busySnapshot: unavailable, clock, waitMs: (hub ? antigravityRequestTimeoutMs : antigravityCliTimeoutMs) + 500,
     });
-    const scope = hash(json([home, hub.pid, hub.port, hub.token]));
-    const snapshot = await cache.load(force ? manualRefreshFloorMs : refreshIntervalMs, async () => {
+    const read = async (fetchSummary: () => Promise<AntigravityQuotaSnapshot>) => {
       if (!enabled()) return;
       try {
-        const summary = await source.readQuotaSummary(hub);
+        const reading = await fetchSummary();
         if (enabled()) {
-          const reading = normalizeAntigravityQuota(summary, clock());
           await new QuotaHistory(home, clock).record(reading, profile).catch(() => undefined);
           await checkLowQuota(reading, profile, home, defaultQuotaAccount, clock()).catch(() => undefined);
           return { snapshot: reading };
@@ -56,10 +75,21 @@ export class AntigravityQuotaCollector {
       } catch {
         if (enabled()) return { snapshot: unavailable };
       }
-    }, scope);
+    };
+    const maxAge = force ? manualRefreshFloorMs : refreshIntervalMs;
+    let snapshot = hub ? await cache.load(maxAge, () => read(async () => normalizeAntigravityQuota(await source.readQuotaSummary(hub), clock())),
+      hash(json([home, hub.pid, hub.port, hub.token]))) : unavailable;
+    if (snapshot.status !== 'available' && enabled() &&
+        (this.options.cliFallback?.() ?? (process.env.AGENTDECK_ANTIGRAVITY_CLI === '1'))) {
+      const cli = this.options.cli ?? new AntigravityCliQuotaSource();
+      const binary = await cli.findBinary();
+      if (binary) {
+        snapshot = await cache.load(force ? manualRefreshFloorMs : 300_000,
+          () => read(async () => normalizeAntigravityCliQuota(await cli.readUsage(binary), clock())), hash(json([home, 'agy', binary])));
+      }
+    }
     if (!enabled()) return disabled;
     if (snapshot.status === 'available') {
-      this.historyProfiles.set(snapshot, profile);
       await rememberQuotaResets(snapshot, profile, home, clock()).catch(() => undefined);
       await startQuotaResetWatcher(home).catch(() => undefined);
     }
@@ -71,6 +101,24 @@ export class AntigravityQuotaCollector {
     if (!profile) return [];
     return new QuotaHistory(this.options.home ?? agentDeckHome(), this.options.clock).read(this.provider, profile);
   }
+}
+
+export function normalizeAntigravityCliQuota(payload: unknown, now = Date.now()): AntigravityQuotaSnapshot {
+  const record = object(payload);
+  const groups = object(object(record?.command)?.data)?.groups;
+  if (record?.status !== 'SUCCESS' || !Array.isArray(groups)) return unavailable;
+  const snapshot = normalizeAntigravityQuota({ response: { groups: groups.map(raw => {
+    const group = object(raw);
+    return {
+      displayName: group?.name,
+      buckets: Array.isArray(group?.buckets) ? group.buckets.map(rawBucket => {
+        const bucket = object(rawBucket);
+        return { displayName: bucket?.name, window: bucket?.window, remainingFraction: bucket?.remaining_fraction,
+          resetTime: bucket?.reset_time, disabled: bucket?.disabled };
+      }) : [],
+    };
+  }) } }, now);
+  return snapshot.status === 'available' ? { ...snapshot, source: 'cli' } : snapshot;
 }
 
 export function normalizeAntigravityQuota(payload: unknown, now = Date.now()): AntigravityQuotaSnapshot {
@@ -147,5 +195,6 @@ function parseAntigravitySnapshot(raw: unknown): AntigravityQuotaSnapshot | unde
         resetsAt === undefined) return;
     windows.push({ pool, kind, durationMinutes: expectedDuration, usedPercent, resetsAt });
   }
-  return quotaSnapshot(windows, observedAt);
+  const snapshot = quotaSnapshot(windows, observedAt);
+  return snapshot.status === 'available' && value.source === 'cli' ? { ...snapshot, source: 'cli' } : snapshot;
 }

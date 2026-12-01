@@ -106,6 +106,8 @@ Alerts tab. The quota reset category is on by default. The runtime needs a
 quota refresh with a reported reset time before it can schedule a popup.
 Codex supplies these times through local rollout logs. Claude Code supplies
 them through its optional AgentDeck status line when Claude reports the limits.
+Antigravity reports deadlines separately for Gemini and Claude/GPT. Each pool
+can trigger its own scheduled reset and low-quota alerts.
 
 Install the companion with `agentdeck runtime install` to have the watcher
 run independently of VS Code. It follows the latest reset time observed by
@@ -183,6 +185,16 @@ Set `agentDeck.antigravity.enable` to `false` to hide the editor row and stop
 collection. Hub requests go to loopback and the cache stores normalized quota
 readings. [Antigravity model quota documentation](https://antigravity.google/docs/cli/commands/usage)
 
+Enable `agentDeck.antigravity.cliFallback` to run `agy -p /usage` when the
+local hub has no reading. Set `AGENTDECK_ANTIGRAVITY_CLI=1` for the
+standalone command. The CLI uses its own active sign-in.
+[Antigravity headless mode](https://antigravity.google/docs/cli/headless/)
+
+The context dropdown shows up to ten local Antigravity conversations. It adds
+fresh and cached input tokens and shows a percentage when the transcript
+reports capacity. Chat titles share the same visibility and email masking
+settings as Live.
+
 ## Local quota history, pace, and context
 
 Codex context usage comes from the latest active token count and the reported
@@ -192,13 +204,14 @@ are unavailable. The selector uses the same masked titles and opt-out as the
 Live tab, with observation times as the fallback. Prompts, titles, and
 transcript paths stay out of quota snapshots.
 
-Codex rollout readings and Claude Code status line updates keep a bounded
-history under `AGENTDECK_HOME/quotas/history/`. Each record contains the
+Codex, Claude Code, and Antigravity keep a bounded budget history under
+`AGENTDECK_HOME/quotas/history/`. Each record contains the
 window, reset deadline, observation time, and usage percentage. The quota
 bars mark the share of the window that has elapsed. Hover over a bar for
 the burn rate and forecast when two observations from the same window span
-at least five minutes. These estimates use local readings and do not query
-the provider.
+at least five minutes. The estimates withdraw for stale readings and start
+over when reported usage drops. History retains older cycle boundaries for
+180 days.
 
 **Low quota** alerts use the same local readings. Codex and Claude Code can
 alert when a 5-hour or weekly window reaches 20% or less remaining, and again

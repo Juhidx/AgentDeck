@@ -71,8 +71,19 @@ export interface AntigravityQuotaWindow extends QuotaWindow {
   pool: AntigravityQuotaPool;
 }
 
+export interface AntigravityConversationContext extends Omit<CodexConversationContext, 'capacityTokens' | 'usedPercent'> {
+  capacityTokens: number | null;
+  usedPercent: number | null;
+}
+
+export interface AntigravityContextSnapshot {
+  active: AntigravityConversationContext;
+  conversations: AntigravityConversationContext[];
+}
+
 export type AntigravityQuotaSnapshot =
-  | { provider: 'antigravity'; status: 'available'; observedAt: string; windows: AntigravityQuotaWindow[] }
+  | { provider: 'antigravity'; status: 'available'; observedAt: string; windows: AntigravityQuotaWindow[];
+    context?: AntigravityContextSnapshot; source?: 'cli' }
   | { provider: 'antigravity'; status: 'unavailable' | 'unreadable'; disabled?: true };
 
 export type UsageQuotaSnapshot = CodexQuotaSnapshot | ClaudeQuotaSnapshot | CopilotQuotaSnapshot | AntigravityQuotaSnapshot;

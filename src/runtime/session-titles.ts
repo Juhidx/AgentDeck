@@ -3,10 +3,11 @@ import { join } from 'node:path';
 import { eventIdentifier } from '../shared/events';
 import { LiveSession } from '../shared/sessions';
 import { localDirectory, object } from './files';
-import { claudeHome, codexHome } from './paths';
+import { antigravityHomes, claudeHome, codexHome } from './paths';
+import { listAntigravityTranscripts, readAntigravityTranscriptPrompt } from './sources/antigravity-source';
 import { listCodexRollouts, rolloutSessionId } from './sources/codex-source';
 
-type TitleProvider = 'codex' | 'claude';
+type TitleProvider = 'codex' | 'claude' | 'antigravity';
 export type TitleCandidate = Pick<LiveSession, 'provider' | 'sessionId' | 'parentSessionId'>;
 const maxTranscriptBytes = 512 * 1024;
 const maxTitleCharacters = 80;
@@ -16,19 +17,23 @@ export function titleKey(row: Pick<LiveSession, 'provider' | 'sessionId'>): stri
 }
 
 export function supportsTitle(row: TitleCandidate): row is TitleCandidate & { provider: TitleProvider } {
-  return !row.parentSessionId && (row.provider === 'codex' || row.provider === 'claude') && eventIdentifier(row.sessionId) !== undefined;
+  return !row.parentSessionId && (row.provider === 'codex' || row.provider === 'claude' || row.provider === 'antigravity') &&
+    eventIdentifier(row.sessionId) !== undefined;
 }
 
 export class SessionTitleReader {
   private readonly transcripts = new Map<string, { path: string; mtime: number; title: string | undefined }>();
   private readonly missingRetryAt = new Map<string, number>();
 
-  constructor(private readonly maskEmails: boolean) {}
+  constructor(private readonly maskEmails: boolean, private readonly antigravityRoots = antigravityHomes) {}
 
   async read(rows: readonly TitleCandidate[]): Promise<Map<string, string>> {
     const candidates = rows.filter(supportsTitle);
     const titles = new Map<string, string>();
-    for (const [provider, find] of [['codex', codexFiles], ['claude', claudeFiles]] as const) {
+    const antigravityFiles = async (ids: Set<string>) => new Map(
+      (await listAntigravityTranscripts(this.antigravityRoots(), ids)).map(file => [file.sessionId, file.path]),
+    );
+    for (const [provider, find] of [['codex', codexFiles], ['claude', claudeFiles], ['antigravity', antigravityFiles]] as const) {
       const now = Date.now();
       const missing = candidates.filter(row => row.provider === provider && !this.transcripts.has(titleKey(row)) &&
         now >= (this.missingRetryAt.get(titleKey(row)) ?? 0));
@@ -95,6 +100,12 @@ async function claudeFiles(ids: Set<string>): Promise<Map<string, string>> {
 }
 
 async function readTitle(path: string, provider: TitleProvider, maskEmails: boolean): Promise<string | undefined> {
+  if (provider === 'antigravity') {
+    const prompt = await readAntigravityTranscriptPrompt(path);
+    const text = prompt && userText(prompt);
+    if (text) return displayTitle(text, maskEmails);
+    return;
+  }
   const file = await open(path, 'r');
   try {
     const info = await file.stat();

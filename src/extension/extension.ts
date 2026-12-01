@@ -14,7 +14,7 @@ import { EditorFocusReporter } from './focus';
 import { QuotaRefreshScheduler, QuotaRefreshSettings } from './quota-refresh';
 
 export function activate(context: vscode.ExtensionContext): void {
-  const dashboard = new Dashboard(context.extensionUri);
+  const dashboard = new Dashboard(context.extensionUri, antigravityDataRoots);
   const output = vscode.window.createOutputChannel('AgentDeck');
   const status = vscode.window.createStatusBarItem('agentDeck.quotas', vscode.StatusBarAlignment.Right);
   status.name = 'AgentDeck';
@@ -27,7 +27,8 @@ export function activate(context: vscode.ExtensionContext): void {
   const copilot = new CopilotQuotaCollector({ auth: copilotAuth, enabled: copilotEnabled });
   const antigravity = new AntigravityQuotaCollector({
     enabled: () => vscode.workspace.getConfiguration('agentDeck.antigravity').get('enable', true),
-    roots: () => antigravityHomes(vscode.workspace.getConfiguration('agentDeck.antigravity').get('dataDirectory', '').trim() || undefined),
+    cliFallback: () => vscode.workspace.getConfiguration('agentDeck.antigravity').get('cliFallback', false),
+    roots: antigravityDataRoots,
   });
   const registry = createQuotaCollectorRegistry({
     copilot, antigravity,
@@ -108,6 +109,11 @@ export function activate(context: vscode.ExtensionContext): void {
 
 function copilotEnabled(): boolean {
   return vscode.workspace.getConfiguration('agentDeck.copilot').get('enable', true);
+}
+
+function antigravityDataRoots(): string[] {
+  const root = vscode.workspace.getConfiguration('agentDeck.antigravity').get('dataDirectory', '').trim();
+  return antigravityHomes(root || undefined);
 }
 
 function refreshSettings(): QuotaRefreshSettings {

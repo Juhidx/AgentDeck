@@ -11,14 +11,16 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   readonly onRefresh = this.refreshRequested.event;
   private view: vscode.WebviewView | undefined;
   private readonly quotas = new Map<UsageQuotaSnapshot['provider'], DashboardQuota>();
-  private readonly activity = new ActivityPanel(message => {
-    if (this.view) void this.view.webview.postMessage(message);
-  });
+  private readonly activity: ActivityPanel;
   private readonly titleSettings = vscode.workspace.onDidChangeConfiguration(event => {
     if (event.affectsConfiguration('agentDeck.live')) this.loadTitleOptions();
+    if (event.affectsConfiguration('agentDeck.antigravity.dataDirectory')) this.activity.resetTitles();
   });
 
-  constructor(private readonly extensionUri: vscode.Uri) {
+  constructor(private readonly extensionUri: vscode.Uri, antigravityRoots: () => string[]) {
+    this.activity = new ActivityPanel(message => {
+      if (this.view) void this.view.webview.postMessage(message);
+    }, antigravityRoots);
     this.loadTitleOptions();
   }
 
@@ -79,7 +81,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     const message = { ...snapshot, pace };
     this.quotas.set(snapshot.provider, message);
     if (this.view) void this.view.webview.postMessage(message);
-    if (snapshot.provider === 'codex') this.publishContextTitles();
+    if (snapshot.provider === 'codex' || snapshot.provider === 'antigravity') this.publishContextTitles(snapshot.provider);
   }
 
   refreshFailed(): void {
@@ -103,18 +105,24 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     this.publishContextTitles();
   }
 
-  private publishContextTitles(): void {
+  private publishContextTitles(provider?: 'codex' | 'antigravity'): void {
+    if (!provider) {
+      this.publishContextTitles('codex');
+      this.publishContextTitles('antigravity');
+      return;
+    }
     const view = this.view;
-    const snapshot = this.quotas.get('codex');
-    if (!view?.visible || snapshot?.provider !== 'codex' || snapshot.status !== 'available' || !snapshot.context) return;
-    const candidates = snapshot.context.conversations.map(({ sessionId }) => ({ provider: 'codex' as const, sessionId }));
+    const snapshot = this.quotas.get(provider);
+    if (!view?.visible || !snapshot || (snapshot.provider !== 'codex' && snapshot.provider !== 'antigravity') ||
+        snapshot.status !== 'available' || !snapshot.context) return;
+    const candidates = snapshot.context.conversations.map(({ sessionId }) => ({ provider, sessionId }));
     void this.activity.readTitles(candidates).then(matches => {
-      if (!matches || this.view !== view || !view.visible || snapshot !== this.quotas.get('codex')) return;
+      if (!matches || this.view !== view || !view.visible || snapshot !== this.quotas.get(provider)) return;
       const entries = candidates.flatMap(candidate => {
         const title = matches.get(titleKey(candidate));
         return title ? [[candidate.sessionId, title]] : [];
       });
-      void view.webview.postMessage({ type: 'codex-context-titles', titles: Object.fromEntries(entries) });
+      void view.webview.postMessage({ type: 'context-titles', provider, titles: Object.fromEntries(entries) });
     }).catch(() => undefined);
   }
 }
