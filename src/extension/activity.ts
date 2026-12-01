@@ -1,6 +1,7 @@
-import { lstat } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { alertPath, readAlerts, updateAlertSettings } from '../runtime/alerts/store';
+import { eventChangePath } from '../runtime/event-store';
 import { readSessions } from '../runtime/live';
 import { agentDeckHome } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
@@ -91,7 +92,7 @@ export class ActivityPanel {
 
   private async updateLive(): Promise<void> {
     try {
-      const next = await stamp(join(this.home, 'events'));
+      const next = await eventStamp(this.home);
       const liveTab = this.showingLive;
       const showTitles = liveTab && this.titlesEnabled;
       const retry = showTitles && this.titleRetryAt !== undefined && Date.now() >= this.titleRetryAt;
@@ -143,6 +144,16 @@ export class ActivityPanel {
     } catch {
       if (this.watching) this.send({ type: 'alerts-error' });
     }
+  }
+}
+
+async function eventStamp(home: string): Promise<string> {
+  try {
+    return await readFile(eventChangePath(home), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    // Older runtimes have no change token until the first event is published after upgrade.
+    return stamp(join(home, 'events'));
   }
 }
 

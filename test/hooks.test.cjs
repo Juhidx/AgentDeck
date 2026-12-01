@@ -257,6 +257,18 @@ test('a crashed owner can be recovered and a live owner retains its lock', async
   });
 });
 
+test('lock publish retry exhaustion reports LockBusyError and removes the staged owner', async t => {
+  const { home } = await temporaryHomes(t);
+  const { LockBusyError, withFileLock } = require('../dist/runtime/locks');
+  const path = join(home, 'contended.lock');
+  const publish = t.mock.method(fs, 'rename', async () => {
+    throw Object.assign(new Error('lock publication blocked'), { code: 'EPERM' });
+  });
+  await assert.rejects(withFileLock(path, () => assert.fail('Unexpected lock acquisition')), LockBusyError);
+  assert.equal(publish.mock.callCount(), 3);
+  assert.deepEqual((await fs.readdir(home)).sort(), ['claude home', 'codex home']);
+});
+
 test('Windows retries transient rename failures and rechecks concurrent changes', { skip: process.platform !== 'win32' }, async t => {
   const { home } = await temporaryHomes(t);
   const { writeAtomically } = require('../dist/runtime/files');

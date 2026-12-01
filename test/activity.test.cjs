@@ -11,6 +11,7 @@ const { readAlerts } = require('../dist/runtime/alerts/store');
 const { claimAlert, routeAgentEvent } = require('../dist/runtime/alerts/router');
 const { EditorFocusLease, hasFocusedEditor } = require('../dist/runtime/focus');
 const { ActivityPanel } = require('../dist/extension/activity');
+const { eventChangePath, recentEvents, storeEvent } = require('../dist/runtime/event-store');
 
 const cli = resolve(__dirname, '../dist/runtime/cli.js');
 
@@ -159,6 +160,36 @@ test('dashboard activity refreshes on new events and persists only changed alert
   const activity = await eventually(() => messages.find(message => message.type === 'live' && message.rows.length > 0));
   assert.equal(activity.rows[0].sessionId, 'seen-live');
   assert.equal(activity.rows[0].status, 'active');
+  const firstToken = await readFile(eventChangePath(home), 'utf8');
+  await hook(cli, env, 'codex', { hook_event_name: 'Stop', session_id: 'seen-live', turn_id: 'active-turn' });
+  await eventually(() => messages.find(message => message.type === 'live' && message.rows[0]?.status === 'finished'));
+  const secondToken = await readFile(eventChangePath(home), 'utf8');
+  assert.match(secondToken, /^\d+-[a-f0-9-]{36}$/);
+  assert.notEqual(secondToken, firstToken);
+});
+
+test('stores and alerts on separate subagent turns without a turn ID, while deduplicating lifecycle events', async t => {
+  const { home } = await tempHome(t);
+  const base = { provider: 'claude', sessionId: 'child', parentSessionId: 'parent' };
+  const events = [
+    { sourceEvent: 'SubagentStart', kind: 'session.started' },
+    { sourceEvent: 'UserPromptSubmit', kind: 'agent.active' },
+    { sourceEvent: 'Stop', kind: 'agent.finished' },
+    { sourceEvent: 'UserPromptSubmit', kind: 'agent.active' },
+    { sourceEvent: 'Stop', kind: 'agent.finished' },
+    { sourceEvent: 'SubagentStop', kind: 'agent.finished', turnId: 'final-turn' },
+    { sourceEvent: 'SubagentStop', kind: 'agent.finished' },
+    { sourceEvent: 'SubagentStart', kind: 'session.started', turnId: 'opening-turn' },
+  ];
+  for (const [index, fields] of events.entries()) {
+    const event = { ...base, ...fields, occurredAt: new Date(Date.UTC(2026, 11, 1, 0, 0, index)).toISOString() };
+    await storeEvent(event, home);
+    await routeAgentEvent(event, home);
+  }
+  const stored = await recentEvents(home);
+  assert.deepEqual(stored.map(event => event.sourceEvent).reverse(), events.slice(0, 6).map(event => event.sourceEvent));
+  const alerts = (await readAlerts(home)).history;
+  assert.deepEqual(alerts.map(alert => alert.event.sourceEvent).reverse(), ['Stop', 'Stop', 'SubagentStop']);
 });
 
 test('focused editors suppress alerts only while the preference and a live heartbeat are present', async t => {

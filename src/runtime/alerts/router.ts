@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { AlertCategory, AlertDelivery, AlertRecord, AlertSettings, QuotaResetEvent, alertCategory } from '../../shared/alerts';
-import { AgentEvent, isPromptEvent } from '../../shared/events';
+import { AgentEvent, isPromptEvent, subagentLifecycleEvent } from '../../shared/events';
 import { recentEvents } from '../event-store';
 import { hasFocusedEditor } from '../focus';
 import { agentDeckHome } from '../paths';
@@ -42,6 +42,10 @@ export async function routeQuotaReset(id: string, event: QuotaResetEvent, home: 
 
 function sameAlert(previous: AgentEvent, current: AgentEvent): boolean {
   if (previous.provider !== current.provider || previous.sessionId !== current.sessionId || previous.kind !== current.kind) return false;
+  const currentLifecycle = subagentLifecycleEvent(current);
+  const previousLifecycle = subagentLifecycleEvent(previous);
+  if (currentLifecycle !== previousLifecycle) return false;
+  if (currentLifecycle && current.parentSessionId && current.parentSessionId === previous.parentSessionId) return true;
   if (current.toolCallId && previous.toolCallId) return current.toolCallId === previous.toolCallId;
   if (current.turnId && previous.turnId && current.turnId !== previous.turnId) return false;
   if (current.kind === 'agent.needsInput') {
@@ -50,7 +54,7 @@ function sameAlert(previous: AgentEvent, current: AgentEvent): boolean {
   }
   if (current.kind === 'tool.failed') return false;
   if (current.turnId && previous.turnId) return current.turnId === previous.turnId;
-  return !!current.parentSessionId && current.parentSessionId === previous.parentSessionId;
+  return false;
 }
 
 async function suppressed(category: AlertCategory, settings: AlertSettings, home: string): Promise<AlertDelivery | undefined> {

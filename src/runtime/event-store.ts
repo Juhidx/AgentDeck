@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { AgentEvent } from '../shared/events';
+import { AgentEvent, subagentLifecycleEvent } from '../shared/events';
 import { errorCode, hash, json, object, writeAtomically } from './files';
 import { withFileLock } from './locks';
 import { agentDeckHome } from './paths';
@@ -15,21 +15,30 @@ interface EventFile {
   modifiedAt: number;
 }
 
+export function eventChangePath(home = agentDeckHome()): string {
+  return join(home, 'events', '.seq');
+}
+
 export async function storeEvent(event: AgentEvent, home = agentDeckHome()): Promise<void> {
   const paths = join(home, 'events');
+  const tempDir = join(home, '.tmp');
   const isToolEvent = ['posttooluse', 'posttoolusefailure', 'permissionrequest', 'permissionresult'].includes(event.sourceEvent.toLowerCase());
-  const hasStrongIdentity = isToolEvent ? !!event.toolCallId : !!event.turnId || !!event.parentSessionId;
+  const lifecycleParent = !isToolEvent && subagentLifecycleEvent(event) ? event.parentSessionId : undefined;
+  const hasStrongIdentity = isToolEvent ? !!event.toolCallId : !!event.turnId || !!lifecycleParent;
   const identity = hasStrongIdentity
     ? hash(json([event.provider, event.sessionId, event.parentSessionId, event.sourceEvent,
-      event.kind, isToolEvent ? event.toolCallId : event.turnId]))
+      event.kind, isToolEvent ? event.toolCallId : lifecycleParent ? undefined : event.turnId]))
     : randomUUID();
   const file = join(paths, `${identity}.json`);
-  await mkdir(paths, { recursive: true, mode: 0o700 });
+  await Promise.all([paths, tempDir].map(directory => mkdir(directory, { recursive: true, mode: 0o700 })));
   try {
-    await writeAtomically(file, json(event), { createOnly: true });
+    await writeAtomically(file, json(event), { createOnly: true, tempDir });
   } catch (error) {
     if (errorCode(error) !== 'EEXIST') throw error;
+    return;
   }
+  // Readers compare opaque tokens, so concurrent publishers need no shared counter or lock.
+  await writeAtomically(eventChangePath(home), `${Date.now()}-${randomUUID()}`, { tempDir });
   await maintainEvents(paths).catch(() => undefined);
 }
 
