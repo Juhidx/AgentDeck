@@ -1,10 +1,15 @@
 import { CopilotQuotaSnapshot } from '../../shared/quotas';
 import { hash, object } from '../files';
+import { agentDeckHome } from '../paths';
+import { defaultQuotaAccount, quotaSnapshotPath } from '../quota-scope';
 import { CopilotAuth } from './copilot-auth';
+import { QuotaCollection, SharedQuotaCache } from './shared-cache';
 
 const entitlementUrl = 'https://api.github.com/copilot_internal/user';
 const regularTtlMs = 45_000;
 const manualTtlMs = 500;
+const requestTimeoutMs = 5000;
+const maxRateLimitMs = 24 * 60 * 60 * 1000;
 const unavailable: CopilotQuotaSnapshot = { provider: 'copilot', status: 'unavailable' };
 const authRequired: CopilotQuotaSnapshot = { provider: 'copilot', status: 'auth-required' };
 const disabled: CopilotQuotaSnapshot = { provider: 'copilot', status: 'unavailable', disabled: true };
@@ -14,56 +19,54 @@ interface CopilotCollectorOptions {
   request?: typeof fetch;
   clock?: () => number;
   enabled?: () => boolean;
+  home?: string;
 }
 
 export class CopilotQuotaCollector {
   readonly provider = 'copilot';
-  private cache: { identity: string; checkedAt: number; snapshot: CopilotQuotaSnapshot } | undefined;
-  private retryAt = 0;
+  private readonly cache: SharedQuotaCache<CopilotQuotaSnapshot>;
   private readonly auth: CopilotAuth;
   private readonly request: typeof fetch;
   private readonly clock: () => number;
   private readonly enabled: () => boolean;
+  private readonly home: string;
 
-  constructor({ auth = new CopilotAuth(), request = fetch, clock = Date.now, enabled = () => true }: CopilotCollectorOptions = {}) {
+  constructor({ auth = new CopilotAuth(), request = fetch, clock = Date.now, enabled = () => true,
+    home = agentDeckHome() }: CopilotCollectorOptions = {}) {
     this.auth = auth;
     this.request = request;
     this.clock = clock;
     this.enabled = enabled;
+    this.home = home;
+    this.cache = new SharedQuotaCache(quotaSnapshotPath(home, 'copilot', 'github.com', defaultQuotaAccount), parseCopilotSnapshot, {
+      busySnapshot: unavailable, waitMs: requestTimeoutMs + 500, clock,
+    });
   }
 
   async collect(force = false): Promise<CopilotQuotaSnapshot> {
-    if (!this.enabled()) {
-      this.cache = undefined;
-      return disabled;
-    }
+    if (!this.enabled()) return disabled;
     const token = await this.auth.token();
     if (!this.enabled()) return disabled;
-    if (!token) {
-      this.cache = undefined;
-      return authRequired;
-    }
-    const identity = hash(token);
-    const now = this.clock();
-    if (this.retryAt > now) return unavailable;
-    if (this.cache?.identity === identity && now - this.cache.checkedAt >= 0 &&
-        now - this.cache.checkedAt < (force ? manualTtlMs : regularTtlMs) && !crossedReset(this.cache, now)) {
-      return this.cache.snapshot;
-    }
-    const snapshot = await this.read(token);
-    if (!this.enabled()) return disabled;
-    this.cache = { identity, checkedAt: this.clock(), snapshot };
-    return snapshot;
+    if (!token) return authRequired;
+
+    // Both clients must resolve a credential before reading its cache. A rotated or different token gets a separate slot.
+    const scope = hash(`agentdeck:copilot-quota\0${this.home}\0${token}`);
+    const snapshot = await this.cache.load(force ? manualTtlMs : regularTtlMs, async () => {
+      if (!this.enabled()) return;
+      const reading = await this.read(token);
+      if (this.enabled()) return reading;
+    }, scope);
+    return this.enabled() ? snapshot : disabled;
   }
 
-  private async read(token: string): Promise<CopilotQuotaSnapshot> {
+  private async read(token: string): Promise<QuotaCollection<CopilotQuotaSnapshot>> {
     try {
       // VS Code uses this entitlement endpoint. GitHub does not expose it as a stable public REST contract.
       const response = await this.request(entitlementUrl, {
         headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'User-Agent': 'AgentDeck' },
-        redirect: 'error', signal: AbortSignal.timeout(5000),
+        redirect: 'error', signal: AbortSignal.timeout(requestTimeoutMs),
       });
-      if (response.ok) return normalizeCopilotQuota(await readQuotaJson(response), this.clock());
+      if (response.ok) return { snapshot: normalizeCopilotQuota(await readQuotaJson(response), this.clock()) };
       void response.body?.cancel().catch(() => undefined);
       const retryAfter = response.headers.get('retry-after');
       if (response.status === 429 || (response.status === 403 &&
@@ -71,23 +74,43 @@ export class CopilotQuotaCollector {
         const now = this.clock();
         const retrySeconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter ?? '') - now;
         const resetDelay = Number(response.headers.get('x-ratelimit-reset')) * 1000 - now;
-        this.retryAt = now + Math.max(regularTtlMs, Number.isFinite(retrySeconds) ? retrySeconds : 0,
-          Number.isFinite(resetDelay) ? resetDelay : 0);
-        return unavailable;
+        const delay = Math.min(maxRateLimitMs, Math.max(regularTtlMs, Number.isFinite(retrySeconds) ? retrySeconds : 0,
+          Number.isFinite(resetDelay) ? resetDelay : 0));
+        return { snapshot: unavailable, retryAt: now + delay };
       }
-      return response.status === 401 || response.status === 403 ? authRequired : unavailable;
+      return { snapshot: response.status === 401 || response.status === 403 ? authRequired : unavailable };
     } catch {
-      return unavailable;
+      return { snapshot: unavailable };
     }
   }
 }
 
-function crossedReset(cache: { checkedAt: number; snapshot: CopilotQuotaSnapshot }, now: number): boolean {
-  if (cache.snapshot.status !== 'available') return false;
-  return cache.snapshot.windows.some(window => {
-    const reset = Date.parse(window.resetsAt ?? '');
-    return reset > cache.checkedAt && reset <= now;
-  });
+function parseCopilotSnapshot(raw: unknown): CopilotQuotaSnapshot | undefined {
+  const value = object(raw);
+  if (value?.provider !== 'copilot') return;
+  if (value.status === 'auth-required') return authRequired;
+  if (value.status === 'unavailable') return unavailable;
+  if (value.status !== 'available' || typeof value.observedAt !== 'string' || !Number.isFinite(Date.parse(value.observedAt)) ||
+      !Array.isArray(value.windows) || value.windows.length !== 1) return;
+
+  const window = object(value.windows[0]);
+  const usedPercent = window?.usedPercent;
+  if (window?.kind !== 'primary' || window.durationMinutes !== null || typeof usedPercent !== 'number' ||
+      !Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 100) return;
+  const resetsAt = quotaResetTime(window.resetsAt);
+  if (resetsAt === null && window.resetsAt !== null) return;
+
+  const premium = object(value.premium);
+  const unit = premium?.unit;
+  const limit = quotaNumber(premium?.limit);
+  const used = premium?.used === null ? null : quotaNumber(premium?.used);
+  if ((unit !== 'requests' && unit !== 'credits') || !limit || used === undefined || (used !== null && used > limit)) return;
+  const resetDate = resetsAt === null ? quotaCalendarDate(premium?.resetDate) : undefined;
+  return {
+    provider: 'copilot', status: 'available', observedAt: new Date(value.observedAt).toISOString(),
+    premium: { used, limit, unit, ...(resetDate && { resetDate }) },
+    windows: [{ kind: 'primary', usedPercent, durationMinutes: null, resetsAt }],
+  };
 }
 
 export function normalizeCopilotQuota(payload: unknown, now = Date.now()): CopilotQuotaSnapshot {

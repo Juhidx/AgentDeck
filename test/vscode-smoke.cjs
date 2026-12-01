@@ -210,10 +210,10 @@ async function verifyCopilot(extension, initial) {
   CopilotAuth.prototype.token = async () => 'fixture-editor';
   CopilotQuotaCollector.prototype.read = async accessToken => {
     requestToken = accessToken;
-    return normalizeCopilotQuota({
+    return { snapshot: normalizeCopilotQuota({
       quota_snapshots: { premium_interactions: { entitlement: 200, remaining: 150 } },
       quota_reset_date_utc: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-    });
+    }) };
   };
   Dashboard.prototype.update = function (snapshot, ...args) {
     if (snapshot.provider === 'copilot') reading = snapshot;
@@ -225,6 +225,8 @@ async function verifyCopilot(extension, initial) {
     assert.deepEqual(copilot.premium, { used: 50, limit: 200, unit: 'requests' });
     assert.deepEqual(reading, copilot);
     assert.equal(requestToken, 'fixture-editor');
+    CopilotQuotaCollector.prototype.read = async () => assert.fail('A second client should use the shared Copilot snapshot');
+    assert.deepEqual(await new CopilotQuotaCollector().collect(), copilot);
     console.log('AgentDeck published a fixture Copilot Premium reading through the quota dashboard.');
   } finally {
     await config.update('enable', false, target);

@@ -152,12 +152,15 @@ agentdeck quotas copilot --refresh
 ```
 
 Set `agentDeck.copilot.enable` to `false` to disable collection in VS Code.
-The standalone command queries GitHub only when invoked. AgentDeck keeps the
-most recent Copilot reading in memory for the current editor window and sends
-the credential only to GitHub's HTTPS entitlement endpoint. GitHub does not
-document that endpoint as a public REST API, so quota availability depends on
-the plan, token access, and response format. GitHub Enterprise Server is
-outside the scope of this GitHub.com collector.
+AgentDeck resolves the active credential before looking at the shared cache
+under `AGENTDECK_HOME/quotas`. VS Code windows and CLI invocations using the
+same credential share recent readings and honor the same rate-limit cooldown.
+The cache holds up to eight recent readings or cooldowns, keyed by an opaque
+local fingerprint. Tokens and GitHub account names stay out of the cache.
+AgentDeck sends the credential only to GitHub's HTTPS entitlement endpoint.
+GitHub does not document that endpoint as a public REST API, so quota
+availability depends on the plan, token access, and response format.
+This collector supports GitHub.com.
 [VS Code entitlement endpoint](https://github.com/microsoft/vscode/blob/main/extensions/copilot/CONTRIBUTING.md)
 
 ## Local quota history, pace, and context

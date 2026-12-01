@@ -1,9 +1,11 @@
 const assert = require('node:assert/strict');
-const { spawnSync } = require('node:child_process');
-const { mkdir, mkdtemp, rm, writeFile } = require('node:fs/promises');
+const { execFile, spawnSync } = require('node:child_process');
+const { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
+const { setTimeout } = require('node:timers/promises');
+const { promisify } = require('node:util');
 const { CopilotAuth, readLocalCopilotToken } = require('../dist/runtime/quotas/copilot-auth');
 const { CopilotQuotaCollector, normalizeCopilotQuota } = require('../dist/runtime/quotas/copilot');
 const { QuotaCollectorRegistry } = require('../dist/runtime/quotas/registry');
@@ -13,6 +15,14 @@ const unavailable = { provider: 'copilot', status: 'unavailable' };
 const authRequired = { provider: 'copilot', status: 'auth-required' };
 const premium = { entitlement: 300, remaining: 210, percent_remaining: 70 };
 const response = { quota_reset_date_utc: '2027-01-01T00:00:00Z', quota_snapshots: { premium_interactions: premium } };
+const cli = join(__dirname, '../dist/runtime/cli.js');
+const runAsync = promisify(execFile);
+
+async function temporaryQuotaHome(t) {
+  const home = await mkdtemp(join(tmpdir(), 'agentdeck-copilot-cache-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  return home;
+}
 
 test('Copilot normalizes Premium counts and reset times without returning account data', () => {
   const account = { ...response, login: 'fixture-private-login' };
@@ -75,12 +85,12 @@ test('credentials are resolved in order and fallback files are scoped to a singl
   assert.equal(await readLocalCopilotToken([root]), 'fixture-legacy');
 });
 
-test('background and manual refreshes use a credential-scoped cache and refresh across resets', async () => {
+test('background and manual refreshes share only the active credential and refresh across resets', async t => {
   let time = now;
   let token = 'fixture-first';
   const calls = [];
-  const collector = new CopilotQuotaCollector({
-    clock: () => time, auth: new CopilotAuth([async () => token]),
+  const options = {
+    home: await temporaryQuotaHome(t), clock: () => time, auth: new CopilotAuth([async () => token]),
     request: async (url, options) => {
       assert.equal(url, 'https://api.github.com/copilot_internal/user');
       assert.equal(options.redirect, 'error');
@@ -88,26 +98,30 @@ test('background and manual refreshes use a credential-scoped cache and refresh 
       calls.push(options.headers.Authorization);
       return Response.json({ ...response, quota_reset_date_utc: new Date(now + 1000).toISOString() });
     },
-  });
+  };
+  const collector = new CopilotQuotaCollector(options);
+  const secondWindow = new CopilotQuotaCollector(options);
   assert.equal((await collector.collect()).status, 'available');
-  assert.equal((await collector.collect()).status, 'available');
+  assert.equal((await secondWindow.collect()).status, 'available');
   time += 600;
   await collector.collect(true);
   time += 400;
   await collector.collect();
   token = 'fixture-second';
-  await collector.collect();
+  await secondWindow.collect();
+  token = 'fixture-first';
+  await secondWindow.collect();
   token = undefined;
   assert.deepEqual(await collector.collect(), authRequired);
   assert.deepEqual(calls, ['Bearer fixture-first', 'Bearer fixture-first', 'Bearer fixture-first', 'Bearer fixture-second']);
 });
 
-test('disabled and signed-out collection sends no request', async () => {
+test('disabled and signed-out collection sends no request', async t => {
   let enabled = false;
   let authCalls = 0;
   let requests = 0;
   const collector = new CopilotQuotaCollector({
-    enabled: () => enabled, auth: new CopilotAuth([async () => { authCalls++; }]),
+    home: await temporaryQuotaHome(t), enabled: () => enabled, auth: new CopilotAuth([async () => { authCalls++; }]),
     request: async () => { requests++; return Response.json(response); },
   });
   assert.deepEqual(await collector.collect(), { ...unavailable, disabled: true });
@@ -118,7 +132,7 @@ test('disabled and signed-out collection sends no request', async () => {
   assert.equal(requests, 0);
 });
 
-test('Copilot maps rejected credentials and malformed responses and backs off on rate limiting', async () => {
+test('Copilot maps request failures and shares the rate-limit cooldown across instances', async t => {
   let time = now;
   const replies = [
     new Response(null, { status: 401 }),
@@ -128,15 +142,16 @@ test('Copilot maps rejected credentials and malformed responses and backs off on
     new Response(null, { status: 404 }),
     Response.json(response),
   ];
-  const collector = new CopilotQuotaCollector({
-    clock: () => time, auth: new CopilotAuth([async () => 'fixture-token']),
+  const options = {
+    home: await temporaryQuotaHome(t), clock: () => time, auth: new CopilotAuth([async () => 'fixture-token']),
     request: async () => replies.shift(),
-  });
+  };
+  const collector = new CopilotQuotaCollector(options);
   assert.deepEqual(await collector.collect(), authRequired);
   time += 500;
   assert.deepEqual(await collector.collect(true), unavailable);
   time += 59_999;
-  assert.deepEqual(await collector.collect(true), unavailable);
+  assert.deepEqual(await new CopilotQuotaCollector(options).collect(true), unavailable);
   assert.equal(replies.length, 4);
   for (const delay of [1, 500, 500]) {
     time += delay;
@@ -144,6 +159,33 @@ test('Copilot maps rejected credentials and malformed responses and backs off on
   }
   time += 500;
   assert.equal((await collector.collect(true)).status, 'available');
+});
+
+test('Copilot bounds stored credential slots and replaces a corrupt cache', async t => {
+  const home = await temporaryQuotaHome(t);
+  let time = now;
+  let token = 'fixture-0';
+  let requests = 0;
+  const collector = new CopilotQuotaCollector({
+    home, clock: () => time, auth: new CopilotAuth([async () => token]),
+    request: async () => { requests++; return Response.json({ ...response, login: 'private-account' }); },
+  });
+  for (let index = 0; index < 10; index++) {
+    time++;
+    token = `fixture-${index}`;
+    assert.equal((await collector.collect()).status, 'available');
+  }
+  const directory = join(home, 'quotas');
+  const [name] = await readdir(directory);
+  const file = join(directory, name);
+  const stored = await readFile(file, 'utf8');
+  assert.doesNotMatch(stored, /fixture-|private-account/);
+  assert.equal(Object.keys(JSON.parse(stored).entries).length, 8);
+
+  await writeFile(file, 'corrupt cache');
+  assert.equal((await collector.collect()).status, 'available');
+  assert.equal(requests, 11);
+  assert.equal(Object.keys(JSON.parse(await readFile(file, 'utf8')).entries).length, 1);
 });
 
 test('the registry isolates provider failures and refreshes the available providers together', async () => {
@@ -188,7 +230,7 @@ test('the standalone quota command resolves gh and local auth and prints only no
     assert.equal(options.headers.Authorization, 'Bearer ' + expected);
     return Response.json(${JSON.stringify({ ...response, login: 'fixture-private-login' })});
   };`);
-  const run = () => spawnSync(process.execPath, ['--require', preload, join(__dirname, '../dist/runtime/cli.js'), 'quotas', 'copilot', '--refresh'],
+  const run = () => spawnSync(process.execPath, ['--require', preload, cli, 'quotas', 'copilot', '--refresh'],
     { env, encoding: 'utf8', timeout: 10_000 });
   const signedOut = run();
   assert.equal(signedOut.status, 0, signedOut.stderr);
@@ -206,3 +248,57 @@ test('the standalone quota command resolves gh and local auth and prints only no
   assert.deepEqual(JSON.parse(fromGh.stdout).premium, { used: 90, limit: 300, unit: 'requests' });
   assert.doesNotMatch(fromGh.stdout, /fixture-gh|fixture-private-login/);
 });
+
+test('overlapping standalone Copilot refreshes issue one request across processes', async t => {
+  const root = await temporaryQuotaHome(t);
+  const preload = join(root, 'fetch.cjs');
+  const requests = join(root, 'requests.log');
+  const secondReady = join(root, 'second-ready');
+  const release = join(root, 'release');
+  await writeFile(preload, `
+    const { appendFile, access, writeFile } = require('node:fs/promises');
+    const { setTimeout } = require('node:timers/promises');
+    require('node:child_process').execFile = async (file, args, options, callback) => {
+      if (process.env.AGENTDECK_FIXTURE_CHILD === 'second') await writeFile(${JSON.stringify(secondReady)}, '');
+      callback(null, 'fixture-shared-token');
+    };
+    global.fetch = async () => {
+      await appendFile(${JSON.stringify(requests)}, process.env.AGENTDECK_FIXTURE_CHILD + '\\n');
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        if (await access(${JSON.stringify(release)}).then(() => true, () => false)) break;
+        await setTimeout(10);
+      }
+      return Response.json(${JSON.stringify(response)});
+    };
+  `);
+  const start = child => runAsync(process.execPath, ['--require', preload, cli, 'quotas', 'copilot', '--refresh'], {
+    env: { ...process.env, AGENTDECK_HOME: root, AGENTDECK_FIXTURE_CHILD: child, NODE_OPTIONS: '' },
+    timeout: 10_000,
+  });
+  const children = [start('first')];
+  try {
+    await waitForFile(requests);
+    children.push(start('second'));
+    await waitForFile(secondReady);
+    await writeFile(release, '');
+    const results = await Promise.all(children);
+    assert.ok(results.every(result => result.stderr === ''));
+    const [first, second] = results.map(result => JSON.parse(result.stdout));
+    assert.equal(first.status, 'available');
+    assert.deepEqual(second, first);
+    assert.equal((await readFile(requests, 'utf8')).trim(), 'first');
+  } finally {
+    await writeFile(release, '');
+    await Promise.allSettled(children);
+  }
+});
+
+async function waitForFile(path) {
+  const deadline = Date.now() + 4000;
+  while (Date.now() < deadline) {
+    if (await access(path).then(() => true, () => false)) return;
+    await setTimeout(15);
+  }
+  assert.fail('Timed out waiting for the fixture process');
+}
