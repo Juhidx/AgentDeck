@@ -1,34 +1,33 @@
 import { mkdir, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { CodexQuotaSnapshot, QuotaWindow } from '../shared/quotas';
 import { readCodexQuotas } from './codex';
-import { hash, json, object, writeAtomically } from './files';
+import { json, object, writeAtomically } from './files';
 import { withFileLock } from './locks';
 import { agentDeckHome, codexHome } from './paths';
 import { startQuotaResetWatcher } from './quota-reset-watcher';
 import { rememberQuotaResets } from './quota-resets';
+import { defaultQuotaAccount, quotaSnapshotPath } from './quota-scope';
 
-export async function sharedCodexQuotas(refresh = false): Promise<CodexQuotaSnapshot> {
+export async function sharedCodexQuotas(refresh = false, accountId = defaultQuotaAccount): Promise<CodexQuotaSnapshot> {
   const provider = codexHome();
   const home = agentDeckHome();
-  const snapshot = await loadCodexQuotas(provider, home, refresh);
+  const snapshot = await loadCodexQuotas(provider, quotaSnapshotPath(home, 'codex', provider, accountId), refresh);
   if (snapshot.status === 'available') {
-    await rememberQuotaResets(snapshot, provider, home).catch(() => undefined);
+    await rememberQuotaResets(snapshot, provider, home, Date.now(), accountId).catch(() => undefined);
   }
   await startQuotaResetWatcher(home).catch(() => undefined);
   return snapshot;
 }
 
-async function loadCodexQuotas(provider: string, home: string, refresh: boolean): Promise<CodexQuotaSnapshot> {
-  const directory = join(home, 'quotas');
-  const file = join(directory, `codex-${hash(provider)}.json`);
+async function loadCodexQuotas(provider: string, file: string, refresh: boolean): Promise<CodexQuotaSnapshot> {
   const freshAfter = Date.now() - (refresh ? 500 : 15_000);
   const cached = await readCache(file, freshAfter);
   if (cached) return cached;
 
   try {
-    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
     return await withFileLock(`${file}.lock`, async () => {
       const latest = await readCache(file, freshAfter);
       if (latest) return latest;

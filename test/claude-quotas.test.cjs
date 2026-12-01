@@ -45,6 +45,7 @@ test('normalizes documented Claude status line fields and keeps unavailable wind
   assert.deepEqual(reading, {
     provider: 'claude', status: 'available', observedAt: new Date(now).toISOString(),
     windows: [{ kind: 'primary', durationMinutes: 300, usedPercent: 42.5, resetsAt: new Date(reset * 1000).toISOString() }],
+    replaceWindows: true,
     context: { usedPercent: 37, capacityTokens: 200_000 },
   });
   assert.deepEqual(normalizeClaudeStatusline({ context_window: { used_percentage: 0 } }, now).windows, []);
@@ -90,6 +91,10 @@ test('generated status line opens the stable launcher, captures readings and pre
   run(process.execPath, [cli, 'claude-statusline'], env, '{"context_window":{"used_percentage":null}}');
   assert.equal(cliJson(env, 'quotas', 'claude').context, undefined);
   assert.equal(cliJson(env, 'quotas', 'claude').windows.length, 2);
+  run(process.execPath, [cli, 'claude-statusline'], env, JSON.stringify({ rate_limits: { five_hour: { used_percentage: 66, resets_at: reset * 1000 } } }));
+  assert.deepEqual(cliJson(env, 'quotas', 'claude').windows.map(window => [window.kind, window.resetsAt]), [['primary', new Date(reset * 1000).toISOString()]]);
+  run(process.execPath, [cli, 'claude-statusline'], env, JSON.stringify({ rate_limits: { seven_day: { used_percentage: 10, resets_at: new Date(reset * 1000).toISOString() } } }));
+  assert.deepEqual(cliJson(env, 'quotas', 'claude').windows.map(window => [window.kind, window.resetsAt]), [['secondary', new Date(reset * 1000).toISOString()]]);
   assert.equal(cliJson({ ...env, CLAUDE_CONFIG_DIR: join(env.CLAUDE_CONFIG_DIR, 'another profile') }, 'quotas', 'claude').status, 'no-data');
 });
 

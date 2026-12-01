@@ -3,6 +3,7 @@ import { access } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { alertText, AlertRecord } from '../../shared/alerts';
+import { errorCode } from '../files';
 import { installedRuntime, launcherPath } from '../install';
 import { agentDeckHome } from '../paths';
 import { claimAlert, finishAlert } from './router';
@@ -38,7 +39,12 @@ export async function deliverDesktopAlert(id: string, home = agentDeckHome()): P
   try {
     const command = desktopCommand(claimed.alert, claimed.sound);
     if (command) {
-      await promisify(execFile)(command.executable, command.args, { windowsHide: true, timeout: 8000 });
+      const run = promisify(execFile);
+      const options = { windowsHide: true, timeout: 8000 };
+      await run(command.executable, command.args, options).catch(error => {
+        if (command.executable !== 'notify-send' || errorCode(error) !== 'ENOENT') throw error;
+        return run('/usr/bin/notify-send', command.args, options);
+      });
       delivery = 'sent';
     }
   } catch {
@@ -57,7 +63,7 @@ export function desktopCommand(alert: AlertRecord, sound: boolean, platform = pr
     }
     case 'linux': {
       const hint = sound ? 'string:sound-name:message-new-instant' : 'bool:suppress-sound:true';
-      return { executable: '/usr/bin/notify-send', args: ['--app-name=AgentDeck', '--hint', hint, title, body] };
+      return { executable: 'notify-send', args: ['--app-name=AgentDeck', '--hint', hint, title, body] };
     }
     default: return undefined;
   }

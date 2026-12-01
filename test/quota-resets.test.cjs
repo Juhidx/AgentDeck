@@ -18,7 +18,7 @@ const iso = value => new Date(value).toISOString();
 async function temporaryHomes(t) {
   const home = await mkdtemp(join(tmpdir(), 'AgentDeck quota resets '));
   const env = { ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'provider home') };
-  t.after(() => rm(home, { recursive: true, force: true }));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return { home, env };
 }
 
@@ -96,6 +96,19 @@ test('deadline jitter across a minute boundary keeps the latest reset time and t
   assert.equal(history[0].id, 'legacy-reset-id');
   assert.equal(history[0].event.resetsAt, iso(boundary + 1000));
   assert.equal((await readQuotaResets(home)).length, 2);
+});
+
+test('saved account schedules in the same provider home each produce their own alert', async t => {
+  const { home, env } = await temporaryHomes(t);
+  const now = Date.now();
+  const snapshot = quotaSnapshot(now, now + 5000, now + 60_000);
+  await rememberQuotaResets(snapshot, env.CODEX_HOME, home, now, 'acct_one');
+  await rememberQuotaResets(snapshot, env.CODEX_HOME, home, now, 'acct_two');
+  await processDueQuotaResets(home, now + 5000);
+  await processDueQuotaResets(home, now + 6000);
+  const history = (await readAlerts(home)).history;
+  assert.deepEqual(history.map(entry => entry.event.accountId).sort(), ['acct_one', 'acct_two']);
+  assert.notEqual(history[0].id, history[1].id);
 });
 
 test('watcher retries transient reads and releases its lock when the reset category is disabled', async t => {

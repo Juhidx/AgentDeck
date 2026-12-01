@@ -8,6 +8,7 @@ import { errorCode } from './files';
 import { installedRuntime, launcherPath } from './install';
 import { lockIsHeld, LockBusyError, withFileLock } from './locks';
 import { agentDeckHome } from './paths';
+import { defaultQuotaAccount } from './quota-scope';
 import { markQuotaResetHandled, readQuotaResets, resetCatchUpMs } from './quota-resets';
 
 const scheduleCheckMs = 15_000;
@@ -77,6 +78,7 @@ export async function processDueQuotaResets(home = agentDeckHome(), now = Date.n
       const alert = await routeQuotaReset(entry.id, {
         kind: 'quota.reset', provider: entry.provider, window: entry.window,
         resetsAt: new Date(entry.resetsAt).toISOString(), occurredAt: new Date(now).toISOString(),
+        ...(entry.accountId !== defaultQuotaAccount && { accountId: entry.accountId }),
       }, home);
       // The alert's claim is atomic. A restarted watcher can resume a queued alert without repeating a sent one.
       if (alert.delivery === 'queued') await queueDesktopAlert(alert.id, home);
