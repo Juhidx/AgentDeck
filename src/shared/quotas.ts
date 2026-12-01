@@ -31,8 +31,17 @@ export function quotaWindowName(window: QuotaResetWindow): string {
   return window === 'five-hour' ? '5-hour' : 'Weekly';
 }
 
+export type UsageResetGrantKind = 'full' | 'five-hour' | 'weekly' | 'fable' | 'other';
+
+export interface UsageResetGrant {
+  kind: UsageResetGrantKind;
+  expiresAt: string | null;
+  count: number;
+}
+
 export type CodexQuotaSnapshot =
-  | { provider: 'codex'; status: 'available'; observedAt: string; windows: QuotaWindow[]; context?: CodexContextSnapshot }
+  | { provider: 'codex'; status: 'available'; observedAt: string; windows: QuotaWindow[];
+    context?: CodexContextSnapshot; resetGrants?: UsageResetGrant[] }
   | { provider: 'codex'; status: 'no-data' | 'unreadable' };
 
 export interface CodexConversationContext {
@@ -54,7 +63,8 @@ export interface ClaudeContextReading {
 }
 
 export type ClaudeQuotaSnapshot =
-  | { provider: 'claude'; status: 'available'; observedAt: string; windows: QuotaWindow[]; context?: ClaudeContextReading }
+  | { provider: 'claude'; status: 'available'; observedAt: string; windows: QuotaWindow[];
+    context?: ClaudeContextReading; resetGrants?: UsageResetGrant[] }
   | { provider: 'claude'; status: 'no-data' | 'unreadable' };
 
 export type CopilotQuotaSnapshot =

@@ -4,6 +4,8 @@ import { syncInstalledRuntime } from '../runtime/install';
 import { antigravityHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
 import { AntigravityQuotaCollector } from '../runtime/quotas/antigravity';
+import { ClaudeQuotaCollector } from '../runtime/quotas/claude';
+import { CodexQuotaCollector } from '../runtime/quotas/codex-grants';
 import { CopilotAuth, readGhToken, readLocalCopilotToken } from '../runtime/quotas/copilot-auth';
 import { CopilotQuotaCollector } from '../runtime/quotas/copilot';
 import { createQuotaCollectorRegistry } from '../runtime/quotas/registry';
@@ -32,6 +34,8 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   const registry = createQuotaCollectorRegistry({
     copilot, antigravity,
+    codex: new CodexQuotaCollector({ enabled: () => vscode.workspace.getConfiguration('agentDeck.codex').get('fetchResetGrants', false) }),
+    claude: new ClaudeQuotaCollector({ enabled: () => vscode.workspace.getConfiguration('agentDeck.claudeCode').get('fetchUsageLimits', false) }),
     onFailure: provider => {
       if (!disposed) output.appendLine(`${quotaProviderNames[provider]} quota refresh failed.`);
     },
@@ -61,7 +65,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.onDidChangeWindowState(state => scheduler.setFocus(state.focused)),
     vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration('agentDeck.refresh')) scheduler.configure(refreshSettings());
-      if (event.affectsConfiguration('agentDeck.copilot.enable') || event.affectsConfiguration('agentDeck.antigravity')) {
+      if (event.affectsConfiguration('agentDeck.copilot.enable') || event.affectsConfiguration('agentDeck.antigravity') ||
+          event.affectsConfiguration('agentDeck.codex.fetchResetGrants') || event.affectsConfiguration('agentDeck.claudeCode.fetchUsageLimits')) {
         void scheduler.refreshAfterCurrent().catch(onRefreshFailure);
       }
     }),

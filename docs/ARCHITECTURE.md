@@ -199,6 +199,8 @@ Statuses reflect the verified codebase audit of `D:\Projects\AgentDeck`: `[DONE]
 │   ├── claude-{profileHash}-{accountId}.json    # Named saved account
 │   ├── antigravity-{profileHash}.json          # Default profile, with bounded local hub slots
 │   ├── copilot-{profileHash}.json              # Bounded credential-scoped readings and rate-limit cooldowns
+│   ├── codex-{grantProfileHash}.json            # Opt-in reset inventory, normalized only
+│   ├── claude-{usageProfileHash}.json           # Opt-in usage and reset inventory, separate from status line state
 │   └── history/{provider}-{accountId}.jsonl     # Bounded rolling quota samples for pace/burn-rate
 ├── quota-resets.json                            # Scheduled WindowResetSchedule[] (NOT UsageResetGrant!)
 ├── quota-reset-watcher.lock/                    # Leader lock for detached watch-quota-resets

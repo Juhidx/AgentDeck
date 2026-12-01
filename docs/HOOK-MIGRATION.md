@@ -139,6 +139,23 @@ reset times, and context usage locally. Subscription windows appear only when
 Claude Code supplies them. The bridge uses the supported status line input and
 works with Claude Code's own sign-in. [Claude Code status line documentation](https://code.claude.com/docs/en/statusline).
 
+## Read-only usage limit resets
+
+Enable `agentDeck.codex.fetchResetGrants` to read available resets using the
+existing ChatGPT sign-in in `CODEX_HOME`. Enable
+`agentDeck.claudeCode.fetchUsageLimits` to add Claude subscription usage and
+available resets to the local status line data. Both settings default to off.
+On macOS, the Claude Keychain entry is used only for the default profile
+when the credentials file is absent. The local status line stays available
+when the remote read fails.
+
+The CLI accepts the same opt-ins through `AGENTDECK_CODEX_RESET_GRANTS=1`
+and `AGENTDECK_CLAUDE_USAGE_LIMITS=1`. The readings list available resets
+in expiration order and leave redemption to the provider. AgentDeck reads the
+existing access credential and keeps tokens and grant IDs out of quota data.
+[Codex reset-credit reader](https://github.com/openai/codex/blob/main/codex-rs/backend-client/src/client/rate_limit_resets.rs)
+[Claude usage limit resets](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset)
+
 ## GitHub Copilot Premium usage
 
 The Quotas tab shows the Premium allowance as requests or AI credits, with a

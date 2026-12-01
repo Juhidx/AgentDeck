@@ -219,6 +219,8 @@ function renderQuotaSnapshot(snapshot) {
   observed.className = 'muted';
   observed.textContent = `Last received ${new Date(snapshot.observedAt).toLocaleString()}`;
   const sections = snapshot.windows.map(window => renderWindow(window, snapshot.pace?.[window.kind]));
+  const grants = renderResetGrants(snapshot.resetGrants);
+  if (grants) sections.push(grants);
   if (snapshot.context) {
     if (!snapshot.windows.length) {
       const message = document.createElement('p');
@@ -230,6 +232,29 @@ function renderQuotaSnapshot(snapshot) {
   }
   container.replaceChildren(...sections, observed);
   if (restoreFocus) container.querySelector('.conversation-context select')?.focus();
+}
+
+function renderResetGrants(grants = []) {
+  const now = Date.now();
+  const available = grants.filter(grant => grant.expiresAt === null || Date.parse(grant.expiresAt) > now);
+  if (!available.length) return;
+  const names = { full: 'Full reset (Weekly + 5 hr)', 'five-hour': '5-hour reset', weekly: 'Weekly reset',
+    fable: 'Fable reset', other: 'Usage limit reset' };
+  function describe(grant) {
+    const expires = grant.expiresAt ? ` · Expires ${new Date(grant.expiresAt).toLocaleString()}` : '';
+    return `${names[grant.kind]}${grant.count > 1 ? ` ×${grant.count}` : ''}${expires}`;
+  }
+  const group = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = `Usage limit resets · ${describe(available[0])}`;
+  const items = document.createElement('ul');
+  for (const grant of available) {
+    const row = document.createElement('li');
+    row.textContent = describe(grant);
+    items.append(row);
+  }
+  group.append(summary, items);
+  return group;
 }
 
 function renderConversationContext(context, provider, label) {

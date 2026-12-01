@@ -57,6 +57,9 @@ exports.run = async function () {
   if (process.env.AGENTDECK_SMOKE_ANTIGRAVITY === '1') {
     await verifyAntigravity(extension, allQuotas.antigravity);
   }
+  if (process.env.AGENTDECK_SMOKE_USAGE_GRANTS === '1') {
+    await verifyUsageGrants(allQuotas);
+  }
   if (process.env.AGENTDECK_SMOKE_CODEX_CONTEXT === '1') {
     assert.equal(snapshot.context.active.usedPercent, 25);
     assert.equal(snapshot.context.active.usedTokens, 50_000);
@@ -258,6 +261,8 @@ async function verifyAntigravity(extension, initial) {
   await once(server, 'listening');
   const port = server.address().port;
   const hub = join(directory, `hub_${port}.json`);
+  const transcriptDirectory = join(process.env.ANTIGRAVITY_HOME, 'brain', 'smoke-conversation', '.system_generated', 'logs');
+  const transcript = join(transcriptDirectory, 'transcript.jsonl');
   const { Dashboard } = loadedModule(extension, 'dist', 'extension', 'dashboard.js');
   const { update } = Dashboard.prototype;
   let reading;
@@ -268,14 +273,66 @@ async function verifyAntigravity(extension, initial) {
   try {
     await mkdir(directory, { recursive: true });
     await writeFile(hub, JSON.stringify({ pid: process.pid, httpPort: port, csrfToken: 'smoke-token' }));
+    await mkdir(transcriptDirectory, { recursive: true });
+    await writeFile(transcript, [
+      JSON.stringify({ type: 'USER_INPUT', content: 'Review usage for reader@example.test' }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 3000, cache_read_tokens: 2000, context_window_size: 10000 }),
+    ].join('\n'));
     const { antigravity } = await vscode.commands.executeCommand('agentDeck.refreshAll');
     assert.deepEqual(antigravity.windows.map(window => [window.pool, window.usedPercent]), [['gemini', 40], ['claude-gpt', 80]]);
+    assert.equal(antigravity.context.active.usedPercent, 50);
+    assert.doesNotMatch(JSON.stringify(antigravity), /reader@example/);
     assert.deepEqual(reading, antigravity);
     console.log('AgentDeck published both quota pools from a local Antigravity fixture hub.');
   } finally {
     Dashboard.prototype.update = update;
     await rm(hub, { force: true });
+    await rm(transcript, { force: true });
     await new Promise(resolve => server.close(resolve));
+  }
+}
+
+async function verifyUsageGrants(initial) {
+  const codex = vscode.workspace.getConfiguration('agentDeck.codex');
+  const claude = vscode.workspace.getConfiguration('agentDeck.claudeCode');
+  const target = vscode.ConfigurationTarget.Global;
+  assert.equal(codex.get('fetchResetGrants'), false);
+  assert.equal(claude.get('fetchUsageLimits'), false);
+  assert.equal(initial.codex.resetGrants, undefined);
+  assert.equal(initial.claude.resetGrants, undefined);
+  assert.ok(process.env.CODEX_HOME && process.env.CLAUDE_CONFIG_DIR, 'Use dedicated provider fixtures');
+  await mkdir(process.env.CLAUDE_CONFIG_DIR, { recursive: true });
+  const codexAuth = join(process.env.CODEX_HOME, 'auth.json');
+  const claudeAuth = join(process.env.CLAUDE_CONFIG_DIR, '.credentials.json');
+  const originalFetch = global.fetch;
+  const expiry = new Date(Date.now() + 2 * 3600_000).toISOString();
+  await writeFile(codexAuth, JSON.stringify({ tokens: { access_token: 'fixture-codex-token' } }), { flag: 'wx' });
+  await writeFile(claudeAuth, JSON.stringify({ claudeAiOauth: { accessToken: 'fixture-claude-token' } }), { flag: 'wx' });
+  global.fetch = async (url, options) => {
+    assert.equal(options.method, 'GET');
+    if (url === 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits') {
+      assert.equal(options.headers.Authorization, 'Bearer fixture-codex-token');
+      return Response.json({ credits: [{ status: 'available', reset_type: 'codex_rate_limits', expires_at: expiry }] });
+    }
+    assert.equal(url, 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1');
+    assert.equal(options.headers.Authorization, 'Bearer fixture-claude-token');
+    return Response.json({ seven_day: { utilization: 49, resets_at: expiry },
+      cedar_ember: { eligible: true, grants: [{ type: 'weekly', resets_left: 2, ends_at: expiry }] } });
+  };
+  try {
+    await codex.update('fetchResetGrants', true, target);
+    await claude.update('fetchUsageLimits', true, target);
+    const { codex: codexReading, claude: claudeReading } = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    assert.equal(codexReading.windows[0].usedPercent, 42);
+    assert.deepEqual(codexReading.resetGrants, [{ kind: 'full', expiresAt: expiry, count: 1 }]);
+    assert.equal(claudeReading.windows[0].usedPercent, 49);
+    assert.deepEqual(claudeReading.resetGrants, [{ kind: 'weekly', expiresAt: expiry, count: 2 }]);
+    console.log('AgentDeck published opt-in Codex and Claude usage reset grants from fixtures.');
+  } finally {
+    await codex.update('fetchResetGrants', undefined, target);
+    await claude.update('fetchUsageLimits', undefined, target);
+    await Promise.all([rm(codexAuth, { force: true }), rm(claudeAuth, { force: true })]);
+    global.fetch = originalFetch;
   }
 }
 

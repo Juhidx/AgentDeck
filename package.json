@@ -95,6 +95,18 @@
           "default": false,
           "scope": "application",
           "description": "Run the installed Antigravity CLI usage command when the local hub cannot provide quotas."
+        },
+        "agentDeck.codex.fetchResetGrants": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Read available usage limit resets from ChatGPT using the existing Codex sign-in."
+        },
+        "agentDeck.claudeCode.fetchUsageLimits": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Read subscription usage and limit resets from Anthropic using the existing Claude Code sign-in."
         }
       }
     },
@@ -142,7 +154,7 @@
   "scripts": {
     "build": "node scripts/clean-build.cjs && tsc -p tsconfig.json && node scripts/bundle-runtime.cjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test test/codex.test.cjs test/hooks.test.cjs test/activity.test.cjs test/quota-resets.test.cjs test/claude-quotas.test.cjs test/cursor.test.cjs test/kimi.test.cjs test/quota-history.test.cjs test/quota-low.test.cjs test/quota-refresh.test.cjs test/copilot-quotas.test.cjs test/antigravity-quotas.test.cjs",
+    "test": "npm run build && node --test test/codex.test.cjs test/hooks.test.cjs test/activity.test.cjs test/quota-resets.test.cjs test/claude-quotas.test.cjs test/cursor.test.cjs test/kimi.test.cjs test/quota-history.test.cjs test/quota-low.test.cjs test/quota-refresh.test.cjs test/copilot-quotas.test.cjs test/antigravity-quotas.test.cjs test/usage-grants.test.cjs",
     "vscode:prepublish": "npm run build",
     "package:vsix": "vsce package --no-dependencies --out dist/agentdeck.vsix",
     "package:runtime": "npm run build && npm pack --pack-destination dist"

@@ -1,9 +1,9 @@
 import { QuotaProvider, QuotaProviderSnapshot, QuotaSample, QuotaSnapshots } from '../../shared/quotas';
-import { readClaudeQuotas } from '../claude-quotas';
 import { claudeHome, codexHome } from '../paths';
-import { sharedCodexQuotas } from '../quota-cache';
 import { QuotaHistory } from '../quota-history';
 import { AntigravityQuotaCollector } from './antigravity';
+import { ClaudeQuotaCollector } from './claude';
+import { CodexQuotaCollector } from './codex-grants';
 import { CopilotQuotaCollector } from './copilot';
 
 interface QuotaCollector<P extends QuotaProvider> {
@@ -50,16 +50,19 @@ export class QuotaCollectorRegistry {
 interface RegistryOptions {
   copilot?: CopilotQuotaCollector;
   antigravity?: AntigravityQuotaCollector;
+  claude?: ClaudeQuotaCollector;
+  codex?: CodexQuotaCollector;
   onFailure?: (provider: QuotaProvider) => void;
 }
 
 export function createQuotaCollectorRegistry({
-  copilot = new CopilotQuotaCollector(), antigravity = new AntigravityQuotaCollector(), onFailure,
+  copilot = new CopilotQuotaCollector(), antigravity = new AntigravityQuotaCollector(),
+  claude = new ClaudeQuotaCollector(), codex = new CodexQuotaCollector(), onFailure,
 }: RegistryOptions = {}): QuotaCollectorRegistry {
   const history = new QuotaHistory();
   return new QuotaCollectorRegistry({
-    codex: { collect: force => sharedCodexQuotas(force), readHistory: () => history.read('codex', codexHome()) },
-    claude: { collect: () => readClaudeQuotas(), readHistory: () => history.read('claude', claudeHome()) },
+    codex: { collect: force => codex.collect(force), readHistory: () => history.read('codex', codexHome()) },
+    claude: { collect: force => claude.collect(force), readHistory: () => history.read('claude', claudeHome()) },
     copilot,
     antigravity,
   }, onFailure);
