@@ -225,10 +225,9 @@ media/analytics/                   # Vanilla ES2022 DOM/SVG/CSS, strict CSP (zer
    - Native Node `>=22.15` `.jsonl.zst` support (RFC 8878 18-byte header validation, hard size caps, graceful Node `20.x` fallback, optional standalone-Node delegation if Electron lacks Zstd).
    - Scroll-preserving live DOM patching (`120ms`/`500ms` deferral), large-corpus streaming benchmarks, Axe/ARIA keyboard tests, zero-PII grep gate on `~/.agentdeck/analytics/`, and `test/vscode-smoke.cjs` verification.
 
-### Explicit Non-Goals (Do Not Build in v1)
-- ❌ **Gamified Achievements** (178 rules, 50 themes, ~40 modules, 52+ PNGs) → replaced by 5 lightweight factual stats (active days, current/longest streak, 7-day peak) projected cleanly on `All Time`.
-- ❌ **Claude OAuth token mutation / write-back** → hard violation of AgentDeck's read-only token rule.
-- ❌ **BYOK remote AI Advice & Usage Optimizer** → AgentDeck already has local CLI `Relay` (Milestone E) and keeps prompts local.
-- ❌ **GitHub OAuth `public_repo` auto-publisher** → local SVG export + Markdown copy requires zero OAuth scopes.
-- ❌ **Session delete-to-trash** → keep provider source logs strictly read-only.
-- ❌ **8-locale i18n** → design clean copy structures, ship crisp English first.
+### Final Scope Alignment (Updated for Full Capability Parity)
+Per user direction to carry forward **all** user-facing capabilities of `Claude Code Usage 2.5.2`, the authoritative product docs (`REQUIREMENTS.md`, `docs/SOURCE-BASELINE.md`, `docs/ARCHITECTURE.md`, `docs/FLOWS.md`, `docs/UI-DESIGN.md`, `docs/ACCEPTANCE.md`) now include:
+- ✅ **Opt-in BYOK AI Advice & Usage Optimizer** (default OFF, `WeakMap`-sealed exact preview bytes, `SecretStorage`-only key, local feedback/snooze/comparable-task pairing).
+- ✅ **Optional Local Milestones (`enableAchievements`)** — re-engineered cleanly as **programmatic vector SVG badges** (zero raster PNG bloat, zero indexer coupling, decoupled from 17 MB artwork).
+- ✅ **Optional explicit `public_repo`-only GitHub Heatmap Publish** (strictly opt-in, exact target modal confirmation; preview & local export stay zero-network).
+- ❌ **Still strictly excluded (hard safety/architecture boundaries):** Claude OAuth token mutation/write-back, session delete-to-trash, 52+ raster achievement PNG assets, and monolithic `webview.js` / scattered provider `if/else` branching.

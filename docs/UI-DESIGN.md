@@ -13,6 +13,9 @@ Reference layout mockups live in `docs/mockups/`:
 - **Quotas Tab & Unified Status Bar:** [tab-quotas.jpg](./mockups/tab-quotas.jpg)
 - **Live Tab & Alerts Tab:** [tab-live-and-alerts.jpg](./mockups/tab-live-and-alerts.jpg)
 - **Relay Tab & Multi-Account Manager Drawer:** [tab-relay-and-accounts.jpg](./mockups/tab-relay-and-accounts.jpg)
+- **Simple Sidebar → Main Editor Deep Usage Explorer (Today / 30 Days / Drill-Down):** [analytics-overview.jpg](./mockups/analytics-overview.jpg)
+- **Deep Usage Explorer — Projects 30/90d Matrix, Content Attribution, Insights & Opt-In BYOK Advice:** [analytics-projects-and-insights.jpg](./mockups/analytics-projects-and-insights.jpg)
+- **Deep Usage Explorer — Non-Summing Compare, Preview-First Export, Vector Milestones & Local Data Inventory:** [analytics-compare-and-export.jpg](./mockups/analytics-compare-and-export.jpg)
 
 > **Mockup vs. Spec Reconciliation Notes:**
 > 1. **Tab bar style**: Use VS Code native **bottom-underline tabs** with a pill count badge (`Live 3`, matching `media/dashboard.css:25-36` and `tab-live-and-alerts.jpg` / `tab-relay-and-accounts.jpg`) as the single canonical style; `tab-quotas.jpg`'s filled pill tab is illustrative only.
@@ -80,6 +83,7 @@ Replace ad-hoc string messages and provider sniffing (`dashboard.ts` / `media/da
 | `ui:togglePercentMode` | `{}` | Toggle global `Used` vs `Left` display mode. |
 | `ui:toggleMaskEmails` | `{}` | Toggle global email masking across headers, tooltips, chat titles, and accounts. |
 | `ui:openSettings` | `{ query?: string }` | Open VS Code settings filtered to `agentDeck`. |
+| `ui:openAnalytics` | `{ provider?: Provider, tab?: AnalyticsViewTab }` | Open or reveal the singleton Main Editor `"AgentDeck: Usage Analytics"` `WebviewPanel` pre-selected to the requested provider/view. *(Only addition to sidebar RPC; `ExtensionToWebview` stays unchanged.)* |
 | `ui:copySummary` | `{}` | Copy formatted plain-text quota summary to clipboard. |
 | `ui:showDiagnostics` | `{}` | Open AgentDeck Diagnostics report (Output channel / markdown preview). |
 | `live:dismissSession` | `{ provider: Provider, sessionId: string }` | Dismiss a finished/stale row (`Remove this row`). |
@@ -114,7 +118,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 ## 5. Detailed Tab Blueprints
 
 ### 5.1 Global Chrome (Always Visible)
-- **Header (`view/title` actions OR compact webview header — single source, no duplicate buttons)**: Refresh (`$(refresh)`), Mute/Snooze (`$(bell)` / `$(bell-slash)`), Mask Emails (`$(eye)` / `$(eye-closed)`), Settings (`$(settings-gear)`).
+- **Header (`view/title` actions OR compact webview header — single source, no duplicate buttons)**: Refresh (`$(refresh)`), Deep Usage Analytics (`$(graph)` — opens Main Editor Explorer; hidden when `agentDeck.analytics.enable === false`), Mute/Snooze (`$(bell)` / `$(bell-slash)`), Mask Emails (`$(eye)` / `$(eye-closed)`), Settings (`$(settings-gear)`).
 - **Underline Tab Bar (`role="tablist"`)**: `Quotas`, `Live` (pill badge showing `active + waiting` count; hidden when `0`), `Alerts`, `Relay` (pill badge when durable jobs are running). Full `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation preserved from SOL 6.2.
 - **Pinned Bottom Alert Strip**: Compact single-line status (`Sound On · Last: Codex finished (09:11)` or `Muted until 10:30`) with one-click Mute toggle; clicking the text switches to `Alerts`.
 - **Footer**: `Updated just now · Copy summary · Diagnostics`.
@@ -140,9 +144,11 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 │ Context  gpt-6.2-sol (High)          14% · 114.4K/828.4K │
 │ [███──────────────────────────────]                      │
 │ [Latest: Implement AgentDeck hook... ▾]        714K left │
-│ Limits as of 2m ago                                      │
+│ Limits as of 2m ago                       Deep Usage ↗ │
 └──────────────────────────────────────────────────────────┘
 ```
+
+*(Appending the muted inline `Deep Usage ↗` link on the existing footer row adds **0px** vertical height and keeps the sidebar card completely free of charts or tables.)*
 
 - **Usage limit resets section** (Codex opt-in & Claude Code):
   - Placed directly between **Usage limits** and **Context**.
@@ -193,8 +199,8 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 - **Primary Status Bar Item (`agentDeck.quotas`)**:
   - Formats (`descriptive` | `compact` | `minimal`), `% used` / `% left` mode, threshold warning colors (yellow at warning threshold e.g. `<=20%` left, red at critical e.g. `<=5%` left), compact live-agent count (`● 3 live` when `>0`), and bell-slash icon when muted.
   - **Rich Markdown Hover Tooltip (`vscode.MarkdownString`)**:
-    - Security: **MUST** use scoped command trust `tooltip.isTrusted = { enabledCommands: ['agentDeck.open', 'agentDeck.refresh', 'agentDeck.togglePercentMode', 'agentDeck.snoozeAlerts'] }` (NEVER blanket `isTrusted = true`!) AND escape all dynamic interpolated labels (account names, model names, plan tiers) before injecting into Markdown.
-    - Content: Per-provider ASCII bar table, `% used (% left)`, `Resets in (local time)`, burn-rate/pace forecast bullets (respecting the `>=2` samples / `>=5m` guard), active live sessions count, and footer command links (`Show left instead` · `Open AgentDeck`).
+    - Security: **MUST** use scoped command trust `tooltip.isTrusted = { enabledCommands: ['agentDeck.open', 'agentDeck.openAnalytics', 'agentDeck.refresh', 'agentDeck.togglePercentMode', 'agentDeck.snoozeAlerts'] }` (NEVER blanket `isTrusted = true`!) AND escape all dynamic interpolated labels (account names, model names, plan tiers) before injecting into Markdown.
+    - Content: Per-provider ASCII bar table, `% used (% left)`, `Resets in (local time)`, burn-rate/pace forecast bullets (respecting the `>=2` samples / `>=5m` guard), active live sessions count, and footer command links (`Show left instead` · `Open AgentDeck` · `Usage Analytics`).
 - **Optional Second Status Bar Item (`agentDeck.contextWindow`)**: Controlled by `agentDeck.contextWindow.display` (`auto | antigravity | claudeCode | codex | all | off`), positioned adjacent to `agentDeck.quotas`.
 
 ---
@@ -209,3 +215,48 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 | **Unreadable / Error** | Sanitized message with OS error code (`EACCES`, `EBUSY`) and `Diagnostics` link; **never** leave Refresh or action buttons permanently disabled. |
 | **Reset Due** | Window with `resetsAt <= now` shows `Reset due` / `0%` effective usage in status bar and schedules a backoff re-read. |
 | **Accessibility** | Preserve `role="tablist"`, `role="tab"`, `aria-selected`, `aria-controls`, `role="tabpanel"`, `aria-pressed` on filter chips, `role="status"` on live updates, `:focus-visible` outlines, WCAG AA contrast, and keyboard-operable dropdowns & drawers. |
+
+---
+
+## 7. Deep Usage Explorer (`agentDeck.usageAnalytics` — Dedicated Main Editor `WebviewPanel`)
+
+To preserve the simplicity and instant responsiveness of the Activity Bar sidebar (`agentDeck.dashboard`), all long-term usage analytics (carrying forward `Claude Code Usage 2.5.2`'s full analytical depth across all 6 AgentDeck providers) live inside a **dedicated singleton VS Code Editor `WebviewPanel`** (`"AgentDeck: Usage Analytics"`, `viewType: 'agentDeck.usageAnalytics'`, `retainContextWhenHidden: false`, with `WebviewPanelSerializer` reload restoration).
+
+- **Surface rationale:** Opening in `ViewColumn.Active` gives dense stacked charts, 90-day Project × Day matrices, multi-column tables, and 3-provider side-by-side Compare full width (`900–1600px`) without forcing users to stretch the sidebar across their code. Users can monitor `Live`/`Quotas` in the sidebar simultaneously, dismiss the Explorer with `Ctrl+W` (cancelling active workers and freeing memory), or dock it into a split column / Secondary Side Bar via responsive `@container` layout (adapts cleanly down to `~500px`).
+- **Assets & CSP:** Vanilla ES2022 DOM + inline semantic `<svg>` inside `media/analytics/` (`analytics.js`, `analytics-charts.js`, `analytics-export.js`, `analytics.css`) with zero chart libraries and strict CSP (`default-src 'none'; script-src ${cspSource}; style-src ${cspSource}; img-src ${cspSource} data:;` — zero inline `<script>`, zero `onclick=` handlers, all dynamic text rendered via `textContent`).
+
+### 7.1 Two-Level Navigation & View Availability
+
+1. **Primary Bar — Provider Switcher (`role="tablist"`):** `[CC] Claude Code` · `[CX] Codex` · `[AG] Antigravity` · `[CP] Copilot` · `[CR] Cursor` · `[KM] Kimi Code` | `Compare` (shown when `>=2` providers have indexed data), paired with a compact utility strip (`Index Status / Progress + Cancel`, `Refresh`, `Auto-Refresh Pause`, `Timezone · Currency`).
+2. **Secondary Bar — Contextual Analytical Views (`role="tablist"`):** Dynamically exposes only tabs backed by each provider's `AnalyticsCapabilities` (never rendering fabricated token/cost tabs):
+
+| View Tab | Claude Code | Codex | Antigravity | Copilot | Cursor / Kimi | Compare |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Today** | 24h zero-filled chart, 4 KPIs, composition, models, Today's attribution (`>=5%`), opt-in efficiency chips, Weekly Pace | 24h chart, 4 KPIs (`API-Eq`, `Processed`, `Uncached`, `Cache Hit`), composition, models & efforts, limits & quality flags | 24h chart (UTC-hour projected), 4 KPIs, composition, models & efforts, optional CLI quota | Quota & request trend | Hook turns & 24h active hours | — |
+| **30 Days** | Rolling 30 civil days + 6-metric bar & stacked composition + zero-I/O click-to-24h drill-down | Same + indexed-subtotal progress indicator | Same (computed in memory from UTC-hour buckets) | 30d quota history | 30d session/turn trend | — |
+| **All Time** | Monthly (oldest-first) → Daily → 24h drill-down + Weekly API-Equivalent Value + factual streaks/peaks | Same | Same (Weekly Value splits `gemini` & `claude-gpt` pools, excludes `>=99.5%` saturated overage) | All-time quota history | Active days & streaks | Side-by-side non-summing KPI cards + per-provider Weekly Value timelines |
+| **Sessions** | Searchable/sortable (7d/30d/All + model filter), Resume in extension/CLI, opt-in sandboxed `enableScripts: false` Conversation Viewer | Root / Subagent / Reviewer tree, effort badges, patch/tool/compaction counts, memory-only redacted titles | Root / Subagent / Checkpoint counts, effort suffixes | Hook/MCP sessions | Hook sessions + subagents | — |
+| **Projects** | 30/90d **Project × Day Matrix** (`Heatmap` / `Stacked Bars` / `Stacked Area` × `Day`/`Week`/`Month`, HMAC project filters) + Git/Folder/Flat table + Cost/msg | Same 30/90d Matrix + sortable table | Hook-correlated workspace basenames (`~/.agentdeck/sessions/`) + Matrix; honest `Unattributed` fallback for pre-hook logs | — | Workspace basename activity | — |
+| **Insights** | Calibrated numeric Content Breakdown + Efficiency chips + Cache Warmth TTL + Experimental Insights (5 cards) + numeric-first Costliest Turns + Usage Diagnostics + **opt-in BYOK AI Advice & Usage Optimizer** | 5 deterministic numeric structural rules + paste-ready constraints + Usage Diagnostics + Advice Effectiveness pairing | Role/effort/checkpoint efficiency summary | — | — | — |
+| **Branches** | Sortable Git branch & dynamic Workflow runs tables | Omitted | Omitted | — | — | — |
+| **Export** | Preview-first Activity Heatmap, Share Card SVG, CSV/JSON, optional explicit public-only GitHub publish | Activity Heatmap, CSV/JSON | Activity Heatmap, CSV/JSON | CSV/JSON | Activity Heatmap, CSV/JSON | Combined Activity Heatmap (Tokens) & Stacked-Panel Amount Heatmap (never summed!) |
+| **Milestones** | Optional (`enableAchievements`): lightweight programmatic **vector SVG** badges (streaks, peaks, token/equivalent tiers, showcase export) | Same | Same | — | Activity streaks | — |
+| **Data & Settings** | Shared `~/.agentdeck/analytics/preferences.json`, custom pricing JSON, display currency (`≈`), value-free Local Data Inventory table + granular Rebuild / Clear actions | Same | Same | Same | Same | Same |
+
+### 7.2 Chart Semantic Palette & Scroll-Deferred Live Patching
+
+- **Chart Tokens (WCAG AA on Dark, Light, and High-Contrast via `@media (forced-colors: active)`):**
+  - Background: `var(--vscode-editor-background)` (distinguishing the full editor Explorer from `--vscode-sideBar-background`).
+  - Fresh Input: `var(--vscode-charts-blue, #3b82f6)` · Cache Read: `var(--vscode-charts-green, #22c55e)` · Cache Write (5m/1h): `var(--vscode-charts-yellow, #eab308)` · Output / Reasoning: `var(--vscode-charts-purple, #a855f7)` · Unpriced / Partial: `var(--vscode-disabledForeground)` with dashed stroke (`stroke-dasharray: 3 2`) — never rendered as `$0.00`.
+- **Non-Destructive Live Patching:** Incoming background index checkpoints update only live data regions without replacing the full document; active scrolling defers patches (`120ms` quiet / `500ms` max) while preserving horizontal/vertical scroll offsets, active focus, `<details>` state, and text selection ranges.
+- **Sandboxed Conversation Viewer (`conversation-viewer.ts`):** Strictly isolated in a separate `enableScripts: false` `WebviewPanel` (never inside the script-enabled Explorer), HTML-escaped, secret-redacted, and capped to the last 10 turns.
+
+### 7.3 Scoped Explorer RPC Contract (`src/shared/rpc.ts`)
+
+| Direction | Message `type` | Purpose |
+| :--- | :--- | :--- |
+| Host → Explorer | `analytics:init` / `analytics:navigate` / `analytics:snapshot` / `analytics:progress` / `analytics:compare` | Non-blocking cache hydration, provider/tab deep-link switching, live incremental snapshot delivery, `250ms`-coalesced backfill progress, and side-by-side compare data. |
+| Host → Explorer | `analytics:exportPreview` / `analytics:advicePreview` / `analytics:adviceResult` / `analytics:inventory` / `analytics:preferences` / `analytics:feedback` | Immutable accepted SVG/Markdown preview artifacts, `WeakMap`-sealed exact BYOK request preview & result, value-free local data inventory, confirmed preferences, and inline errors. |
+| Explorer → Host | `analytics:ready` / `analytics:selectProvider` / `analytics:selectTab` / `analytics:refresh` / `analytics:cancelIndexing` | Mount handshake, lazy provider check, tab switching, foreground refresh, and safe worker cancellation. |
+| Explorer → Host | `analytics:openConversation` / `analytics:resumeSession` / `analytics:patchPreferences` / `analytics:refreshPricing` | Open separate script-disabled Conversation Viewer, resume Claude session, persist shared `preferences.json`, and trigger explicit manual LiteLLM pricing refresh. |
+| Explorer → Host | `analytics:previewExport` / `analytics:saveExport` / `analytics:publishGitHub` / `analytics:prepareAdvice` / `analytics:sendAdvice` / `analytics:feedbackAdvice` / `analytics:dataAction` | Preview-first local exports (with read-back byte check), optional explicit `public_repo` GitHub publish, `WeakMap`-sealed BYOK advice & local feedback/snooze, and modal-confirmed derived-data rebuild/clear. |

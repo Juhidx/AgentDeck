@@ -1,10 +1,13 @@
 # AgentDeck requirements
 
 AgentDeck combines Quota Nexus 1.2.10, Frenemy 2.0.0 with Snitch 0.1.1,
-Notifier 0.3.1, and Codex Accounts Manager 0.1.22 into one VS Code extension
-with a companion runtime. Supported providers are **Antigravity**, **Claude
-Code**, **Codex**, **GitHub Copilot**, **Cursor**, and **Kimi**. Users can
-see quotas and live jobs in one place, switch between multiple accounts
+Notifier 0.3.1, Codex Accounts Manager 0.1.22, and the deep usage analytics
+capabilities of **Claude Code Usage 2.5.2** (`GrowthJack.claude-code-usage`)
+into one VS Code extension with a companion runtime. Supported providers are
+**Antigravity**, **Claude Code**, **Codex**, **GitHub Copilot**, **Cursor**,
+and **Kimi**. Users can see quotas and live jobs in a compact, fast sidebar,
+open a full-width Deep Usage Explorer for long-term token, cache, cost,
+project, session, and insight analytics, switch between multiple accounts
 (Codex, Claude Code, Antigravity), delegate work across supported agents, and
 receive desktop and sound alerts while VS Code is closed.
 
@@ -42,14 +45,14 @@ receive desktop and sound alerts while VS Code is closed.
 
 ## Provider × capability matrix
 
-| Provider | Quotas & Context | Usage Limit Resets | Multi-Account | Live Jobs & Subagents | Delegation / MCP | Notifications & Hooks |
-| --- | --- | --- | --- | --- | --- | --- |
-| **Antigravity** | Local server quotas, `agy` hub discovery, transcript context + 10-conv dropdown | — | Yes (switch & sign-in) | `AgyFeed` + hooks | `agy` MCP adapter + CLI | Global/workspace hooks + alerts |
-| **Claude Code** | Local logs + opt-in OAuth usage limits | Yes (grants + dropdown) | Yes (`.credentials.json` switch + auto-switch) | Hooks (`SubagentStart`/`Stop`) | `claude` MCP adapter + durable jobs | Full Claude hooks + alerts |
-| **Codex** | Local rollout logs + context | Yes (opt-in grants + dropdown) | Yes (`auth.json` switch, OAuth/import, auto-switch) | Hooks + forked-rollout subagents | `codex` MCP adapter + durable jobs | Codex hooks + JSON stdout contract |
-| **GitHub Copilot** | GitHub sign-in / `gh` / local config quota | — | — | `Snitch` Copilot branding | Bidirectional `copilot` MCP (piped stdin) + durable jobs | Best-effort MCP `notify` tool |
-| **Cursor** | Status / hook-derived state (graceful if no quota API) | — | — | Hooks + live session rows | — (unless CLI added) | First-class Cursor `hooks.json` adapter + alerts |
-| **Kimi** | Status / hook-derived state (graceful if no quota API) | — | — | Hooks + live session rows | `kimi` MCP adapter + durable jobs | First-class Kimi config adapter + alerts |
+| Provider | Quotas & Context | Usage Limit Resets | Deep Usage Analytics | Multi-Account | Live Jobs & Subagents | Delegation / MCP | Notifications & Hooks |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Antigravity** | Local server quotas, `agy` hub discovery, transcript context + 10-conv dropdown | — | Full UTC-hour transcript indexing, effort/pool-split Weekly Value (overage-excluded), sessions, hook-correlated projects | Yes (switch & sign-in) | `AgyFeed` + hooks | `agy` MCP adapter + CLI | Global/workspace hooks + alerts |
+| **Claude Code** | Local logs + opt-in read-only OAuth usage limits | Yes (grants + dropdown) | Full JSONL indexing (4-bucket + 5m/1h cache TTL, cross-file dedup), API-eq cost (Anthropic/Bedrock), sessions, projects matrix, branches/workflows, content attribution, insights, exports | Yes (`.credentials.json` switch + auto-switch) | Hooks (`SubagentStart`/`Stop`) | `claude` MCP adapter + durable jobs | Full Claude hooks + alerts |
+| **Codex** | Local rollout logs + context | Yes (opt-in grants + dropdown) | Full rollout indexing (`.jsonl` + native `.jsonl.zst` on Node ≥22.15), `last_token_usage` + fork-prefix lineage dedup, strict API-eq cost, models & efforts, sessions, projects matrix, 5 numeric structural insights, exports | Yes (`auth.json` switch, OAuth/import, auto-switch) | Hooks + forked-rollout subagents | `codex` MCP adapter + durable jobs | Codex hooks + JSON stdout contract |
+| **GitHub Copilot** | GitHub sign-in / `gh` / local config quota | — | Historical Premium quota trend + MCP/hook session counts (no fabricated token costs) | — | `Snitch` Copilot branding | Bidirectional `copilot` MCP (piped stdin) + durable jobs | Best-effort MCP `notify` tool |
+| **Cursor** | Status / hook-derived state (graceful if no quota API) | — | Hook-derived daily/monthly turn & session activity, streaks, workspace-basename projects (no fabricated token costs) | — | Hooks + live session rows | — (unless CLI added) | First-class Cursor `hooks.json` adapter + alerts |
+| **Kimi** | Status / hook-derived state (graceful if no quota API) | — | Hook-derived daily/monthly turn & session activity, streaks, workspace-basename projects (no fabricated token costs) | — | Hooks + live session rows | `kimi` MCP adapter + durable jobs | First-class Kimi config adapter + alerts |
 
 ## UI and VS Code integration (Option B — Single Tabbed Webview)
 
@@ -95,9 +98,135 @@ receive desktop and sound alerts while VS Code is closed.
   and durable async job inspection/management.
 - **Status Bar**: Unified status bar with threshold warning colors, rich
   markdown hover tooltip (ASCII bars, burn-rate pace forecasts, reset times,
-  quick actions), live active-agent indicator, mute indicator, and Quota
-  Nexus's optional second status bar item for Context Window
-  (`agentDeck.contextWindow.display`).
+  quick actions including `Usage Analytics`), live active-agent indicator, mute
+  indicator, and Quota Nexus's optional second status bar item for Context
+  Window (`agentDeck.contextWindow.display`).
+- **Simple sidebar + Full-width Deep Usage Explorer (`agentDeck.usageAnalytics`)**:
+  - The Activity Bar sidebar (`Quotas | Live | Alerts | Relay`) MUST stay
+    simple, compact, and fast (zero historical charts, tables, or cold-start
+    backfill scanning inside the sidebar).
+  - Full-depth historical analytics (matching `Claude Code Usage 2.5.2`) opens
+    as a dedicated, singleton **VS Code Editor `WebviewPanel`** (`"AgentDeck:
+    Usage Analytics"`) launched from one sidebar header icon, a muted inline
+    `Deep Usage ↗` footer link on each provider card (pre-selecting that
+    provider), the status bar tooltip, the Command Palette, or standalone CLI
+    (`agentdeck analytics ...`). Closing the tab disposes its webview, cancels
+    active indexing workers, and frees in-memory caches.
+
+## Deep usage analytics & historical insights (Claude Code Usage parity)
+
+Carry forward the full analytical depth of `Claude Code Usage 2.5.2` across
+**Claude Code**, **Codex**, and **Antigravity** (with honest degraded activity/
+quota views for **Copilot**, **Cursor**, and **Kimi**) in both the VS Code
+Editor Explorer and the standalone CLI (`agentdeck analytics ...`):
+
+- **Unified timezone-agnostic incremental indexing**: Persist one rebuildable
+  per-`(provider, homeHash)` UTC-hour bucket index under
+  `~/.agentdeck/analytics/` using atomic writes, directory locks, worker-thread
+  offloading, bounded streaming I/O budgets, incremental byte-offset tail reads,
+  and zero JSONL body reads on warm unchanged refreshes. Changing display
+  timezone re-projects all time scopes and hourly drill-downs in memory with
+  zero index rebuild. Support Codex compressed `.jsonl.zst` logs via native
+  Node `>=22.15` Zstd with RFC 8878 18-byte header validation, anti-zip-bomb
+  ceilings, and graceful degradation on Node `20.x`.
+- **Provider-truthful token & cache accounting**:
+  - **Claude Code**: 4 disjoint buckets (`input`, `cache_creation` split into
+    `5m` @ `1.25x` and `1h` @ `2.0x`, `cache_read` @ `0.1x`, `output`) with
+    cross-file `(messageId, requestId)` deduplication keeping the largest usage
+    vector (never double-counting `thinking` + `text` rows).
+  - **Codex**: Prefer `last_token_usage` with `(total, last)` replay
+    deduplication, 16-byte SHA-256 fork-prefix lineage deduplication, and
+    active/archive exact-copy reconciliation. Respect that Codex `input_tokens`
+    *includes* `cached_input_tokens`, `reasoning_output_tokens` is a subset of
+    `output_tokens`, and `last_token_usage.total_tokens` is active context
+    window size (never attributed usage).
+  - **Antigravity**: Respect that Antigravity `input_tokens` is *uncached fresh
+    input only* (`inputTotal = input_tokens + cache_read_tokens`), deduplicate
+    by `step_index` (last-wins), and parse model effort/tier suffixes.
+- **Multi-vendor pricing & honest API-equivalent cost**:
+  - Label all subscription-tier dollar figures explicitly as **API-equivalent
+    cost estimates** (never bills or invoices) alongside visible
+    **pricing coverage %** (`pricedTokens / totalTokens`).
+  - Provide strict/exact lookup for Codex, Antigravity, Weekly Value, and
+    Amount Heatmaps (unknown models stay `Unpriced (—)` — no silent family
+    guesses) and estimated lookup for Claude interactive views (Anthropic
+    direct + AWS Bedrock `+10%` in-region toggle).
+  - Support bounded `customModelPricing` JSON overrides (wildcards + `0` /
+    `"ignore"`), explicit manual single-flight LiteLLM catalog refresh, and
+    display-only currency conversion (`≈` prefix, bundled reference rates, USD
+    invariant in storage, zero exchange-rate network calls).
+- **Multi-scope timelines & 3-level drill-down**:
+  - **Today** (24-hour zero-filled chart + KPI cards + composition bar +
+    models/efforts), **Last 7 / 30 Days** (daily bars + zero-I/O click-to-hour
+    expansion), and **All Time** (oldest-first Monthly → Daily → 24-Hour
+    drill-down + **Weekly API-Equivalent Value** aligned to quota resets via
+    evidence-weighted median extrapolation, with Antigravity `gemini` /
+    `claude-gpt` pool split excluding `>=99.5%` saturated paid-overage pools).
+  - 6-metric switchable bar charts + aligned stacked token/cost composition
+    charts, scroll-deferred live DOM patching, and keyboard-accessible regions.
+- **Sessions, Projects Matrix, Branches & Workflows**:
+  - Searchable, sortable **Sessions** (7d/30d/All + model filters, role badges
+    `root`/`subagent`/`approval-reviewer`, parent lineage, effort badges,
+    structural patch/tool/compaction counts, resume in CLI/extension, and
+    opt-in read-only **Conversation Viewer** strictly isolated in a separate
+    `enableScripts: false` panel with 10-round cap and secret redaction).
+  - **Projects** with Git repo / folder / flat grouping, sortable table, and a
+    **30/90-day Project × Day Activity Matrix** (`Heatmap` / `Stacked Bars` /
+    `Stacked Area` × `Day` / `Week` / `Month` + project filter using opaque
+    HMAC handles). Join Antigravity `conversationId` against AgentDeck's own
+    hook session store (`~/.agentdeck/sessions/` `projectLabel` basenames) for
+    SQLite-free project attribution, falling back honestly to `Unattributed`.
+  - Claude-only **Branches** and **Workflows** tables (never fabricated for
+    providers whose logs do not reliably carry them).
+- **Content attribution, deterministic insights & opt-in BYOK AI Advice**:
+  - **Claude**: Calibrated numeric content breakdown (prompts, tool results,
+    assistant text, thinking, tool calls, skills, framework overhead — never
+    persisting prompt text to disk), Efficiency chips (`Cost/msg`,
+    `Tokens/msg`, realized cache savings, empirical Cache Warmth TTL), Today's
+    Usage Attribution (`>=5%`), Experimental Insights (cache-churn bill, cache
+    warmth by model, big one-shot turns `>4k`, 24h active hours, Skill ROI),
+    and opt-in Costliest Turns (numeric cost drivers by default; short redacted
+    memory-only prompt snippet only on explicit opt-in).
+  - **Codex**: All 5 purely numeric structural insights (`multi-agent-share`,
+    `effort-comparison`, `post-patch-tool-intensity`, `cache-context`,
+    `approval-reviewer-share`) with quantified evidence pills and paste-ready
+    constraint prompts.
+  - **Usage Diagnostics** (opt-in): elapsed-hour output throughput and
+    closed-day-over-closed-day deltas by model and role.
+  - **Opt-in BYOK AI Advice, Usage Optimizer & Advice Effectiveness Loop**
+    (default **OFF**): aggregates-only by default (separate opt-in for bounded
+    prompt samples), WeakMap exact-byte preview seal (`PreparedAiInvocation`)
+    guaranteeing sent bytes match the preview byte-for-byte, `SecretStorage`-only
+    API key (preserved across ordinary settings resets), and local
+    helpful/not-helpful/applied/snooze + comparable-task effectiveness tracking.
+- **Side-by-side Compare, Preview-First Sharing & Optional Local Milestones**:
+  - **Compare** (visible when `>=2` providers have indexed data): honest
+    side-by-side cards and per-provider Weekly Value timelines that **never**
+    sum USD costs or subscription quotas across providers.
+  - **Unified Sharing & Export Workspace** (preview-first, **zero network** on
+    preview & local export): Combined Activity Heatmap (Tokens) & separate
+    stacked-panel API-Equivalent Amount Heatmap (`30d`/`90d`/`1y`,
+    quantile/log/linear scales, palettes), Share Card SVG (themes & section
+    toggles), Markdown snippet, CSV, and JSON exports with immutable accepted
+    preview ID and post-write byte read-back verification. Optional explicit
+    **Publish Heatmap to GitHub** (`public_repo` scope only, verifying public
+    visibility and requiring exact `owner/repo/branch/path` modal confirmation).
+  - **Optional Local Milestones (`enableAchievements`, vector-only)**:
+    Clean, decoupled local-only milestone/streak badges (active days, streaks,
+    rolling 7-day peaks, model/effort breadth, token/equivalent tiers) rendered
+    exclusively as lightweight **programmatic SVGs** (zero raster PNG bloat,
+    zero indexer coupling, exportable as a milestone badge SVG).
+- **Local Data & Privacy Controls + Credential Safety**:
+  - Value-free live inventory table (category, location class, schema, size,
+    item count, date range, network behavior) with granular `Rebuild Index`,
+    `Clear Quota History`, `Clear Advice Data`, `Clear BYOK Secret`,
+    `Reset UI/Sharing State`, and `Clear All Derived Data` controls — never
+    deleting or modifying provider source logs.
+  - **Hard read-only credential rule**: Deep Analytics NEVER refreshes or
+    writes back Claude's `.credentials.json` or macOS Keychain (only read-only
+    quota consumption + read-only `curl` JA3/JA4 `403` fallback). Detect
+    coexisting `growthjack.claude-code-usage` in Diagnostics and warn about
+    duplicate log scanning and Claude OAuth write-back conflicts.
 
 ## Multi-account management (Codex, Claude Code, Antigravity)
 
@@ -130,6 +259,7 @@ receive desktop and sound alerts while VS Code is closed.
 | Live jobs | Show Frenemy relay jobs, native agent activity and subagents where observable (including Antigravity `AgyFeed`, Codex forked-rollout subagents, Claude `SubagentStart`/`SubagentStop`), and shell jobs. Use real chat titles for Antigravity, Codex, and Claude Code. Preserve status, progress, and heartbeats. Read existing local job records under `~/.fleet`, honor `FLEET_DIR`, and retain Codex and Antigravity log readers to fill gaps in hook coverage. |
 | Delegation | Keep Frenemy's supported CLI routes, stdio MCP adapters (including bidirectional GitHub Copilot with piped stdin), per-call `model` and `reasoning_effort` overrides, and durable async job execution across all 5 CLI adapters (`codex`, `claude`, `agy`, `copilot`, and `kimi`, upgrading Kimi from sync-only to durable parity). Preserve existing job data and worker isolation when porting the runtime. |
 | Notifications | Preserve desktop popups, sound, mute, focus suppression, minimum-duration settings, and history. Support completion, failure, and requests for input where the provider exposes those signals. Keep Cursor's and Kimi's adapters and Copilot's best-effort MCP notify tool. Label inferred idle events as such. |
+| Deep usage analytics | Carry forward `Claude Code Usage 2.5.2`'s full analytical depth (multi-scope timelines, 3-level drill-down, provider-truthful token/cache accounting, 4-mode API-equivalent pricing, Weekly Equivalent Value, Sessions + sandboxed Conversation Viewer, Projects + 30/90d Matrix, Claude Branches/Workflows, Content Attribution & Codex Structural Insights, opt-in BYOK Advice/Optimizer, non-summing Compare, preview-first SVG/Markdown/CSV/JSON exports + optional public-only GitHub publish, vector-only optional Local Milestones, and Local Data/Privacy Controls) in a dedicated Main Editor `WebviewPanel` + standalone CLI while keeping the sidebar simple and strictly read-only on Claude credentials. |
 
 Keep provider credentials inside their owning adapters. Keep raw credentials,
 full prompts, and transcripts out of shared events and routine logs; short,
@@ -204,11 +334,13 @@ into four tabs. The implementation should actively merge overlapping layers:
   hooks, matchers, and MCP registrations. Identify legacy entries by
   recognized commands and paths. Account for concurrent writers, malformed
   config, and interrupted migrations.
-- Deactivate the old Notifier, Quota Nexus, Snitch, and Codex Accounts Manager
-  extensions before cutover (Notifier's installer runs on activation and its
-  Codex/Claude uninstallers delete entire event arrays; Quota Nexus, Snitch,
-  and Codex Accounts Manager would otherwise duplicate status bars, alerts,
-  file watchers, or compete over `~/.codex/auth.json` and auto-switching).
+- Deactivate the old Notifier, Quota Nexus, Snitch, Codex Accounts Manager, and
+  Claude Code Usage (`growthjack.claude-code-usage`) extensions before cutover
+  (Notifier's installer runs on activation and its Codex/Claude uninstallers
+  delete entire event arrays; Quota Nexus, Snitch, Codex Accounts Manager, and
+  Claude Code Usage would otherwise duplicate status bars, alerts, heavy log
+  scanning, or compete over `~/.codex/auth.json` and Claude `.credentials.json`
+  OAuth write-back).
   Support optional import of existing saved Codex accounts and migrate existing
   Frenemy MCP server registrations (`~/.codex/config.toml` and equivalent
   Claude/Antigravity/Copilot configs) to AgentDeck's stable runtime launcher.
@@ -220,18 +352,23 @@ into four tabs. The implementation should actively merge overlapping layers:
 
 Preserve the full MIT notices for reused code in the repository, VSIX, and
 runtime distribution. The installed packages name Quota Nexus, Zakariya Syed
-for Frenemy and Snitch, Kamal Pulaparthi for Notifier, and **wannanbigpig**
-for Codex Accounts Manager (`0.1.22`, MIT). Carry over Frenemy's third-party
-notices and verify rights for logos, audio, and other media before including
-them. Use original assets where rights are unclear.
+for Frenemy and Snitch, Kamal Pulaparthi for Notifier, **wannanbigpig**
+for Codex Accounts Manager (`0.1.22`, MIT), and **GrowthJack** for Claude Code
+Usage (`2.5.2`, MIT). Carry over Frenemy's third-party notices and verify
+rights for logos, audio, and other media before including them (do NOT copy
+raster achievement PNGs or icon assets from `growthjack.claude-code-usage`).
+Use original vector assets where rights are unclear.
 
 Treat **both** the local Frenemy/Snitch install (17 of 109 manifest-listed
 files modified, including Snitch and relay code) **and** the local Quota Nexus
 1.2.10 install (Copilot quota, `agy` hub discovery, Antigravity transcript
 context, collapsed bars/pace ticks, and usage limit resets) — alongside
-Notifier 0.3.1 and Codex Accounts Manager 0.1.22 — as **behavioral and feature
-reference baselines** (preserving all custom fixes and MIT attribution) rather
-than a requirement to preserve four separate internal codebases.
+Notifier 0.3.1, Codex Accounts Manager 0.1.22, and **Claude Code Usage 2.5.2**
+(incremental log indexing, token/cache/pricing semantics, multi-scope charts,
+project matrix, structural/content insights, Compare, preview-first exports,
+and local data controls) — as **behavioral and feature reference baselines**
+(preserving all custom fixes and MIT attribution) rather than a requirement to
+preserve five separate internal codebases.
 
 ## Non-goals
 
@@ -263,4 +400,5 @@ Detailed technical contracts implementing these requirements live under `docs/`:
 - [Architecture](docs/ARCHITECTURE.md) — module boundaries, canonical schemas, CLI & settings reference, multi-window & security invariants.
 - [Core flows & state machines](docs/FLOWS.md) — hook contracts, session lifecycle, quota/reset pipeline, multi-account switching, and durable no-kill delegation.
 - [UI design & visual mockups](docs/UI-DESIGN.md) (`docs/mockups/`) — Option B tabbed webview layout, typed RPC contract, theme tokens, and status bar specs.
-- [Verification & acceptance gates](docs/ACCEPTANCE.md) — audit fixes (Milestone A) and concrete pass/fail criteria per milestone (Milestones B–G).
+- [Verification & acceptance gates](docs/ACCEPTANCE.md) — audit fixes (Milestone A) and concrete pass/fail criteria per milestone (Milestones B–H).
+- [Deep usage analytics research](research/README.md) — code-level analysis of `growthjack.claude-code-usage` v2.5.2, integration architecture, and Critic/Examiner synthesis.

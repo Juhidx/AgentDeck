@@ -207,3 +207,104 @@ sequenceDiagram
 2. **Honest Windows Containment (Zero `node-gyp`)**: Carry over Frenemy 2.0.0's C# non-breakaway Windows Job Object supervisor (`KILL_ON_JOB_CLOSE`), compiled on-demand via built-in .NET `csc.exe` and cached **once per user** under `~/.agentdeck/bin/windows-job-supervisor-{hash}.exe` (NOT inside each project repo), while keeping per-run state in `{project}/.worker-state/durable-jobs/runs/{id}/`.
 3. **Cross-Workspace Discovery**: Every durable job writes a lightweight pointer `{ jobId, workdir, durableRunDir }` in `~/.fleet/jobs/` so the `Relay` tab discovers all running and recent durable jobs regardless of which folder VS Code has open.
 4. **Sync Backstops & Quota Advisory**: Preserve `agy`'s high sync backstop (`tool_timeout_sec = 3600`) and startup-retry/lock serialization. Surface non-blocking `QuotaAdvisory` warnings when a target adapter's active account is `>=80%` weekly used.
+
+---
+
+## 6. Simple Sidebar → Deep Usage Explorer Handoff & UTC-Hour Worker Indexing
+
+The Activity Bar sidebar (`agentDeck.dashboard`) stays completely dormant with respect to historical log scanning. Opening the singleton Main Editor `WebviewPanel` (`"AgentDeck: Usage Analytics"`) hydrates immediately from `~/.agentdeck/analytics/{provider}-{homeHash}.index.json` and offloads incremental byte-offset scanning to `node:worker_threads`.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant SB as Simple Sidebar (Quotas) / Status Bar / CLI
+  participant AP as AnalyticsPanel (Singleton Editor WebviewPanel)
+  participant COORD as UsageAnalyticsCoordinator
+  participant WRK as worker.js (node:worker_threads)
+  participant SRC as Unified Source Readers (src/runtime/sources/)
+  participant IDX as ~/.agentdeck/analytics/{provider}-{homeHash}.index.json
+
+  SB->>AP: ui:openAnalytics / agentDeck.openAnalytics({ provider, tab })
+  alt Panel already open
+    AP->>AP: panel.reveal(panel.viewColumn, false) + postMessage(analytics:navigate)
+  else Panel closed
+    AP->>AP: createWebviewPanel('agentDeck.usageAnalytics', retainContextWhenHidden: false)
+    AP->>COORD: readCachedSnapshots() (instant, non-blocking)
+    AP-->>AP: postMessage(analytics:init) -> first paint in <100ms
+  end
+  AP->>COORD: refreshIncremental(provider) (single-flight + generation fence)
+  COORD->>WRK: startPass(provider, budget, salt)
+  WRK->>SRC: scanManifest(lstat concurrency=8, symlink/root-escape guard)
+  alt All files unchanged (dev/ino/size/mtimeMs + <=18B Zstd header)
+    WRK-->>COORD: Warm hit (0 JSONL body bytes read)
+  else Appended or new files
+    WRK->>SRC: streamByteRange([prevOffset, size)) -> UTC-hour buckets (YYYY-MM-DDTHH)
+    loop Every 250ms (UI) / 10s or 256 passes (disk checkpoint)
+      WRK-->>AP: analytics:progress (labeled "Indexed subtotal")
+      WRK->>IDX: withFileLock + writeAtomically(checkpoint)
+    end
+  end
+  WRK-->>COORD: Verified snapshot (dataRevision++)
+  COORD-->>AP: analytics:snapshot (scroll-deferred 120ms/500ms live DOM patch)
+  Note over AP,WRK: !panel.visible pauses auto-refresh; Ctrl+W (onDidDispose) cancels worker and frees memory-only caches
+```
+
+### Indexing & Timezone Invariants
+- **Timezone-Agnostic UTC-Hour Index**: All three log-indexed providers (`claude`, `codex`, `antigravity`) store compact `YYYY-MM-DDTHH` buckets per file (spilling to UTC-day only if one file exceeds `720` distinct hours). Changing `preferences.timeZone` re-projects `Today`, `7d`, `30d`, `All Time`, and `Project Matrix` in memory with **zero** JSONL re-reads or disk rebuilds; clicking any date expands its 24-hour breakdown with **zero disk I/O**.
+- **Native Zstd Capability Detection**: For Codex `.jsonl.zst` archives, check `typeof zlib.createZstdDecompress === 'function'` (Node `>=22.15`). Validate the 18-byte RFC 8878 header (single explicit-size frame, no dictionary ID, hard ceilings `2 GiB` compressed / `4 GiB` decoded / `64 MiB` window) before streaming. On Node `20.x` (or older VS Code Electron hosts), flag `zstd-unsupported-runtime`, keep all `.jsonl` totals accurate, and optionally delegate `.jsonl.zst` reads to `installedRuntime().node` when standalone Node supports Zstd.
+
+---
+
+## 7. Token Normalization, 4-Mode Pricing, Weekly Equivalent Value & Non-Summing Compare
+
+```mermaid
+flowchart TD
+  subgraph PARSE["Provider-Truthful Normalization (src/runtime/sources/)"]
+    P_CC["Claude JSONL\n· 4 disjoint buckets (input, cache_write 5m/1h, cache_read, output)\n· Cross-file (messageId, requestId) max-vector dedup\n· Numeric content buckets (prompts, tools, thinking, skills)"]
+    P_CX["Codex JSONL / ZST\n· Prefer last_token_usage (exclude active-context total_tokens!)\n· freshInput = max(0, input - cachedInput); reasoning <= output\n· Replay signature + 16B SHA-256 fork-prefix + archive dedup"]
+    P_AG["Antigravity Transcripts\n· input_tokens is FRESH ONLY -> inputTotal = input + cache_read\n· step_index last-wins + model effort suffix parse\n· Read-only join with ~/.agentdeck/sessions/ projectLabel basenames"]
+    P_OT["Copilot / Cursor / Kimi\n· Quota history + hook session/turn counts\n· ZERO fabricated token or cost numbers"]
+  end
+
+  subgraph PRICE["PricingCatalog (USD Storage Invariant)"]
+    M_STRICT["Strict / Exact Mode\n(Codex, Antigravity, Weekly Value, Amount Heatmaps)\nCustom JSON -> LiteLLM cache -> Built-in exact\nUnknown stays Unpriced (—) and lowers pricingCoverage%"]
+    M_EST["Estimated Mode\n(Claude Interactive Views)\nAnthropic direct or AWS Bedrock (+10%)\nFamily fallback allowed with capped diagnostics"]
+  end
+
+  subgraph PROJ["Projections & Honesty Guards"]
+    WV["Weekly API-Equivalent Value\n· Reads shared ~/.agentdeck/quotas/history/\n· Evidence-weighted median extrapolation\n· Antigravity splits gemini vs claude-gpt pools\n· Excludes >=99.5% saturated paid-overage pools"]
+    INS["UsageInsightEngine\n· Codex: 5 numeric structural rules + paste constraints\n· Claude: cache-churn, cache warmth TTL, active hours, skill ROI"]
+    CMP["Compare View\n· NEVER sums USD or quotas across providers\n· Combined Activity Heatmap sums processed tokens only with caveat\n· Amount Heatmaps render separate stacked per-provider blocks"]
+  end
+
+  P_CC --> M_EST & M_STRICT
+  P_CX & P_AG --> M_STRICT
+  M_STRICT & M_EST --> WV & INS & CMP
+  P_OT --> CMP
+```
+
+---
+
+## 8. Preview-First Export, Sealed Opt-In BYOK Advice & Local Data Controls
+
+```mermaid
+flowchart LR
+  subgraph EXP["Preview-First Sharing & Export (Zero Network by Default)"]
+    E1["Materialized Aggregates\n(0 log scans, 0 network)"] --> E2["SvgArtifactExporter.preview()\n· Seals opaque previewId\n· Binds dataRevision + pricingRevision + specHash"]
+    E2 --> E3{"User Action"}
+    E3 -- "Export SVG / Copy MD / CSV / JSON" --> E4["Verify previewId fresh -> writeAtomically -> read-back Buffer.equals check"]
+    E3 -- "Optional: Publish to GitHub" --> E5["Explicit public_repo auth -> verify repo private===false -> exact owner/repo/branch/path modal -> publish"]
+  end
+
+  subgraph ADV["Opt-In BYOK AI Advice & Optimizer (Default OFF)"]
+    A1["Local Numeric Aggregates\n(21 metrics; prompt samples OFF by default)"] --> A2["AdviceOrchestrator.prepare()\n· WeakMap-seals exact UTF-8 bodyBuffer + sha256 + consentGeneration"]
+    A2 --> A3["User inspects exact request preview"]
+    A3 -- "Consent or data changed" --> A4["Invalidate seal (send blocked)"]
+    A3 -- "Explicit Send" --> A5["Transmit exact sealed Buffer using SecretStorage key -> local feedback & snooze"]
+  end
+
+  subgraph DATA["Local Data & Privacy Controls"]
+    D1["Value-Free Inventory Table\n(schema, size, counts, date range, network)"] --> D2["Granular Actions\nRebuild Index / Clear Quota History / Clear Advice / Clear BYOK Key / Reset UI / Clear All Derived"]
+    D2 --> D3["Never modifies provider source logs or Claude credentials"]
+  end
+```
