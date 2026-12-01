@@ -9,9 +9,12 @@ import { rememberQuotaResets } from '../quota-resets';
 import { defaultQuotaAccount, quotaSnapshotPath } from '../quota-scope';
 import { claudeGrantUsageUrl, claudeUsageUrl, curlClaudeUsage, readClaudeCredentials } from './claude-transport';
 import { UsageResponse, availableGrants, cachedGrants, fetchUsage, usageGrant, usageRetryAt, usageTimestamp, validBearer } from './provider-usage';
+import { ReadQuotaCredential, SavedQuotaReader, SavedQuotaReading } from './saved-accounts';
 import { SharedQuotaCache } from './shared-cache';
 
 const noUsage: ClaudeQuotaSnapshot = { provider: 'claude', status: 'no-data' };
+const claudeAuthRequired: ClaudeQuotaSnapshot = { provider: 'claude', status: 'auth-required' };
+const claudeUnavailable: ClaudeQuotaSnapshot = { provider: 'claude', status: 'unavailable' };
 
 interface ClaudeUsageOptions {
   enabled?: () => boolean;
@@ -22,7 +25,9 @@ interface ClaudeUsageOptions {
   profile?: string;
 }
 
-export class ClaudeQuotaCollector {
+export class ClaudeQuotaCollector implements SavedQuotaReader {
+  readonly provider = 'claude';
+
   constructor(private readonly options: ClaudeUsageOptions = {}) {}
 
   async collect(force = false): Promise<ClaudeQuotaSnapshot> {
@@ -42,6 +47,47 @@ export class ClaudeQuotaCollector {
     };
   }
 
+  async readSaved(accountId: string, readCredential: ReadQuotaCredential, force: boolean): Promise<SavedQuotaReading> {
+    const { request = fetch, curl = curlClaudeUsage, clock = Date.now, home = agentDeckHome(), profile = claudeHome() } = this.options;
+    const file = quotaSnapshotPath(home, this.provider, json([profile, 'oauth-usage']), accountId);
+    const cache = new SharedQuotaCache(file, parseCachedClaudeUsage, {
+      busySnapshot: claudeUnavailable, clock, waitMs: 16_000, retainLastAvailable: true,
+    });
+    const enabled = () => this.enabled();
+    if (!enabled()) return this.readCachedSavedUsage(cache);
+
+    const source = 'oauth-api';
+    const credential = await readCredential();
+    if (!enabled()) return this.readCachedSavedUsage(cache);
+    const signInHint = 'Sign in and import this Claude Code account again.';
+    if (!credential || credential.authState === 'expired') {
+      return { snapshot: claudeAuthRequired, source, hint: signInHint };
+    }
+    const snapshot = await cache.load(force ? 60_000 : 300_000, async () => {
+      const result = await readUsageEndpoint(credential.accessToken, request, curl, enabled);
+      if (!enabled()) return;
+      if (result.status === 401 || result.status === 403) return { snapshot: claudeAuthRequired };
+      const now = clock();
+      if (result.status !== 200) {
+        const retryAt = usageRetryAt(result, now);
+        return { snapshot: claudeUnavailable, ...(retryAt && { retryAt }) };
+      }
+      return { snapshot: normalizeClaudeUsage(result.data, now) };
+    });
+    if (!enabled()) return this.readCachedSavedUsage(cache);
+    if (snapshot.status === 'auth-required') return { snapshot, source, hint: signInHint };
+    if (snapshot.status !== 'available') return { snapshot, source };
+    return { snapshot: claudeUsageSnapshot(snapshot.windows, availableGrants(snapshot.resetGrants ?? [], clock()), snapshot.observedAt), source };
+  }
+
+  private async readCachedSavedUsage(cache: SharedQuotaCache<ClaudeQuotaSnapshot>): Promise<SavedQuotaReading> {
+    const previous = await cache.readLastAvailable();
+    return {
+      source: 'cached-inactive', hint: 'Enable Claude Code usage-limit reads for current account quotas.',
+      snapshot: previous?.status === 'available' ? claudeUsageSnapshot(previous.windows, [], previous.observedAt) : noUsage,
+    };
+  }
+
   private async readUsage(force: boolean, home: string, profile: string): Promise<ClaudeQuotaSnapshot> {
     const { request = fetch, curl = curlClaudeUsage, clock = Date.now } = this.options;
     const enabled = () => this.enabled();
@@ -56,8 +102,7 @@ export class ClaudeQuotaCollector {
     const cache = new SharedQuotaCache(file, parseCachedClaudeUsage, { busySnapshot: noUsage, clock, waitMs: 16_000 });
     const snapshot = await cache.load(force ? 60_000 : 300_000, async () => {
       if (!enabled()) return;
-      const headers = { Authorization: `Bearer ${token}`, 'anthropic-beta': 'oauth-2025-04-20' };
-      const result = await readUsageEndpoint(headers, request, curl, enabled);
+      const result = await readUsageEndpoint(token, request, curl, enabled);
       if (!enabled()) return;
       const now = clock();
       const retryAt = usageRetryAt(result, now);
@@ -82,8 +127,9 @@ export class ClaudeQuotaCollector {
   }
 }
 
-async function readUsageEndpoint(headers: Record<string, string>, request: typeof fetch,
+async function readUsageEndpoint(token: string, request: typeof fetch,
   curl: typeof curlClaudeUsage, enabled: () => boolean): Promise<UsageResponse> {
+  const headers = { Authorization: `Bearer ${token}`, 'anthropic-beta': 'oauth-2025-04-20' };
   const signal = AbortSignal.timeout(10_000);
   let useCurl = false;
   async function get(url: string): Promise<UsageResponse> {
@@ -140,6 +186,8 @@ function parseCachedClaudeUsage(input: unknown): ClaudeQuotaSnapshot | undefined
   const body = object(input);
   if (body?.provider !== 'claude') return;
   if (body.status === 'no-data') return noUsage;
+  if (body.status === 'auth-required') return claudeAuthRequired;
+  if (body.status === 'unavailable') return claudeUnavailable;
   const observedAt = usageTimestamp(body.observedAt);
   if (body.status !== 'available' || !observedAt || !Array.isArray(body.windows)) return;
   const windows: QuotaWindow[] = [];

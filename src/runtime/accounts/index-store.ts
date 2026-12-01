@@ -180,9 +180,13 @@ function parseState(value: Record<string, unknown> | undefined, provider: MultiA
   };
 }
 
+export function isSavedAccountId(value: unknown): value is string {
+  return typeof value === 'string' && /^acct_[a-z\d_-]{1,90}$/.test(value);
+}
+
 function parseAccount(input: unknown, provider: MultiAccountProvider): AccountSummary | undefined {
   const value = object(input);
-  if (value?.provider !== provider || typeof value.accountId !== 'string' || !/^acct_[a-z\d_-]{1,90}$/.test(value.accountId) ||
+  if (value?.provider !== provider || !isSavedAccountId(value.accountId) ||
       typeof value.label !== 'string' || value.label.length > 200 ||
       typeof value.resetGrantCount !== 'number' || !Number.isSafeInteger(value.resetGrantCount) || value.resetGrantCount < 0) return;
   const { accountId, storageMode, authState, resetGrantCount } = value;

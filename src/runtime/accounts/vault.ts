@@ -6,8 +6,8 @@ import {
 } from '../../shared/accounts';
 import { RuntimeError, writeAtomically } from '../files';
 import { CredentialBackupStore } from './backup-store';
-import { CapturedCredential, CredentialFileSource, credentialFileLimit } from './credentials';
-import { AccountIndexStore, accountLabel, maxSavedAccounts } from './index-store';
+import { CapturedCredential, CredentialFileSource, QuotaCredential, credentialFileLimit } from './credentials';
+import { AccountIndexStore, accountLabel, isSavedAccountId, maxSavedAccounts } from './index-store';
 import { accountDirectory, readAccountFile, warnWindowsVaultLocation } from './private-files';
 import { CredentialSwitch } from './switch';
 
@@ -57,6 +57,17 @@ export class FileAccountVault implements AccountVault {
     };
   }
 
+  async readQuotaCredential(account: AccountSummary): Promise<QuotaCredential | undefined> {
+    if (account.provider !== this.provider || !isSavedAccountId(account.accountId) || account.storageMode !== 'vault-file') return;
+    const key = await this.identityKey(true);
+    const current = account.isActive ? await this.source.capture(this.clock()).catch(() => undefined) : undefined;
+    const credential = current && identityFor(key, current.identity) === account.accountId
+      ? current : await this.readSavedCredential(key, account);
+    if (!credential) return;
+    const { accessToken, workspaceId, authState } = credential;
+    return { accessToken, authState, ...(workspaceId && { workspaceId }) };
+  }
+
   async importCurrent(label?: string): Promise<AccountSummary> {
     const displayLabel = label === undefined ? undefined : accountLabel(label);
     return this.index.withWriteLock(async () => {
@@ -89,10 +100,8 @@ export class FileAccountVault implements AccountVault {
       const selected = this.savedAccount(state, accountId);
       const path = await this.source.switchPath();
       const key = await this.identityKey(true);
-      await accountDirectory(this.home, ['accounts', this.provider, 'secrets']);
-      const target = await readAccountFile(this.secretPath(accountId), credentialFileLimit, true);
-      if (!target) throw new RuntimeError('The selected account has no saved credential.');
-      const credential = this.checkIdentity(key, selected, target);
+      const credential = await this.readSavedCredential(key, selected);
+      if (!credential) throw new RuntimeError('The selected account has no saved credential.');
       state = await this.recover(path, state, key);
 
       const current = await this.switching.current(path);
@@ -108,7 +117,7 @@ export class FileAccountVault implements AccountVault {
       await warnWindowsVaultLocation(this.home, this.warn);
       const account = activeSummary(selected, credential);
       const backupId = await this.switching.swap({
-        path, accountId, before: current, target, commit: () => this.index.save(withActiveAccount(state, account)),
+        path, accountId, before: current, target: credential.content, commit: () => this.index.save(withActiveAccount(state, account)),
       });
       return { account, changed: true, ...(backupId && { backupId }) };
     });
@@ -188,6 +197,12 @@ export class FileAccountVault implements AccountVault {
       throw new RuntimeError('The saved credential does not match the selected account.');
     }
     return credential;
+  }
+
+  private async readSavedCredential(key: Buffer, account: AccountSummary): Promise<CapturedCredential | undefined> {
+    await accountDirectory(this.home, ['accounts', this.provider, 'secrets']);
+    const content = await readAccountFile(this.secretPath(account.accountId), credentialFileLimit, true);
+    if (content) return this.checkIdentity(key, account, content);
   }
 
   private identifyCurrentTarget(key: Buffer, account: AccountSummary, current: Buffer | undefined): CapturedCredential | undefined {

@@ -4,6 +4,7 @@ async function main(args: string[]): Promise<void> {
   if (!command || command === '--help' || command === '-h') {
     process.stdout.write([
       'Usage: agentdeck quotas [codex|claude|copilot|antigravity] [--refresh]',
+      '       agentdeck quotas <codex|claude> <--account <id>|--all-accounts> [--refresh]',
       '       agentdeck events | sessions | alerts | --version',
       '       agentdeck claude-statusline [config]',
       '       agentdeck alerts settings [key=value ...]',
@@ -31,9 +32,16 @@ async function main(args: string[]): Promise<void> {
   if (command === 'quotas') {
     const { createQuotaCollectorRegistry } = require('./quotas/registry') as typeof import('./quotas/registry');
     const registry = createQuotaCollectorRegistry();
-    const provider = options[0] === '--refresh' ? 'codex' : (options.shift() ?? 'codex');
-    if (registry.has(provider) && (options.length === 0 || (options.length === 1 && options[0] === '--refresh'))) {
-      return print(await registry.collect(provider, options[0] === '--refresh'));
+    const provider = options[0]?.startsWith('--') ? 'codex' : (options.shift() ?? 'codex');
+    const force = options.at(-1) === '--refresh';
+    if (force) options.pop();
+    if (registry.has(provider)) {
+      if (options.length === 0) return print(await registry.collect(provider, force));
+      const saved = registry.savedAccounts(provider);
+      if (saved && options.length === 1 && options[0] === '--all-accounts') return print(await saved.collectAll(force));
+      if (saved && options.length === 2 && options[0] === '--account' && options[1] && !options[1].startsWith('--')) {
+        return print(await saved.collect(options[1], force));
+      }
     }
   }
 

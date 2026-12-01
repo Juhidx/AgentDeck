@@ -220,6 +220,26 @@ A failed restore retains the selected backup for retry. A successful restore
 applies the same ten-backup retention policy as switching. If the restored
 file already matches the provider file, the command leaves it in place.
 
+### Read quotas for saved accounts
+
+```text
+agentdeck quotas codex --all-accounts --refresh
+agentdeck quotas codex --account <account-id>
+agentdeck quotas claude --all-accounts
+```
+
+These commands return redacted quota cards for saved file-based sign-ins,
+including inactive accounts. Use `accounts list` to look up IDs. Quota reads
+leave the active sign-in and saved credentials in place. Codex uses its
+subscription usage endpoint. Set `AGENTDECK_CODEX_RESET_GRANTS=1` to also read
+available reset grants.
+
+For standalone Claude reads, set `AGENTDECK_CLAUDE_USAGE_LIMITS=1`. With that
+setting off, cards report the last cached account reading and when it was
+observed, or show `no-data` if the account has never been sampled. Enabled
+reads report `auth-required` when the saved sign-in has expired or is rejected.
+Regular `agentdeck quotas` continues to provide the local profile reading.
+
 ## GitHub Copilot Premium usage
 
 The Quotas tab shows the Premium allowance as requests or AI credits, with a

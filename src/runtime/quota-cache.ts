@@ -30,10 +30,12 @@ export async function sharedCodexQuotas(refresh = false, accountId = defaultQuot
   return snapshot;
 }
 
-function parseCodexSnapshot(raw: unknown): CodexQuotaSnapshot | undefined {
+export function parseCodexSnapshot(raw: unknown): CodexQuotaSnapshot | undefined {
   const value = object(raw);
   if (value?.provider !== 'codex') return;
-  if (value.status === 'no-data' || value.status === 'unreadable') return { provider: 'codex', status: value.status };
+  if (value.status === 'no-data' || value.status === 'unreadable' || value.status === 'unavailable' || value.status === 'auth-required') {
+    return { provider: 'codex', status: value.status };
+  }
   if (value.status !== 'available' || typeof value.observedAt !== 'string' || !Array.isArray(value.windows)) return;
   const windows = value.windows.map(parseWindow);
   const context = parseContext(value.context);

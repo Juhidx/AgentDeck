@@ -14,9 +14,13 @@ const openAiClaims = 'https://api.openai.com/auth';
 export interface CapturedCredential {
   content: Buffer;
   identity: string;
+  accessToken: string;
+  workspaceId?: string;
   authState: Extract<AccountSummary['authState'], 'ok' | 'expired'>;
   planTier?: string;
 }
+
+export type QuotaCredential = Pick<CapturedCredential, 'accessToken' | 'workspaceId' | 'authState'>;
 
 export interface CredentialFileSource {
   readonly provider: 'codex' | 'claude';
@@ -43,7 +47,7 @@ abstract class ProviderCredentialFile implements CredentialFileSource {
   }
 
   async capture(now: number): Promise<CapturedCredential> {
-    const content = await readAccountFile(this.activePath(), credentialFileLimit);
+    const content = await readAccountFile(await this.switchPath(), credentialFileLimit);
     if (!content) throw new RuntimeError(`No ${this.name} credentials file was found.`);
     return this.inspect(content, now);
   }
@@ -71,7 +75,7 @@ export class CodexCredentialFile extends ProviderCredentialFile {
         throw new RuntimeError('The Codex configuration is malformed.');
       }
       if (storageMode !== undefined && storageMode !== 'file') {
-        throw new RuntimeError('Account switching requires the file-based Codex credential store.');
+        throw new RuntimeError('This account operation requires the file-based Codex credential store.');
       }
     }
     return join(profile, 'auth.json');
@@ -105,7 +109,10 @@ export class CodexCredentialFile extends ProviderCredentialFile {
     // Claims are hints for local deduplication. No authentication decision is based on them.
     const identity = workspace && user ? json(['workspace-user', workspace, user]) :
       owner ? json(['login', owner]) : json(['credential', validBearer(tokens?.refresh_token) ? tokens.refresh_token : access]);
-    return captured(content, identity, expireAt(accessClaims?.exp, 1000), accountPlan(accountClaims?.chatgpt_plan_type), now);
+    return {
+      ...captured(content, identity, access, expireAt(accessClaims?.exp, 1000), accountPlan(accountClaims?.chatgpt_plan_type), now),
+      ...(workspace && { workspaceId: workspace }),
+    };
   }
 }
 
@@ -130,7 +137,7 @@ export class ClaudeCredentialFile extends ProviderCredentialFile {
     const access = oauth?.accessToken;
     if (!validBearer(access)) throw new RuntimeError('The credential must contain a Claude Code subscription sign-in.');
     const identity = json(['credential', validBearer(oauth?.refreshToken) ? oauth.refreshToken : access]);
-    return captured(content, identity, expireAt(oauth?.expiresAt, 1), accountPlan(oauth?.subscriptionType), now);
+    return captured(content, identity, access, expireAt(oauth?.expiresAt, 1), accountPlan(oauth?.subscriptionType), now);
   }
 }
 
@@ -152,6 +159,7 @@ function expireAt(value: unknown, scale: number): number | undefined {
   }
 }
 
-function captured(content: Buffer, identity: string, expiry: number | undefined, planTier: string | undefined, now: number): CapturedCredential {
-  return { content, identity, authState: expiry !== undefined && expiry <= now ? 'expired' : 'ok', ...(planTier && { planTier }) };
+function captured(content: Buffer, identity: string, accessToken: string, expiry: number | undefined,
+  planTier: string | undefined, now: number): CapturedCredential {
+  return { content, identity, accessToken, authState: expiry !== undefined && expiry <= now ? 'expired' : 'ok', ...(planTier && { planTier }) };
 }
