@@ -384,3 +384,80 @@ test('launcher records sanitized events concurrently and replies with neutral ho
   assert.equal(subagent.stdout.trim(), '{}');
   assert.equal(subagent.stderr, '');
 });
+
+test('OOP hook adapters extend dispatch and migration polymorphically through HookProviderRegistry', async t => {
+  const { home, env } = await temporaryHomes(t);
+  const previousEnv = process.env;
+  process.env = env;
+  t.after(() => { process.env = previousEnv; });
+
+  const { JsonHookAdapter } = require('../dist/runtime/hooks/adapter');
+  const { HookMigrationService } = require('../dist/runtime/hooks/config');
+  const { HookDispatcher } = require('../dist/runtime/hooks/dispatch');
+  const { defaultHookRegistry, HookProviderRegistry } = require('../dist/runtime/hooks/registry');
+
+  assert.deepEqual(defaultHookRegistry.list().map(adapter => adapter.provider), ['codex', 'claude', 'cursor', 'kimi']);
+  assert.equal(defaultHookRegistry.get('cursor').supportsWorkspace, true);
+  assert.equal(defaultHookRegistry.get('codex').supportsWorkspace, false);
+
+  const customConfig = join(home, 'custom-hooks.json');
+  class FixtureHookAdapter extends JsonHookAdapter {
+    provider = 'codex';
+    configPath() { return customConfig; }
+    stdoutResponse(eventName) { return eventName === 'Stop' ? '{"ok":true}' : undefined; }
+    normalizeEvent(eventName, input) {
+      if (eventName !== 'Stop' || !input || typeof input !== 'object') return undefined;
+      return {
+        provider: 'codex',
+        kind: 'agent.finished',
+        sourceEvent: eventName,
+        occurredAt: '2026-12-01T00:00:00.000Z',
+        sessionId: String(input.session_id),
+      };
+    }
+    planConfig({ snapshot, mode, launcher }) {
+      const doc = this.parseJsonDocument(snapshot);
+      const installed = doc.agentdeck === launcher;
+      if (mode === 'remove') {
+        if (!installed) return { changes: [], legacy: [] };
+        const next = { ...doc };
+        delete next.agentdeck;
+        return { changes: [{ action: 'remove', event: 'Stop', owner: 'AgentDeck' }], legacy: [], content: `${JSON.stringify(next, null, 2)}\n` };
+      }
+      if (installed) return { changes: [], legacy: [] };
+      return {
+        changes: [{ action: 'add', event: 'Stop', owner: 'AgentDeck' }],
+        legacy: [],
+        content: `${JSON.stringify({ ...doc, agentdeck: launcher }, null, 2)}\n`,
+      };
+    }
+  }
+
+  const adapter = new FixtureHookAdapter();
+  const registry = new HookProviderRegistry([adapter]);
+  assert.throws(() => registry.register(adapter), /already registered/);
+
+  const stdoutChunks = [];
+  const storedEvents = [];
+  const alertedEvents = [];
+  const dispatcher = new HookDispatcher(registry, {
+    writeStdout: text => stdoutChunks.push(text),
+    readInput: async () => ({ session_id: 'oop-session' }),
+    store: async event => { storedEvents.push(event); },
+    notify: async event => { alertedEvents.push(event); },
+  });
+  await dispatcher.dispatch('codex', 'Stop');
+  assert.deepEqual(stdoutChunks, ['{"ok":true}\n']);
+  assert.equal(storedEvents.length, 1);
+  assert.equal(storedEvents[0].sessionId, 'oop-session');
+  assert.equal(alertedEvents.length, 1);
+
+  await installRuntime(process.execPath);
+  const service = new HookMigrationService(registry);
+  const applied = await service.configure('codex', 'apply');
+  assert.equal(applied.changes.length, 1);
+  assert.ok(applied.backup);
+  assert.deepEqual((await service.configure('codex', 'apply')).changes, []);
+  await service.rollback('codex', applied.backup);
+  await assert.rejects(fs.stat(customConfig), { code: 'ENOENT' });
+});
