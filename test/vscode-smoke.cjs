@@ -47,6 +47,10 @@ exports.run = async function () {
   const allQuotas = await vscode.commands.executeCommand('agentDeck.refreshAll');
   assert.deepEqual(allQuotas.codex, snapshot);
   assert.equal(allQuotas.claude.provider, 'claude');
+  assert.equal(allQuotas.copilot.provider, 'copilot');
+  if (process.env.AGENTDECK_SMOKE_COPILOT === '1') {
+    await verifyCopilot(extension, allQuotas.copilot);
+  }
   if (process.env.AGENTDECK_SMOKE_CODEX_CONTEXT === '1') {
     assert.equal(snapshot.context.active.usedPercent, 25);
     assert.equal(snapshot.context.active.usedTokens, 50_000);
@@ -188,6 +192,47 @@ exports.run = async function () {
     assert.fail('VS Code did not synchronize the installed runtime');
   }
 };
+
+async function verifyCopilot(extension, initial) {
+  const config = vscode.workspace.getConfiguration('agentDeck.copilot');
+  const target = vscode.ConfigurationTarget.Global;
+  assert.equal(config.inspect('enable').globalValue, false, 'Disable Copilot in the isolated test profile before activating AgentDeck');
+  assert.deepEqual(initial, { provider: 'copilot', status: 'unavailable', disabled: true });
+
+  const { CopilotAuth } = loadedModule(extension, 'dist', 'runtime', 'quotas', 'copilot-auth.js');
+  const { CopilotQuotaCollector, normalizeCopilotQuota } = loadedModule(extension, 'dist', 'runtime', 'quotas', 'copilot.js');
+  const { Dashboard } = loadedModule(extension, 'dist', 'extension', 'dashboard.js');
+  const { token } = CopilotAuth.prototype;
+  const { read } = CopilotQuotaCollector.prototype;
+  const { update } = Dashboard.prototype;
+  let reading;
+  let requestToken;
+  CopilotAuth.prototype.token = async () => 'fixture-editor';
+  CopilotQuotaCollector.prototype.read = async accessToken => {
+    requestToken = accessToken;
+    return normalizeCopilotQuota({
+      quota_snapshots: { premium_interactions: { entitlement: 200, remaining: 150 } },
+      quota_reset_date_utc: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    });
+  };
+  Dashboard.prototype.update = function (snapshot, ...args) {
+    if (snapshot.provider === 'copilot') reading = snapshot;
+    return update.call(this, snapshot, ...args);
+  };
+  try {
+    await config.update('enable', true, target);
+    const { copilot } = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    assert.deepEqual(copilot.premium, { used: 50, limit: 200, unit: 'requests' });
+    assert.deepEqual(reading, copilot);
+    assert.equal(requestToken, 'fixture-editor');
+    console.log('AgentDeck published a fixture Copilot Premium reading through the quota dashboard.');
+  } finally {
+    await config.update('enable', false, target);
+    CopilotAuth.prototype.token = token;
+    CopilotQuotaCollector.prototype.read = read;
+    Dashboard.prototype.update = update;
+  }
+}
 
 function loadedModule(extension, ...parts) {
   const cachePath = join(extension.extensionPath, ...parts).toLowerCase();

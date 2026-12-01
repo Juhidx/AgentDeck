@@ -1,0 +1,56 @@
+import { QuotaProvider, QuotaProviderSnapshot, QuotaSample, QuotaSnapshots } from '../../shared/quotas';
+import { readClaudeQuotas } from '../claude-quotas';
+import { claudeHome, codexHome } from '../paths';
+import { sharedCodexQuotas } from '../quota-cache';
+import { QuotaHistory } from '../quota-history';
+import { CopilotQuotaCollector } from './copilot';
+
+interface QuotaCollector<P extends QuotaProvider> {
+  collect(force: boolean): Promise<QuotaProviderSnapshot<P>>;
+  readHistory?(): Promise<QuotaSample[]>;
+}
+
+type QuotaCollectors = { [P in QuotaProvider]: QuotaCollector<P> };
+
+export class QuotaCollectorRegistry {
+  constructor(
+    private readonly collectors: QuotaCollectors,
+    private readonly onFailure: (provider: QuotaProvider) => void = () => undefined,
+  ) {}
+
+  has(provider: string): provider is QuotaProvider {
+    return Object.hasOwn(this.collectors, provider);
+  }
+
+  async collect<P extends QuotaProvider>(provider: P, force = false): Promise<QuotaProviderSnapshot<P>> {
+    try {
+      return await this.collectors[provider].collect(force);
+    } catch {
+      this.onFailure(provider);
+      return { provider, status: 'unreadable' } as QuotaProviderSnapshot<P>;
+    }
+  }
+
+  async collectAll(force: boolean): Promise<QuotaSnapshots> {
+    const providers = Object.keys(this.collectors).filter(provider => this.has(provider));
+    const pairs = await Promise.all(providers.map(async provider => [provider, await this.collect(provider, force)] as const));
+    return Object.fromEntries(pairs) as QuotaSnapshots;
+  }
+
+  async readHistory(provider: QuotaProvider): Promise<QuotaSample[]> {
+    try {
+      return await this.collectors[provider].readHistory?.() ?? [];
+    } catch {
+      return [];
+    }
+  }
+}
+
+export function createQuotaCollectorRegistry(copilot = new CopilotQuotaCollector(), onFailure?: (provider: QuotaProvider) => void): QuotaCollectorRegistry {
+  const history = new QuotaHistory();
+  return new QuotaCollectorRegistry({
+    codex: { collect: force => sharedCodexQuotas(force), readHistory: () => history.read('codex', codexHome()) },
+    claude: { collect: () => readClaudeQuotas(), readHistory: () => history.read('claude', claudeHome()) },
+    copilot,
+  }, onFailure);
+}

@@ -76,7 +76,7 @@ and Claude Code transcripts by default. **Chat title settings** can hide them
 or change email masking. Titles stay in the editor view.
 Codex quota snapshots use a shared per-profile cache across the CLI and editor
 windows. Use `agentdeck quotas --refresh` to request a fresh read.
-VS Code refreshes the Codex and Claude snapshots together once per minute by
+VS Code refreshes Codex, Claude Code, and GitHub Copilot usage once per minute by
 default. `agentDeck.refresh.activeIntervalMs` changes the background cadence,
 and `agentDeck.refresh.pauseWhenUnfocused` controls whether the window pauses
 it on blur. The scheduler checks known reset deadlines and briefly retries if
@@ -136,6 +136,29 @@ AgentDeck stores the reported 5-hour and weekly usage percentages, their
 reset times, and context usage locally. Subscription windows appear only when
 Claude Code supplies them. The bridge uses the supported status line input and
 works with Claude Code's own sign-in. [Claude Code status line documentation](https://code.claude.com/docs/en/statusline).
+
+## GitHub Copilot Premium usage
+
+The Quotas tab shows the Premium allowance as requests or AI credits, with a
+reset time or calendar date when GitHub supplies one. AgentDeck looks for an
+authorized VS Code GitHub session, then the active GitHub.com account in
+`gh` (with `gh auth token --no-refresh` support), then supported local
+Copilot `apps.json` or `hosts.json` files.
+Use **Connect GitHub** in the sidebar to grant AgentDeck access to a VS Code
+session. The CLI uses the two local sources.
+
+```text
+agentdeck quotas copilot --refresh
+```
+
+Set `agentDeck.copilot.enable` to `false` to disable collection in VS Code.
+The standalone command queries GitHub only when invoked. AgentDeck keeps the
+most recent Copilot reading in memory for the current editor window and sends
+the credential only to GitHub's HTTPS entitlement endpoint. GitHub does not
+document that endpoint as a public REST API, so quota availability depends on
+the plan, token access, and response format. GitHub Enterprise Server is
+outside the scope of this GitHub.com collector.
+[VS Code entitlement endpoint](https://github.com/microsoft/vscode/blob/main/extensions/copilot/CONTRIBUTING.md)
 
 ## Local quota history, pace, and context
 

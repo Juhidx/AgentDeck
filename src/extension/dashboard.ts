@@ -34,6 +34,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         this.activity.setVisible(view.visible);
       }
       if (message === 'refresh') this.refreshRequested.fire();
+      if (message === 'copilot-sign-in') void vscode.commands.executeCommand('agentDeck.copilot.signIn');
       if (message === 'title-settings') void vscode.commands.executeCommand('workbench.action.openSettings', 'agentDeck.live');
       const request = object(message);
       if (request?.type === 'select-tab' && typeof request.tab === 'string') this.activity.selectTab(request.tab);
@@ -79,6 +80,10 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     this.quotas.set(snapshot.provider, message);
     if (this.view) void this.view.webview.postMessage(message);
     if (snapshot.provider === 'codex') this.publishContextTitles();
+  }
+
+  refreshFailed(): void {
+    if (this.view) void this.view.webview.postMessage({ type: 'quota-refresh-failed' });
   }
 
   dispose(): void {
@@ -136,10 +141,15 @@ function dashboardHtml(source: string, script: string, activity: string, style: 
   <main>
     <section id="quotas" role="tabpanel" aria-labelledby="tab-quotas">
       <header><h2>Quota usage</h2><button id="refresh" type="button">Refresh</button></header>
+      <p id="refresh-feedback" class="muted" role="status" hidden></p>
       <h3>Codex</h3>
       <div id="quota-reading" role="status">Reading local session logs…</div>
       <h3>Claude Code</h3>
       <div id="claude-quota-reading" role="status">Reading local status line data…</div>
+      <section id="copilot-quota" aria-labelledby="copilot-heading" hidden>
+        <h3 id="copilot-heading">GitHub Copilot</h3>
+        <div id="copilot-quota-reading" role="status"></div>
+      </section>
       <h3>Cursor</h3>
       <p id="cursor-activity" class="muted">Waiting for Cursor hook activity.</p>
       <h3>Kimi Code</h3>

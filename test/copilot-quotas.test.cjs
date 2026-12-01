@@ -1,0 +1,208 @@
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const { mkdir, mkdtemp, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { test } = require('node:test');
+const { CopilotAuth, readLocalCopilotToken } = require('../dist/runtime/quotas/copilot-auth');
+const { CopilotQuotaCollector, normalizeCopilotQuota } = require('../dist/runtime/quotas/copilot');
+const { QuotaCollectorRegistry } = require('../dist/runtime/quotas/registry');
+
+const now = Date.UTC(2026, 11, 1, 8);
+const unavailable = { provider: 'copilot', status: 'unavailable' };
+const authRequired = { provider: 'copilot', status: 'auth-required' };
+const premium = { entitlement: 300, remaining: 210, percent_remaining: 70 };
+const response = { quota_reset_date_utc: '2027-01-01T00:00:00Z', quota_snapshots: { premium_interactions: premium } };
+
+test('Copilot normalizes Premium counts and reset times without returning account data', () => {
+  const account = { ...response, login: 'fixture-private-login' };
+  assert.deepEqual(normalizeCopilotQuota(account, now), {
+    provider: 'copilot', status: 'available', observedAt: '2026-12-01T08:00:00.000Z',
+    premium: { used: 90, limit: 300, unit: 'requests' },
+    windows: [{ kind: 'primary', usedPercent: 30, durationMinutes: null, resetsAt: '2027-01-01T00:00:00.000Z' }],
+  });
+  const creditQuota = normalizeCopilotQuota({ ...account, token_based_billing: true, quota_snapshots: {
+    premium_interactions: { entitlement: '100', quota_remaining: '57.5', credits_used: 120, has_quota: false,
+      percent_remaining: 57.5, quota_reset_at: Date.UTC(2026, 11, 31) / 1000 },
+  } }, now);
+  assert.deepEqual(creditQuota.premium, { used: 42.5, limit: 100, unit: 'credits' });
+  assert.equal(creditQuota.windows[0].usedPercent, 42.5);
+  assert.equal(creditQuota.windows[0].resetsAt, '2026-12-31T00:00:00.000Z');
+});
+
+test('Copilot preserves a date-only reset and reports incomplete or unlimited quotas honestly', () => {
+  const snapshot = normalizeCopilotQuota({
+    quota_reset_date_utc: 'unknown', quota_reset_date: '2027-01-01',
+    quota_snapshots: { premium_interactions: { entitlement: 100, percent_remaining: 0 } },
+  }, now);
+  assert.deepEqual(snapshot.premium, { used: null, limit: 100, unit: 'requests', resetDate: '2027-01-01' });
+  assert.equal(snapshot.windows[0].usedPercent, 100);
+  assert.equal(snapshot.windows[0].resetsAt, null);
+  assert.deepEqual(normalizeCopilotQuota({ quota_snapshots: { premium_interactions: { ...premium, unlimited: true } } }, now), unavailable);
+  assert.deepEqual(normalizeCopilotQuota({ quota_snapshots: { premium_interactions: { entitlement: 0, percent_remaining: 100 } } }, now), unavailable);
+  assert.deepEqual(normalizeCopilotQuota({ quota_snapshots: { premium_interactions: { entitlement: 'x', percent_remaining: 70 } } }, now), unavailable);
+  assert.deepEqual(normalizeCopilotQuota({ quota_snapshots: { chat: premium } }, now), unavailable);
+});
+
+test('credentials are resolved in order and fallback files are scoped to a single GitHub.com account', async t => {
+  const calls = [];
+  const auth = new CopilotAuth([
+    async () => { calls.push('editor'); throw new Error('test auth failure'); },
+    async () => { calls.push('gh'); return ' fixture-gh '; },
+    async () => { calls.push('local'); return 'fixture-local'; },
+  ]);
+  assert.equal(await auth.token(), 'fixture-gh');
+  assert.deepEqual(calls, ['editor', 'gh']);
+  const editor = new CopilotAuth([async () => 'fixture-editor', async () => assert.fail('Editor sign-in should win')]);
+  assert.equal(await editor.token(), 'fixture-editor');
+
+  const root = await mkdtemp(join(tmpdir(), 'agentdeck-copilot-auth-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const config = join(root, 'github-copilot');
+  await mkdir(config);
+  const apps = join(config, 'apps.json');
+  await writeFile(apps, JSON.stringify({
+    'enterprise.example': { oauth_token: 'enterprise-token' },
+    'github.com:Iv1.fixture': { oauth_token: 'fixture-local' },
+  }));
+  assert.equal(await readLocalCopilotToken([root]), 'fixture-local');
+  await writeFile(apps, JSON.stringify({
+    'github.com:Iv1.a': { oauth_token: 'one' }, 'github.com:Iv1.b': { oauth_token: 'two' },
+  }));
+  assert.equal(await readLocalCopilotToken([root]), undefined);
+  await writeFile(apps, 'invalid');
+  await writeFile(join(config, 'hosts.json'), JSON.stringify({ 'github.com': { oauth_token: 'fixture-legacy' } }));
+  assert.equal(await readLocalCopilotToken([root]), 'fixture-legacy');
+});
+
+test('background and manual refreshes use a credential-scoped cache and refresh across resets', async () => {
+  let time = now;
+  let token = 'fixture-first';
+  const calls = [];
+  const collector = new CopilotQuotaCollector({
+    clock: () => time, auth: new CopilotAuth([async () => token]),
+    request: async (url, options) => {
+      assert.equal(url, 'https://api.github.com/copilot_internal/user');
+      assert.equal(options.redirect, 'error');
+      assert.equal(options.signal.aborted, false);
+      calls.push(options.headers.Authorization);
+      return Response.json({ ...response, quota_reset_date_utc: new Date(now + 1000).toISOString() });
+    },
+  });
+  assert.equal((await collector.collect()).status, 'available');
+  assert.equal((await collector.collect()).status, 'available');
+  time += 600;
+  await collector.collect(true);
+  time += 400;
+  await collector.collect();
+  token = 'fixture-second';
+  await collector.collect();
+  token = undefined;
+  assert.deepEqual(await collector.collect(), authRequired);
+  assert.deepEqual(calls, ['Bearer fixture-first', 'Bearer fixture-first', 'Bearer fixture-first', 'Bearer fixture-second']);
+});
+
+test('disabled and signed-out collection sends no request', async () => {
+  let enabled = false;
+  let authCalls = 0;
+  let requests = 0;
+  const collector = new CopilotQuotaCollector({
+    enabled: () => enabled, auth: new CopilotAuth([async () => { authCalls++; }]),
+    request: async () => { requests++; return Response.json(response); },
+  });
+  assert.deepEqual(await collector.collect(), { ...unavailable, disabled: true });
+  assert.equal(authCalls, 0);
+  enabled = true;
+  assert.deepEqual(await collector.collect(), authRequired);
+  assert.equal(authCalls, 1);
+  assert.equal(requests, 0);
+});
+
+test('Copilot maps rejected credentials and malformed responses and backs off on rate limiting', async () => {
+  let time = now;
+  const replies = [
+    new Response(null, { status: 401 }),
+    new Response(null, { status: 403, headers: { 'Retry-After': '60' } }),
+    new Response('broken'),
+    new Response('x'.repeat(257 * 1024)),
+    new Response(null, { status: 404 }),
+    Response.json(response),
+  ];
+  const collector = new CopilotQuotaCollector({
+    clock: () => time, auth: new CopilotAuth([async () => 'fixture-token']),
+    request: async () => replies.shift(),
+  });
+  assert.deepEqual(await collector.collect(), authRequired);
+  time += 500;
+  assert.deepEqual(await collector.collect(true), unavailable);
+  time += 59_999;
+  assert.deepEqual(await collector.collect(true), unavailable);
+  assert.equal(replies.length, 4);
+  for (const delay of [1, 500, 500]) {
+    time += delay;
+    assert.deepEqual(await collector.collect(true), unavailable);
+  }
+  time += 500;
+  assert.equal((await collector.collect(true)).status, 'available');
+});
+
+test('the registry isolates provider failures and refreshes the available providers together', async () => {
+  const failures = [];
+  const calls = [];
+  const registry = new QuotaCollectorRegistry({
+    codex: { collect: async () => { throw new Error('fixture failure'); } },
+    claude: { collect: async force => { calls.push(force); return { provider: 'claude', status: 'no-data' }; } },
+    copilot: { collect: async () => authRequired },
+  }, provider => failures.push(provider));
+  assert.equal(registry.has('toString'), false);
+  assert.deepEqual(await registry.collectAll(true), {
+    codex: { provider: 'codex', status: 'unreadable' }, claude: { provider: 'claude', status: 'no-data' }, copilot: authRequired,
+  });
+  assert.deepEqual(failures, ['codex']);
+  assert.deepEqual(calls, [true]);
+});
+
+test('the standalone quota command resolves gh and local auth and prints only normalized data', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'agentdeck-copilot-cli-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const local = join(root, 'github-copilot');
+  const gh = join(root, 'gh');
+  await mkdir(local);
+  await mkdir(gh);
+  const env = Object.fromEntries(Object.entries(process.env)
+    .filter(([name]) => !['GH_TOKEN', 'GITHUB_TOKEN', 'NODE_OPTIONS'].includes(name.toUpperCase())));
+  Object.assign(env, { GH_CONFIG_DIR: gh, AGENTDECK_HOME: join(root, 'agentdeck'), XDG_CONFIG_HOME: root, LOCALAPPDATA: root });
+  const preload = join(root, 'fetch.cjs');
+  await writeFile(preload, `
+  const assert = require('node:assert/strict');
+  require('node:child_process').execFile = (file, args, options, callback) => {
+    assert.match(file, /^gh(?:\\.exe)?$/);
+    assert.deepEqual(args, ['auth', 'token', '--hostname', 'github.com', '--no-refresh']);
+    assert.equal(options.env.GH_PROMPT_DISABLED, '1');
+    const token = process.env.AGENTDECK_TEST_GH_TOKEN;
+    callback(token ? null : new Error('No fixture gh account'), token ?? '');
+  };
+  global.fetch = async (url, options) => {
+    assert.equal(url, 'https://api.github.com/copilot_internal/user');
+    const expected = process.env.AGENTDECK_TEST_GH_TOKEN ?? 'fixture-local';
+    assert.equal(options.headers.Authorization, 'Bearer ' + expected);
+    return Response.json(${JSON.stringify({ ...response, login: 'fixture-private-login' })});
+  };`);
+  const run = () => spawnSync(process.execPath, ['--require', preload, join(__dirname, '../dist/runtime/cli.js'), 'quotas', 'copilot', '--refresh'],
+    { env, encoding: 'utf8', timeout: 10_000 });
+  const signedOut = run();
+  assert.equal(signedOut.status, 0, signedOut.stderr);
+  assert.deepEqual(JSON.parse(signedOut.stdout), authRequired);
+  await writeFile(join(local, 'hosts.json'), JSON.stringify({ 'github.com': { oauth_token: 'fixture-local' } }));
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  assert.deepEqual(JSON.parse(result.stdout).premium, { used: 90, limit: 300, unit: 'requests' });
+  assert.doesNotMatch(result.stdout, /fixture-local|fixture-private-login/);
+  env.AGENTDECK_TEST_GH_TOKEN = 'fixture-gh';
+  const fromGh = run();
+  assert.equal(fromGh.status, 0, fromGh.stderr);
+  assert.equal(fromGh.stderr, '');
+  assert.deepEqual(JSON.parse(fromGh.stdout).premium, { used: 90, limit: 300, unit: 'requests' });
+  assert.doesNotMatch(fromGh.stdout, /fixture-gh|fixture-private-login/);
+});

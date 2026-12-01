@@ -4,7 +4,10 @@ const { test } = require('node:test');
 const { QuotaRefreshScheduler } = require('../dist/extension/quota-refresh');
 
 const settings = { activeIntervalMs: 60_000, pauseWhenUnfocused: true };
-const empty = { codex: { provider: 'codex', status: 'no-data' }, claude: { provider: 'claude', status: 'no-data' } };
+const empty = {
+  codex: { provider: 'codex', status: 'no-data' }, claude: { provider: 'claude', status: 'no-data' },
+  copilot: { provider: 'copilot', status: 'auth-required' },
+};
 
 function fakeClock() {
   let time = Date.UTC(2026, 11, 1, 8);
@@ -60,7 +63,10 @@ test('the earliest reset triggers a forced read and an expired reading backs off
   ] });
   const scheduler = new QuotaRefreshScheduler(async force => {
     calls.push(force);
-    return { codex: quota('codex', calls.length < 4 ? reset : reset + 3600_000), claude: quota('claude', reset + 3600_000) };
+    return {
+      ...empty, codex: quota('codex', reset + 3600_000), claude: quota('claude', reset + 3600_000),
+      copilot: quota('copilot', calls.length < 4 ? reset : reset + 3600_000),
+    };
   }, settings, true, clock);
   await scheduler.refresh(false);
   await clock.advance(10_000);

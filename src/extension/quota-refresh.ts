@@ -1,9 +1,4 @@
-import { ClaudeQuotaSnapshot, CodexQuotaSnapshot } from '../shared/quotas';
-
-export interface QuotaRefreshResult {
-  codex: CodexQuotaSnapshot;
-  claude: ClaudeQuotaSnapshot;
-}
+import { QuotaSnapshots } from '../shared/quotas';
 
 export interface QuotaRefreshSettings {
   activeIntervalMs: number;
@@ -15,27 +10,27 @@ const systemTimers = { now: Date.now, set: setTimeout, clear: clearTimeout };
 
 export class QuotaRefreshScheduler {
   private timer: NodeJS.Timeout | undefined;
-  private pending: Promise<QuotaRefreshResult> | undefined;
+  private pending: Promise<QuotaSnapshots> | undefined;
   private completedAt: number | undefined;
   private nextReset: number | undefined;
   private retryDelay: number | undefined;
   private disposed = false;
 
   constructor(
-    private readonly collect: (force: boolean) => Promise<QuotaRefreshResult>,
+    private readonly collect: (force: boolean) => Promise<QuotaSnapshots>,
     private settings: QuotaRefreshSettings,
     private focused: boolean,
     private readonly timers = systemTimers,
   ) {}
 
-  refresh(force = true): Promise<QuotaRefreshResult> {
+  refresh(force = true): Promise<QuotaSnapshots> {
     if (this.pending) return this.pending;
     this.clearTimer();
     this.pending = this.collect(force).then(result => {
       const now = this.timers.now();
       let next = Infinity;
       let expired = false;
-      for (const snapshot of [result.codex, result.claude]) {
+      for (const snapshot of Object.values(result)) {
         if (snapshot.status !== 'available') continue;
         for (const window of snapshot.windows) {
           const reset = Date.parse(window.resetsAt ?? '');
@@ -58,6 +53,11 @@ export class QuotaRefreshScheduler {
       this.schedule();
     });
     return this.pending;
+  }
+
+  async refreshAfterCurrent(): Promise<void> {
+    await this.pending?.catch(() => undefined);
+    if (!this.disposed) await this.refresh();
   }
 
   setFocus(focused: boolean): void {

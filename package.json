@@ -71,6 +71,12 @@
           "default": true,
           "scope": "application",
           "description": "Pause background quota refreshes while this VS Code window is unfocused."
+        },
+        "agentDeck.copilot.enable": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Read GitHub Copilot Premium usage from GitHub using an existing GitHub sign-in."
         }
       }
     },
@@ -106,6 +112,10 @@
         "title": "AgentDeck: Refresh All Quota Providers"
       },
       {
+        "command": "agentDeck.copilot.signIn",
+        "title": "AgentDeck: Connect GitHub for Copilot Usage"
+      },
+      {
         "command": "agentDeck.uninstall",
         "title": "AgentDeck: Remove Hook Registrations"
       }
@@ -114,7 +124,7 @@
   "scripts": {
     "build": "node scripts/clean-build.cjs && tsc -p tsconfig.json && node scripts/bundle-runtime.cjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test test/codex.test.cjs test/hooks.test.cjs test/activity.test.cjs test/quota-resets.test.cjs test/claude-quotas.test.cjs test/cursor.test.cjs test/kimi.test.cjs test/quota-history.test.cjs test/quota-low.test.cjs test/quota-refresh.test.cjs",
+    "test": "npm run build && node --test test/codex.test.cjs test/hooks.test.cjs test/activity.test.cjs test/quota-resets.test.cjs test/claude-quotas.test.cjs test/cursor.test.cjs test/kimi.test.cjs test/quota-history.test.cjs test/quota-low.test.cjs test/quota-refresh.test.cjs test/copilot-quotas.test.cjs",
     "vscode:prepublish": "npm run build",
     "package:vsix": "vsce package --no-dependencies --out dist/agentdeck.vsix",
     "package:runtime": "npm run build && npm pack --pack-destination dist"

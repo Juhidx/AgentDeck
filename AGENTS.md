@@ -105,7 +105,8 @@ tests. See `docs/HOOK-MIGRATION.md` for CLI setup and rollback commands.
 The extension-host smoke test is `test/vscode-smoke.cjs`. Run it from an
 isolated VS Code profile using `--extensionDevelopmentPath` for the built
 extension and `--extensionTestsPath` for the test file. Point `CODEX_HOME` at
-a fixture with a rollout that reports 42% usage.
+a fixture with a rollout that reports 42% usage. Set `agentDeck.copilot.enable`
+to `false` in that profile so startup never uses a real GitHub sign-in.
 
 ## Architecture & design references
 

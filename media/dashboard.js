@@ -2,7 +2,10 @@ const vscode = acquireVsCodeApi();
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 const quotaReading = document.getElementById('quota-reading');
 const claudeReading = document.getElementById('claude-quota-reading');
+const copilotQuota = document.getElementById('copilot-quota');
+const copilotReading = document.getElementById('copilot-quota-reading');
 const refresh = document.getElementById('refresh');
+const refreshFeedback = document.getElementById('refresh-feedback');
 let selectedCodexConversation;
 let lastCodexSnapshot;
 let codexTitles = {};
@@ -46,7 +49,7 @@ function describeDuration(window) {
   return `${window.durationMinutes} minutes`;
 }
 
-function renderWindow(window, pace) {
+function renderWindow(window, pace, name = describeDuration(window), usageText = `${Math.round(window.usedPercent)}% used`) {
   const reset = window.resetsAt ? new Date(window.resetsAt) : null;
   const resetDue = reset !== null && reset.getTime() <= Date.now();
   const group = document.createElement('div');
@@ -55,9 +58,9 @@ function renderWindow(window, pace) {
   const label = document.createElement('div');
   label.className = 'quota-label';
   const period = document.createElement('span');
-  period.textContent = describeDuration(window);
+  period.textContent = name;
   const usage = document.createElement('strong');
-  usage.textContent = resetDue ? 'Reset due' : `${Math.round(window.usedPercent)}% used`;
+  usage.textContent = resetDue ? 'Reset due' : usageText;
   label.append(period, usage);
 
   group.append(label);
@@ -104,6 +107,12 @@ function quotaPaceDetails(pace) {
 }
 
 window.addEventListener('message', ({ data: snapshot }) => {
+  if (snapshot?.type === 'quota-refresh-failed') {
+    refresh.disabled = false;
+    refreshFeedback.textContent = 'Quota refresh failed. Try again.';
+    refreshFeedback.hidden = false;
+    return;
+  }
   if (snapshot?.type === 'codex-context-titles' || snapshot?.type === 'clear-titles') {
     const next = snapshot.type === 'clear-titles' ? {} : snapshot.titles;
     if (JSON.stringify(next) === JSON.stringify(codexTitles)) return;
@@ -111,13 +120,52 @@ window.addEventListener('message', ({ data: snapshot }) => {
     if (lastCodexSnapshot) renderQuotaSnapshot(lastCodexSnapshot);
     return;
   }
+  if (snapshot?.provider === 'copilot') {
+    renderCopilotQuota(snapshot);
+    return;
+  }
   if (!snapshot || (snapshot.provider !== 'codex' && snapshot.provider !== 'claude')) return;
   if (snapshot.provider === 'codex') {
     lastCodexSnapshot = snapshot;
     refresh.disabled = false;
+    refreshFeedback.hidden = true;
   }
   renderQuotaSnapshot(snapshot);
 });
+
+function renderCopilotQuota(snapshot) {
+  copilotQuota.hidden = snapshot.disabled === true;
+  if (snapshot.status === 'auth-required') {
+    const message = document.createElement('p');
+    message.textContent = 'Connect GitHub to see Copilot usage.';
+    const signIn = document.createElement('button');
+    signIn.type = 'button';
+    signIn.textContent = 'Connect GitHub';
+    signIn.addEventListener('click', () => vscode.postMessage('copilot-sign-in'));
+    copilotReading.replaceChildren(message, signIn);
+    return;
+  }
+  if (snapshot.status !== 'available') {
+    copilotReading.textContent = 'Copilot Premium usage is unavailable.';
+    return;
+  }
+  const { used, limit, unit, resetDate } = snapshot.premium;
+  const amount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+  const name = unit === 'credits' ? 'Copilot AI credits' : 'Premium requests';
+  const observed = document.createElement('p');
+  observed.className = 'muted';
+  observed.textContent = `Last received ${new Date(snapshot.observedAt).toLocaleString()}`;
+  const usage = used === null ? undefined : `${amount.format(used)} / ${amount.format(limit)} used`;
+  const quota = renderWindow(snapshot.windows[0], undefined, name, usage);
+  if (resetDate) {
+    const reset = document.createElement('p');
+    reset.className = 'muted';
+    const calendarDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(resetDate));
+    reset.textContent = `Reset date ${calendarDate}`;
+    quota.append(reset);
+  }
+  copilotReading.replaceChildren(quota, observed);
+}
 
 function renderQuotaSnapshot(snapshot) {
   const codex = snapshot.provider === 'codex';

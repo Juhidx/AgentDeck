@@ -42,7 +42,22 @@ export type ClaudeQuotaSnapshot =
   | { provider: 'claude'; status: 'available'; observedAt: string; windows: QuotaWindow[]; context?: ClaudeContextReading }
   | { provider: 'claude'; status: 'no-data' | 'unreadable' };
 
-export type UsageQuotaSnapshot = CodexQuotaSnapshot | ClaudeQuotaSnapshot;
+export type CopilotQuotaSnapshot =
+  | {
+    provider: 'copilot';
+    status: 'available';
+    observedAt: string;
+    windows: [QuotaWindow];
+    premium: { used: number | null; limit: number; unit: 'requests' | 'credits'; resetDate?: string };
+  }
+  | { provider: 'copilot'; status: 'auth-required' | 'unavailable' | 'unreadable'; disabled?: true };
+
+export type UsageQuotaSnapshot = CodexQuotaSnapshot | ClaudeQuotaSnapshot | CopilotQuotaSnapshot;
+export type QuotaProvider = UsageQuotaSnapshot['provider'];
+export type QuotaProviderSnapshot<P extends QuotaProvider> = Extract<UsageQuotaSnapshot, { provider: P }>;
+export type QuotaSnapshots = { [P in QuotaProvider]: QuotaProviderSnapshot<P> };
+
+export const quotaProviderNames = { codex: 'Codex', claude: 'Claude', copilot: 'Copilot' } satisfies Record<QuotaProvider, string>;
 
 export interface QuotaSample {
   kind: QuotaWindow['kind'];
