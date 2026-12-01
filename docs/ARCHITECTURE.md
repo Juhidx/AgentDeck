@@ -1,6 +1,6 @@
 # AgentDeck Software Architecture
 
-This document defines the unified target architecture for **AgentDeck** (`D:\Projects\AgentDeck`) so SOL 6.2 can extend the existing TypeScript scaffold cleanly without contradicting working contracts or bolting four separate extensions together.
+This document defines the unified target architecture for **AgentDeck** (`D:\Projects\AgentDeck`) so SOL 6.2 can extend the existing TypeScript scaffold cleanly without contradicting working contracts or bolting five separate extensions together.
 
 > **Design rule:** Preserve SOL 6.2's strict TypeScript (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`), vanilla ES2022 webview DOM/CSS, `node:test` suite, and zero-runtime-dependency discipline (only narrowly justified vendored helpers: `smol-toml` and Frenemy 2.0.0's minimal C# Windows Job Object supervisor compiled on-demand via built-in .NET `csc.exe`, zero `node-gyp`).
 
@@ -96,7 +96,7 @@ flowchart TD
 ### Hard Boundary Rules
 1. `src/shared/` **never** imports `vscode`, `node:fs`, `node:child_process`, or OS APIs.
 2. `src/runtime/` **never** imports `vscode`. Whenever any code spawns a detached background process (`deliver-alert`, `watch-quota-resets`, `durable-runner`), it **must** spawn the standalone Node executable via `installedRuntime(home).node` + `launcherPath(home)` — **never `process.execPath`** (which inside VS Code is Electron / `Code.exe`).
-3. **One provider reader per data source**: One Codex rollout reader feeds quotas, context (up to 10 recent sessions), chat titles, and forked-rollout subagents; one Antigravity reader feeds `agy` hub quotas, transcript context, chat titles, and `AgyFeed` subagents.
+3. **One provider reader per data source**: Unified readers under `src/runtime/sources/` own raw file discovery and parsing once per provider — one Codex rollout reader feeds quotas, context (up to 10 recent sessions), chat titles, forked-rollout subagents, and Deep Usage Analytics; one Claude transcript reader feeds titles and Deep Usage Analytics; one Antigravity reader feeds `agy` hub quotas, transcript context, chat titles, `AgyFeed` subagents, and Deep Usage Analytics.
 
 ### Object-Oriented Provider & Service Architecture (Mandatory)
 
@@ -263,6 +263,15 @@ Statuses reflect the verified codebase audit of `D:\Projects\AgentDeck`: `[DONE]
 | `agentdeck accounts <list\|switch\|import\|refresh\|lock\|backup\|restore> <codex\|claude\|antigravity> [...]` | `[NEW]` | CLI multi-account management usable with VS Code closed. |
 | `agentdeck analytics <summary\|daily\|monthly\|sessions\|projects\|insights\|compare\|export\|pricing\|config\|inventory\|rebuild\|clear> [...]` | `[NEW]` | Full standalone Deep Usage Analytics CLI usable with VS Code closed (aligned tables or `--json`, local SVG/Markdown/CSV/JSON export). |
 | Internal launcher routes: `hook <provider> <event>`, `mcp <agent>`, `deliver-alert <id>`, `watch-quota-resets` | `[EXTEND]` | Invoked by hooks, MCP hosts, and detached supervisors. |
+
+### VS Code Commands (`package.json#contributes.commands` — Deep Usage Analytics Additions)
+| Command ID | Title | Purpose |
+| :--- | :--- | :--- |
+| `agentDeck.openAnalytics` | `AgentDeck: Open Usage Analytics` | Opens/reveals singleton Main Editor `"AgentDeck: Usage Analytics"` panel (accepts optional `{ provider, accountId, tab }`). |
+| `agentDeck.analytics.rebuildIndex` | `AgentDeck: Rebuild Usage Analytics Index…` | Quick-pick provider (`Codex`, `Claude Code`, `Antigravity`, `All`) to rebuild derived UTC-hour index from read-only logs. |
+| `agentDeck.analytics.exportHeatmap` | `AgentDeck: Export Usage Heatmap (SVG)…` | Opens Explorer directly on the `Export` tab with Activity Heatmap preview selected. |
+| `agentDeck.analytics.refreshPricing` | `AgentDeck: Refresh Token Pricing Catalog` | Explicit manual single-flight LiteLLM pricing refresh (zero background network calls). |
+| `agentDeck.analytics.clearDerivedData` | `AgentDeck: Clear Derived Usage Analytics…` | Lists exact targets under `~/.agentdeck/analytics/` and clears after modal confirmation (never deletes source logs). |
 
 ### VS Code Settings (`agentDeck.*`)
 | Setting Key | Type | Default | Scope | Purpose |

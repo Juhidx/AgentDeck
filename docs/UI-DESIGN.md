@@ -80,11 +80,11 @@ Replace ad-hoc string messages and provider sniffing (`dashboard.ts` / `media/da
 | `tab:select` | `{ tab: 'quotas' \| 'live' \| 'alerts' \| 'relay' }` | Sync active tab for smart polling / lazy hydration. |
 | `quotas:refresh` | `{ provider?: Provider }` | Force refresh all or one provider (always resolves with `quotas:update` or `ui:feedback` so Refresh never stays disabled). |
 | `quotas:selectConversation` | `{ provider: Provider, conversationId: string }` | Switch displayed context window conversation in the 10-conv dropdown. |
-| `ui:toggleCard` | `{ provider: Provider, expanded: boolean }` | Persist card collapse/expand preference. |
+| `ui:toggleCard` | `{ provider: Provider, accountId?: string, expanded: boolean }` | Persist collapse/expand preference independently per saved account card (`accountId` defaults to `'default'`). |
 | `ui:togglePercentMode` | `{}` | Toggle global `Used` vs `Left` display mode. |
 | `ui:toggleMaskEmails` | `{}` | Toggle global email masking across headers, tooltips, chat titles, and accounts. |
 | `ui:openSettings` | `{ query?: string }` | Open VS Code settings filtered to `agentDeck`. |
-| `ui:openAnalytics` | `{ provider?: Provider, tab?: AnalyticsViewTab }` | Open or reveal the singleton Main Editor `"AgentDeck: Usage Analytics"` `WebviewPanel` pre-selected to the requested provider/view. *(Only addition to sidebar RPC; `ExtensionToWebview` stays unchanged.)* |
+| `ui:openAnalytics` | `{ provider?: Provider, accountId?: string, tab?: AnalyticsViewTab }` | Open or reveal the singleton Main Editor `"AgentDeck: Usage Analytics"` `WebviewPanel` pre-selected to the requested provider, account, and view. *(Only addition to sidebar RPC; `ExtensionToWebview` stays unchanged.)* |
 | `ui:copySummary` | `{}` | Copy formatted plain-text quota summary to clipboard. |
 | `ui:showDiagnostics` | `{}` | Open AgentDeck Diagnostics report (Output channel / markdown preview). |
 | `live:dismissSession` | `{ provider: Provider, sessionId: string }` | Dismiss a finished/stale row (`Remove this row`). |
@@ -174,7 +174,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 - **Cursor & Kimi rows**: Compact cards showing hook/session status (`1 active session · Hooks OK`, `Ready · Hooks OK`, or `Hooks not configured — Setup`), never fabricating quota percentages.
 
 ### 5.3 Multi-Account Manager Drawer (see [tab-relay-and-accounts.jpg](./mockups/tab-relay-and-accounts.jpg), right)
-- Opened from any multi-account card header `[N accts · ⚙]` button (`← Back to Quotas`) for account lifecycle management — **never required just to see saved accounts' live quotas**, because all saved accounts already render visibly in the `Quotas` tab.
+- Opened from the `Accounts` action in the `Quotas` header (`← Back to Quotas`) for account lifecycle management — **never required just to see saved accounts' live quotas**, because every saved account already renders as its own independent card in the `Quotas` tab.
 - Sub-tabs: `Codex (N)`, `Claude Code (N)`, `Antigravity (N)`.
 - Toolbar: `+ Add via OAuth`, `Import Current`, `Refresh All`, `Backup / Restore`.
 - Saved account cards show status dot, label, plan pill, `5-hour` & `Weekly` mini bars, available reset grant count, `Active` badge + `Lock 30m` button on active card, and primary `Switch Active` button on inactive cards.

@@ -299,8 +299,8 @@ unsupported provider capabilities in diagnostics.
 
 ## Unified design & cross-tool synergies
 
-AgentDeck is a **unified re-architecture**, not four separate extensions bolted
-into four tabs. The implementation should actively merge overlapping layers:
+AgentDeck is a **unified re-architecture**, not five separate extensions bolted
+into separate tabs. The implementation should actively merge overlapping layers:
 
 - **Shared provider readers & watchers**: One watcher per provider feeds
   Quotas, Context, Chat Titles, Live Jobs, Subagents, and Alerts (eliminating
