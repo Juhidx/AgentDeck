@@ -116,6 +116,22 @@ Before implementing new features or modifying cross-cutting contracts, consult:
 
 ## Git workflow
 
-- Never commit directly to `main`. Always create a dedicated branch (e.g., `feat/<topic>`, `fix/<topic>`, `docs/<topic>`) from up-to-date `main` before making changes.
-- Keep commits focused and verify tests/checks on the branch before merging.
-- After work is verified and passing, merge the branch back into `main`, delete the merged branch, and push when requested.
+- Fetch `origin` and fast-forward local `main` before starting work. Create a
+  dedicated `feat/<topic>`, `fix/<topic>`, or `docs/<topic>` branch from that
+  base and publish it immediately with `git push -u origin <branch>`. Keep
+  direct commits off `main` and use the branch for subsequent pushes.
+- Keep commits focused. Use an imperative subject that describes the outcome.
+  For substantive changes, add a body explaining what changed, why it was
+  necessary, and any compatibility impact. Record relevant verification and
+  gaps when they matter to the change.
+- Open a pull request against `main` for completed work. Explain the problem,
+  the changes, and the checks run, including any unverified behavior. Verify
+  required checks and approvals before merging. Give the merge commit a
+  descriptive subject and body that summarize the delivered work and its
+  verification. Preserve both the pull request and merge commit as the record
+  of the decision.
+- Confirm the merged commit is reachable from `origin/main`, fast-forward
+  local `main`, and delete the completed branch locally and on `origin`.
+  Check for unmerged commits before deleting any branch. For an already
+  published merge that lacks context, add a record to its pull request or
+  GitHub commit discussion so the existing commit remains stable.
