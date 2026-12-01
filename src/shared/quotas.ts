@@ -46,7 +46,15 @@ export interface QuotaPace {
 }
 
 const minuteMs = 60_000;
-const sameResetToleranceMs = 3000;
+export const resetJitterMs = 3000;
+
+export function quotaResetBucket(resetsAt: number): number {
+  return Math.floor(resetsAt / minuteMs);
+}
+
+export function sameQuotaReset(left: number, right: number): boolean {
+  return quotaResetBucket(left) === quotaResetBucket(right) || Math.abs(left - right) <= resetJitterMs;
+}
 
 export function quotaSample(window: QuotaWindow, observedAt: string): QuotaSample | undefined {
   return parseQuotaSample({ ...window, resetsAt: Date.parse(window.resetsAt ?? ''), observedAt: Date.parse(observedAt) });
@@ -68,7 +76,7 @@ export function calculateQuotaPace(window: QuotaWindow, observedAt: string, hist
   const elapsedPercent = Math.min(100, Math.max(0, (now - start) / (current.resetsAt - start) * 100));
   const first = history.reduce<QuotaSample | undefined>((earliest, sample) => {
     if (sample.kind !== current.kind || sample.durationMinutes !== current.durationMinutes ||
-        Math.abs(sample.resetsAt - current.resetsAt) > sameResetToleranceMs || sample.observedAt < start ||
+        Math.abs(sample.resetsAt - current.resetsAt) > resetJitterMs || sample.observedAt < start ||
         sample.observedAt >= current.observedAt || (earliest && earliest.observedAt <= sample.observedAt)) return earliest;
     return sample;
   }, undefined);

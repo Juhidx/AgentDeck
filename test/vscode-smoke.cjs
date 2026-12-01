@@ -90,6 +90,13 @@ exports.run = async function () {
       assert.ok(alerts?.snapshot.history.some(record => record.event.sessionId === 'view-smoke'));
       console.log('AgentDeck webview received Live sessions and Alerts history from the packaged runtime.');
 
+      if (process.env.AGENTDECK_SMOKE_LOW_QUOTA === '1') {
+        assert.equal(alerts.snapshot.settings.lowQuota, true);
+        assert.ok(alerts.snapshot.history.some(record => record.category === 'lowQuota' &&
+          record.event.provider === 'claude' && record.event.window === 'weekly' && record.event.thresholdLeft === 5));
+        console.log('AgentDeck published the low-quota category and critical Claude quota alert.');
+      }
+
       if (process.env.AGENTDECK_SMOKE_CURSOR === '1') {
         assert.ok(live.rows.some(row => row.provider === 'cursor' && row.sessionId === 'cursor-smoke' && row.status === 'finished'));
         assert.ok(alerts.snapshot.history.some(record => record.event.provider === 'cursor' && record.event.sessionId === 'cursor-smoke'));

@@ -148,12 +148,13 @@ function dashboardHtml(source: string, script: string, activity: string, style: 
           <label><input type="checkbox" name="input"> Input</label>
           <label><input type="checkbox" name="failure"> Failure</label>
           <label><input type="checkbox" name="quotaReset"> 5-hour and weekly quota resets</label>
+          <label><input type="checkbox" name="lowQuota"> Low quota</label>
         </fieldset>
         <button id="save-alerts" type="submit" disabled>Save alert settings</button>
         <p id="alert-feedback" class="muted" role="status"></p>
       </form>
       <header class="history-heading"><h2>History</h2>
-        <select id="alert-filter" aria-label="Filter alert history"><option value="all">All categories</option><option value="input">Input</option><option value="completion">Completion</option><option value="failure">Failure</option><option value="quotaReset">Quota resets</option></select>
+        <select id="alert-filter" aria-label="Filter alert history"><option value="all">All categories</option><option value="input">Input</option><option value="completion">Completion</option><option value="failure">Failure</option><option value="quotaReset">Quota resets</option><option value="lowQuota">Low quota</option></select>
       </header>
       <div id="alert-history">Reading alert history…</div>
     </section>

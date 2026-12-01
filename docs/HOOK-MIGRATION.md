@@ -141,6 +141,14 @@ the burn rate and forecast when two observations from the same window span
 at least five minutes. These estimates use local readings and do not query
 the provider.
 
+**Low quota** alerts use the same local readings. Codex and Claude Code can
+alert when a 5-hour or weekly window reaches 20% or less remaining, and again
+at 5% or less. When the first reading is already critical, AgentDeck sends
+only the critical alert. Each threshold is recorded once per window and
+account. The **Low quota** toggle shares the desktop, sound, mute, and focus
+settings in the Alerts tab. Terminal users can disable this category with
+`agentdeck alerts settings lowQuota=false`.
+
 ## Cursor hooks
 
 ```text

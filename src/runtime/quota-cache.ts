@@ -7,6 +7,7 @@ import { json, object, writeAtomically } from './files';
 import { withFileLock } from './locks';
 import { agentDeckHome, codexHome } from './paths';
 import { QuotaHistory } from './quota-history';
+import { checkLowQuota } from './quota-low';
 import { startQuotaResetWatcher } from './quota-reset-watcher';
 import { rememberQuotaResets } from './quota-resets';
 import { defaultQuotaAccount, quotaSnapshotPath } from './quota-scope';
@@ -17,6 +18,7 @@ export async function sharedCodexQuotas(refresh = false, accountId = defaultQuot
   const file = quotaSnapshotPath(home, 'codex', provider, accountId);
   const snapshot = await loadCodexQuotas(provider, file, refresh, async collected => {
     await new QuotaHistory(home).record(collected, provider, accountId).catch(() => undefined);
+    await checkLowQuota(collected, provider, home, accountId).catch(() => undefined);
   });
   if (snapshot.status === 'available') {
     await rememberQuotaResets(snapshot, provider, home, Date.now(), accountId).catch(() => undefined);

@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { AlertCategory, AlertDelivery, AlertRecord, AlertSettings, QuotaResetEvent, alertCategory } from '../../shared/alerts';
+import { AlertCategory, AlertDelivery, AlertRecord, AlertSettings, LowQuotaEvent, QuotaResetEvent, alertCategory, lowQuotaThresholds } from '../../shared/alerts';
 import { AgentEvent, isPromptEvent, subagentLifecycleEvent } from '../../shared/events';
+import { resetJitterMs, sameQuotaReset } from '../../shared/quotas';
 import { recentEvents } from '../event-store';
 import { hasFocusedEditor } from '../focus';
 import { agentDeckHome } from '../paths';
 import { readSessionEvents } from '../session-store';
-import { editAlerts } from './store';
+import { editAlerts, lowQuotaCycleLimit } from './store';
 
 const permissionOverlapMs = 3000;
 
@@ -14,8 +15,8 @@ export async function routeAgentEvent(event: AgentEvent, home = agentDeckHome())
   if (!category) return;
 
   return editAlerts(home, async state => {
-    const duplicate = state.history.find(record => record.event.kind !== 'quota.reset' && sameAlert(record.event, event));
-    if (duplicate && duplicate.event.kind !== 'quota.reset') {
+    const duplicate = state.history.find(record => 'sessionId' in record.event && sameAlert(record.event, event));
+    if (duplicate && 'sessionId' in duplicate.event) {
       // Capture the tool ID when the richer permission event arrives after a generic notification.
       const enrich = !duplicate.event.toolCallId && !!event.toolCallId;
       if (enrich) duplicate.event = event;
@@ -24,6 +25,30 @@ export async function routeAgentEvent(event: AgentEvent, home = agentDeckHome())
 
     const delivery = await deliveryFor(event, category, state.settings, home);
     const alert: AlertRecord = { id: randomUUID(), event, category, delivery };
+    state.history.unshift(alert);
+    return { value: alert, changed: true };
+  });
+}
+
+export async function routeLowQuota(
+  reading: Omit<LowQuotaEvent, 'thresholdLeft'>, scope: string, home: string, now: number,
+): Promise<AlertRecord | undefined> {
+  const breached = lowQuotaThresholds.filter(threshold => 100 - reading.usedPercent <= threshold);
+  if (!breached.length) return;
+  const resetsAt = Date.parse(reading.resetsAt);
+  return editAlerts(home, async state => {
+    const fresh = breached.filter(thresholdLeft => !state.lowQuotaCycles.some(cycle => cycle.scope === scope &&
+      cycle.thresholdLeft === thresholdLeft && sameQuotaReset(cycle.resetsAt, resetsAt)));
+    const thresholdLeft = fresh.at(-1);
+    if (thresholdLeft === undefined) return { value: undefined, changed: false };
+
+    // Keep deduplication markers after the bounded visible history rotates.
+    const markers = fresh.map(threshold => ({ scope, thresholdLeft: threshold, resetsAt }));
+    state.lowQuotaCycles = [...markers, ...state.lowQuotaCycles.filter(cycle => cycle.resetsAt >= now - resetJitterMs)]
+      .slice(0, lowQuotaCycleLimit);
+    const category = 'lowQuota';
+    const delivery = await suppressed(category, state.settings, home) ?? 'queued';
+    const alert: AlertRecord = { id: randomUUID(), event: { ...reading, thresholdLeft }, category, delivery };
     state.history.unshift(alert);
     return { value: alert, changed: true };
   });

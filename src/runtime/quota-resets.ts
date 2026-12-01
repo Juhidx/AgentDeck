@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import { QuotaResetWindow, UsageQuotaSnapshot, resetWindow } from '../shared/quotas';
+import { QuotaResetWindow, UsageQuotaSnapshot, quotaResetBucket, resetJitterMs, resetWindow } from '../shared/quotas';
 import { errorCode, hash, json, object, RuntimeError, writeAtomically } from './files';
 import { LockBusyError, withFileLock } from './locks';
 import { agentDeckHome } from './paths';
@@ -21,12 +21,6 @@ export interface ScheduledQuotaReset {
 export const resetCatchUpMs = 30 * 60 * 1000;
 const scheduleRetention = 8 * 24 * 60 * 60 * 1000;
 const maxSchedules = 100;
-const resetBucketMs = 60_000;
-const resetJitterMs = 3_000;
-
-function resetBucket(resetsAt: number): number {
-  return Math.floor(resetsAt / resetBucketMs);
-}
 
 function schedulePath(home: string): string {
   return join(home, 'quota-resets.json');
@@ -69,7 +63,7 @@ export async function rememberQuotaResets(snapshot: UsageQuotaSnapshot, provider
     const resetsAt = Date.parse(reading.resetsAt);
     if (!Number.isFinite(resetsAt) || resetsAt <= now || resetsAt <= observedAt || resetsAt - now > scheduleRetention) continue;
     const scope = accountId === defaultQuotaAccount ? [provider, profile] : [provider, profile, accountId];
-    const id = `quota-${hash(json([...scope, window, resetBucket(resetsAt)]))}`;
+    const id = `quota-${hash(json([...scope, window, quotaResetBucket(resetsAt)]))}`;
     observations.push({ id, provider, profile, accountId, window, resetsAt, observedAt, handled: false });
   }
   if (!observations.length) return;
@@ -83,7 +77,7 @@ export async function rememberQuotaResets(snapshot: UsageQuotaSnapshot, provider
       const scope = entries.filter(sameScope);
       if (scope.some(entry => entry.observedAt > next.observedAt)) continue;
       // Reuse the persisted ID, including old exact-timestamp IDs already in alert history.
-      const same = scope.find(entry => entry.id === next.id || resetBucket(entry.resetsAt) === resetBucket(next.resetsAt)) ??
+      const same = scope.find(entry => entry.id === next.id || quotaResetBucket(entry.resetsAt) === quotaResetBucket(next.resetsAt)) ??
         scope.find(entry => Math.abs(entry.resetsAt - next.resetsAt) <= resetJitterMs);
       if (same) {
         if (!same.handled && next.observedAt > same.observedAt) same.resetsAt = next.resetsAt;
