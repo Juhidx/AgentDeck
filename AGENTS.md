@@ -26,6 +26,33 @@ the VS Code API.
   needs a particular stdout response or why an event can arrive twice. Keep
   comments and names current when behavior changes.
 
+## Build extensible, reusable OOP architecture
+
+- Use real object-oriented design in TypeScript wherever there is provider
+  polymorphism, shared lifecycle orchestration, or encapsulated mutable state.
+  Avoid scattering `if (provider === ...)` branches across orchestrators or CLI
+  handlers.
+- Model multi-provider subsystems (`hooks`, `quotas`, `accounts`, `relay`) with
+  an abstract base class or interface (Template Method / Strategy) plus a typed
+  registry. Put shared lifecycle logic (locking, backups, caching, dispatch,
+  rollback) in the base class or coordinating service, and keep provider quirks
+  in concrete subclasses so adding a provider requires registering one new
+  class without editing core orchestrators.
+- Keep inheritance hierarchies shallow (at most 2 levels, such as
+  `HookProviderAdapter` -> `JsonHookAdapter` / `GroupedJsonHookAdapter` ->
+  concrete provider) and use composition for independent helpers (command
+  matchers, TOML/JSON planners, stores).
+- Encapsulate state (`private` / `protected`) and accept collaborators
+  (registries, path resolvers, clocks, I/O stores) via constructor injection
+  with production defaults so classes are reusable and easy to unit-test
+  without mutating globals.
+- Keep `src/shared/` lightweight: pure data contracts, discriminated unions,
+  and stateless formatting/math helpers stay plain types and functions rather
+  than boilerplate DTO classes.
+- Follow `src/runtime/hooks/` (`HookProviderAdapter`, `HookProviderRegistry`,
+  `HookMigrationService`, `HookDispatcher`) as the reference OOP pattern for
+  new subsystems and refactors.
+
 ## Preserve behavior across boundaries
 
 - Keep commands and settings predictable. When changing a stored format,
