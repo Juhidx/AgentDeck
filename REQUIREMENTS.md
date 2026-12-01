@@ -62,25 +62,26 @@ receive desktop and sound alerts while VS Code is closed.
   Mask emails, Settings), a compact pinned bottom alert/status strip, and footer
   utilities (`Updated ... · Copy summary · Diagnostics`).
 - **`Quotas` tab**:
-  - **Always-visible multi-account display (no account-hiding dropdown)**: For
-    multi-account providers (Codex, Claude Code, Antigravity), **all saved
-    accounts must be visible simultaneously** at all times (so accounts used in
-    another browser, machine, or window are immediately observable without
-    opening a dropdown or drawer). Expanded provider cards show the active
-    account in full detail (usage bars, vertical pace ticks, `% used` / `% left`
-    toggle, `Resets in` countdowns, **Usage limit resets** between Usage limits
-    and Context showing the soonest-expiring reset grant + dropdown of all
-    available resets with local expiration date/time and timezone, hiding
-    cleanly when none exist, and **Context** bar + 10-conversation dropdown)
-    followed immediately by compact stacked rows for every other saved account
-    (each with its own live 5-hour & weekly mini progress bars, pace ticks,
-    reset countdowns/grants, and one-click `Switch` button). A compact `Manage`
-    action opens the account-manager drawer for adding/importing accounts,
-    locking against auto-switch, configuring auto-switch, removing, and
-    backup/restore.
-  - Collapsed cards retain compact 2-column mini progress bars with pace ticks
-    and rich hover tooltips (used %, reset time, window elapsed %, burn rate,
-    and pace forecast) for **every** saved account under that provider.
+  - **One independent card per saved account (always-visible, zero account
+    dropdowns)**: For multi-account providers (Codex, Claude Code, Antigravity),
+    **each saved account renders as its own independent, collapsible card** on
+    the sidebar (e.g., 2 Codex accounts = 2 Codex cards, 2 Antigravity accounts
+    = 2 Antigravity cards, 2 Claude Code accounts = 2 Claude Code cards). Every
+    account card is visible at all times so accounts used in another browser,
+    machine, or window are immediately observable without opening a dropdown or
+    drawer.
+  - Each account card can be independently expanded (full `5-hour` & `Weekly`
+    usage bars, vertical pace ticks, `% used` / `% left` toggle, `Resets in`
+    countdowns, **Usage limit resets** between Usage limits and Context showing
+    the soonest-expiring reset grant + dropdown of all available resets with
+    local expiration date/time and timezone, hiding cleanly when none exist,
+    and **Context** bar + 10-conversation dropdown on the active account) or
+    collapsed (compact 2-column mini progress bars with pace ticks and rich
+    hover tooltips). Active account cards display an `Active` badge; non-active
+    account cards include a one-click `Switch` button in their header. A
+    compact `Accounts` action opens the account-manager drawer for
+    adding/importing accounts, locking against auto-switch, configuring
+    auto-switch, removing, and backup/restore.
   - Compact provider rows for **Cursor** and **Kimi** reflecting available
     status/limits.
 - **`Live` tab**:
