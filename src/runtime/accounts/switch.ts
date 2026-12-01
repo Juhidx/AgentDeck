@@ -1,42 +1,48 @@
-import { randomBytes } from 'node:crypto';
-import { lstat, mkdir, unlink } from 'node:fs/promises';
+import { mkdir, unlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { MultiAccountProvider } from '../../shared/accounts';
-import { errorCode, hash, json, localDirectory, object, RuntimeError, writeAtomically } from '../files';
+import { errorCode, hash, json, object, RuntimeError, writeAtomically } from '../files';
+import { CredentialBackupStore, isAccountBackupId } from './backup-store';
 import { credentialFileLimit } from './credentials';
-import { accountDirectory, readAccountFile } from './private-files';
+import { readAccountFile } from './private-files';
 
-const backupLimit = 10;
-const backupName = /^\d{8}T\d{6}Z-[a-f\d]{12}\.json$/;
 const switchFile = 'switch.pending.json';
 
 interface PendingSwitch {
   schemaVersion: 1;
-  accountId: string;
+  accountId: string | null;
   profileHash: string;
   before: string | null;
   after: string;
+  previousBackupId?: string;
+  sourceBackupId?: string;
+}
+
+interface CredentialReplacement {
+  path: string;
+  accountId: string | null;
+  before: Buffer | undefined;
+  target: Buffer;
+  commit: () => Promise<void>;
+  sourceBackupId?: string;
 }
 
 export class CredentialSwitch {
   private readonly pendingPath: string;
 
   constructor(
-    private readonly home: string,
-    private readonly provider: MultiAccountProvider,
-    private readonly directory: string,
+    directory: string,
+    private readonly backups: CredentialBackupStore,
     private readonly warn: (message: string) => void,
-    private readonly clock: () => number,
   ) {
     this.pendingPath = join(directory, switchFile);
   }
 
   async requireSettled(): Promise<void> {
-    if (await this.pending()) throw new RuntimeError('A previous switch is pending. Run the account switch again before importing.');
+    if (await this.pending()) throw new RuntimeError('A previous switch is pending. Retry the switch or restore to settle the account vault.');
   }
 
   // Both operations run under the provider vault's write lock.
-  async recover(path: string, commit: (accountId: string, content: Buffer) => Promise<void>): Promise<void> {
+  async recover(path: string, commit: (accountId: string | null, content: Buffer) => Promise<void>): Promise<void> {
     const pending = await this.pending();
     if (!pending) return;
     if (pending.profileHash !== profileHash(path)) {
@@ -44,12 +50,14 @@ export class CredentialSwitch {
     }
     const active = await this.current(path);
     const observed = active ? hash(active) : null;
-    if (active && observed === pending.after) {
+    const published = active !== undefined && observed === pending.after;
+    if (published) {
       await this.assertCurrent(path, active);
       await commit(pending.accountId, active);
     } else if (observed !== pending.before) {
       this.warn('The provider sign-in changed after an interrupted switch. Its backup was kept.');
     }
+    await this.retainBackups(pending, published);
     await this.clearPending();
   }
 
@@ -57,38 +65,48 @@ export class CredentialSwitch {
     return readAccountFile(path, credentialFileLimit);
   }
 
-  async swap(path: string, accountId: string, before: Buffer | undefined, target: Buffer, commit: () => Promise<void>): Promise<string | undefined> {
+  async swap({ path, accountId, before, target, commit, sourceBackupId }: CredentialReplacement): Promise<string | undefined> {
     if (!before) await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-    const backupId = before ? await this.backup(before) : undefined;
+    const previousBackupId = before ? (await this.backups.create(before)).backupId : undefined;
     const pending: PendingSwitch = {
       schemaVersion: 1, accountId, profileHash: profileHash(path), before: before ? hash(before) : null, after: hash(target),
+      ...(previousBackupId && { previousBackupId }), ...(sourceBackupId && { sourceBackupId }),
     };
-    await writeAtomically(this.pendingPath, json(pending), { createOnly: true });
+    let completed = false;
+    try {
+      await this.replace(path, before, target, pending, commit);
+      completed = true;
+      return previousBackupId;
+    } finally {
+      await this.retainBackups(pending, completed);
+      if (completed) await this.clearPending();
+    }
+  }
 
+  private async replace(path: string, before: Buffer | undefined, target: Buffer, pending: PendingSwitch,
+    commit: () => Promise<void>): Promise<void> {
+    await writeAtomically(this.pendingPath, json(pending), { createOnly: true });
     try {
       await writeAtomically(path, target, { createOnly: !before, beforePublish: () => this.assertCurrent(path, before) });
     } catch (error) {
       await this.clearPending();
       throw error;
     }
-
     try {
       await this.assertCurrent(path, target);
       await commit();
     } catch (error) {
       try {
-        await this.restore(path, before, target);
+        await this.rollBack(path, before, target);
       } catch {
         throw new RuntimeError('Account metadata could not be updated and rollback could not finish. The switch can be retried.');
       }
       await this.clearPending();
       throw error;
     }
-    await this.clearPending();
-    return backupId;
   }
 
-  private async restore(path: string, before: Buffer | undefined, target: Buffer): Promise<void> {
+  private async rollBack(path: string, before: Buffer | undefined, target: Buffer): Promise<void> {
     if (before) {
       await writeAtomically(path, before, { beforePublish: () => this.assertCurrent(path, target) });
     } else {
@@ -104,28 +122,11 @@ export class CredentialSwitch {
     }
   }
 
-  private async backup(content: Buffer): Promise<string> {
-    await accountDirectory(this.home, ['accounts', this.provider, 'backups'], true);
-    const directory = join(this.directory, 'backups');
-    const timestamp = new Date(this.clock()).toISOString().replace(/[-:]|\.\d{3}/g, '');
-    const backupId = `${timestamp}-${randomBytes(6).toString('hex')}`;
-    const file = `${backupId}.json`;
-    await writeAtomically(join(directory, file), content, { createOnly: true });
-    const candidates = (await localDirectory(directory)).filter(entry => entry.isFile() && entry.name !== file && backupName.test(entry.name));
-    const previous: { name: string; modified: number }[] = [];
-    for (const entry of candidates) {
-      const info = await lstat(join(directory, entry.name)).catch(error => {
-        if (errorCode(error) !== 'ENOENT') throw error;
-      });
-      if (info?.isFile()) previous.push({ name: entry.name, modified: info.mtimeMs });
-    }
-    previous.sort((a, b) => b.modified - a.modified || b.name.localeCompare(a.name));
-    for (const old of previous.slice(backupLimit - 1)) {
-      await unlink(join(directory, old.name)).catch(error => {
-        if (errorCode(error) !== 'ENOENT') throw error;
-      });
-    }
-    return backupId;
+  private async retainBackups(pending: PendingSwitch, completed: boolean): Promise<void> {
+    if (!pending.previousBackupId) return;
+    const keep = [pending.previousBackupId];
+    if (!completed && pending.sourceBackupId) keep.push(pending.sourceBackupId);
+    await this.backups.retain(keep);
   }
 
   private async pending(): Promise<PendingSwitch | undefined> {
@@ -137,11 +138,18 @@ export class CredentialSwitch {
     } catch {
       // Preserve the damaged recovery record for inspection.
     }
-    if (value?.schemaVersion !== 1 || typeof value.accountId !== 'string' || !/^acct_[a-z\d_-]{1,90}$/.test(value.accountId) ||
-        !digest(value.profileHash) || !digest(value.after) || (value.before !== null && !digest(value.before))) {
+    if (value?.schemaVersion !== 1 ||
+        (value.accountId !== null && (typeof value.accountId !== 'string' || !/^acct_[a-z\d_-]{1,90}$/.test(value.accountId))) ||
+        !digest(value.profileHash) || !digest(value.after) || (value.before !== null && !digest(value.before)) ||
+        (value.previousBackupId !== undefined && !isAccountBackupId(value.previousBackupId)) ||
+        (value.sourceBackupId !== undefined && !isAccountBackupId(value.sourceBackupId))) {
       throw new RuntimeError('The pending account switch record is damaged.');
     }
-    return { schemaVersion: 1, accountId: value.accountId, profileHash: value.profileHash, before: value.before, after: value.after };
+    return {
+      schemaVersion: 1, accountId: value.accountId, profileHash: value.profileHash, before: value.before, after: value.after,
+      ...(value.previousBackupId && { previousBackupId: value.previousBackupId }),
+      ...(value.sourceBackupId && { sourceBackupId: value.sourceBackupId }),
+    };
   }
 
   private async clearPending(): Promise<void> {

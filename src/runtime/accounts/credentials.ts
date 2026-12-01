@@ -25,6 +25,7 @@ export interface CredentialFileSource {
   switchPath(): Promise<string>;
   capture(now: number): Promise<CapturedCredential>;
   inspect(content: Buffer, now: number): CapturedCredential;
+  inspectBackup(content: Buffer, now: number): CapturedCredential | undefined;
 }
 
 abstract class ProviderCredentialFile implements CredentialFileSource {
@@ -35,6 +36,10 @@ abstract class ProviderCredentialFile implements CredentialFileSource {
 
   async switchPath(): Promise<string> {
     return this.activePath();
+  }
+
+  inspectBackup(content: Buffer, now: number): CapturedCredential | undefined {
+    return this.inspect(content, now);
   }
 
   async capture(now: number): Promise<CapturedCredential> {
@@ -73,7 +78,17 @@ export class CodexCredentialFile extends ProviderCredentialFile {
   }
 
   inspect(content: Buffer, now: number): CapturedCredential {
+    return this.inspectSubscription(parseCredential(content, this.name), content, now);
+  }
+
+  override inspectBackup(content: Buffer, now: number): CapturedCredential | undefined {
     const body = parseCredential(content, this.name);
+    if ((body?.auth_mode === 'apikey' || body?.auth_mode === undefined) &&
+        body?.tokens == null && validBearer(body?.OPENAI_API_KEY)) return;
+    return this.inspectSubscription(body, content, now);
+  }
+
+  private inspectSubscription(body: Record<string, unknown> | undefined, content: Buffer, now: number): CapturedCredential {
     const tokens = object(body?.tokens);
     const access = tokens?.access_token;
     const authMode = body?.auth_mode;

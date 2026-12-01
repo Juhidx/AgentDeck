@@ -335,3 +335,125 @@ test('switch backup retention keeps the ten newest generated backups', async t =
   }
   assert.deepEqual((await readdir(backups)).sort(), created.slice(-10).sort());
 });
+
+test('CLI makes a private backup, lists only metadata, and restores exact bytes for the same account', async t => {
+  const { first, vault, codexAuth, firstBytes, backups, run } = await twoCodexAccounts(t);
+  await vault.switchTo(first.accountId);
+  const saved = fromCli(run('backup', 'codex'));
+  assert.match(saved.backupId, /^\d{8}T\d{6}Z-[\da-f]{12}$/);
+  assert.ok(Number.isFinite(Date.parse(saved.createdAt)));
+  assert.equal(await readFile(join(backups, saved.backupId + '.json'), 'utf8'), firstBytes);
+  const rotated = codexCredentials('fixture-new-access-token');
+  await writeFile(codexAuth, rotated);
+  const result = run('restore', 'codex', saved.backupId);
+  const restored = fromCli(result);
+  assert.equal(restored.changed, true);
+  assert.equal(restored.backupId, saved.backupId);
+  assert.deepEqual(restored.account, first);
+  assert.equal(await readFile(codexAuth, 'utf8'), firstBytes);
+  assert.equal(await readFile(join(backups, restored.previousBackupId + '.json'), 'utf8'), rotated);
+  const listed = fromCli(run('backup', 'codex', '--list'));
+  assert.equal(listed.length, 3);
+  assert.ok(listed.some(backup => backup.backupId === restored.previousBackupId));
+  assert.ok(listed.some(backup => JSON.stringify(backup) === JSON.stringify(saved)));
+  assert.doesNotMatch(JSON.stringify(listed) + result.stdout + result.stderr, /fixture-(codex|provider|workspace|new-access)/);
+  assert.deepEqual(fromCli(run('restore', 'codex', saved.backupId)), { backupId: saved.backupId, changed: false, account: first });
+  assert.deepEqual(fromCli(run('backup', 'codex', '--list')), listed);
+});
+
+test('restoring an API-key backup clears the saved-account active marker without adding an account', async t => {
+  const { codexAuth, run, accountDir } = await fixture(t);
+  const apiKeyBackup = JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'fixture-private-api-key' });
+  await writeFile(codexAuth, apiKeyBackup);
+  const saved = fromCli(run('backup', 'codex'));
+  const subscriber = codexCredentials();
+  await writeFile(codexAuth, subscriber);
+  const account = fromCli(run('import', 'codex'));
+  const restored = fromCli(run('restore', 'codex', saved.backupId));
+  assert.equal(restored.account, undefined);
+  assert.equal(restored.changed, true);
+  assert.equal(await readFile(codexAuth, 'utf8'), apiKeyBackup);
+  assert.equal(await readFile(join(accountDir('codex'), 'backups', restored.previousBackupId + '.json'), 'utf8'), subscriber);
+  const listed = fromCli(run('list', 'codex'));
+  const index = JSON.parse(await readFile(join(accountDir('codex'), 'index.json'), 'utf8'));
+  assert.equal(index.activeAccountId, undefined);
+  assert.deepEqual(listed.accounts, [{ ...account, isActive: false }]);
+  assert.doesNotMatch(JSON.stringify(index) + JSON.stringify(restored), /fixture-private-api-key/);
+});
+
+test('restore rejects malformed, missing, and out-of-scope backups before altering the provider file', async t => {
+  const { home, codexAuth, claudeAuth, run, accountDir } = await fixture(t);
+  assert.deepEqual(fromCli(run('backup', 'claude', '--list')), []);
+  await assert.rejects(lstat(home), { code: 'ENOENT' });
+  const claudeBytes = JSON.stringify({ claudeAiOauth: { accessToken: fakeClaudeToken, refreshToken: fakeClaudeRefresh } });
+  await writeFile(claudeAuth, claudeBytes);
+  const claudeBackup = fromCli(run('backup', 'claude'));
+  assert.deepEqual(fromCli(run('backup', 'claude', '--list')), [claudeBackup]);
+  const invalidAttempt = run('restore', 'claude', '../auth.json');
+  assert.equal(invalidAttempt.status, 1);
+  assert.match(invalidAttempt.stderr, /Invalid account backup ID/);
+  const missingAttempt = run('restore', 'codex', claudeBackup.backupId);
+  assert.equal(missingAttempt.status, 1);
+  assert.match(missingAttempt.stderr, /No account backup/);
+  await assert.rejects(lstat(codexAuth), { code: 'ENOENT' });
+  await writeFile(join(accountDir('claude'), 'backups', claudeBackup.backupId + '.json'), '{ broken file');
+  const malformedAttempt = run('restore', 'claude', claudeBackup.backupId);
+  assert.equal(malformedAttempt.status, 1);
+  assert.match(malformedAttempt.stderr, /credentials are malformed/);
+  assert.equal(await readFile(claudeAuth, 'utf8'), claudeBytes);
+  assert.deepEqual(fromCli(run('backup', 'claude', '--list')), [claudeBackup]);
+  assert.match(run('backup', 'antigravity').stderr, /managed by its local hub/);
+});
+
+test('a failed restore retains the selected backup even when the rolling set is full', async t => {
+  let time = Date.UTC(2026, 11, 1, 6);
+  const { first, vault, firstBytes, secondBytes, codexAuth, index, backups } = await twoCodexAccounts(t, () => time);
+  await vault.switchTo(first.accountId);
+  time += 1000;
+  const selected = await vault.backupCurrent();
+  await writeFile(codexAuth, secondBytes);
+  for (let count = 0; count < 9; count++) {
+    time += 1000;
+    await vault.backupCurrent();
+  }
+  assert.equal((await vault.listBackups()).at(-1).backupId, selected.backupId);
+  const write = files.writeAtomically;
+  const inject = t.mock.method(files, 'writeAtomically', async (path, data, options) => {
+    if (path === index) throw Object.assign(new Error('Fixture index failure'), { code: 'EIO' });
+    return write(path, data, options);
+  });
+  time += 1000;
+  await assert.rejects(vault.restoreBackup(selected.backupId), { code: 'EIO' });
+  assert.equal(await readFile(codexAuth, 'utf8'), secondBytes);
+  assert.equal((await vault.listBackups()).length, 10);
+  assert.equal(await readFile(join(backups, selected.backupId + '.json'), 'utf8'), firstBytes);
+  inject.mock.restore();
+  time += 1000;
+  assert.equal((await vault.restoreBackup(selected.backupId)).changed, true);
+  assert.equal(await readFile(codexAuth, 'utf8'), firstBytes);
+  assert.equal((await vault.listBackups()).length, 10);
+});
+
+test('retry reconciles an interrupted restore to a sign-in outside the saved account index', async t => {
+  const { vault, codexAuth, pending, index, first, firstBytes } = await twoCodexAccounts(t);
+  const unindexed = codexCredentials('fixture-unindexed-token', 'unindexed-fixture-user');
+  await writeFile(codexAuth, unindexed);
+  const selected = await vault.backupCurrent();
+  await vault.switchTo(first.accountId);
+  const write = files.writeAtomically;
+  const inject = t.mock.method(files, 'writeAtomically', async (path, data, options) => {
+    if (path === index || (path === codexAuth && data.toString('utf8') === firstBytes)) {
+      throw Object.assign(new Error('Fixture interrupted restore'), { code: 'EIO' });
+    }
+    return write(path, data, options);
+  });
+  await assert.rejects(vault.restoreBackup(selected.backupId), /rollback could not finish/);
+  assert.equal(await readFile(codexAuth, 'utf8'), unindexed);
+  const journal = JSON.parse(await readFile(pending, 'utf8'));
+  assert.equal(journal.accountId, null);
+  assert.equal(journal.sourceBackupId, selected.backupId);
+  inject.mock.restore();
+  assert.deepEqual(await vault.restoreBackup(selected.backupId), { backupId: selected.backupId, changed: false });
+  assert.equal(JSON.parse(await readFile(index, 'utf8')).activeAccountId, undefined);
+  await assert.rejects(lstat(pending), { code: 'ENOENT' });
+});

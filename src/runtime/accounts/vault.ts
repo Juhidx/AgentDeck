@@ -1,8 +1,11 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { AccountSummary, AccountSwitchResult, MultiAccountProvider, ProviderAccountsState } from '../../shared/accounts';
+import {
+  AccountBackupSummary, AccountRestoreResult, AccountSummary, AccountSwitchResult, MultiAccountProvider, ProviderAccountsState,
+} from '../../shared/accounts';
 import { RuntimeError, writeAtomically } from '../files';
+import { CredentialBackupStore } from './backup-store';
 import { CapturedCredential, CredentialFileSource, credentialFileLimit } from './credentials';
 import { AccountIndexStore, accountLabel, maxSavedAccounts } from './index-store';
 import { accountDirectory, readAccountFile, warnWindowsVaultLocation } from './private-files';
@@ -15,12 +18,16 @@ export interface AccountVault {
   list(): Promise<ProviderAccountsState>;
   importCurrent(label?: string): Promise<AccountSummary>;
   switchTo(accountId: string): Promise<AccountSwitchResult>;
+  listBackups(): Promise<AccountBackupSummary[]>;
+  backupCurrent(): Promise<AccountBackupSummary>;
+  restoreBackup(backupId: string): Promise<AccountRestoreResult>;
 }
 
 export class FileAccountVault implements AccountVault {
   readonly provider: CredentialFileSource['provider'];
   private readonly index: AccountIndexStore;
   private readonly switching: CredentialSwitch;
+  private readonly backups: CredentialBackupStore;
 
   constructor(
     private readonly source: CredentialFileSource,
@@ -30,7 +37,8 @@ export class FileAccountVault implements AccountVault {
   ) {
     this.provider = source.provider;
     this.index = new AccountIndexStore(home, source.provider, warn, clock);
-    this.switching = new CredentialSwitch(home, source.provider, this.index.directory, warn, clock);
+    this.backups = new CredentialBackupStore(home, source.provider, warn, clock);
+    this.switching = new CredentialSwitch(this.index.directory, this.backups, warn);
   }
 
   async list(): Promise<ProviderAccountsState> {
@@ -85,18 +93,13 @@ export class FileAccountVault implements AccountVault {
       const target = await readAccountFile(this.secretPath(accountId), credentialFileLimit, true);
       if (!target) throw new RuntimeError('The selected account has no saved credential.');
       const credential = this.checkIdentity(key, selected, target);
-      await this.switching.recover(path, async (pendingId, bytes) => {
-        const pending = this.savedAccount(state, pendingId);
-        const recovered = withActiveAccount(state, activeSummary(pending, this.checkIdentity(key, pending, bytes)));
-        await this.index.save(recovered);
-        state = recovered;
-      });
+      state = await this.recover(path, state, key);
 
       const current = await this.switching.current(path);
       const currentTarget = this.identifyCurrentTarget(key, selected, current);
       if (currentTarget) {
         const account = activeSummary(selected, currentTarget);
-        if (state.activeAccountId !== accountId || selected.authState !== account.authState) {
+        if (state.activeAccountId !== accountId || selected.authState !== account.authState || selected.planTier !== account.planTier) {
           await this.index.save(withActiveAccount(state, account));
         }
         return { account, changed: false };
@@ -104,9 +107,73 @@ export class FileAccountVault implements AccountVault {
 
       await warnWindowsVaultLocation(this.home, this.warn);
       const account = activeSummary(selected, credential);
-      const backupId = await this.switching.swap(path, accountId, current, target, () => this.index.save(withActiveAccount(state, account)));
+      const backupId = await this.switching.swap({
+        path, accountId, before: current, target, commit: () => this.index.save(withActiveAccount(state, account)),
+      });
       return { account, changed: true, ...(backupId && { backupId }) };
     });
+  }
+
+  listBackups(): Promise<AccountBackupSummary[]> {
+    return this.backups.list();
+  }
+
+  async backupCurrent(): Promise<AccountBackupSummary> {
+    return this.index.withWriteLock(async () => {
+      await this.switching.requireSettled();
+      const path = await this.source.switchPath();
+      const current = await this.switching.current(path);
+      if (!current) throw new RuntimeError('No provider credential file is available to back up.');
+      this.source.inspectBackup(current, this.clock());
+      await warnWindowsVaultLocation(this.home, this.warn);
+      const backup = await this.backups.create(current);
+      await this.backups.retain([backup.backupId]);
+      return backup;
+    });
+  }
+
+  async restoreBackup(backupId: string): Promise<AccountRestoreResult> {
+    return this.index.withWriteLock(async () => {
+      const target = await this.backups.read(backupId);
+      const credential = this.source.inspectBackup(target, this.clock());
+      const path = await this.source.switchPath();
+      let state = await this.index.loadForWrite();
+      const key = state.accounts.length ? await this.identityKey(true) : undefined;
+      state = await this.recover(path, state, key);
+      const identity = credential && key ? identityFor(key, credential.identity) : undefined;
+      const saved = state.accounts.find(row => row.accountId === identity);
+      const account = saved && credential ? activeSummary(saved, credential) : undefined;
+      const commit = () => this.index.save(withActiveAccount(state, account));
+      const current = await this.switching.current(path);
+      if (current?.equals(target)) {
+        if (state.activeAccountId !== account?.accountId || saved?.authState !== account?.authState ||
+            saved?.planTier !== account?.planTier) await commit();
+        return { backupId, changed: false, ...(account && { account }) };
+      }
+
+      await warnWindowsVaultLocation(this.home, this.warn);
+      const previousBackupId = await this.switching.swap({
+        path, accountId: account?.accountId ?? null, before: current, target, commit, sourceBackupId: backupId,
+      });
+      return { backupId, changed: true, ...(previousBackupId && { previousBackupId }), ...(account && { account }) };
+    });
+  }
+
+  private async recover(path: string, state: ProviderAccountsState, key: Buffer | undefined): Promise<ProviderAccountsState> {
+    await this.switching.recover(path, async (id, current) => {
+      let account: AccountSummary | undefined;
+      if (id === null) {
+        this.source.inspectBackup(current, this.clock());
+      } else {
+        const saved = this.savedAccount(state, id);
+        if (!key) throw new RuntimeError('The account vault identity key is missing or damaged.');
+        account = activeSummary(saved, this.checkIdentity(key, saved, current));
+      }
+      const updated = withActiveAccount(state, account);
+      await this.index.save(updated);
+      state = updated;
+    });
+    return state;
   }
 
   private savedAccount(state: ProviderAccountsState, accountId: string): AccountSummary {
@@ -183,9 +250,25 @@ export class AntigravityAccountVault implements AccountVault {
   async switchTo(): Promise<AccountSwitchResult> {
     throw new RuntimeError('Antigravity accounts are managed by its local hub. Use Antigravity to switch accounts.');
   }
+
+  async listBackups(): Promise<AccountBackupSummary[]> {
+    return [];
+  }
+
+  async backupCurrent(): Promise<AccountBackupSummary> {
+    throw new RuntimeError('Antigravity credentials are managed by its local hub.');
+  }
+
+  async restoreBackup(): Promise<AccountRestoreResult> {
+    throw new RuntimeError('Antigravity credentials are managed by its local hub.');
+  }
 }
 
-function withActiveAccount(state: ProviderAccountsState, account: AccountSummary): ProviderAccountsState {
+function withActiveAccount(state: ProviderAccountsState, account: AccountSummary | undefined): ProviderAccountsState {
+  if (!account) {
+    const { activeAccountId, ...rest } = state;
+    return { ...rest, accounts: state.accounts.map(row => ({ ...row, isActive: false })) };
+  }
   const accounts = state.accounts.map(row => row.accountId === account.accountId ? account : { ...row, isActive: false });
   if (!state.accounts.some(row => row.accountId === account.accountId)) accounts.push(account);
   return { ...state, activeAccountId: account.accountId, accounts };

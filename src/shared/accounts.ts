@@ -36,3 +36,15 @@ export interface AccountSwitchResult {
   changed: boolean;
   backupId?: string;
 }
+
+export interface AccountBackupSummary {
+  backupId: string;
+  createdAt: string;
+}
+
+export interface AccountRestoreResult {
+  backupId: string;
+  changed: boolean;
+  previousBackupId?: string;
+  account?: AccountSummary;
+}

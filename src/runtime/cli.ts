@@ -10,6 +10,8 @@ async function main(args: string[]): Promise<void> {
       '       agentdeck accounts list <codex|claude|antigravity>',
       '       agentdeck accounts import <codex|claude> [--label <label>]',
       '       agentdeck accounts switch <codex|claude> <account-id>',
+      '       agentdeck accounts backup <codex|claude> [--list]',
+      '       agentdeck accounts restore <codex|claude> <backup-id>',
       '       agentdeck runtime <install|status>',
       '       agentdeck uninstall [--workspace <path>]',
       '       agentdeck hooks <plan|apply> <codex|claude|cursor|kimi> [--replace-legacy]',
@@ -126,6 +128,10 @@ async function runAccounts(options: string[]): Promise<boolean> {
     print(await vault.importCurrent(args[1]));
   } else if (action === 'switch' && args.length === 1 && args[0]) {
     print(await vault.switchTo(args[0]));
+  } else if (action === 'backup' && (args.length === 0 || (args.length === 1 && args[0] === '--list'))) {
+    print(args[0] === '--list' ? await vault.listBackups() : await vault.backupCurrent());
+  } else if (action === 'restore' && args.length === 1 && args[0]) {
+    print(await vault.restoreBackup(args[0]));
   } else return false;
   return true;
 }

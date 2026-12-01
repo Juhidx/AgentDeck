@@ -232,6 +232,15 @@ async function verifyAccountImport(node, launcher) {
     assert.equal(await readFile(auth, 'utf8'), credential);
     assert.equal(await readFile(join(process.env.AGENTDECK_HOME, 'accounts', 'codex', 'backups', switched.backupId + '.json'), 'utf8'), alternate);
     console.log('AgentDeck companion switched a fixture account and kept a pre-switch backup.');
+    const manualBackup = JSON.parse((await command('backup', 'codex')).stdout);
+    const backups = JSON.parse((await command('backup', 'codex', '--list')).stdout);
+    assert.ok(backups.some(backup => backup.backupId === manualBackup.backupId));
+    const restored = JSON.parse((await command('restore', 'codex', switched.backupId)).stdout);
+    assert.equal(restored.changed, true);
+    assert.equal(restored.backupId, switched.backupId);
+    assert.equal(await readFile(auth, 'utf8'), alternate);
+    assert.equal(await readFile(join(process.env.AGENTDECK_HOME, 'accounts', 'codex', 'backups', restored.previousBackupId + '.json'), 'utf8'), credential);
+    console.log('AgentDeck companion backed up and restored a fixture sign-in through its stable launcher.');
   } finally {
     await rm(auth, { force: true });
   }

@@ -200,6 +200,26 @@ Codex switching supports the default file store or an explicit
 `cli_auth_credentials_store = "file"` in `config.toml`.
 [Codex credential store configuration](https://github.com/openai/codex/blob/main/codex-rs/config/src/config_toml.rs)
 
+### Account backup and restore
+
+```text
+agentdeck accounts backup codex
+agentdeck accounts backup codex --list
+agentdeck accounts restore codex <backup-id>
+```
+
+Use the same commands with `claude` for a file-based Claude Code profile. The
+backup list gives IDs and timestamps for both manual and pre-switch backups.
+Restore validates the selected file, backs up the sign-in it replaces, and
+returns the replacement backup's ID as `previousBackupId` when available.
+If the restored sign-in matches a saved account, AgentDeck marks it active.
+Restoring an untracked sign-in, including a supported Codex API-key backup,
+leaves the saved account list intact.
+
+A failed restore retains the selected backup for retry. A successful restore
+applies the same ten-backup retention policy as switching. If the restored
+file already matches the provider file, the command leaves it in place.
+
 ## GitHub Copilot Premium usage
 
 The Quotas tab shows the Premium allowance as requests or AI credits, with a
