@@ -54,7 +54,7 @@ export class HookDispatcher {
     const alert = await routeAgentEvent(event);
     if (alert?.delivery === 'queued') {
       const { queueDesktopAlert } = require('../alerts/desktop') as typeof import('../alerts/desktop');
-      queueDesktopAlert(alert.id);
+      await queueDesktopAlert(alert.id);
     }
   }
 }

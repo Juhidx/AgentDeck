@@ -461,3 +461,28 @@ test('OOP hook adapters extend dispatch and migration polymorphically through Ho
   await service.rollback('codex', applied.backup);
   await assert.rejects(fs.stat(customConfig), { code: 'ENOENT' });
 });
+test('runtime sync bootstraps a clean home with standalone Node on PATH', async t => {
+  const { dirname, delimiter } = require('node:path');
+  const { syncInstalledRuntime, installedRuntime, launcherPath } = require('../dist/runtime/install');
+  const home = await fs.mkdtemp(join(tmpdir(), 'AgentDeck runtime setup '));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+
+  const realNode = process.execPath;
+  const originalPath = process.env.PATH;
+  t.after(() => {
+    process.execPath = realNode;
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+  });
+  process.execPath = join(home, 'Code.exe');
+  process.env.PATH = join(home, 'empty');
+  assert.equal(await syncInstalledRuntime(home), null);
+  assert.equal(await installedRuntime(home), null);
+
+  process.env.PATH = [dirname(realNode), process.env.PATH].join(delimiter);
+  const runtime = await syncInstalledRuntime(home);
+  assert.equal(runtime.node, realNode);
+  assert.deepEqual(await installedRuntime(home), runtime);
+  assert.ok((await fs.readFile(launcherPath(home), 'utf8')).includes('current.json'));
+  assert.deepEqual(await syncInstalledRuntime(home), runtime);
+});

@@ -103,6 +103,7 @@ test('launcher applies alert policy and starts exactly one detached delivery wit
   await writeFile(preload, `
     const child = require('node:child_process');
     const { appendFileSync } = require('node:fs');
+    Object.defineProperty(process, 'execPath', { value: 'Code.exe' });
     child.execFile = (executable, args, options, callback) => {
       appendFileSync(process.env.AGENTDECK_TEST_TOAST_LOG, JSON.stringify({ executable, args }) + '\\n');
       queueMicrotask(() => callback(null, '', ''));

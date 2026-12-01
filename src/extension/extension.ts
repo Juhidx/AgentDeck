@@ -76,8 +76,11 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   void refresh(false);
-  void syncInstalledRuntime().then(() => startQuotaResetWatcher()).catch(() => {
-    output.appendLine('The companion runtime could not be synchronized. Run agentdeck runtime status to inspect it.');
+  void syncInstalledRuntime().then(runtime => {
+    if (runtime) return startQuotaResetWatcher();
+    if (!disposed) output.appendLine('Install standalone Node.js 20 or later, add it to PATH, then reload VS Code to set up the AgentDeck companion runtime.');
+  }).catch(() => {
+    if (!disposed) output.appendLine('The companion runtime could not be synchronized. Run agentdeck runtime status to inspect it.');
   });
 }
 

@@ -51,7 +51,10 @@ can verify have exited. For an unreadable lock, check its owner before clearing 
 By default the launcher and shared state live under `~/.agentdeck`. Use
 `AGENTDECK_HOME` to override it and `CODEX_HOME` and `CLAUDE_CONFIG_DIR` to
 target temporary provider directories during testing. Hooks point to the
-stable `launcher.cjs`. A newer VSIX updates an installed runtime on activation.
+stable `launcher.cjs`. The VSIX sets up the companion on activation when
+standalone Node.js 20 or later is available on `PATH`. If Node.js is unavailable,
+the AgentDeck output channel shows how to complete setup. A newer VSIX updates
+an installed runtime on activation.
 Standalone installs and upgrades use `agentdeck runtime install`. Upgrades
 replace changed launcher contents at the same path and periodically remove
 inactive release directories older than seven days.
