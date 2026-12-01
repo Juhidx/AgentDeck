@@ -109,24 +109,25 @@ async function main(args: string[]): Promise<void> {
 
 async function runHookConfig(options: string[]): Promise<boolean> {
   const [mode, provider, ...args] = options;
-  const { isHookProvider } = require('./hooks/events') as typeof import('./hooks/events');
-  if (!isHookProvider(provider)) return false;
+  const { defaultHookRegistry } = require('./hooks/registry') as typeof import('./hooks/registry');
+  const adapter = provider ? defaultHookRegistry.find(provider) : undefined;
+  if (!adapter) return false;
   let workspace: string | undefined;
   const index = args.indexOf('--workspace');
   if (index >= 0) {
     const directory = args[index + 1];
-    if (provider !== 'cursor' || !directory || directory.startsWith('--')) return false;
+    if (!adapter.supportsWorkspace || !directory || directory.startsWith('--')) return false;
     workspace = directory;
     args.splice(index, 2);
   }
   const { configureHooks, rollbackHooks } = require('./hooks/config') as typeof import('./hooks/config');
   if (mode === 'plan' || mode === 'apply') {
     if (args.length > 0 && (args.length !== 1 || args[0] !== '--replace-legacy')) return false;
-    print(await configureHooks(provider, mode, args[0] === '--replace-legacy', workspace));
+    print(await configureHooks(adapter.provider, mode, args[0] === '--replace-legacy', workspace));
   } else if (mode === 'remove' && args.length === 0) {
-    print(await configureHooks(provider, mode, false, workspace));
+    print(await configureHooks(adapter.provider, mode, false, workspace));
   } else if (mode === 'rollback' && args.length === 1 && args[0]) {
-    await rollbackHooks(provider, args[0], workspace);
+    await rollbackHooks(adapter.provider, args[0], workspace);
     print({ restored: true });
   } else return false;
   return true;
