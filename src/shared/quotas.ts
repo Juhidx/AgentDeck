@@ -17,8 +17,21 @@ export function quotaWindowName(window: QuotaResetWindow): string {
 }
 
 export type CodexQuotaSnapshot =
-  | { provider: 'codex'; status: 'available'; observedAt: string; windows: QuotaWindow[] }
+  | { provider: 'codex'; status: 'available'; observedAt: string; windows: QuotaWindow[]; context?: CodexContextSnapshot }
   | { provider: 'codex'; status: 'no-data' | 'unreadable' };
+
+export interface CodexConversationContext {
+  sessionId: string;
+  observedAt: string;
+  usedTokens: number;
+  capacityTokens: number;
+  usedPercent: number;
+}
+
+export interface CodexContextSnapshot {
+  active: CodexConversationContext;
+  conversations: CodexConversationContext[];
+}
 
 export interface ClaudeContextReading {
   usedPercent: number;

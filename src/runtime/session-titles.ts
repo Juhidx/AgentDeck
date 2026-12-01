@@ -1,10 +1,10 @@
 import { lstat, open } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { eventIdentifier } from '../shared/events';
 import { LiveSession } from '../shared/sessions';
 import { object } from './files';
 import { claudeHome, codexHome } from './paths';
-import { listCodexRollouts, localDirectory } from './rollouts';
+import { listCodexRollouts, localDirectory, rolloutSessionId } from './rollouts';
 
 type TitleProvider = 'codex' | 'claude';
 const maxTranscriptBytes = 512 * 1024;
@@ -60,7 +60,7 @@ export class SessionTitleReader {
 async function codexFiles(ids: Set<string>): Promise<Map<string, string>> {
   const matches = new Map<string, string>();
   for (const path of await listCodexRollouts(join(codexHome(), 'sessions'), 30)) {
-    const id = /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl$/.exec(basename(path))?.[1];
+    const id = rolloutSessionId(path);
     if (id && ids.delete(id)) matches.set(id, path);
     if (ids.size === 0) break;
   }

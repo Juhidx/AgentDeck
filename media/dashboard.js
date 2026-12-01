@@ -3,6 +3,7 @@ const tabs = [...document.querySelectorAll('[role="tab"]')];
 const quotaReading = document.getElementById('quota-reading');
 const claudeReading = document.getElementById('claude-quota-reading');
 const refresh = document.getElementById('refresh');
+let selectedCodexConversation;
 
 function selectTab(selected, focus = false) {
   for (const tab of tabs) {
@@ -123,12 +124,37 @@ window.addEventListener('message', ({ data: snapshot }) => {
       message.textContent = 'Subscription limit readings are unavailable.';
       sections.push(message);
     }
-    sections.push(renderContext(snapshot.context));
+    sections.push(codex ? renderCodexContext(snapshot.context) : renderContext(snapshot.context, 'Claude Code'));
   }
   container.replaceChildren(...sections, observed);
 });
 
-function renderContext(context) {
+function renderCodexContext(context) {
+  const group = document.createElement('div');
+  group.className = 'codex-context';
+  const selection = document.createElement('select');
+  selection.setAttribute('aria-label', 'Codex context conversation');
+  const readout = document.createElement('div');
+  for (const [index, conversation] of context.conversations.entries()) {
+    const option = document.createElement('option');
+    option.value = conversation.sessionId;
+    option.textContent = `${index === 0 ? 'Latest · ' : ''}${new Date(conversation.observedAt).toLocaleString()}`;
+    selection.append(option);
+  }
+  const selected = context.conversations.find(row => row.sessionId === selectedCodexConversation) ?? context.active;
+  selection.value = selected.sessionId;
+  readout.append(renderContext(selected, 'Codex'));
+  selection.addEventListener('change', () => {
+    const conversation = context.conversations.find(row => row.sessionId === selection.value);
+    if (!conversation) return;
+    selectedCodexConversation = conversation.sessionId === context.active.sessionId ? undefined : conversation.sessionId;
+    readout.replaceChildren(renderContext(conversation, 'Codex'));
+  });
+  group.append(readout, selection);
+  return group;
+}
+
+function renderContext(context, provider) {
   const group = document.createElement('div');
   group.className = 'quota';
   const label = document.createElement('div');
@@ -141,12 +167,13 @@ function renderContext(context) {
   const progress = document.createElement('progress');
   progress.value = context.usedPercent;
   progress.max = 100;
-  progress.setAttribute('aria-label', 'Claude context usage');
+  progress.setAttribute('aria-label', `${provider} context usage`);
   group.append(label, progress);
   if (context.capacityTokens !== null) {
     const capacity = document.createElement('p');
     capacity.className = 'muted';
-    capacity.textContent = `${context.capacityTokens.toLocaleString()} token context window`;
+    capacity.textContent = context.usedTokens === undefined ? `${context.capacityTokens.toLocaleString()} token context window`
+      : `${context.usedTokens.toLocaleString()} / ${context.capacityTokens.toLocaleString()} tokens used`;
     group.append(capacity);
   }
   return group;

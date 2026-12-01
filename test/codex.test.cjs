@@ -25,6 +25,53 @@ function quotaEvent(timestamp, limits) {
   return JSON.stringify({ timestamp, type: 'event_msg', payload: { type: 'token_count', rate_limits: limits } });
 }
 
+function contextEvent(timestamp, used, capacity = 200_000) {
+  return JSON.stringify({ timestamp, type: 'event_msg', payload: { type: 'token_count', info: {
+    last_token_usage: { total_tokens: used }, total_token_usage: { total_tokens: 9_000_000 }, model_context_window: capacity,
+  } } });
+}
+
+test('reads Codex context separately from quotas and caps recent conversations at ten', async t => {
+  const home = await temporaryHome(t);
+  const start = Date.UTC(2026, 10, 30, 8);
+  for (let index = 0; index < 12; index++) {
+    await writeRollout(home, `2026-11-30T08-00-00-conversation-${index}`, [
+      contextEvent(new Date(start + index * 1000).toISOString(), 40_000 + index),
+      ...(index === 5 ? [quotaEvent(new Date(start + 500).toISOString(), { primary: { used_percent: 42 } })] : []),
+      ...(index === 11 ? [contextEvent(new Date(start + 12_000).toISOString(), 0, 0), '{"type":'] : []),
+    ]);
+  }
+  const snapshot = await readCodexQuotas(home);
+  assert.equal(snapshot.windows[0].usedPercent, 42);
+  assert.equal(snapshot.observedAt, new Date(start + 500).toISOString());
+  assert.deepEqual(snapshot.context.active, {
+    sessionId: 'conversation-11', observedAt: new Date(start + 11_000).toISOString(),
+    usedTokens: 40_011, capacityTokens: 200_000, usedPercent: 40_011 / 200_000 * 100,
+  });
+  assert.equal(snapshot.context.conversations.length, 10);
+  assert.equal(snapshot.context.conversations.at(-1).sessionId, 'conversation-2');
+});
+
+test('standalone quota refresh preserves context-only readings in the shared cache', async t => {
+  const home = await temporaryHome(t);
+  const time = '2026-11-30T09:00:00Z';
+  const rollout = await writeRollout(home, '2026-11-30T09-00-00-session-context', [
+    '{"type":"response_item","payload":{"role":"user","content":"private fixture text"}}',
+    contextEvent(time, 50_000),
+    JSON.stringify({ type: 'response_item', payload: { type: 'function_call_output', output: 'x'.repeat(300 * 1024) } }),
+  ]);
+  const env = { ...process.env, AGENTDECK_HOME: join(home, 'agentdeck'), CODEX_HOME: home };
+  const cli = resolve(__dirname, '../dist/runtime/cli.js');
+  const first = execFileSync(process.execPath, [cli, 'quotas'], { env, encoding: 'utf8' });
+  const snapshot = JSON.parse(first);
+  assert.equal(snapshot.status, 'available');
+  assert.deepEqual(snapshot.windows, []);
+  assert.equal(snapshot.context.active.usedPercent, 25);
+  assert.doesNotMatch(first, /private fixture|rollout-2026/);
+  await rm(rollout);
+  assert.deepEqual(JSON.parse(execFileSync(process.execPath, [cli, 'quotas'], { env, encoding: 'utf8' })), snapshot);
+});
+
 test('selects the latest valid quota event and normalizes both reset formats', async t => {
   const home = await temporaryHome(t);
   await writeRollout(home, 'older-session', [

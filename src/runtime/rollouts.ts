@@ -1,6 +1,11 @@
 import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { eventIdentifier } from '../shared/events';
 import { errorCode } from './files';
+
+export function rolloutSessionId(path: string): string | undefined {
+  return eventIdentifier(/^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl$/.exec(basename(path))?.[1]);
+}
 
 export async function localDirectory(path: string) {
   try {

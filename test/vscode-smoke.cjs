@@ -44,6 +44,12 @@ exports.run = async function () {
   }
   assert.equal(snapshot.status, 'available');
   assert.equal(snapshot.windows[0].usedPercent, 42);
+  if (process.env.AGENTDECK_SMOKE_CODEX_CONTEXT === '1') {
+    assert.equal(snapshot.context.active.usedPercent, 25);
+    assert.equal(snapshot.context.active.usedTokens, 50_000);
+    assert.equal(snapshot.context.conversations.length, 2);
+    console.log('AgentDeck published Codex context for two local conversations.');
+  }
   if (process.env.AGENTDECK_SMOKE_CLAUDE === '1') {
     assert.equal(claudeReading?.status, 'available');
     assert.deepEqual(claudeReading.windows.map(window => window.usedPercent), [65, 89]);

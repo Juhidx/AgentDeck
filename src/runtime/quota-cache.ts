@@ -1,8 +1,8 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import { CodexQuotaSnapshot, QuotaWindow } from '../shared/quotas';
-import { readCodexQuotas } from './codex';
+import { CodexContextSnapshot, CodexQuotaSnapshot, QuotaWindow } from '../shared/quotas';
+import { codexConversationContext, readCodexQuotas } from './codex';
 import { json, object, writeAtomically } from './files';
 import { withFileLock } from './locks';
 import { agentDeckHome, codexHome } from './paths';
@@ -64,11 +64,24 @@ async function readCache(path: string, freshAfter: number): Promise<CodexQuotaSn
     if (value.status === 'no-data' || value.status === 'unreadable') return { provider: 'codex', status: value.status };
     if (value.status !== 'available' || typeof value.observedAt !== 'string' || !Array.isArray(value.windows)) return;
     const windows = value.windows.map(parseWindow);
-    if (!windows.length || !windows.every(window => window !== undefined)) return;
-    return { provider: 'codex', status: 'available', observedAt: value.observedAt, windows };
+    const context = parseContext(value.context);
+    if ((!windows.length && !context) || !windows.every(window => window !== undefined)) return;
+    return { provider: 'codex', status: 'available', observedAt: value.observedAt, windows, ...(context && { context }) };
   } catch {
     return undefined;
   }
+}
+
+function parseContext(raw: unknown): CodexContextSnapshot | undefined {
+  const value = object(raw);
+  if (!Array.isArray(value?.conversations)) return;
+  const conversations = value.conversations.slice(0, 10).flatMap(entry => {
+    const row = object(entry);
+    const reading = row && codexConversationContext(row.sessionId, row.observedAt, row.usedTokens, row.capacityTokens);
+    return reading ? [reading] : [];
+  });
+  const active = conversations[0];
+  if (active) return { active, conversations };
 }
 
 function parseWindow(raw: unknown): QuotaWindow | undefined {

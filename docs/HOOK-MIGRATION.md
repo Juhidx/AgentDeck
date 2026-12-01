@@ -131,7 +131,12 @@ reset times, and context usage locally. Subscription windows appear only when
 Claude Code supplies them. The bridge uses the supported status line input and
 works with Claude Code's own sign-in. [Claude Code status line documentation](https://code.claude.com/docs/en/statusline).
 
-## Local quota history and pace
+## Local quota history, pace, and context
+
+Codex context usage comes from the latest active token count and the reported
+model context capacity in each local rollout. The dashboard can show up to
+ten recent conversations by observation time, even when subscription limits
+are unavailable. Prompts and transcript paths stay out of quota snapshots.
 
 Codex rollout readings and Claude Code status line updates keep a bounded
 history under `AGENTDECK_HOME/quotas/history/`. Each record contains the

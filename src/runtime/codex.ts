@@ -1,8 +1,9 @@
 import { FileHandle, lstat, open } from 'node:fs/promises';
 import { join } from 'node:path';
-import { QuotaWindow, CodexQuotaSnapshot } from '../shared/quotas';
+import { eventIdentifier } from '../shared/events';
+import { QuotaWindow, CodexQuotaSnapshot, CodexConversationContext } from '../shared/quotas';
 import { codexHome } from './paths';
-import { listCodexRollouts } from './rollouts';
+import { listCodexRollouts, rolloutSessionId } from './rollouts';
 
 const maxRollouts = 16;
 const maxDayFolders = 7;
@@ -10,16 +11,22 @@ const initialTailBytes = 256 * 1024;
 const maxTailBytes = 8 * 1024 * 1024;
 
 type QuotaReading = Extract<CodexQuotaSnapshot, { status: 'available' }>;
+interface RolloutReading {
+  quota?: QuotaReading;
+  context?: CodexConversationContext;
+}
 
 export async function readCodexQuotas(home = codexHome()): Promise<CodexQuotaSnapshot> {
   let newest: QuotaReading | undefined;
+  const contexts: CodexConversationContext[] = [];
   let unreadable = false;
 
   try {
     for (const path of await recentRollouts(join(home, 'sessions'))) {
       try {
-        const reading = await readRollout(path);
-        if (reading && (!newest || reading.observedAt >= newest.observedAt)) newest = reading;
+        const { quota, context } = await readRollout(path);
+        if (quota && (!newest || quota.observedAt >= newest.observedAt)) newest = quota;
+        if (context) contexts.push(context);
       } catch (error) {
         unreadable ||= !isMissing(error);
       }
@@ -28,7 +35,16 @@ export async function readCodexQuotas(home = codexHome()): Promise<CodexQuotaSna
     unreadable = true;
   }
 
-  return newest ?? { provider: 'codex', status: unreadable ? 'unreadable' : 'no-data' };
+  const ranked = contexts.sort((left, right) => right.observedAt.localeCompare(left.observedAt));
+  const active = ranked[0];
+  if (!active) return newest ?? { provider: 'codex', status: unreadable ? 'unreadable' : 'no-data' };
+  const seen = new Set<string>();
+  const conversations = ranked.filter(context => {
+    if (seen.has(context.sessionId)) return false;
+    seen.add(context.sessionId);
+    return true;
+  }).slice(0, 10);
+  return { ...(newest ?? { provider: 'codex', status: 'available', observedAt: active.observedAt, windows: [] }), context: { active, conversations } };
 }
 
 async function recentRollouts(sessions: string): Promise<string[]> {
@@ -49,20 +65,23 @@ function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === 'ENOENT';
 }
 
-async function readRollout(path: string): Promise<QuotaReading | undefined> {
+async function readRollout(path: string): Promise<RolloutReading> {
   const file = await open(path, 'r');
   try {
     const { size } = await file.stat();
+    const sessionId = rolloutSessionId(path);
+    const result: RolloutReading = {};
     // Most rollouts fit the first read. Expand only when recent tool output has pushed the quota record farther back.
     for (const bytes of [initialTailBytes, 1024 * 1024, maxTailBytes]) {
       const tail = await readTail(file, size, bytes);
-      let newest: QuotaReading | undefined;
       for (const line of tail.split('\n')) {
-        const reading = parseQuotaLine(line);
-        if (reading && (!newest || reading.observedAt >= newest.observedAt)) newest = reading;
+        const reading = parseTokenCount(line, sessionId);
+        if (reading?.quota && (!result.quota || reading.quota.observedAt >= result.quota.observedAt)) result.quota = reading.quota;
+        if (reading?.context && (!result.context || reading.context.observedAt >= result.context.observedAt)) result.context = reading.context;
       }
-      if (newest || size <= bytes) return newest;
+      if ((result.quota && (!sessionId || result.context)) || size <= bytes) break;
     }
+    return result;
   } finally {
     await file.close();
   }
@@ -86,8 +105,8 @@ async function readTail(file: FileHandle, size: number, bytes: number): Promise<
   return firstNewline === -1 ? '' : tail.subarray(firstNewline + 1).toString('utf8');
 }
 
-function parseQuotaLine(line: string): QuotaReading | undefined {
-  if (!line.includes('"token_count"') || !line.includes('"rate_limits"')) return;
+function parseTokenCount(line: string, sessionId: string | undefined): RolloutReading | undefined {
+  if (!line.includes('"token_count"')) return;
 
   let entry: unknown;
   try {
@@ -112,9 +131,22 @@ function parseQuotaLine(line: string): QuotaReading | undefined {
     if (window) windows.push(window);
   }
 
-  if (windows.length > 0) {
-    return { provider: 'codex', status: 'available', observedAt: new Date(time).toISOString(), windows };
-  }
+  const observedAt = new Date(time).toISOString();
+  const info = record(payload.info);
+  const context = sessionId ? codexConversationContext(sessionId, observedAt,
+    record(info?.last_token_usage)?.total_tokens, info?.model_context_window) : undefined;
+  return {
+    ...(windows.length > 0 && { quota: { provider: 'codex', status: 'available', observedAt, windows } }),
+    ...(context && { context }),
+  };
+}
+
+export function codexConversationContext(id: unknown, observedAt: unknown, usedTokens: unknown, capacityTokens: unknown): CodexConversationContext | undefined {
+  const sessionId = eventIdentifier(id);
+  if (!sessionId || typeof observedAt !== 'string' || !Number.isFinite(Date.parse(observedAt)) ||
+      !finiteNumber(usedTokens) || !Number.isSafeInteger(usedTokens) || usedTokens < 0 || !finiteNumber(capacityTokens) ||
+      !Number.isSafeInteger(capacityTokens) || capacityTokens <= 0) return;
+  return { sessionId, observedAt, usedTokens, capacityTokens, usedPercent: Math.min(100, usedTokens / capacityTokens * 100) };
 }
 
 function parseWindow(kind: QuotaWindow['kind'], value: unknown, time: number): QuotaWindow | undefined {
