@@ -1,23 +1,24 @@
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import { deliverDesktopAlert } from './alerts/desktop';
+import { queueDesktopAlert } from './alerts/desktop';
 import { routeQuotaReset } from './alerts/router';
 import { readAlerts } from './alerts/store';
+import { errorCode } from './files';
 import { installedRuntime, launcherPath } from './install';
 import { lockIsHeld, LockBusyError, withFileLock } from './locks';
 import { agentDeckHome } from './paths';
 import { markQuotaResetHandled, readQuotaResets, resetCatchUpMs } from './quota-resets';
 
 const scheduleCheckMs = 15_000;
+const retryableWatcherCodes = new Set(['EACCES', 'EAGAIN', 'EBUSY', 'EMFILE', 'ENFILE', 'EPERM']);
 
 function watcherLock(home: string): string {
   return join(home, 'quota-reset-watcher.lock');
 }
 
 export async function startQuotaResetWatcher(home = agentDeckHome()): Promise<void> {
-  const settings = (await readAlerts(home)).settings;
-  if (!settings.desktopEnabled || !settings.quotaReset) return;
+  if (!(await resetAlertsEnabled(home))) return;
   if (await lockIsHeld(watcherLock(home))) return;
   const cutoff = Date.now() - resetCatchUpMs;
   if (!(await readQuotaResets(home)).some(entry => !entry.handled && entry.resetsAt >= cutoff)) return;
@@ -31,23 +32,29 @@ export async function startQuotaResetWatcher(home = agentDeckHome()): Promise<vo
 }
 
 export async function watchQuotaResets(home = agentDeckHome()): Promise<void> {
-  const release = (await installedRuntime(home))?.release;
   try {
     await withFileLock(watcherLock(home), async () => {
+      let watchedRelease: string | null | undefined;
+      let failures = 0;
       for (;;) {
-        if ((await installedRuntime(home))?.release !== release) {
-          return;
+        try {
+          if (!(await resetAlertsEnabled(home))) return;
+          const release = (await installedRuntime(home))?.release ?? null;
+          if (watchedRelease === undefined) watchedRelease = release;
+          if (release !== watchedRelease) return;
+
+          const pending = (await readQuotaResets(home)).filter(entry => !entry.handled);
+          if (!pending.length) return;
+          const next = Math.min(...pending.map(entry => entry.resetsAt));
+          const now = Date.now();
+          if (next > now) await setTimeout(Math.min(next - now, scheduleCheckMs));
+          else await processDueQuotaResets(home, now);
+          failures = 0;
+        } catch (error) {
+          if (!(error instanceof LockBusyError) && !retryableWatcherCodes.has(errorCode(error) ?? '')) throw error;
+          if (++failures > 8) throw error;
+          await setTimeout(Math.min(250 * 2 ** (failures - 1), scheduleCheckMs));
         }
-        const pending = (await readQuotaResets(home)).filter(entry => !entry.handled)
-          .sort((left, right) => left.resetsAt - right.resetsAt);
-        const next = pending[0];
-        if (!next) return;
-        const now = Date.now();
-        if (next.resetsAt > now) {
-          await setTimeout(Math.min(next.resetsAt - now, scheduleCheckMs));
-          continue;
-        }
-        await processDueQuotaResets(home, now);
       }
     });
   } catch (error) {
@@ -56,6 +63,11 @@ export async function watchQuotaResets(home = agentDeckHome()): Promise<void> {
   }
   // Recheck after releasing the lock so observations written while this watcher was exiting are picked up.
   await startQuotaResetWatcher(home);
+}
+
+async function resetAlertsEnabled(home: string): Promise<boolean> {
+  const { desktopEnabled, quotaReset } = (await readAlerts(home)).settings;
+  return desktopEnabled && quotaReset;
 }
 
 export async function processDueQuotaResets(home = agentDeckHome(), now = Date.now()): Promise<void> {
@@ -67,7 +79,7 @@ export async function processDueQuotaResets(home = agentDeckHome(), now = Date.n
         resetsAt: new Date(entry.resetsAt).toISOString(), occurredAt: new Date(now).toISOString(),
       }, home);
       // The alert's claim is atomic. A restarted watcher can resume a queued alert without repeating a sent one.
-      if (alert.delivery === 'queued') await deliverDesktopAlert(alert.id, home);
+      if (alert.delivery === 'queued') await queueDesktopAlert(alert.id, home);
     }
     await markQuotaResetHandled(entry.id, home);
   }

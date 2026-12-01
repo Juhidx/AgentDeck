@@ -19,6 +19,12 @@ export interface ScheduledQuotaReset {
 export const resetCatchUpMs = 30 * 60 * 1000;
 const scheduleRetention = 8 * 24 * 60 * 60 * 1000;
 const maxSchedules = 100;
+const resetBucketMs = 60_000;
+const resetJitterMs = 3_000;
+
+function resetBucket(resetsAt: number): number {
+  return Math.floor(resetsAt / resetBucketMs);
+}
 
 function schedulePath(home: string): string {
   return join(home, 'quota-resets.json');
@@ -56,7 +62,7 @@ export async function rememberQuotaResets(snapshot: UsageQuotaSnapshot, provider
     if (!window || !reading.resetsAt) continue;
     const resetsAt = Date.parse(reading.resetsAt);
     if (!Number.isFinite(resetsAt) || resetsAt <= now || resetsAt <= observedAt || resetsAt - now > scheduleRetention) continue;
-    const id = `quota-${hash(json([provider, profile, window, resetsAt]))}`;
+    const id = `quota-${hash(json([provider, profile, window, resetBucket(resetsAt)]))}`;
     observations.push({ id, provider, profile, window, resetsAt, observedAt, handled: false });
   }
   if (!observations.length) return;
@@ -68,9 +74,13 @@ export async function rememberQuotaResets(snapshot: UsageQuotaSnapshot, provider
       const sameScope = (entry: ScheduledQuotaReset) => entry.provider === provider && entry.profile === profile && entry.window === next.window;
       const scope = entries.filter(sameScope);
       if (scope.some(entry => entry.observedAt > next.observedAt)) continue;
-      const same = scope.find(entry => entry.id === next.id);
+      // Reuse the persisted ID, including old exact-timestamp IDs already in alert history.
+      const same = scope.find(entry => entry.id === next.id || resetBucket(entry.resetsAt) === resetBucket(next.resetsAt)) ??
+        scope.find(entry => Math.abs(entry.resetsAt - next.resetsAt) <= resetJitterMs);
       if (same) {
+        if (!same.handled && next.observedAt > same.observedAt) same.resetsAt = next.resetsAt;
         same.observedAt = Math.max(same.observedAt, next.observedAt);
+        entries = entries.filter(entry => entry === same || !sameScope(entry) || entry.resetsAt <= now);
         continue;
       }
       // Replace a future deadline with a newer report. Keep due deadlines through the catch-up window.

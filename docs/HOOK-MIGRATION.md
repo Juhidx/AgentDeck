@@ -100,6 +100,9 @@ AgentDeck and uses the same mute, sound, and focus policy as other alerts.
 After a reboot, opening AgentDeck or refreshing quotas can resume pending
 resets. The watcher catches up on deadlines missed by up to 30 minutes.
 The notification identifies the window whose scheduled reset time arrived.
+Small changes to the reported deadline update the pending schedule without
+generating another popup for the same reset. Turning off Desktop alerts or
+the quota reset category stops the watcher at its next check.
 
 ## Claude Code quotas and context
 
