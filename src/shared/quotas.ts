@@ -167,8 +167,12 @@ export function calculateQuotaPace(window: QuotaWindow, observedAt: string, hist
   const burnRatePerHour = (current.usedPercent - first.usedPercent) * (60 * minuteMs) / (current.observedAt - first.observedAt);
   if (!Number.isFinite(burnRatePerHour) || burnRatePerHour > 100) return { elapsedPercent };
   if (burnRatePerHour <= 0) return { elapsedPercent, burnRatePerHour, forecast: { kind: 'stable' } };
-  const minutes = (100 - current.usedPercent) / burnRatePerHour * 60;
-  const forecast = minutes < (current.resetsAt - now) / minuteMs ? { kind: 'runs-out' as const, minutes } : { kind: 'lasts' as const };
+  const minutesFromObservation = (100 - current.usedPercent) / burnRatePerHour * 60;
+  const minutesUntilResetFromObservation = (current.resetsAt - current.observedAt) / minuteMs;
+  const minutesRemaining = Math.max(0, minutesFromObservation - (now - current.observedAt) / minuteMs);
+  const forecast = minutesFromObservation < minutesUntilResetFromObservation
+    ? { kind: 'runs-out' as const, minutes: minutesRemaining }
+    : { kind: 'lasts' as const };
   return { elapsedPercent, burnRatePerHour, forecast };
 }
 
