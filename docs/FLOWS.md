@@ -102,7 +102,7 @@ flowchart TD
   TRIG["Trigger: Activation / Window Focus / Manual Refresh / Scheduled Window Reset / Statusline Push"] --> CACHE{"Per-(provider, profileHash, accountId) cache fresh?"}
   CACHE -- Yes --> UI["Return cached ProviderQuotaSnapshot"]
   CACHE -- No --> LOCK["Acquire short mutex (locks.ts) and re-check cache"]
-  LOCK --> COLLECT["Run Provider Collector (Codex rollout + opt-in grants / Claude statusline + opt-in OAuth / Antigravity agy hub / Copilot GitHub or gh / Cursor and Kimi activity)"]
+  LOCK --> COLLECT["Run Provider Collector across ALL saved accounts (Codex rollout + saved OAuth accounts + opt-in grants / Claude statusline + read-only OAuth per saved profile / Antigravity agy hub per saved account / Copilot GitHub or gh / Cursor and Kimi activity)"]
   COLLECT --> SAVE["Write snapshot to ~/.agentdeck/quotas/ and append rolling sample to quotas/history/"]
   SAVE --> PACE["Compute Pace and Burn Rate (window elapsed % for tick, %/hr burn if >=2 samples and >=5m elapsed)"]
   SAVE --> GRANTS["Surface UsageResetGrant[] read-only sorted soonest expiration first to Quotas UI dropdown"]

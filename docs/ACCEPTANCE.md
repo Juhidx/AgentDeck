@@ -82,7 +82,8 @@ Fix these concrete defects discovered in the current codebase before building ne
 ### Milestone F — Option B UI Parity, Status Bar & First-Run Import
 - Implements all visual components, tokens, interactions, and states specified in `docs/UI-DESIGN.md` and `docs/mockups/*.jpg`:
   - Immediate non-blocking `init` RPC flush followed by incremental `*:update` messages.
-  - All 6 providers in `Quotas` (expanded + collapsed 2-col mini bars + vertical pace ticks + hover tooltips + Usage Limit Reset Grants dropdown + 10-conv Context dropdown + Account switcher + Accounts Manager drawer).
+  - All 6 providers in `Quotas` (expanded + collapsed cards showing **all saved accounts simultaneously** — no account-hiding dropdown! — with live 5h/weekly bars, vertical pace ticks, hover tooltips, Usage Limit Reset Grants dropdown, 10-conv Context dropdown, one-click `Switch` on secondary account rows, and `[N accts · ⚙]` Accounts Manager drawer).
+  - Background refresh keeps **all saved accounts** updated (so accounts used in another browser/device remain live in `Quotas` and the status bar hover tooltip at all times).
   - All 6 providers in `Live` (chips, real chat titles, context/account badges, nested subagents, action trail drawer, `Remove this row`).
   - Instant-save `Alerts` toggles (all 7 categories) + filterable history + pinned bottom alert strip.
   - `Relay` tab (5-CLI MCP health pills, quota-aware advisory banner, durable job cards with log tail / quiescence / Cancel / Diff / Apply).

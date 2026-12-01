@@ -62,19 +62,25 @@ receive desktop and sound alerts while VS Code is closed.
   Mask emails, Settings), a compact pinned bottom alert/status strip, and footer
   utilities (`Updated ... · Copy summary · Diagnostics`).
 - **`Quotas` tab**:
-  - Expanded cards with usage bars, vertical pace ticks, `% used` / `% left`
-    toggle, `Resets in` countdowns, **Usage limit resets** (between Usage
-    limits and Context on Codex and Claude Code, showing the soonest-expiring
-    reset grant + dropdown of all available resets with local expiration
-    date/time and timezone, hiding cleanly when none exist), **Context** bar +
-    10-conversation dropdown, and a quick **account switcher** in the header for
-    multi-account providers (Codex, Claude Code, Antigravity), plus an
-    account-manager drawer/view to inspect all saved accounts' quotas
-    side-by-side, switch, add/import, lock against auto-switch, remove, and
+  - **Always-visible multi-account display (no account-hiding dropdown)**: For
+    multi-account providers (Codex, Claude Code, Antigravity), **all saved
+    accounts must be visible simultaneously** at all times (so accounts used in
+    another browser, machine, or window are immediately observable without
+    opening a dropdown or drawer). Expanded provider cards show the active
+    account in full detail (usage bars, vertical pace ticks, `% used` / `% left`
+    toggle, `Resets in` countdowns, **Usage limit resets** between Usage limits
+    and Context showing the soonest-expiring reset grant + dropdown of all
+    available resets with local expiration date/time and timezone, hiding
+    cleanly when none exist, and **Context** bar + 10-conversation dropdown)
+    followed immediately by compact stacked rows for every other saved account
+    (each with its own live 5-hour & weekly mini progress bars, pace ticks,
+    reset countdowns/grants, and one-click `Switch` button). A compact `Manage`
+    action opens the account-manager drawer for adding/importing accounts,
+    locking against auto-switch, configuring auto-switch, removing, and
     backup/restore.
-  - Collapsed cards retaining compact 2-column mini progress bars with pace
-    ticks and rich hover tooltips (used %, reset time, window elapsed %, burn
-    rate, and pace forecast).
+  - Collapsed cards retain compact 2-column mini progress bars with pace ticks
+    and rich hover tooltips (used %, reset time, window elapsed %, burn rate,
+    and pace forecast) for **every** saved account under that provider.
   - Compact provider rows for **Cursor** and **Kimi** reflecting available
     status/limits.
 - **`Live` tab**:
@@ -246,6 +252,11 @@ Editor Explorer and the standalone CLI (`agentdeck analytics ...`):
 - **Antigravity**: Carry over Quota Nexus's multi-account switching (`Switch
   Antigravity Account`, `Sign In With Another Antigravity Account`), per-account
   quota visibility, and unified switcher UI.
+- **All-accounts background visibility & refresh**: Refresh quotas across **all
+  saved accounts** (not only the locally active CLI account) on each refresh
+  cycle (respecting shared TTL locks, per-provider opt-ins, and the strictly
+  read-only Claude token rule), so accounts being actively used in another
+  browser or device stay live and visible in AgentDeck at all times.
 - **Credential safety**: Keep account secrets isolated per provider (VS Code
   `SecretStorage` and/or owner-only restricted local vault files under
   `~/.agentdeck/` with atomic writes and backups). Never emit raw tokens in
