@@ -68,7 +68,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
 
   private loadTitleOptions(): void {
     const config = vscode.workspace.getConfiguration('agentDeck.live');
-    this.activity.setTitleOptions(config.get('showChatTitles', false), config.get('maskChatTitleEmails', true));
+    this.activity.setTitleOptions(config.get('showChatTitles', true), config.get('maskChatTitleEmails', true));
   }
 
   private sendSnapshot(): void {

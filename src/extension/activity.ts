@@ -5,7 +5,7 @@ import { eventChangePath } from '../runtime/event-store';
 import { readSessions } from '../runtime/live';
 import { agentDeckHome } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
-import { readSessionTitles, supportsTitle, titleKey } from '../runtime/session-titles';
+import { SessionTitleReader, supportsTitle, titleKey } from '../runtime/session-titles';
 import { AlertSettings, AlertSnapshot } from '../shared/alerts';
 import { LiveSession } from '../shared/sessions';
 
@@ -22,8 +22,9 @@ export class ActivityPanel {
   private timer: NodeJS.Timeout | undefined;
   private eventStamp: string | undefined;
   private alertStamp: string | undefined;
-  private titlesEnabled = false;
+  private titlesEnabled = true;
   private maskTitleEmails = true;
+  private titleReader = new SessionTitleReader(true);
   private titleGeneration = 0;
   private titleRetryAt: number | undefined;
   private readonly titles = new Map<string, string>();
@@ -55,6 +56,7 @@ export class ActivityPanel {
     this.maskTitleEmails = maskEmails;
     this.titleGeneration++;
     this.titles.clear();
+    this.titleReader = new SessionTitleReader(maskEmails);
     this.titleRetryAt = undefined;
     this.eventStamp = undefined;
     if (this.watching) {
@@ -127,7 +129,7 @@ export class ActivityPanel {
     if (this.titleRetryAt !== undefined && Date.now() < this.titleRetryAt) return;
 
     const generation = this.titleGeneration;
-    const matches = await readSessionTitles(missing, this.maskTitleEmails);
+    const matches = await this.titleReader.read(missing);
     if (generation !== this.titleGeneration) return;
     for (const [key, title] of matches) this.titles.set(key, title);
     this.titleRetryAt = matches.size < missing.length ? Date.now() + 5000 : undefined;

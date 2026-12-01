@@ -17,7 +17,7 @@ const cli = resolve(__dirname, '../dist/runtime/cli.js');
 
 async function tempHome(t) {
   const home = await mkdtemp(join(tmpdir(), 'AgentDeck activity '));
-  t.after(() => rm(home, { recursive: true, force: true }));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return { home, env: { ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude') } };
 }
 
@@ -223,7 +223,29 @@ test('focused editors suppress alerts only while the preference and a live heart
   await assert.rejects(stat(stale), { code: 'ENOENT' });
 });
 
-test('Live titles opt in, use the first provider prompt, mask emails and keep transcript content out of runtime state', async t => {
+test('busy tool activity preserves another session and its turn duration', async t => {
+  const { home, env } = await tempHome(t);
+  const { readSessionEvents } = require('../dist/runtime/session-store');
+  const now = Date.now();
+  const prompt = { provider: 'codex', sessionId: 'quiet', turnId: 'quiet-turn', kind: 'agent.active',
+    sourceEvent: 'UserPromptSubmit', occurredAt: new Date(now - 86_400_000).toISOString() };
+  await storeEvent(prompt, home);
+  for (let index = 0; index < 350; index++) {
+    await storeEvent({ provider: 'codex', sessionId: 'busy', kind: 'agent.active', sourceEvent: 'PostToolUse',
+      occurredAt: new Date(now + index).toISOString(), toolCallId: `call-${index}` }, home);
+  }
+  const sessions = runCli(env, 'sessions');
+  assert.equal(sessions.find(row => row.sessionId === 'quiet').status, 'active');
+  assert.equal(sessions.find(row => row.sessionId === 'busy').trail.length, 5);
+  assert.ok((await readSessionEvents({ provider: 'codex', sessionId: 'busy' }, home)).length < 25);
+
+  runCli(env, 'alerts', 'settings', 'desktopEnabled=true', 'minimumDurationSeconds=10');
+  const completion = { ...prompt, kind: 'agent.finished', sourceEvent: 'Stop', occurredAt: new Date(now - 86_399_000).toISOString() };
+  await storeEvent(completion, home);
+  assert.equal((await routeAgentEvent(completion, home)).delivery, 'short-turn');
+});
+
+test('Live titles default on, use the first provider prompt, mask emails and support opting out', async t => {
   const { home, env } = await tempHome(t);
   const original = Object.fromEntries(['AGENTDECK_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR'].map(key => [key, process.env[key]]));
   for (const key of Object.keys(original)) process.env[key] = env[key];
@@ -243,10 +265,11 @@ test('Live titles opt in, use the first provider prompt, mask emails and keep tr
   const codexLine = message => ({ type: 'event_msg', payload: { type: 'user_message', message } });
   await writeFile(join(codexDirectory, 'rollout-2026-11-30T10-00-00-codex-title.jsonl'), [
     codexLine('<environment_context>private fixture</environment_context>'),
-    codexLine('Review the build for person@example.com\nand summarize the differences'),
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text',
+      text: '<ide_opened_file>private fixture</ide_opened_file>\n<USER_REQUEST>Review the build for person@example.com\nand summarize the differences</USER_REQUEST>' }] } },
     codexLine('Second Codex prompt'),
   ].map(line => JSON.stringify(line)).join('\n'));
-  const fakeCredential = 'sk-' + 'a'.repeat(25);
+  const fakeCredential = 'AKIA' + 'A'.repeat(16);
   await writeFile(join(claudeDirectory, 'claude-title.jsonl'), [
     { type: 'user', message: { role: 'user', content: '<system-reminder>private fixture</system-reminder>' } },
     { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'tool output' }] } },
@@ -258,10 +281,6 @@ test('Live titles opt in, use the first provider prompt, mask emails and keep tr
   panel.selectTab('live');
   panel.setVisible(true);
   const lastLive = () => messages.findLast(message => message.type === 'live');
-  const withoutOptIn = await eventually(lastLive);
-  assert.ok(withoutOptIn.rows.every(row => row.displayTitle === undefined));
-
-  panel.setTitleOptions(true, true);
   const withTitles = await eventually(() => {
     const rows = lastLive()?.rows;
     return rows?.some(row => row.displayTitle) ? rows : undefined;

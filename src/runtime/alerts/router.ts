@@ -4,6 +4,7 @@ import { AgentEvent, isPromptEvent, subagentLifecycleEvent } from '../../shared/
 import { recentEvents } from '../event-store';
 import { hasFocusedEditor } from '../focus';
 import { agentDeckHome } from '../paths';
+import { readSessionEvents } from '../session-store';
 import { editAlerts } from './store';
 
 const permissionOverlapMs = 3000;
@@ -75,8 +76,13 @@ async function deliveryFor(event: AgentEvent, category: AlertCategory, settings:
 }
 
 async function turnDuration(event: AgentEvent, home: string): Promise<number | undefined> {
+  const stored = await readSessionEvents(event, home).catch(() => []);
+  return elapsedTurn(event, stored) ?? elapsedTurn(event, await recentEvents(home, 100));
+}
+
+function elapsedTurn(event: AgentEvent, events: AgentEvent[]): number | undefined {
   const finished = Date.parse(event.occurredAt);
-  for (const earlier of await recentEvents(home, 100)) {
+  for (const earlier of events.sort((left, right) => right.occurredAt.localeCompare(left.occurredAt))) {
     const time = Date.parse(earlier.occurredAt);
     if (time >= finished || earlier.provider !== event.provider || earlier.sessionId !== event.sessionId) continue;
     if (earlier.turnId && event.turnId && earlier.turnId !== event.turnId) continue;

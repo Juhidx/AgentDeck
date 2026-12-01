@@ -99,7 +99,7 @@ exports.run = async function () {
         const target = vscode.ConfigurationTarget.Global;
         const originalTitleSetting = config.inspect('showChatTitles')?.globalValue;
         try {
-          await config.update('showChatTitles', true, target);
+          await config.update('showChatTitles', undefined, target);
           activityPanel.selectTab('live');
           let found;
           for (let attempt = 0; attempt < 40; attempt++) {
@@ -109,7 +109,7 @@ exports.run = async function () {
             await setTimeout(150);
           }
           assert.equal(found, 'Summarize the build for [email]');
-          console.log('AgentDeck published a masked chat title after the VS Code setting was enabled.');
+          console.log('AgentDeck published a masked chat title with the default VS Code setting.');
         } finally {
           await config.update('showChatTitles', originalTitleSetting, target);
         }

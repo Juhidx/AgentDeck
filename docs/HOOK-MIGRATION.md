@@ -39,6 +39,11 @@ agentdeck hooks rollback codex <backup-id>
 agentdeck hooks rollback claude <backup-id>
 ```
 
+Use `agentdeck uninstall` to remove AgentDeck-owned user hook registrations
+across the supported providers. Add `--workspace <path>` to include that
+folder's Cursor hooks, or use **AgentDeck: Remove Hook Registrations** to
+include open local folders. Backups and shared runtime data remain available.
+
 Remove deletes AgentDeck entries. Rollback restores the previous bytes using
 the backup ID returned by apply or remove. It skips restoration if the current
 file differs from the result of that operation. Backups live under
@@ -62,11 +67,13 @@ inactive release directories older than seven days.
 The dispatcher records normalized events locally and deduplicates events with
 a tool, turn, or subagent identifier. `agentdeck events` returns up to 50 recent
 records. Periodic cleanup keeps the newest 1,000 records at most seven days old.
+Live sessions retain their own bounded action history and expire after seven
+days without activity.
 Prompt and tool activity hooks run in the background. The Live tab and
 `agentdeck sessions` show recent Codex and Claude Code activity and subagents.
-The Live tab's **Chat title settings** can enable short titles from the first
-user message in local Codex and Claude Code transcripts. Titles are off by
-default, email masking is on by default, and titles stay in the editor view.
+The Live tab shows short titles from the first user message in local Codex
+and Claude Code transcripts by default. **Chat title settings** can hide them
+or change email masking. Titles stay in the editor view.
 Codex quota snapshots use a shared per-profile cache across the CLI and editor
 windows. Use `agentdeck quotas --refresh` to request a fresh read.
 
