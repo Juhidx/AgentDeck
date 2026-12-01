@@ -1,0 +1,94 @@
+const assert = require('node:assert/strict');
+const { setImmediate } = require('node:timers/promises');
+const { test } = require('node:test');
+const { QuotaRefreshScheduler } = require('../dist/extension/quota-refresh');
+
+const settings = { activeIntervalMs: 60_000, pauseWhenUnfocused: true };
+const empty = { codex: { provider: 'codex', status: 'no-data' }, claude: { provider: 'claude', status: 'no-data' } };
+
+function fakeClock() {
+  let time = Date.UTC(2026, 11, 1, 8);
+  let id = 0;
+  const pending = new Map();
+  return {
+    now: () => time,
+    set(callback, delay) {
+      pending.set(++id, { callback, due: time + delay });
+      return id;
+    },
+    clear: timer => pending.delete(timer),
+    async advance(ms) {
+      time += ms;
+      const due = [...pending].filter(([, entry]) => entry.due <= time);
+      for (const [timer, entry] of due) {
+        if (pending.delete(timer)) entry.callback();
+      }
+      await setImmediate();
+    },
+  };
+}
+
+test('one refresh loop pauses on blur, refreshes on focus and honors cadence changes', async () => {
+  const clock = fakeClock();
+  const calls = [];
+  const scheduler = new QuotaRefreshScheduler(async force => { calls.push(force); return empty; }, settings, true, clock);
+  await scheduler.refresh(false);
+  scheduler.setFocus(false);
+  await clock.advance(120_000);
+  assert.deepEqual(calls, [false]);
+  await scheduler.refresh();
+  assert.deepEqual(calls, [false, true]);
+  scheduler.setFocus(true);
+  await clock.advance(0);
+  assert.deepEqual(calls, [false, true, false]);
+  scheduler.configure({ ...settings, activeIntervalMs: 30_000 });
+  await clock.advance(29_999);
+  assert.equal(calls.length, 3);
+  await clock.advance(1);
+  assert.deepEqual(calls, [false, true, false, false]);
+  scheduler.dispose();
+  await clock.advance(120_000);
+  assert.equal(calls.length, 4);
+});
+
+test('the earliest reset triggers a forced read and an expired reading backs off', async () => {
+  const clock = fakeClock();
+  const calls = [];
+  const reset = clock.now() + 10_000;
+  const quota = (provider, deadline) => ({ provider, status: 'available', observedAt: new Date(clock.now()).toISOString(), windows: [
+    { kind: 'primary', usedPercent: 42, durationMinutes: 300, resetsAt: new Date(deadline).toISOString() },
+  ] });
+  const scheduler = new QuotaRefreshScheduler(async force => {
+    calls.push(force);
+    return { codex: quota('codex', calls.length < 4 ? reset : reset + 3600_000), claude: quota('claude', reset + 3600_000) };
+  }, settings, true, clock);
+  await scheduler.refresh(false);
+  await clock.advance(10_000);
+  assert.deepEqual(calls, [false, true]);
+  await clock.advance(15_000);
+  assert.deepEqual(calls, [false, true, true]);
+  await clock.advance(29_999);
+  assert.equal(calls.length, 3);
+  await clock.advance(1);
+  assert.equal(calls.length, 4);
+  await clock.advance(60_000);
+  assert.deepEqual(calls, [false, true, true, true, false]);
+  scheduler.dispose();
+});
+
+test('simultaneous refresh callers share the collection promise', async () => {
+  const clock = fakeClock();
+  let finish;
+  let count = 0;
+  const scheduler = new QuotaRefreshScheduler(() => {
+    count++;
+    return new Promise(resolve => { finish = resolve; });
+  }, settings, true, clock);
+  const first = scheduler.refresh(false);
+  const second = scheduler.refresh();
+  assert.equal(first, second);
+  assert.equal(count, 1);
+  finish(empty);
+  assert.equal(await first, empty);
+  scheduler.dispose();
+});

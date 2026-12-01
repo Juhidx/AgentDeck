@@ -76,6 +76,12 @@ and Claude Code transcripts by default. **Chat title settings** can hide them
 or change email masking. Titles stay in the editor view.
 Codex quota snapshots use a shared per-profile cache across the CLI and editor
 windows. Use `agentdeck quotas --refresh` to request a fresh read.
+VS Code refreshes the Codex and Claude snapshots together once per minute by
+default. `agentDeck.refresh.activeIntervalMs` changes the background cadence,
+and `agentDeck.refresh.pauseWhenUnfocused` controls whether the window pauses
+it on blur. The scheduler checks known reset deadlines and briefly retries if
+the last reading still shows an expired window. **Refresh All Quota Providers**
+requests a refresh even when background polling is paused.
 
 The Alerts tab and `agentdeck alerts` share preferences and the latest 200
 notification records. Desktop delivery is opt-in. Enable it in the Alerts tab

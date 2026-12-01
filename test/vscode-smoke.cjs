@@ -44,6 +44,9 @@ exports.run = async function () {
   }
   assert.equal(snapshot.status, 'available');
   assert.equal(snapshot.windows[0].usedPercent, 42);
+  const allQuotas = await vscode.commands.executeCommand('agentDeck.refreshAll');
+  assert.deepEqual(allQuotas.codex, snapshot);
+  assert.equal(allQuotas.claude.provider, 'claude');
   if (process.env.AGENTDECK_SMOKE_CODEX_CONTEXT === '1') {
     assert.equal(snapshot.context.active.usedPercent, 25);
     assert.equal(snapshot.context.active.usedTokens, 50_000);

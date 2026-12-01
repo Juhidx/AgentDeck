@@ -57,6 +57,20 @@
           "default": true,
           "scope": "application",
           "description": "Mask email addresses in Live chat titles."
+        },
+        "agentDeck.refresh.activeIntervalMs": {
+          "type": "number",
+          "default": 60000,
+          "minimum": 30000,
+          "maximum": 300000,
+          "scope": "application",
+          "description": "Milliseconds between background quota refreshes. Known reset deadlines can trigger an earlier refresh."
+        },
+        "agentDeck.refresh.pauseWhenUnfocused": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Pause background quota refreshes while this VS Code window is unfocused."
         }
       }
     },
@@ -88,6 +102,10 @@
         "title": "AgentDeck: Refresh Quotas"
       },
       {
+        "command": "agentDeck.refreshAll",
+        "title": "AgentDeck: Refresh All Quota Providers"
+      },
+      {
         "command": "agentDeck.uninstall",
         "title": "AgentDeck: Remove Hook Registrations"
       }
@@ -96,7 +114,7 @@
   "scripts": {
     "build": "node scripts/clean-build.cjs && tsc -p tsconfig.json && node scripts/bundle-runtime.cjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test test/codex.test.cjs test/hooks.test.cjs test/activity.test.cjs test/quota-resets.test.cjs test/claude-quotas.test.cjs test/cursor.test.cjs test/kimi.test.cjs test/quota-history.test.cjs test/quota-low.test.cjs",
+    "test": "npm run build && node --test test/codex.test.cjs test/hooks.test.cjs test/activity.test.cjs test/quota-resets.test.cjs test/claude-quotas.test.cjs test/cursor.test.cjs test/kimi.test.cjs test/quota-history.test.cjs test/quota-low.test.cjs test/quota-refresh.test.cjs",
     "vscode:prepublish": "npm run build",
     "package:vsix": "vsce package --no-dependencies --out dist/agentdeck.vsix",
     "package:runtime": "npm run build && npm pack --pack-destination dist"

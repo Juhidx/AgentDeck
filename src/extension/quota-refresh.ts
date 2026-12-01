@@ -1,0 +1,97 @@
+import { ClaudeQuotaSnapshot, CodexQuotaSnapshot } from '../shared/quotas';
+
+export interface QuotaRefreshResult {
+  codex: CodexQuotaSnapshot;
+  claude: ClaudeQuotaSnapshot;
+}
+
+export interface QuotaRefreshSettings {
+  activeIntervalMs: number;
+  pauseWhenUnfocused: boolean;
+}
+
+const resetRetryMs = 15_000;
+const systemTimers = { now: Date.now, set: setTimeout, clear: clearTimeout };
+
+export class QuotaRefreshScheduler {
+  private timer: NodeJS.Timeout | undefined;
+  private pending: Promise<QuotaRefreshResult> | undefined;
+  private completedAt: number | undefined;
+  private nextReset: number | undefined;
+  private retryDelay: number | undefined;
+  private disposed = false;
+
+  constructor(
+    private readonly collect: (force: boolean) => Promise<QuotaRefreshResult>,
+    private settings: QuotaRefreshSettings,
+    private focused: boolean,
+    private readonly timers = systemTimers,
+  ) {}
+
+  refresh(force = true): Promise<QuotaRefreshResult> {
+    if (this.pending) return this.pending;
+    this.clearTimer();
+    this.pending = this.collect(force).then(result => {
+      const now = this.timers.now();
+      let next = Infinity;
+      let expired = false;
+      for (const snapshot of [result.codex, result.claude]) {
+        if (snapshot.status !== 'available') continue;
+        for (const window of snapshot.windows) {
+          const reset = Date.parse(window.resetsAt ?? '');
+          if (!Number.isFinite(reset)) continue;
+          if (reset <= now) expired = true;
+          else next = Math.min(next, reset);
+        }
+      }
+      this.nextReset = Number.isFinite(next) ? next : undefined;
+      this.retryDelay = expired ? (this.retryDelay === undefined ? resetRetryMs :
+        Math.min(this.retryDelay * 2, this.settings.activeIntervalMs)) : undefined;
+      return result;
+    }, error => {
+      // Avoid rescheduling a past deadline in a tight loop if collection fails.
+      if (this.nextReset !== undefined && this.nextReset <= this.timers.now()) this.nextReset = undefined;
+      throw error;
+    }).finally(() => {
+      this.pending = undefined;
+      this.completedAt = this.timers.now();
+      this.schedule();
+    });
+    return this.pending;
+  }
+
+  setFocus(focused: boolean): void {
+    if (focused === this.focused) return;
+    this.focused = focused;
+    if (focused && this.settings.pauseWhenUnfocused && !this.disposed) this.refreshInBackground();
+    else this.schedule();
+  }
+
+  configure(settings: QuotaRefreshSettings): void {
+    this.settings = settings;
+    this.schedule();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.clearTimer();
+  }
+
+  private schedule(): void {
+    this.clearTimer();
+    if (this.disposed || this.pending || this.completedAt === undefined || (!this.focused && this.settings.pauseWhenUnfocused)) return;
+    const interval = Math.min(this.settings.activeIntervalMs, this.retryDelay ?? Infinity);
+    const due = Math.min(this.completedAt + interval, this.nextReset ?? Infinity);
+    this.timer = this.timers.set(() => this.refreshInBackground(), Math.max(1, due - this.timers.now()));
+  }
+
+  private refreshInBackground(): void {
+    const resetDue = this.nextReset !== undefined && this.nextReset <= this.timers.now();
+    void this.refresh(resetDue || this.retryDelay !== undefined).catch(() => undefined);
+  }
+
+  private clearTimer(): void {
+    this.timers.clear(this.timer);
+    this.timer = undefined;
+  }
+}
