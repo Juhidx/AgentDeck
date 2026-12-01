@@ -47,12 +47,12 @@ Fix these concrete defects discovered in the current codebase before building ne
 ## 3. Milestone Acceptance Gates (Remaining Work)
 
 ### Milestone B — Complete Quota, Context, Pace & Usage Limit Reset Grants
-- **Antigravity collector**: Discovers local Antigravity/`agy` hub, parses Gemini (5h + Weekly) and Claude/GPT (5h + Weekly) quotas, reads local transcript context + 10 most recent conversations with sanitized titles.
+- **Antigravity collector**: Discovers local Antigravity/`agy` hub (using safe Windows `.cmd`/`.bat` `cmd.exe /d /s /c` invocation with metacharacter rejection), parses Gemini (5h + Weekly) and Claude/GPT (5h + Weekly) quotas, reads local transcript context + 10 most recent conversations with sanitized titles via unified `src/runtime/sources/antigravity-source.ts`.
 - **GitHub Copilot collector**: Resolves auth via VS Code GitHub sign-in → `gh` → local config; parses Premium quota (`used`, `limit`, `resetsAt`) and degrades cleanly (`auth-required` / `unavailable`) without errors.
 - **Codex & Claude enrichments**:
-  - Codex: extracts active context window + 10 recent conversations from rollouts; opt-in `agentDeck.codex.fetchResetGrants` fetches ChatGPT `UsageResetGrant[]` sorted soonest-expiring first, hiding cleanly when off or empty.
-  - Claude Code: keeps passive `statusLine` always working; opt-in `agentDeck.claudeCode.fetchUsageLimits` fetches OAuth 5h/7d usage + `UsageResetGrant[]` (**strictly read-only on Claude's token** — never refreshing/mutating it) and merges cleanly with statusline context.
-- **Pace & History**: Rolling bounded history (`quotas/history/`) computes window elapsed % (pace tick), burn rate (`%/hr` only when `>=2` samples & `>=5m` elapsed; `<=0` shows `"Stable at current pace"`), and forecast (`lasts until the reset` vs `runs out in X`), plus cycle-deduplicated `lowQuota` alerts.
+  - Codex: extracts active context window + 10 recent conversations via unified `src/runtime/sources/codex-source.ts`; opt-in `agentDeck.codex.fetchResetGrants` fetches ChatGPT `UsageResetGrant[]` sorted soonest-expiring first, hiding cleanly when off or empty.
+  - Claude Code: keeps passive `statusLine` always working; opt-in `agentDeck.claudeCode.fetchUsageLimits` fetches OAuth 5h/7d usage + `UsageResetGrant[]` (**strictly read-only on Claude's token** — never refreshing/mutating it; includes read-only `curl` fallback on Anthropic JA3/JA4 `403` and default-profile-only macOS Keychain scoping) and merges cleanly with statusline context.
+- **Pace & History**: Rolling bounded history (`quotas/history/`, 180d boundary-preserving compaction) computes window elapsed % (pace tick), burn rate (`%/hr` only when `>=2` samples & `>=5m` elapsed; `<=0` shows `"Stable at current pace"`, with staleness withdrawal & counter-drop discontinuity reset), and forecast (`lasts until the reset` vs `runs out in X`), plus cycle-deduplicated `lowQuota` alerts.
 - **Unified Polling & Command Contract**: Single window scheduler pauses when unfocused (`pauseWhenUnfocused`), re-reads at window reset deadlines with backoff, deduplicates across 2+ VS Code windows via shared cache TTL + lock, and keeps `agentDeck.refresh` returning `CodexQuotaSnapshot` (preserving `test/vscode-smoke.cjs`) while exposing `agentDeck.refreshAll` for full multi-provider refresh.
 - **Pass criteria**: Mocked unit tests for all 4 quota providers + Cursor/Kimi graceful rows; zero network calls when opt-ins are off; multi-window contention test proves only 1 collector invocation runs.
 
@@ -82,12 +82,13 @@ Fix these concrete defects discovered in the current codebase before building ne
 ### Milestone F — Option B UI Parity, Status Bar & First-Run Import
 - Implements all visual components, tokens, interactions, and states specified in `docs/UI-DESIGN.md` and `docs/mockups/*.jpg`:
   - Immediate non-blocking `init` RPC flush followed by incremental `*:update` messages.
-  - All 6 providers in `Quotas` (expanded + collapsed 2-col mini bars + vertical pace ticks + hover tooltips + Usage Limit Reset Grants dropdown + 10-conv Context dropdown + Account switcher + Accounts Manager drawer).
+  - All 6 providers in `Quotas` rendering **one independent, collapsible card per saved account** (e.g., 2x Codex cards, 2x Antigravity cards, 2x Claude Code cards — zero account-hiding dropdowns!) with live 5h/weekly bars, vertical pace ticks, hover tooltips, Usage Limit Reset Grants dropdown, 10-conv Context dropdown on active cards, one-click `Switch` on non-active cards, and `Accounts` drawer for Add/Import/Lock/Auto-Switch/Backup.
+  - Background refresh keeps **all saved accounts** updated (so accounts used in another browser/device remain live in `Quotas` and the status bar hover tooltip at all times).
   - All 6 providers in `Live` (chips, real chat titles, context/account badges, nested subagents, action trail drawer, `Remove this row`).
   - Instant-save `Alerts` toggles (all 7 categories) + filterable history + pinned bottom alert strip.
   - `Relay` tab (5-CLI MCP health pills, quota-aware advisory banner, durable job cards with log tail / quiescence / Cancel / Diff / Apply).
   - Unified Status Bar (`agentDeck.quotas`, threshold colors, scoped `MarkdownString.isTrusted = { enabledCommands: [...] }` hover tooltip with escaped labels, live count, mute icon) + adjacent optional Context Window item (`agentDeck.contextWindow`).
-  - One-shot non-destructive first-run import of `quotaNexus.*` settings & history (guarded by `globalState` migration marker so user-edited `agentDeck.*` values are never overwritten) + Diagnostics view reporting missing/unsupported capabilities and active legacy extensions (`kamalpulaparthi.notifier`, `quota-nexus.quota-nexus`, `local.snitch`, `wannanbigpig.codex-accounts-manager`, matched defensively by extension ID or `packageJSON.name`).
+  - One-shot non-destructive first-run import of `quotaNexus.*` settings & history (guarded by `globalState` migration marker so user-edited `agentDeck.*` values are never overwritten) + Diagnostics view reporting missing/unsupported capabilities and active legacy/coexisting extensions (`kamalpulaparthi.notifier`, `quota-nexus.quota-nexus`, `local.snitch`, `wannanbigpig.codex-accounts-manager`, and `growthjack.claude-code-usage` — specifically flagging duplicate log scanning & Claude OAuth token write-back conflicts, matched defensively by extension ID or `packageJSON.name`). Reserve the compact `Deep Usage` sidebar header button & card-footer link hook cleanly for Milestone H.
 - **Pass criteria**: Webview DOM/RPC tests cover all 4 tabs, every error/empty/opt-in-off/reset-due state, instant alert toggle revert-on-error, Markdown escaping on untrusted account labels, ARIA/keyboard navigation, and VS Code extension-host smoke test (`test/vscode-smoke.cjs`) passes.
 
 ### Milestone G — CI, Hook Latency & Release Verification
@@ -97,3 +98,27 @@ Fix these concrete defects discovered in the current codebase before building ne
   - Verify desktop notification & window-reset alert delivery with **VS Code completely closed**.
   - Verify VSIX upgrade atomically updates runtime behind `launcher.cjs` without altering any provider hook file.
   - Verify zero mutations to real `~/.agentdeck`, `~/.codex`, `~/.claude`, `~/.gemini`, `~/.cursor`, `~/.kimi-code`, `~/.fleet`, or `~/.vscode` during test runs.
+
+### Milestone H — Deep Usage Analytics & Historical Insights (`Claude Code Usage 2.5.2` Parity)
+- **H1 — Unified UTC-Hour Engine, Pricing & Standalone CLI**:
+  - OOP subsystem in `src/runtime/analytics/` (`UsageAnalyticsCollector` → `IncrementalLogAnalyticsCollector` / `HookActivityAnalyticsCollector`, `UsageAnalyticsRegistry`, `UsageAnalyticsCoordinator`, `PricingCatalog`, `AnalyticsWorkerClient`) sharing `src/runtime/sources/{codex,claude,antigravity}-source.ts`.
+  - Timezone-agnostic `{provider}-{homeHash}.index.json` under `~/.agentdeck/analytics/` (zero `{tzHash}` rebuilds, zero separate 30d sidecar, atomic writes + locks, `salt.key` HMAC handles, `lstat` concurrency `8`).
+  - Full `agentdeck analytics ...` CLI usable with VS Code closed.
+- **H2 — Full-Width Editor Explorer & Core Depth**:
+  - Singleton Main Editor `WebviewPanel` (`"AgentDeck: Usage Analytics"`, `src/extension/analytics-panel.ts`, `media/analytics/*`), reveal-or-create from sidebar header icon / card footer `Deep Usage ↗` link / status bar tooltip / Command Palette, visibility pause, deterministic disposal on `Ctrl+W`, and `WebviewPanelSerializer`.
+  - Views: **Today (24h)**, **30 Days** (zero-I/O click-to-hour), **All Time** (Month → Day → Hour + Weekly API-Equivalent Value aligned to `quotas/history/`), **Sessions**, **Projects** (+ 30/90d Matrix with Antigravity hook-session `projectLabel` join), and **Data & Settings** (value-free local inventory + Rebuild / Clear).
+- **H3 — 6-Provider Parity, Insights, Opt-In BYOK Advice, Compare, Exports & Vector Milestones**:
+  - Graceful degraded views for **Copilot**, **Cursor**, and **Kimi** (never fabricating tokens/costs).
+  - `UsageInsightEngine` (Codex's 5 deterministic numeric rules + paste constraints; Claude's numeric Content Attribution, cache-churn, cache warmth TTL, active hours, skill ROI, numeric-first Costliest Turns, Branches & Workflows; opt-in Usage Diagnostics).
+  - Separate **`enableScripts: false`** `ConversationViewer` (opt-in, 10-round cap, secret-redacted).
+  - Opt-in **BYOK AI Advice & Usage Optimizer** (`AdviceOrchestrator`, default OFF, `WeakMap`-sealed exact preview bytes, `SecretStorage`-only key, local feedback/snooze/comparable-task pairing).
+  - Non-summing **Compare**, preview-first **SvgArtifactExporter** (Combined Activity Heatmap, stacked-panel Amount Heatmap, Share Card, Markdown/CSV/JSON with post-write byte read-back + optional explicit `public_repo` GitHub publish), and optional lightweight **programmatic vector SVG Local Milestones** (`enableAchievements`, zero raster PNG assets).
+- **H4 — Zstd Archive Support, Benchmarks & Release Verification**:
+  - Native Node `>=22.15` Codex `.jsonl.zst` support (RFC 8878 18-byte header validation, hard size caps, graceful Node `20.x` fallback + optional standalone-Node delegation when Electron lacks Zstd).
+  - Scroll-preserving live DOM patching (`120ms`/`500ms`), large-corpus streaming benchmarks, Axe/ARIA keyboard verification, and `test/vscode-smoke.cjs` Deep Explorer coverage.
+- **Pass criteria**:
+  1. **Sidebar isolation**: Opening the `Quotas` sidebar executes `0` `UsageAnalyticsCoordinator` calls and adds `0px` vertical card height / `0` `<svg>` charts to the sidebar.
+  2. **Accounting honesty**: Claude `(messageId, requestId)` dedup + `5m`/`1h` TTL pricing; Codex `last_token_usage` (excluding active-context `total_tokens`), `cachedInput ⊆ input`, `reasoning ⊆ output`, fork-prefix lineage dedup, unknown models unpriced (`pricingCoverage < 1`); Antigravity `inputTotal = input_tokens + cache_read_tokens`, `step_index` last-wins, `>=99.5%` saturated pools excluded from Weekly Value; Compare never sums cross-provider USD or quotas.
+  3. **Warm zero-read & timezone agility**: Unchanged 500-file fixture reads `0` JSONL body bytes; switching `preferences.timeZone` re-projects all scopes with `0` source re-reads; mid-backfill cancel leaves last atomic checkpoint intact.
+  4. **Zero-leakage & strict security**: Recursive grep over `AGENTDECK_HOME/analytics/` and exported SVGs asserts `0` raw prompts, secrets, emails, or full paths; Claude credentials stay strictly read-only (`mtime`/bytes untouched); BYOK send rejects modified consent/payloads; `ConversationViewer` enforces `enableScripts: false`; Explorer passes strict CSP (`default-src 'none'`).
+  5. **Packaging & attribution**: `dist/runtime/analytics/worker.js` and GrowthJack MIT attribution (`THIRD-PARTY-NOTICES.md`) appear in repo, VSIX, runtime tarball, and staged `~/.agentdeck/runtime/releases/{sha256}/`, with zero raster PNG emblems bundled.

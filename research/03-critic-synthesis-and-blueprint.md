@@ -18,8 +18,9 @@ Both subagents independently converged on the right core thesis, and cross-exami
 | **Security & Privacy Red Lines** | **Strictly read-only on Claude OAuth tokens** (ban `claudeApiClient.js` token write-back; keep only its read-only `curl` JA3/JA4 `403` fallback). Keep prompt text out of `~/.agentdeck/analytics/`; isolate any opt-in Conversation Viewer in a separate **`enableScripts: false`** panel (never inside the script-enabled Explorer). |
 | **Quota Pace & Observation Deduplication** | **Do NOT build a second pace engine.** Extend AgentDeck's existing `src/shared/quotas.ts#calculateQuotaPace` & `src/runtime/quota-history.ts` (landed on `feat/milestone-b-quota-pace` at `cba5430`) with staleness & discontinuity-distrust guards, and share `~/.agentdeck/quotas/history/` with Weekly API-Equivalent Value. |
 | **AgentDeck-Unique Advantage** | Correlate Antigravity `conversationId` against AgentDeck's own hook session store (`~/.agentdeck/sessions/` `projectLabel` basenames) so Antigravity Projects show real workspace basenames whenever hooks ran—**without touching Antigravity's SQLite DB** (strictly better than `claude-code-usage`). |
-| **Hard Exclusions (Anti-Bloat)** | Exclude **Gamified Achievements** (~40 modules, 52+ PNGs, ~17 MB bloat), **BYOK remote AI Advice loop**, **GitHub OAuth `public_repo` publishing**, **8-locale i18n**, **session delete-to-trash**, and **dual legacy/unified heatmaps**. |
-| **Schedule Protection** | Protect Milestones B–G: lay only **2 tiny seams** in Milestone B & F, then deliver Deep Usage Analytics cleanly in **Milestone H (H1 → H4)**. |
+| **Multi-Account Sidebar UX** | **One independent collapsible card per saved account** in `Quotas` (e.g., 2× Codex, 2× Antigravity, 2× Claude Code cards — zero account-hiding dropdowns) + all-accounts periodic refresh so browser/external accounts stay live at all times, plus an always-visible inline Multi-Account Strip in the Explorer. |
+| **Full Capability Parity & Hard Exclusions** | Deliver full user-facing parity including opt-in `WeakMap`-sealed BYOK AI Advice/Optimizer, optional programmatic **vector-only** Local Milestones (zero raster PNG bloat), and optional explicit `public_repo` GitHub publish. **Strictly exclude:** Claude OAuth token write-back, session delete-to-trash, 52+ raster PNG artwork assets (~17 MB), and monolithic `webview.js` / `if (provider === ...)` branching. |
+| **Schedule Protection** | Protect Milestones B–G: lay only **2 tiny seams** in Milestone B & F, then deliver Deep Usage Analytics cleanly in **Milestone H (H1 → H4)**. *(Authoritative implementation specs live in `REQUIREMENTS.md` and `docs/*.md`.)* |
 
 ---
 
@@ -82,7 +83,7 @@ Examining Reports 01 and 02 side-by-side against AgentDeck's live code revealed 
 
 ### Finding 4 — Eliminate Quota Pace Duplication (Build on Milestone B's `src/shared/quotas.ts` & `src/runtime/quota-history.ts`)
 
-- **Missed by both subagents:** Commit `cba5430` (`feat/milestone-b-quota-pace`) **already implemented** `QuotaSample`, `QuotaPace`, and `calculateQuotaPace(window, observedAt, history)` in [src/shared/quotas.ts](file:///D:/Projects/AgentDeck/src/shared/quotas.ts#L34-L83) plus `src/runtime/quota-history.ts`, already wired into [src/extension/dashboard.ts](file:///D:/Projects/AgentDeck/src/extension/dashboard.ts#L60-L73).
+- **Missed by both subagents:** Commit `cba5430` (`feat/milestone-b-quota-pace`) **already implemented** `QuotaSample`, `QuotaPace`, and `calculateQuotaPace(window, observedAt, history)` in [src/shared/quotas.ts](../src/shared/quotas.ts) plus `src/runtime/quota-history.ts`, already wired into [src/extension/dashboard.ts](../src/extension/dashboard.ts).
 - **Critic ruling:** Do **not** port `claude-code-usage/out/quotaPace.js` as a parallel engine. Instead:
   1. **Enhance `calculateQuotaPace` in `src/shared/quotas.ts`** with three battle-tested guards from `quotaPace.js`:
      - *Staleness withdrawal:* Omit forecast when `now - current.observedAt > 30m` (for weekly) or `> 15m` (for 5-hour).
@@ -116,7 +117,7 @@ Examining Reports 01 and 02 side-by-side against AgentDeck's live code revealed 
 ### Finding 7 — Unify Path Overrides (No Analytics-Only Directory Settings)
 
 - **Minor cleanup on Report 02:** Report 02 proposed adding `agentDeck.antigravity.brainDirectory` specifically under Analytics settings.
-- **Critic ruling:** Do **not** split provider directory overrides across subsystems. Keep **one** canonical provider path resolver per provider in [src/runtime/paths.ts](file:///D:/Projects/AgentDeck/src/runtime/paths.ts) (`codexHome()`, `claudeHome()` supporting comma-separated `CLAUDE_CONFIG_DIR` + XDG fallback, `antigravityHomes()` supporting `ANTIGRAVITY_HOME` / single optional `agentDeck.antigravity.dataDirectory` setting). That way Quotas, Live Titles, Hooks, and Deep Analytics never disagree on which provider directory they read.
+- **Critic ruling:** Do **not** split provider directory overrides across subsystems. Keep **one** canonical provider path resolver per provider in [src/runtime/paths.ts](../src/runtime/paths.ts) (`codexHome()`, `claudeHome()` supporting comma-separated `CLAUDE_CONFIG_DIR` + XDG fallback, `antigravityHomes()` supporting `ANTIGRAVITY_HOME` / single optional `agentDeck.antigravity.dataDirectory` setting). That way Quotas, Live Titles, Hooks, and Deep Analytics never disagree on which provider directory they read.
 - Also keep VS Code `settings.json` additions to just **2 analytics keys** (`agentDeck.analytics.enable`, `agentDeck.analytics.backgroundIndex`), while all 11–12 analytical display/pricing preferences live in shared `~/.agentdeck/analytics/preferences.json` (synced between VS Code and CLI, matching `~/.agentdeck/alerts.json`).
 
 ### Finding 8 — Non-Negotiable Token & Pricing Accounting Invariants
@@ -225,10 +226,9 @@ media/analytics/                   # Vanilla ES2022 DOM/SVG/CSS, strict CSP (zer
    - Native Node `>=22.15` `.jsonl.zst` support (RFC 8878 18-byte header validation, hard size caps, graceful Node `20.x` fallback, optional standalone-Node delegation if Electron lacks Zstd).
    - Scroll-preserving live DOM patching (`120ms`/`500ms` deferral), large-corpus streaming benchmarks, Axe/ARIA keyboard tests, zero-PII grep gate on `~/.agentdeck/analytics/`, and `test/vscode-smoke.cjs` verification.
 
-### Explicit Non-Goals (Do Not Build in v1)
-- ❌ **Gamified Achievements** (178 rules, 50 themes, ~40 modules, 52+ PNGs) → replaced by 5 lightweight factual stats (active days, current/longest streak, 7-day peak) projected cleanly on `All Time`.
-- ❌ **Claude OAuth token mutation / write-back** → hard violation of AgentDeck's read-only token rule.
-- ❌ **BYOK remote AI Advice & Usage Optimizer** → AgentDeck already has local CLI `Relay` (Milestone E) and keeps prompts local.
-- ❌ **GitHub OAuth `public_repo` auto-publisher** → local SVG export + Markdown copy requires zero OAuth scopes.
-- ❌ **Session delete-to-trash** → keep provider source logs strictly read-only.
-- ❌ **8-locale i18n** → design clean copy structures, ship crisp English first.
+### Final Scope Alignment (Updated for Full Capability Parity)
+Per user direction to carry forward **all** user-facing capabilities of `Claude Code Usage 2.5.2`, the authoritative product docs (`REQUIREMENTS.md`, `docs/SOURCE-BASELINE.md`, `docs/ARCHITECTURE.md`, `docs/FLOWS.md`, `docs/UI-DESIGN.md`, `docs/ACCEPTANCE.md`) now include:
+- ✅ **Opt-in BYOK AI Advice & Usage Optimizer** (default OFF, `WeakMap`-sealed exact preview bytes, `SecretStorage`-only key, local feedback/snooze/comparable-task pairing).
+- ✅ **Optional Local Milestones (`enableAchievements`)** — re-engineered cleanly as **programmatic vector SVG badges** (zero raster PNG bloat, zero indexer coupling, decoupled from 17 MB artwork).
+- ✅ **Optional explicit `public_repo`-only GitHub Heatmap Publish** (strictly opt-in, exact target modal confirmation; preview & local export stay zero-network).
+- ❌ **Still strictly excluded (hard safety/architecture boundaries):** Claude OAuth token mutation/write-back, session delete-to-trash, 52+ raster achievement PNG assets, and monolithic `webview.js` / scattered provider `if/else` branching.
