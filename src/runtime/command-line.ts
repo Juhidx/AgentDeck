@@ -16,6 +16,8 @@ export function matchesPosixArguments(command: string, args: string[]): boolean 
 }
 
 export function windowsShellCommand(args: string[]): string {
+  const direct = args.map(value => value.replaceAll('\\', '/'));
+  if (direct.every(isPortableWindowsToken)) return direct.join(' ');
   // The encoded script keeps literal path quoting identical under Windows shells and Git Bash.
   const script = `& ${args.map(powerShellQuote).join(' ')}\nexit $LASTEXITCODE`;
   const encoded = Buffer.from(script, 'utf16le').toString('base64');
@@ -26,9 +28,17 @@ export function windowsShellCommand(args: string[]): string {
 }
 
 export function matchesWindowsShellArguments(command: string, args: string[]): boolean {
+  const [executable, ...directArgs] = command.split(' ');
+  if (executable && /^[a-z]:\//i.test(executable) && isPortableWindowsToken(executable) &&
+      directArgs.every(isPortableWindowsToken) &&
+      directArgs.join(' ') === args.map(value => value.replaceAll('\\', '/')).join(' ')) return true;
   const encoded = /^(?:[^\s]*[/\\])?powershell\.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ([\w+/=]+)$/i.exec(command)?.[1];
   if (!encoded) return false;
   const script = Buffer.from(encoded, 'base64').toString('utf16le');
   const suffix = ` ${args.map(powerShellQuote).join(' ')}\nexit $LASTEXITCODE`;
   return script.endsWith(suffix) && /^& '(?:[^'\r\n]|'')+'$/.test(script.slice(0, -suffix.length));
+}
+
+function isPortableWindowsToken(value: string): boolean {
+  return /^[\w./:-]+$/.test(value) && !value.startsWith('//');
 }

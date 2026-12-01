@@ -11,12 +11,13 @@ const { readAlerts } = require('../dist/runtime/alerts/store');
 const { claimAlert, routeAgentEvent } = require('../dist/runtime/alerts/router');
 const { EditorFocusLease, hasFocusedEditor } = require('../dist/runtime/focus');
 const { ActivityPanel } = require('../dist/extension/activity');
+const { eventChangePath, recentEvents, storeEvent } = require('../dist/runtime/event-store');
 
 const cli = resolve(__dirname, '../dist/runtime/cli.js');
 
 async function tempHome(t) {
   const home = await mkdtemp(join(tmpdir(), 'AgentDeck activity '));
-  t.after(() => rm(home, { recursive: true, force: true }));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return { home, env: { ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude') } };
 }
 
@@ -103,6 +104,7 @@ test('launcher applies alert policy and starts exactly one detached delivery wit
   await writeFile(preload, `
     const child = require('node:child_process');
     const { appendFileSync } = require('node:fs');
+    Object.defineProperty(process, 'execPath', { value: 'Code.exe' });
     child.execFile = (executable, args, options, callback) => {
       appendFileSync(process.env.AGENTDECK_TEST_TOAST_LOG, JSON.stringify({ executable, args }) + '\\n');
       queueMicrotask(() => callback(null, '', ''));
@@ -158,6 +160,36 @@ test('dashboard activity refreshes on new events and persists only changed alert
   const activity = await eventually(() => messages.find(message => message.type === 'live' && message.rows.length > 0));
   assert.equal(activity.rows[0].sessionId, 'seen-live');
   assert.equal(activity.rows[0].status, 'active');
+  const firstToken = await readFile(eventChangePath(home), 'utf8');
+  await hook(cli, env, 'codex', { hook_event_name: 'Stop', session_id: 'seen-live', turn_id: 'active-turn' });
+  await eventually(() => messages.find(message => message.type === 'live' && message.rows[0]?.status === 'finished'));
+  const secondToken = await readFile(eventChangePath(home), 'utf8');
+  assert.match(secondToken, /^\d+-[a-f0-9-]{36}$/);
+  assert.notEqual(secondToken, firstToken);
+});
+
+test('stores and alerts on separate subagent turns without a turn ID, while deduplicating lifecycle events', async t => {
+  const { home } = await tempHome(t);
+  const base = { provider: 'claude', sessionId: 'child', parentSessionId: 'parent' };
+  const events = [
+    { sourceEvent: 'SubagentStart', kind: 'session.started' },
+    { sourceEvent: 'UserPromptSubmit', kind: 'agent.active' },
+    { sourceEvent: 'Stop', kind: 'agent.finished' },
+    { sourceEvent: 'UserPromptSubmit', kind: 'agent.active' },
+    { sourceEvent: 'Stop', kind: 'agent.finished' },
+    { sourceEvent: 'SubagentStop', kind: 'agent.finished', turnId: 'final-turn' },
+    { sourceEvent: 'SubagentStop', kind: 'agent.finished' },
+    { sourceEvent: 'SubagentStart', kind: 'session.started', turnId: 'opening-turn' },
+  ];
+  for (const [index, fields] of events.entries()) {
+    const event = { ...base, ...fields, occurredAt: new Date(Date.UTC(2026, 11, 1, 0, 0, index)).toISOString() };
+    await storeEvent(event, home);
+    await routeAgentEvent(event, home);
+  }
+  const stored = await recentEvents(home);
+  assert.deepEqual(stored.map(event => event.sourceEvent).reverse(), events.slice(0, 6).map(event => event.sourceEvent));
+  const alerts = (await readAlerts(home)).history;
+  assert.deepEqual(alerts.map(alert => alert.event.sourceEvent).reverse(), ['Stop', 'Stop', 'SubagentStop']);
 });
 
 test('focused editors suppress alerts only while the preference and a live heartbeat are present', async t => {
@@ -191,7 +223,29 @@ test('focused editors suppress alerts only while the preference and a live heart
   await assert.rejects(stat(stale), { code: 'ENOENT' });
 });
 
-test('Live titles opt in, use the first provider prompt, mask emails and keep transcript content out of runtime state', async t => {
+test('busy tool activity preserves another session and its turn duration', async t => {
+  const { home, env } = await tempHome(t);
+  const { readSessionEvents } = require('../dist/runtime/session-store');
+  const now = Date.now();
+  const prompt = { provider: 'codex', sessionId: 'quiet', turnId: 'quiet-turn', kind: 'agent.active',
+    sourceEvent: 'UserPromptSubmit', occurredAt: new Date(now - 86_400_000).toISOString() };
+  await storeEvent(prompt, home);
+  for (let index = 0; index < 350; index++) {
+    await storeEvent({ provider: 'codex', sessionId: 'busy', kind: 'agent.active', sourceEvent: 'PostToolUse',
+      occurredAt: new Date(now + index).toISOString(), toolCallId: `call-${index}` }, home);
+  }
+  const sessions = runCli(env, 'sessions');
+  assert.equal(sessions.find(row => row.sessionId === 'quiet').status, 'active');
+  assert.equal(sessions.find(row => row.sessionId === 'busy').trail.length, 5);
+  assert.ok((await readSessionEvents({ provider: 'codex', sessionId: 'busy' }, home)).length < 25);
+
+  runCli(env, 'alerts', 'settings', 'desktopEnabled=true', 'minimumDurationSeconds=10');
+  const completion = { ...prompt, kind: 'agent.finished', sourceEvent: 'Stop', occurredAt: new Date(now - 86_399_000).toISOString() };
+  await storeEvent(completion, home);
+  assert.equal((await routeAgentEvent(completion, home)).delivery, 'short-turn');
+});
+
+test('Live titles default on, use the first provider prompt, mask emails and support opting out', async t => {
   const { home, env } = await tempHome(t);
   const original = Object.fromEntries(['AGENTDECK_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR'].map(key => [key, process.env[key]]));
   for (const key of Object.keys(original)) process.env[key] = env[key];
@@ -211,10 +265,11 @@ test('Live titles opt in, use the first provider prompt, mask emails and keep tr
   const codexLine = message => ({ type: 'event_msg', payload: { type: 'user_message', message } });
   await writeFile(join(codexDirectory, 'rollout-2026-11-30T10-00-00-codex-title.jsonl'), [
     codexLine('<environment_context>private fixture</environment_context>'),
-    codexLine('Review the build for person@example.com\nand summarize the differences'),
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text',
+      text: '<ide_opened_file>private fixture</ide_opened_file>\n<USER_REQUEST>Review the build for person@example.com\nand summarize the differences</USER_REQUEST>' }] } },
     codexLine('Second Codex prompt'),
   ].map(line => JSON.stringify(line)).join('\n'));
-  const fakeCredential = 'sk-' + 'a'.repeat(25);
+  const fakeCredential = 'AKIA' + 'A'.repeat(16);
   await writeFile(join(claudeDirectory, 'claude-title.jsonl'), [
     { type: 'user', message: { role: 'user', content: '<system-reminder>private fixture</system-reminder>' } },
     { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'tool output' }] } },
@@ -226,10 +281,6 @@ test('Live titles opt in, use the first provider prompt, mask emails and keep tr
   panel.selectTab('live');
   panel.setVisible(true);
   const lastLive = () => messages.findLast(message => message.type === 'live');
-  const withoutOptIn = await eventually(lastLive);
-  assert.ok(withoutOptIn.rows.every(row => row.displayTitle === undefined));
-
-  panel.setTitleOptions(true, true);
   const withTitles = await eventually(() => {
     const rows = lastLive()?.rows;
     return rows?.some(row => row.displayTitle) ? rows : undefined;

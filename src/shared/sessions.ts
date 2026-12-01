@@ -11,6 +11,7 @@ export interface LiveSession {
   startedAt: string;
   last: Pick<AgentEvent, 'kind' | 'sourceEvent' | 'occurredAt'>;
   previous?: LiveSession['last'];
+  trail?: LiveSession['last'][];
 }
 
 interface Timeline {
@@ -36,7 +37,10 @@ export function sessionRows(events: AgentEvent[]): LiveSession[] {
     };
     const parent = event.parentSessionId ?? timeline?.row.parentSessionId;
     if (parent) row.parentSessionId = parent;
-    if (timeline) row.previous = timeline.row.last;
+    if (timeline) {
+      row.previous = timeline.row.last;
+      row.trail = [timeline.row.last, ...(timeline.row.trail ?? [])].slice(0, 5);
+    }
 
     const reopen = kind === 'session.started' && timeline?.row.status === 'ended';
     const closedTurns = reopen ? new Set<string>() : timeline?.closedTurns ?? new Set<string>();

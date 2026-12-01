@@ -20,10 +20,11 @@ export async function listCodexRollouts(sessionsDirectory: string, dayLimit: num
       const monthPath = join(yearPath, month);
       for (const day of await datedFolders(monthPath, /^\d{2}$/)) {
         const dayPath = join(monthPath, day);
+        const previousCount = paths.length;
         for (const entry of await localDirectory(dayPath)) {
           if (entry.isFile() && /^rollout-.+\.jsonl$/.test(entry.name)) paths.push(join(dayPath, entry.name));
         }
-        if (++days === dayLimit) return paths;
+        if (paths.length > previousCount && ++days === dayLimit) return paths;
       }
     }
   }

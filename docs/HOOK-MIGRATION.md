@@ -39,6 +39,11 @@ agentdeck hooks rollback codex <backup-id>
 agentdeck hooks rollback claude <backup-id>
 ```
 
+Use `agentdeck uninstall` to remove AgentDeck-owned user hook registrations
+across the supported providers. Add `--workspace <path>` to include that
+folder's Cursor hooks, or use **AgentDeck: Remove Hook Registrations** to
+include open local folders. Backups and shared runtime data remain available.
+
 Remove deletes AgentDeck entries. Rollback restores the previous bytes using
 the backup ID returned by apply or remove. It skips restoration if the current
 file differs from the result of that operation. Backups live under
@@ -51,7 +56,10 @@ can verify have exited. For an unreadable lock, check its owner before clearing 
 By default the launcher and shared state live under `~/.agentdeck`. Use
 `AGENTDECK_HOME` to override it and `CODEX_HOME` and `CLAUDE_CONFIG_DIR` to
 target temporary provider directories during testing. Hooks point to the
-stable `launcher.cjs`. A newer VSIX updates an installed runtime on activation.
+stable `launcher.cjs`. The VSIX sets up the companion on activation when
+standalone Node.js 20 or later is available on `PATH`. If Node.js is unavailable,
+the AgentDeck output channel shows how to complete setup. A newer VSIX updates
+an installed runtime on activation.
 Standalone installs and upgrades use `agentdeck runtime install`. Upgrades
 replace changed launcher contents at the same path and periodically remove
 inactive release directories older than seven days.
@@ -59,11 +67,13 @@ inactive release directories older than seven days.
 The dispatcher records normalized events locally and deduplicates events with
 a tool, turn, or subagent identifier. `agentdeck events` returns up to 50 recent
 records. Periodic cleanup keeps the newest 1,000 records at most seven days old.
+Live sessions retain their own bounded action history and expire after seven
+days without activity.
 Prompt and tool activity hooks run in the background. The Live tab and
 `agentdeck sessions` show recent Codex and Claude Code activity and subagents.
-The Live tab's **Chat title settings** can enable short titles from the first
-user message in local Codex and Claude Code transcripts. Titles are off by
-default, email masking is on by default, and titles stay in the editor view.
+The Live tab shows short titles from the first user message in local Codex
+and Claude Code transcripts by default. **Chat title settings** can hide them
+or change email masking. Titles stay in the editor view.
 Codex quota snapshots use a shared per-profile cache across the CLI and editor
 windows. Use `agentdeck quotas --refresh` to request a fresh read.
 
@@ -97,6 +107,9 @@ AgentDeck and uses the same mute, sound, and focus policy as other alerts.
 After a reboot, opening AgentDeck or refreshing quotas can resume pending
 resets. The watcher catches up on deadlines missed by up to 30 minutes.
 The notification identifies the window whose scheduled reset time arrived.
+Small changes to the reported deadline update the pending schedule without
+generating another popup for the same reset. Turning off Desktop alerts or
+the quota reset category stops the watcher at its next check.
 
 ## Claude Code quotas and context
 

@@ -1,15 +1,15 @@
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { ClaudeContextReading, ClaudeQuotaSnapshot, QuotaWindow } from '../shared/quotas';
-import { errorCode, hash, json, object, writeAtomically } from './files';
+import { errorCode, json, object, writeAtomically } from './files';
 import { LockBusyError, withFileLock } from './locks';
 import { agentDeckHome, claudeHome } from './paths';
+import { defaultQuotaAccount, quotaSnapshotPath } from './quota-scope';
 
 type ClaudeReading = Extract<ClaudeQuotaSnapshot, { status: 'available' }>;
-type ClaudeStatuslineReading = Omit<ClaudeReading, 'context'> & { context?: ClaudeContextReading | null };
+type ClaudeStatuslineReading = Omit<ClaudeReading, 'context'> & { context?: ClaudeContextReading | null; replaceWindows?: true };
 
-export function claudeQuotaPath(home = agentDeckHome(), profile = claudeHome()): string {
-  return join(home, 'quotas', `claude-${hash(profile)}.json`);
+export function claudeQuotaPath(home = agentDeckHome(), profile = claudeHome(), accountId = defaultQuotaAccount): string {
+  return quotaSnapshotPath(home, 'claude', profile, accountId);
 }
 
 export function normalizeClaudeStatusline(payload: unknown, now = Date.now()): ClaudeStatuslineReading | undefined {
@@ -24,8 +24,10 @@ export function normalizeClaudeStatusline(payload: unknown, now = Date.now()): C
   const used = percentage(contextWindow?.used_percentage);
   const context = used !== undefined ? { usedPercent: used, capacityTokens: capacity(contextWindow?.context_window_size) }
     : contextWindow?.used_percentage === null ? null : undefined;
-  if (!windows.length && context === undefined) return;
-  return { provider: 'claude', status: 'available', observedAt: new Date(now).toISOString(), windows, ...(context !== undefined && { context }) };
+  const replaceWindows = windows.length > 0 || (limits !== undefined && Object.keys(limits).length === 0);
+  if (!replaceWindows && context === undefined) return;
+  return { provider: 'claude', status: 'available', observedAt: new Date(now).toISOString(), windows,
+    ...(context !== undefined && { context }), ...(replaceWindows && { replaceWindows: true }) };
 }
 
 function normalizeLimit(input: unknown, kind: QuotaWindow['kind'], durationMinutes: number): QuotaWindow | undefined {
@@ -33,7 +35,9 @@ function normalizeLimit(input: unknown, kind: QuotaWindow['kind'], durationMinut
   const usedPercent = percentage(value?.used_percentage);
   if (usedPercent === undefined) return;
   const reset = value?.resets_at;
-  const date = new Date(typeof reset === 'number' && reset > 0 ? reset * 1000 : NaN);
+  const numericReset = typeof reset === 'string' && /^\d+$/.test(reset) ? Number(reset) : reset;
+  const date = new Date(typeof numericReset === 'number' && numericReset > 0
+    ? (numericReset < 1e12 ? numericReset * 1000 : numericReset) : typeof numericReset === 'string' ? numericReset : NaN);
   return { kind, usedPercent, durationMinutes, resetsAt: Number.isFinite(date.getTime()) ? date.toISOString() : null };
 }
 
@@ -45,9 +49,9 @@ function capacity(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
-export async function readClaudeQuotas(home = agentDeckHome(), profile = claudeHome()): Promise<ClaudeQuotaSnapshot> {
+export async function readClaudeQuotas(home = agentDeckHome(), profile = claudeHome(), accountId = defaultQuotaAccount): Promise<ClaudeQuotaSnapshot> {
   try {
-    const data = object(JSON.parse(await readFile(claudeQuotaPath(home, profile), 'utf8')));
+    const data = object(JSON.parse(await readFile(claudeQuotaPath(home, profile, accountId), 'utf8')));
     if (data?.provider === 'claude' && data.status === 'available' && typeof data.observedAt === 'string' &&
         Number.isFinite(Date.parse(data.observedAt)) && Array.isArray(data.windows)) {
       const windows = data.windows.flatMap(window => {
@@ -79,15 +83,13 @@ function parseContext(input: unknown): ClaudeContextReading | undefined {
   if (usedPercent !== undefined) return { usedPercent, capacityTokens: capacity(value?.capacityTokens) };
 }
 
-export async function saveClaudeQuotas(reading: ClaudeStatuslineReading, home = agentDeckHome(), profile = claudeHome()): Promise<boolean> {
-  const path = claudeQuotaPath(home, profile);
+export async function saveClaudeQuotas(reading: ClaudeStatuslineReading, home = agentDeckHome(), profile = claudeHome(), accountId = defaultQuotaAccount): Promise<boolean> {
+  const path = claudeQuotaPath(home, profile, accountId);
   try {
     return await withFileLock(`${path}.lock`, async () => {
-      const previous = await readClaudeQuotas(home, profile);
+      const previous = await readClaudeQuotas(home, profile, accountId);
       if (previous.status === 'available' && previous.observedAt > reading.observedAt) return false;
-      const latestWindows = new Map((previous.status === 'available' ? previous.windows : []).map(window => [window.kind, window]));
-      for (const window of reading.windows) latestWindows.set(window.kind, window);
-      const windows = [...latestWindows.values()].sort((left, right) => left.kind.localeCompare(right.kind));
+      const windows = reading.replaceWindows ? reading.windows : previous.status === 'available' ? previous.windows : [];
       const context = reading.context === null ? undefined : (reading.context ?? (previous.status === 'available' ? previous.context : undefined));
       if (previous.status === 'no-data' && !windows.length && !context) return false;
       if (previous.status === 'available' && json([windows, context]) === json([previous.windows, previous.context]) &&

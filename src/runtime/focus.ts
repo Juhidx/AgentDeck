@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readdir, unlink } from 'node:fs/promises';
+import { lstat, mkdir, readdir, unlink, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import { errorCode, writeAtomically } from './files';
 import { agentDeckHome } from './paths';
@@ -16,8 +16,18 @@ export class EditorFocusLease {
   }
 
   async renew(): Promise<void> {
+    const marker = join(this.directory, this.name);
+    if (this.wroteMarker) {
+      const now = new Date();
+      try {
+        await utimes(marker, now, now);
+        return;
+      } catch (error) {
+        if (errorCode(error) !== 'ENOENT') throw error;
+      }
+    }
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
-    await writeAtomically(join(this.directory, this.name), '');
+    await writeAtomically(marker, '');
     this.wroteMarker = true;
   }
 
@@ -53,7 +63,7 @@ export async function hasFocusedEditor(home = agentDeckHome(), now = Date.now())
       if (errorCode(error) !== 'EPERM') continue;
     }
     const age = now - Math.floor(info.mtimeMs);
-    if (age >= 0 && age <= maxFocusAge) focused = true;
+    if (age >= -2000 && age <= maxFocusAge) focused = true;
   }
   return focused;
 }

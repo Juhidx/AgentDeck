@@ -8,6 +8,7 @@ async function main(args: string[]): Promise<void> {
       '       agentdeck claude-statusline [config]',
       '       agentdeck alerts settings [key=value ...]',
       '       agentdeck runtime <install|status>',
+      '       agentdeck uninstall [--workspace <path>]',
       '       agentdeck hooks <plan|apply> <codex|claude|cursor|kimi> [--replace-legacy]',
       '       agentdeck hooks remove <codex|claude|cursor|kimi>',
       '       agentdeck hooks rollback <codex|claude|cursor|kimi> <backup-id>',
@@ -99,6 +100,12 @@ async function main(args: string[]): Promise<void> {
       await dispatchHook(provider, event);
     }
     return;
+  }
+
+  if (command === 'uninstall' && (options.length === 0 ||
+      (options.length === 2 && options[0] === '--workspace' && options[1] && !options[1].startsWith('--')))) {
+    const { removeInstalledHooks } = require('./hooks/config') as typeof import('./hooks/config');
+    return print(await removeInstalledHooks(options[1] ? [options[1]] : []));
   }
 
   if (command === 'hooks' && await runHookConfig(options)) return;

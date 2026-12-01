@@ -19,16 +19,9 @@ export class LegacyHookMatcher {
   }
 
   matchNotifierCommand(command: unknown, provider: 'codex' | 'claude' | 'cursor'): 'Notifier' | undefined {
-    if (typeof command !== 'string') return;
-    // Accept the exact launcher shape used by the inspected Notifier version.
-    const match = /^"(?:[^"\\]|\\.)+" ("(?:[^"\\]|\\.)+") dispatch (codex|claude|cursor)$/.exec(command);
-    if (!match?.[1] || match[2] !== provider) return;
-    try {
-      const script = this.normalizePath(JSON.parse(match[1]) as string);
-      if (/(?:^|\/)kamalpulaparthi\.notifier-[\w.-]+\/bin\/notifier\.js$/.test(script)) return 'Notifier';
-    } catch {
-      // Unrecognized commands remain untouched in the config.
-    }
+    const invocation = this.parseNodeInvocation(command);
+    if (!invocation || invocation.args.length !== 2 || invocation.args[0] !== 'dispatch' || invocation.args[1] !== provider) return;
+    if (/(?:^|\/)kamalpulaparthi\.notifier-[\w.-]+\/bin\/notifier\.js$/.test(invocation.script)) return 'Notifier';
   }
 
   matchFrenemyBeatCommand(
@@ -36,18 +29,32 @@ export class LegacyHookMatcher {
     scriptName: 'agent-beat' | 'claude-beat',
     tailPattern: RegExp,
   ): 'Frenemy' | undefined {
-    if (typeof command !== 'string') return;
-    const match = /^(?:node(?:\.exe)?|'[^'\r\n]+\/node(?:js)?)[' ]* ["']([^"'\r\n]+)["'](?: ([\w ]+))?$/.exec(command);
-    if (!match?.[1]) return;
-    const script = this.normalizePath(match[1]);
-    const tail = match[2] ?? '';
-    if (tailPattern.test(tail) && new RegExp(`/frenemy/[\\w.-]+/snitch/hooks/${scriptName}\\.mjs$`).test(script)) {
+    const invocation = this.parseNodeInvocation(command);
+    if (invocation && invocation.args.every(arg => /^\w+$/.test(arg)) && tailPattern.test(invocation.args.join(' ')) &&
+        new RegExp(`/frenemy/[\\w.-]+/snitch/hooks/${scriptName}\\.mjs$`).test(invocation.script)) {
       return 'Frenemy';
     }
   }
 
+  private parseNodeInvocation(command: unknown): { script: string; args: string[] } | undefined {
+    if (typeof command !== 'string' || /[\r\n\0$`%]/.test(command)) return;
+    const tokens: string[] = [];
+    const word = /(?:"([^"]+)"|'([^']+)'|([^\s"';&|<>()[\]{}*?!^]+))(?=[ \t]|$)[ \t]*/y;
+    const input = command.trim();
+    while (word.lastIndex < input.length) {
+      const match = word.exec(input);
+      if (!match) return;
+      tokens.push(match[1] ?? match[2] ?? match[3]!);
+    }
+    const [executable, script, ...args] = tokens;
+    if (!script || !executable || !/^(?:(?:[a-z]:)?\/(?:.*\/)?)?node(?:js)?(?:\.exe)?$/.test(this.normalizePath(executable))) return;
+    const normalized = this.normalizePath(script);
+    if (!/^(?:[a-z]:)?\//.test(normalized)) return;
+    return { script: normalized, args };
+  }
+
   private normalizePath(path: string): string {
-    return path.replaceAll('\\', '/').toLowerCase();
+    return path.replaceAll('\\', '/').replace(/\/{2,}/g, '/').toLowerCase();
   }
 }
 

@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, unlink } from 'node:fs/promises';
-import { join } from 'node:path';
-import { AgentEvent } from '../shared/events';
-import { errorCode, hash, json, object, writeAtomically } from './files';
+import { dirname, join } from 'node:path';
+import { AgentEvent, subagentLifecycleEvent } from '../shared/events';
+import { errorCode, hash, json, writeAtomically } from './files';
 import { withFileLock } from './locks';
 import { agentDeckHome } from './paths';
+import { pruneStoredSessions, storeSessionEvent } from './session-store';
+import { activityRetentionMs, parseStoredEvent } from './stored-event';
 
-const maxEventAge = 7 * 24 * 60 * 60 * 1000;
 const maxStoredEvents = 1000;
 const cleanupInterval = 30_000;
 
@@ -15,21 +16,31 @@ interface EventFile {
   modifiedAt: number;
 }
 
+export function eventChangePath(home = agentDeckHome()): string {
+  return join(home, 'events', '.seq');
+}
+
 export async function storeEvent(event: AgentEvent, home = agentDeckHome()): Promise<void> {
   const paths = join(home, 'events');
+  const tempDir = join(home, '.tmp');
   const isToolEvent = ['posttooluse', 'posttoolusefailure', 'permissionrequest', 'permissionresult'].includes(event.sourceEvent.toLowerCase());
-  const hasStrongIdentity = isToolEvent ? !!event.toolCallId : !!event.turnId || !!event.parentSessionId;
+  const lifecycleParent = !isToolEvent && subagentLifecycleEvent(event) ? event.parentSessionId : undefined;
+  const hasStrongIdentity = isToolEvent ? !!event.toolCallId : !!event.turnId || !!lifecycleParent;
   const identity = hasStrongIdentity
     ? hash(json([event.provider, event.sessionId, event.parentSessionId, event.sourceEvent,
-      event.kind, isToolEvent ? event.toolCallId : event.turnId]))
+      event.kind, isToolEvent ? event.toolCallId : lifecycleParent ? undefined : event.turnId]))
     : randomUUID();
   const file = join(paths, `${identity}.json`);
-  await mkdir(paths, { recursive: true, mode: 0o700 });
+  await Promise.all([paths, tempDir].map(directory => mkdir(directory, { recursive: true, mode: 0o700 })));
   try {
-    await writeAtomically(file, json(event), { createOnly: true });
+    await writeAtomically(file, json(event), { createOnly: true, tempDir });
   } catch (error) {
     if (errorCode(error) !== 'EEXIST') throw error;
+    return;
   }
+  await storeSessionEvent(event, home);
+  // Readers compare opaque tokens, so concurrent publishers need no shared counter or lock.
+  await writeAtomically(eventChangePath(home), `${Date.now()}-${randomUUID()}`, { tempDir });
   await maintainEvents(paths).catch(() => undefined);
 }
 
@@ -37,7 +48,7 @@ export async function recentEvents(home = agentDeckHome(), limit = 50): Promise<
   const directory = join(home, 'events');
   const files = await eventFiles(directory);
   if (files.length > 0) await maintainEvents(directory, files).catch(() => undefined);
-  const cutoff = Date.now() - maxEventAge;
+  const cutoff = Date.now() - activityRetentionMs;
   const recent: AgentEvent[] = [];
   for (const file of files.slice(0, maxStoredEvents)) {
     if (file.modifiedAt < cutoff || recent.length === limit) break;
@@ -70,11 +81,12 @@ async function maintainEvents(directory: string, knownFiles?: EventFile[]): Prom
   if (!(await cleanupDue(stamp))) return;
   await withFileLock(`${stamp}.lock`, async () => {
     if (!(await cleanupDue(stamp))) return;
-    const cutoff = Date.now() - maxEventAge;
+    const cutoff = Date.now() - activityRetentionMs;
     const files = knownFiles ?? await eventFiles(directory);
     for (const [index, file] of files.entries()) {
       if (index >= maxStoredEvents || file.modifiedAt < cutoff) await unlink(file.path).catch(() => undefined);
     }
+    await pruneStoredSessions(dirname(directory), cutoff);
     await writeAtomically(stamp, '');
   });
 }
@@ -86,19 +98,7 @@ async function cleanupDue(stamp: string): Promise<boolean> {
 
 async function readEvent(path: string): Promise<AgentEvent | undefined> {
   try {
-    const value = object(JSON.parse(await readFile(path, 'utf8')));
-    if (value && typeof value.provider === 'string' && typeof value.kind === 'string' &&
-      typeof value.sourceEvent === 'string' && typeof value.sessionId === 'string' &&
-      typeof value.occurredAt === 'string' && Number.isFinite(Date.parse(value.occurredAt))) {
-      const event: AgentEvent = {
-        provider: value.provider as AgentEvent['provider'], kind: value.kind as AgentEvent['kind'],
-        sourceEvent: value.sourceEvent, sessionId: value.sessionId, occurredAt: value.occurredAt,
-      };
-      if (typeof value.turnId === 'string') event.turnId = value.turnId;
-      if (typeof value.toolCallId === 'string') event.toolCallId = value.toolCallId;
-      if (typeof value.parentSessionId === 'string') event.parentSessionId = value.parentSessionId;
-      return event;
-    }
+    return parseStoredEvent(JSON.parse(await readFile(path, 'utf8')));
   } catch {
     // A record may be malformed, partially written, or already removed by another process.
   }

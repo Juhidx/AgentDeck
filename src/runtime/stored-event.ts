@@ -1,0 +1,19 @@
+import { AgentEvent } from '../shared/events';
+import { object } from './files';
+
+export const activityRetentionMs = 7 * 24 * 60 * 60 * 1000;
+
+export function parseStoredEvent(raw: unknown): AgentEvent | undefined {
+  const value = object(raw);
+  if (!value || typeof value.provider !== 'string' || typeof value.kind !== 'string' ||
+      typeof value.sourceEvent !== 'string' || typeof value.sessionId !== 'string' ||
+      typeof value.occurredAt !== 'string' || !Number.isFinite(Date.parse(value.occurredAt))) return;
+  const event: AgentEvent = {
+    provider: value.provider as AgentEvent['provider'], kind: value.kind as AgentEvent['kind'],
+    sourceEvent: value.sourceEvent, sessionId: value.sessionId, occurredAt: value.occurredAt,
+  };
+  if (typeof value.turnId === 'string') event.turnId = value.turnId;
+  if (typeof value.toolCallId === 'string') event.toolCallId = value.toolCallId;
+  if (typeof value.parentSessionId === 'string') event.parentSessionId = value.parentSessionId;
+  return event;
+}

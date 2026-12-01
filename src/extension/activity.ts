@@ -1,10 +1,11 @@
-import { lstat } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { alertPath, readAlerts, updateAlertSettings } from '../runtime/alerts/store';
+import { eventChangePath } from '../runtime/event-store';
 import { readSessions } from '../runtime/live';
 import { agentDeckHome } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
-import { readSessionTitles, supportsTitle, titleKey } from '../runtime/session-titles';
+import { SessionTitleReader, supportsTitle, titleKey } from '../runtime/session-titles';
 import { AlertSettings, AlertSnapshot } from '../shared/alerts';
 import { LiveSession } from '../shared/sessions';
 
@@ -21,8 +22,9 @@ export class ActivityPanel {
   private timer: NodeJS.Timeout | undefined;
   private eventStamp: string | undefined;
   private alertStamp: string | undefined;
-  private titlesEnabled = false;
+  private titlesEnabled = true;
   private maskTitleEmails = true;
+  private titleReader = new SessionTitleReader(true);
   private titleGeneration = 0;
   private titleRetryAt: number | undefined;
   private readonly titles = new Map<string, string>();
@@ -54,6 +56,7 @@ export class ActivityPanel {
     this.maskTitleEmails = maskEmails;
     this.titleGeneration++;
     this.titles.clear();
+    this.titleReader = new SessionTitleReader(maskEmails);
     this.titleRetryAt = undefined;
     this.eventStamp = undefined;
     if (this.watching) {
@@ -91,7 +94,7 @@ export class ActivityPanel {
 
   private async updateLive(): Promise<void> {
     try {
-      const next = await stamp(join(this.home, 'events'));
+      const next = await eventStamp(this.home);
       const liveTab = this.showingLive;
       const showTitles = liveTab && this.titlesEnabled;
       const retry = showTitles && this.titleRetryAt !== undefined && Date.now() >= this.titleRetryAt;
@@ -126,7 +129,7 @@ export class ActivityPanel {
     if (this.titleRetryAt !== undefined && Date.now() < this.titleRetryAt) return;
 
     const generation = this.titleGeneration;
-    const matches = await readSessionTitles(missing, this.maskTitleEmails);
+    const matches = await this.titleReader.read(missing);
     if (generation !== this.titleGeneration) return;
     for (const [key, title] of matches) this.titles.set(key, title);
     this.titleRetryAt = matches.size < missing.length ? Date.now() + 5000 : undefined;
@@ -143,6 +146,16 @@ export class ActivityPanel {
     } catch {
       if (this.watching) this.send({ type: 'alerts-error' });
     }
+  }
+}
+
+async function eventStamp(home: string): Promise<string> {
+  try {
+    return await readFile(eventChangePath(home), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    // Older runtimes have no change token until the first event is published after upgrade.
+    return stamp(join(home, 'events'));
   }
 }
 

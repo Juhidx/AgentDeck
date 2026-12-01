@@ -57,6 +57,33 @@ test('distinguishes missing session data from a directory read error', async t =
   assert.deepEqual(await readCodexQuotas(home), { provider: 'codex', status: 'unreadable' });
 });
 
+test('empty day directories do not displace a Codex quota reading', async t => {
+  const home = await temporaryHome(t);
+  await writeRollout(home, 'older', [quotaEvent('2026-11-30T08:00:00Z', { primary: { used_percent: 8 } })], '01');
+  await Promise.all(['02', '03', '04', '05', '06', '07', '08'].map(day => mkdir(join(home, 'sessions', '2026', '11', day))));
+  assert.equal((await readCodexQuotas(home)).windows[0].usedPercent, 8);
+});
+
+test('named Codex accounts use independent caches within one provider home', async t => {
+  const home = await temporaryHome(t);
+  const { sharedCodexQuotas } = require('../dist/runtime/quota-cache');
+  const variables = { CODEX_HOME: home, AGENTDECK_HOME: join(home, 'agentdeck') };
+  for (const [key, value] of Object.entries(variables)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  const first = await writeRollout(home, 'account-fixture', [quotaEvent('2026-11-30T08:00:00Z', { primary: { used_percent: 8 } })]);
+  assert.equal((await sharedCodexQuotas(false, 'acct_one')).windows[0].usedPercent, 8);
+  await writeFile(first, quotaEvent('2026-11-30T09:00:00Z', { primary: { used_percent: 16 } }));
+  assert.equal((await sharedCodexQuotas(false, 'acct_two')).windows[0].usedPercent, 16);
+  assert.equal((await sharedCodexQuotas(false, 'acct_one')).windows[0].usedPercent, 8);
+  assert.equal((await readdir(join(variables.AGENTDECK_HOME, 'quotas'))).filter(name => name.endsWith('.json')).length, 2);
+});
+
 test('finds a recently modified parent rollout behind newer subagents and large tool output', async t => {
   const home = await temporaryHome(t);
   const parent = await writeRollout(home, 'old-parent', [

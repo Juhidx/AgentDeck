@@ -22,6 +22,7 @@ export interface QuotaResetEvent {
   occurredAt: string;
   window: QuotaResetWindow;
   resetsAt: string;
+  accountId?: string;
 }
 
 export type AlertEvent = AgentEvent | QuotaResetEvent;

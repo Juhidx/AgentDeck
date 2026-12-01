@@ -10,6 +10,19 @@ exports.run = async function () {
   await extension.activate();
   assert.equal(extension.isActive, true);
 
+  if (process.env.AGENTDECK_SMOKE_BOOTSTRAP === '1') {
+    const { installedRuntime, launcherPath } = loadedModule(extension, 'dist', 'runtime', 'install.js');
+    let runtime;
+    for (let attempt = 0; attempt < 40 && !runtime; attempt++) {
+      runtime = await installedRuntime();
+      if (!runtime) await setTimeout(150);
+    }
+    assert.ok(runtime, 'Extension should install the companion into the fixture home');
+    assert.match(runtime.node, /[\\/]node(?:js)?(?:\.exe)?$/i);
+    assert.match(await readFile(launcherPath(), 'utf8'), /current\.json/);
+    console.log('AgentDeck bootstrapped the companion with standalone Node.');
+  }
+
   let restoreQuotaUpdate;
   let claudeReading;
   if (process.env.AGENTDECK_SMOKE_CLAUDE === '1') {
@@ -86,7 +99,7 @@ exports.run = async function () {
         const target = vscode.ConfigurationTarget.Global;
         const originalTitleSetting = config.inspect('showChatTitles')?.globalValue;
         try {
-          await config.update('showChatTitles', true, target);
+          await config.update('showChatTitles', undefined, target);
           activityPanel.selectTab('live');
           let found;
           for (let attempt = 0; attempt < 40; attempt++) {
@@ -96,7 +109,7 @@ exports.run = async function () {
             await setTimeout(150);
           }
           assert.equal(found, 'Summarize the build for [email]');
-          console.log('AgentDeck published a masked chat title after the VS Code setting was enabled.');
+          console.log('AgentDeck published a masked chat title with the default VS Code setting.');
         } finally {
           await config.update('showChatTitles', originalTitleSetting, target);
         }

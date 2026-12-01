@@ -1,6 +1,8 @@
+import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { errorCode, fingerprint, hash, json, readSnapshot, renameWithRetry, RuntimeError, writeAtomically } from './files';
 import { withFileLock } from './locks';
 import { agentDeckHome } from './paths';
@@ -14,6 +16,7 @@ export interface RuntimeInstallation {
 const sourceRoot = resolve(__dirname, '..', '..');
 const bundledLauncherPath = join('dist', 'runtime', 'launcher.js');
 const releaseGracePeriod = 7 * 24 * 60 * 60 * 1000;
+const standaloneNodeName = /^(node|nodejs)(\.exe)?$/i;
 
 export function launcherPath(home = agentDeckHome()): string {
   return join(home, 'launcher.cjs');
@@ -33,11 +36,12 @@ export async function installedRuntime(home = agentDeckHome()): Promise<RuntimeI
 function isRuntimeInstallation(value: unknown): value is RuntimeInstallation {
   const candidate = value as Partial<RuntimeInstallation> | null;
   return !!candidate && typeof candidate.version === 'string' && typeof candidate.node === 'string' &&
-    isAbsolute(candidate.node) && typeof candidate.release === 'string' && /^[a-f0-9]{64}$/.test(candidate.release);
+    isAbsolute(candidate.node) && standaloneNodeName.test(basename(candidate.node)) &&
+    typeof candidate.release === 'string' && /^[a-f0-9]{64}$/.test(candidate.release);
 }
 
 export async function installRuntime(node: string, home = agentDeckHome(), onlyUpgrade = false): Promise<RuntimeInstallation> {
-  if (!isAbsolute(node) || !/^(node|nodejs)(\.exe)?$/i.test(basename(node))) {
+  if (!isAbsolute(node) || !standaloneNodeName.test(basename(node))) {
     throw new RuntimeError('Runtime installation requires a standalone Node.js executable.');
   }
   await access(node, constants.X_OK);
@@ -54,7 +58,8 @@ export async function installRuntime(node: string, home = agentDeckHome(), onlyU
   const launcherHash = hash(launcherContent);
   if (onlyUpgrade) {
     const active = await installedRuntime(home);
-    if (active?.release === release && fingerprint(await readSnapshot(launcher)) === launcherHash && !(await isMissing(destination))) return active;
+    if (active?.node === node && active.release === release &&
+        fingerprint(await readSnapshot(launcher)) === launcherHash && !(await isMissing(destination))) return active;
   }
 
   return withFileLock(join(runtime, 'install.lock'), async () => {
@@ -82,6 +87,7 @@ async function readBundle(): Promise<Array<[string, Buffer]>> {
   const license = await isMissing(join(sourceRoot, 'LICENSE')) ? 'LICENSE.txt' : 'LICENSE';
   return [
     ['LICENSE', await readFile(join(sourceRoot, license))],
+    ['THIRD-PARTY-NOTICES.md', await readFile(join(sourceRoot, 'THIRD-PARTY-NOTICES.md'))],
     ...await readScripts(join('dist', 'runtime')),
     ...await readScripts(join('dist', 'shared')),
   ];
@@ -136,12 +142,31 @@ async function isMissing(path: string): Promise<boolean> {
   }
 }
 
-export async function syncInstalledRuntime(): Promise<void> {
-  const active = await installedRuntime();
-  if (!active) return;
-  const bundled = await bundledVersion();
+export async function syncInstalledRuntime(home = agentDeckHome()): Promise<RuntimeInstallation | null> {
+  const active = await installedRuntime(home);
   // Older editor windows can still activate after another window installed a newer release.
-  if (compareVersions(bundled, active.version) >= 0) await installRuntime(active.node, agentDeckHome(), true);
+  if (active && compareVersions(await bundledVersion(), active.version) < 0) return active;
+  const node = active && !(await isMissing(active.node)) ? active.node : await findStandaloneNode();
+  return node ? installRuntime(node, home, true) : null;
+}
+
+async function findStandaloneNode(): Promise<string | undefined> {
+  const names = process.platform === 'win32' ? ['node.exe'] : ['node', 'nodejs'];
+  const folders = (process.env.PATH ?? '').split(delimiter)
+    .map(folder => folder.replace(/^"(.*)"$/, '$1')).filter(isAbsolute);
+  const candidates = new Set(folders.flatMap(folder => names.map(name => join(folder, name))));
+  if (standaloneNodeName.test(basename(process.execPath))) candidates.add(process.execPath);
+  const probe = 'process.release.name === "node" && !process.versions.electron && Number(process.versions.node.split(".")[0]) >= 20';
+  for (const candidate of candidates) {
+    try {
+      await access(candidate, constants.X_OK);
+      const { stdout } = await promisify(execFile)(candidate, ['-p', probe], { timeout: 2000, windowsHide: true });
+      if (stdout.trim() === 'true') return candidate;
+    } catch {
+      // Try the next candidate if this executable is unavailable or cannot run.
+    }
+  }
+  return undefined;
 }
 
 async function bundledVersion(): Promise<string> {

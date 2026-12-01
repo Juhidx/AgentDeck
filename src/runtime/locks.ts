@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rmdir, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { errorCode, RuntimeError } from './files';
 
 export class LockBusyError extends RuntimeError {}
@@ -26,10 +27,11 @@ export async function withFileLock<T>(path: string, operation: () => Promise<T>)
         acquired = true;
         break;
       } catch (error) {
-        if (attempt === 2 || !['EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR', 'EPERM', 'EACCES', 'EBUSY'].includes(errorCode(error) ?? '')) throw error;
+        if (!['EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR', 'EPERM', 'EACCES', 'EBUSY'].includes(errorCode(error) ?? '')) throw error;
+        if (attempt < 2) await setTimeout(10 * (attempt + 1) + Math.floor(Math.random() * 10));
       }
     }
-    if (!acquired) throw new RuntimeError(`Could not acquire the AgentDeck lock at ${path}.`);
+    if (!acquired) throw new LockBusyError(`Could not acquire the AgentDeck lock at ${path}.`);
     return await operation();
   } finally {
     await removeOwner(acquired ? path : stage, name);

@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { mkdir, mkdtemp, readFile, rm, stat, writeFile } = require('node:fs/promises');
+const fs = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, rm, stat, writeFile } = fs;
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
@@ -9,7 +10,7 @@ const { alertText } = require('../dist/shared/alerts');
 const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
 const { EditorFocusLease } = require('../dist/runtime/focus');
 const { readQuotaResets, rememberQuotaResets, resetCatchUpMs } = require('../dist/runtime/quota-resets');
-const { processDueQuotaResets } = require('../dist/runtime/quota-reset-watcher');
+const { processDueQuotaResets, watchQuotaResets } = require('../dist/runtime/quota-reset-watcher');
 
 const cli = resolve(__dirname, '../dist/runtime/cli.js');
 const iso = value => new Date(value).toISOString();
@@ -17,7 +18,7 @@ const iso = value => new Date(value).toISOString();
 async function temporaryHomes(t) {
   const home = await mkdtemp(join(tmpdir(), 'AgentDeck quota resets '));
   const env = { ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'provider home') };
-  t.after(() => rm(home, { recursive: true, force: true }));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return { home, env };
 }
 
@@ -62,7 +63,7 @@ test('quota reset schedule updates future deadlines, rejects stale reads and kee
   await processDueQuotaResets(home, now + 9000);
   assert.equal((await readAlerts(home)).history.length, 0);
   // A fresh quota reading at reset already reports the next window. The prior scheduled deadline is still due.
-  await rememberQuotaResets(quotaSnapshot(now + 10_000, now + 30_000, weekly), env.CODEX_HOME, home, now + 10_000);
+  await rememberQuotaResets(quotaSnapshot(now + 10_000, now + 18_010_000, weekly), env.CODEX_HOME, home, now + 10_000);
   await processDueQuotaResets(home, now + 10_000);
   await processDueQuotaResets(home, now + 10_500);
   const history = (await readAlerts(home)).history;
@@ -70,6 +71,66 @@ test('quota reset schedule updates future deadlines, rejects stale reads and kee
   assert.equal(history[0].category, 'quotaReset');
   assert.equal(history[0].event.resetsAt, iso(now + 10_000));
   assert.equal(history[0].delivery, 'disabled');
+});
+
+test('deadline jitter across a minute boundary keeps the latest reset time and the existing alert ID', async t => {
+  const { home, env } = await temporaryHomes(t);
+  const boundary = Math.floor(Date.now() / 60_000) * 60_000 + 120_000;
+  const now = boundary - 20_000;
+  const weekly = boundary + 6 * 86_400_000;
+  await rememberQuotaResets(quotaSnapshot(now, boundary - 1000, weekly), env.CODEX_HOME, home, now);
+  const file = join(home, 'quota-resets.json');
+  const legacy = await readQuotaResets(home);
+  legacy.find(entry => entry.window === 'five-hour').id = 'legacy-reset-id';
+  await writeFile(file, JSON.stringify(legacy));
+
+  await rememberQuotaResets(quotaSnapshot(now + 1000, boundary + 1000, weekly), env.CODEX_HOME, home, now + 1000);
+  await processDueQuotaResets(home, boundary);
+  assert.equal((await readAlerts(home)).history.length, 0);
+  await processDueQuotaResets(home, boundary + 1000);
+
+  await rememberQuotaResets(quotaSnapshot(boundary + 1100, boundary + 2000, weekly), env.CODEX_HOME, home, boundary + 1100);
+  await processDueQuotaResets(home, boundary + 2000);
+  const history = (await readAlerts(home)).history;
+  assert.equal(history.length, 1);
+  assert.equal(history[0].id, 'legacy-reset-id');
+  assert.equal(history[0].event.resetsAt, iso(boundary + 1000));
+  assert.equal((await readQuotaResets(home)).length, 2);
+});
+
+test('saved account schedules in the same provider home each produce their own alert', async t => {
+  const { home, env } = await temporaryHomes(t);
+  const now = Date.now();
+  const snapshot = quotaSnapshot(now, now + 5000, now + 60_000);
+  await rememberQuotaResets(snapshot, env.CODEX_HOME, home, now, 'acct_one');
+  await rememberQuotaResets(snapshot, env.CODEX_HOME, home, now, 'acct_two');
+  await processDueQuotaResets(home, now + 5000);
+  await processDueQuotaResets(home, now + 6000);
+  const history = (await readAlerts(home)).history;
+  assert.deepEqual(history.map(entry => entry.event.accountId).sort(), ['acct_one', 'acct_two']);
+  assert.notEqual(history[0].id, history[1].id);
+});
+
+test('watcher retries transient reads and releases its lock when the reset category is disabled', async t => {
+  const { home, env } = await temporaryHomes(t);
+  await updateAlertSettings({ desktopEnabled: true }, home);
+  const now = Date.now();
+  await rememberQuotaResets(quotaSnapshot(now, now + 1500, now + 10_000), env.CODEX_HOME, home, now);
+  let scheduleReads = 0;
+  const schedule = join(home, 'quota-resets.json');
+  t.mock.method(fs, 'readFile', async (path, ...args) => {
+    if (path === schedule && ++scheduleReads === 1) {
+      throw Object.assign(new Error('transient file lock'), { code: 'EBUSY' });
+    }
+    return readFile(path, ...args);
+  });
+  const watcher = watchQuotaResets(home);
+  await eventually(() => scheduleReads >= 2);
+  await updateAlertSettings({ quotaReset: false }, home);
+  await watcher;
+  await assert.rejects(stat(join(home, 'quota-reset-watcher.lock')), { code: 'ENOENT' });
+  assert.equal((await readAlerts(home)).history.length, 0);
+  assert.ok((await readQuotaResets(home)).every(entry => !entry.handled));
 });
 
 test('quota reset delivery respects focus and discards stale deadlines outside the catch-up window', async t => {
@@ -96,10 +157,13 @@ test('installed watcher sends one alert for each independent 5-hour and weekly d
   const calls = join(home, 'desktop-calls.jsonl');
   await writeFile(preload, `
     const child = require('node:child_process');
-    const { appendFileSync } = require('node:fs');
+    const { appendFileSync, readFileSync } = require('node:fs');
+    const { join } = require('node:path');
     child.execFile = (executable, args, options, callback) => {
       appendFileSync(process.env.AGENTDECK_TEST_TOAST_LOG, JSON.stringify({ executable, args }) + '\\n');
-      queueMicrotask(() => callback(null, '', ''));
+      const { history } = JSON.parse(readFileSync(join(process.env.AGENTDECK_HOME, 'alerts.json'), 'utf8'));
+      const alert = history.find(entry => entry.id === process.argv[3]);
+      setTimeout(() => callback(null, '', ''), alert.event.window === 'five-hour' ? 2000 : 0);
     };
   `);
   const testEnv = { ...env, NODE_OPTIONS: `--require "${preload.replaceAll('\\', '/')}"`, AGENTDECK_TEST_TOAST_LOG: calls };
@@ -115,6 +179,11 @@ test('installed watcher sends one alert for each independent 5-hour and weekly d
   }));
   assert.equal(run(testEnv, 'quotas').status, 'available');
   assert.equal(run(testEnv, 'quotas').status, 'available');
+  await eventually(async () => {
+    const { history } = await readAlerts(home);
+    return history.some(entry => entry.event.window === 'weekly' && entry.delivery === 'sent') &&
+      history.some(entry => entry.event.window === 'five-hour' && entry.delivery === 'sending');
+  });
   const history = await eventually(async () => {
     const { history } = await readAlerts(home);
     return history.length === 2 && history.every(entry => entry.delivery === 'sent') ? history : undefined;

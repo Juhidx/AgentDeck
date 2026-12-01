@@ -1,7 +1,10 @@
 import { execFile, spawn } from 'node:child_process';
+import { access } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { alertText, AlertRecord } from '../../shared/alerts';
+import { errorCode } from '../files';
+import { installedRuntime, launcherPath } from '../install';
 import { agentDeckHome } from '../paths';
 import { claimAlert, finishAlert } from './router';
 
@@ -10,12 +13,23 @@ interface DesktopCommand {
   args: string[];
 }
 
-export function queueDesktopAlert(id: string, home = agentDeckHome()): void {
-  const child = spawn(process.execPath, [join(__dirname, '..', 'cli.js'), 'deliver-alert', id], {
-    detached: true, stdio: 'ignore', windowsHide: true, cwd: home, env: { ...process.env, AGENTDECK_HOME: home },
-  });
-  child.once('error', () => { void finishAlert(id, 'failed', home).catch(() => undefined); });
-  child.unref();
+export async function queueDesktopAlert(id: string, home = agentDeckHome()): Promise<void> {
+  try {
+    const runtime = await installedRuntime(home);
+    if (runtime) {
+      const launcher = launcherPath(home);
+      await access(launcher);
+      const child = spawn(runtime.node, [launcher, 'deliver-alert', id], {
+        detached: true, stdio: 'ignore', windowsHide: true, cwd: home, env: { ...process.env, AGENTDECK_HOME: home },
+      });
+      child.once('error', () => { void finishAlert(id, 'failed', home).catch(() => undefined); });
+      child.unref();
+      return;
+    }
+  } catch {
+    // Missing or unreadable runtime metadata prevents desktop delivery.
+  }
+  await finishAlert(id, 'failed', home);
 }
 
 export async function deliverDesktopAlert(id: string, home = agentDeckHome()): Promise<void> {
@@ -25,7 +39,12 @@ export async function deliverDesktopAlert(id: string, home = agentDeckHome()): P
   try {
     const command = desktopCommand(claimed.alert, claimed.sound);
     if (command) {
-      await promisify(execFile)(command.executable, command.args, { windowsHide: true, timeout: 8000 });
+      const run = promisify(execFile);
+      const options = { windowsHide: true, timeout: 8000 };
+      await run(command.executable, command.args, options).catch(error => {
+        if (command.executable !== 'notify-send' || errorCode(error) !== 'ENOENT') throw error;
+        return run('/usr/bin/notify-send', command.args, options);
+      });
       delivery = 'sent';
     }
   } catch {
@@ -44,7 +63,7 @@ export function desktopCommand(alert: AlertRecord, sound: boolean, platform = pr
     }
     case 'linux': {
       const hint = sound ? 'string:sound-name:message-new-instant' : 'bool:suppress-sound:true';
-      return { executable: '/usr/bin/notify-send', args: ['--app-name=AgentDeck', '--hint', hint, title, body] };
+      return { executable: 'notify-send', args: ['--app-name=AgentDeck', '--hint', hint, title, body] };
     }
     default: return undefined;
   }

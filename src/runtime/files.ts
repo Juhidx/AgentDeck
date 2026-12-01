@@ -51,11 +51,12 @@ export function fingerprint(snapshot: FileSnapshot): string | null {
 interface WriteOptions {
   mode?: number;
   createOnly?: boolean;
+  tempDir?: string;
   beforePublish?: () => Promise<void>;
 }
 
 export async function writeAtomically(path: string, content: string | Buffer, options: WriteOptions = {}): Promise<void> {
-  const temporary = join(dirname(path), `.agentdeck-${randomUUID()}.tmp`);
+  const temporary = join(options.tempDir ?? dirname(path), `.agentdeck-${randomUUID()}.tmp`);
   await writeExclusive(temporary, content, options.mode);
   try {
     if (!options.createOnly) {

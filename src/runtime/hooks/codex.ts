@@ -31,6 +31,10 @@ export class CodexHookAdapter extends GroupedJsonHookAdapter {
     if (eventName === 'Stop' || eventName === 'SubagentStop') return '{}';
   }
 
+  override inputTimeoutMs(eventName: string): number {
+    return eventName === 'SessionEnd' || eventName === 'Interrupt' ? 1000 : super.inputTimeoutMs(eventName);
+  }
+
   protected override buildHandler(event: string, node: string, launcher: string): Record<string, unknown> {
     const args = this.hookArgs(event, launcher);
     const options = this.baseHandlerOptions(event);

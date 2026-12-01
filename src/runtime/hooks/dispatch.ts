@@ -7,7 +7,7 @@ import { defaultHookRegistry, HookProviderRegistry } from './registry';
 
 export interface HookDispatcherDependencies {
   writeStdout?: (text: string) => void;
-  readInput?: () => Promise<unknown>;
+  readInput?: (timeoutMs: number) => Promise<unknown>;
   store?: (event: AgentEvent) => Promise<void>;
   notify?: (event: AgentEvent) => Promise<void>;
 }
@@ -18,7 +18,7 @@ export interface HookDispatcherDependencies {
  */
 export class HookDispatcher {
   private readonly writeStdout: (text: string) => void;
-  private readonly readInput: () => Promise<unknown>;
+  private readonly readInput: (timeoutMs: number) => Promise<unknown>;
   private readonly store: (event: AgentEvent) => Promise<void>;
   private readonly notify: (event: AgentEvent) => Promise<void>;
 
@@ -27,7 +27,7 @@ export class HookDispatcher {
     dependencies: HookDispatcherDependencies = {},
   ) {
     this.writeStdout = dependencies.writeStdout ?? (text => { process.stdout.write(text); });
-    this.readInput = dependencies.readInput ?? readStdinJson;
+    this.readInput = dependencies.readInput ?? (timeoutMs => readStdinJson(undefined, timeoutMs));
     this.store = dependencies.store ?? storeEvent;
     this.notify = dependencies.notify ?? (event => this.routeAndQueueAlert(event));
   }
@@ -38,7 +38,7 @@ export class HookDispatcher {
     if (response !== undefined) this.writeStdout(`${response}\n`);
 
     try {
-      const event = adapter.normalizeEvent(eventName, await this.readInput());
+      const event = adapter.normalizeEvent(eventName, await this.readInput(adapter.inputTimeoutMs(eventName)));
       if (!event) return;
       await this.store(event);
       if (!alertCategory(event.kind)) return;
@@ -54,7 +54,7 @@ export class HookDispatcher {
     const alert = await routeAgentEvent(event);
     if (alert?.delivery === 'queued') {
       const { queueDesktopAlert } = require('../alerts/desktop') as typeof import('../alerts/desktop');
-      queueDesktopAlert(alert.id);
+      await queueDesktopAlert(alert.id);
     }
   }
 }
