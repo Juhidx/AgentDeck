@@ -134,7 +134,8 @@ SOFTWARE.
 
 ## Claude Code Usage 2.5.2
 
-Behavioral and analytical semantics reference only (no raster PNG artwork or achievement emblems reused).
+AgentDeck uses this reference for software behavior and analytical semantics,
+including Antigravity CLI quota reads and Claude Code usage transport compatibility.
 
 ~~~text
 MIT License

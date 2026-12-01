@@ -2,34 +2,59 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { AlertRecord, AlertSettings, AlertSnapshot } from '../../shared/alerts';
+import { isAntigravityQuotaPool } from '../../shared/quotas';
 import { errorCode, json, object, RuntimeError, writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
 import { agentDeckHome } from '../paths';
 
 const defaults: AlertSettings = {
   desktopEnabled: false, muted: false, sound: false, suppressWhenEditorFocused: false, minimumDurationSeconds: 0,
-  completion: true, input: true, failure: true, quotaReset: true,
+  completion: true, input: true, failure: true, quotaReset: true, lowQuota: true,
 };
 
 const historyLimit = 200;
+export const lowQuotaCycleLimit = 2000;
+
+interface LowQuotaCycle {
+  scope: string;
+  thresholdLeft: number;
+  resetsAt: number;
+}
+
+interface StoredAlerts extends AlertSnapshot {
+  lowQuotaCycles: LowQuotaCycle[];
+}
 
 export function alertPath(home = agentDeckHome()): string {
   return join(home, 'alerts.json');
 }
 
 export async function readAlerts(home = agentDeckHome()): Promise<AlertSnapshot> {
+  const { settings, history } = await readStoredAlerts(home);
+  return { settings, history };
+}
+
+async function readStoredAlerts(home: string): Promise<StoredAlerts> {
   let source: string;
   try {
     source = await readFile(alertPath(home), 'utf8');
   } catch (error) {
-    if (errorCode(error) === 'ENOENT') return { settings: { ...defaults }, history: [] };
+    if (errorCode(error) === 'ENOENT') return { settings: { ...defaults }, history: [], lowQuotaCycles: [] };
     throw error;
   }
 
   const state = object(JSON.parse(source));
   if (!state || !Array.isArray(state.history)) throw new RuntimeError('AgentDeck alert history has an invalid format.');
   const history = state.history.filter(isAlertRecord).slice(0, historyLimit);
-  return { settings: { ...defaults, ...settingsPatch(state.settings) }, history };
+  const lowQuotaCycles = Array.isArray(state.lowQuotaCycles) ? state.lowQuotaCycles.filter(isLowQuotaCycle).slice(0, lowQuotaCycleLimit) : [];
+  return { settings: { ...defaults, ...settingsPatch(state.settings) }, history, lowQuotaCycles };
+}
+
+function isLowQuotaCycle(value: unknown): value is LowQuotaCycle {
+  const entry = object(value);
+  return !!entry && typeof entry.scope === 'string' && /^[a-f0-9]{64}$/.test(entry.scope) &&
+    typeof entry.thresholdLeft === 'number' && entry.thresholdLeft >= 0 && entry.thresholdLeft <= 100 &&
+    typeof entry.resetsAt === 'number' && Number.isFinite(entry.resetsAt);
 }
 
 function isAlertRecord(value: unknown): value is AlertRecord {
@@ -38,7 +63,14 @@ function isAlertRecord(value: unknown): value is AlertRecord {
   if (typeof record?.id !== 'string' || typeof record.category !== 'string' || typeof record.delivery !== 'string' ||
       typeof event?.provider !== 'string' || typeof event.occurredAt !== 'string') return false;
   if (event.kind === 'quota.reset') {
-    return record.category === 'quotaReset' && (event.window === 'five-hour' || event.window === 'weekly') && typeof event.resetsAt === 'string';
+    return record.category === 'quotaReset' && (event.window === 'five-hour' || event.window === 'weekly') && typeof event.resetsAt === 'string' &&
+      (event.pool === undefined || (event.provider === 'antigravity' && isAntigravityQuotaPool(event.pool)));
+  }
+  if (event.kind === 'quota.low') {
+    return record.category === 'lowQuota' && (event.window === 'five-hour' || event.window === 'weekly') &&
+      typeof event.resetsAt === 'string' && typeof event.usedPercent === 'number' && event.usedPercent >= 0 && event.usedPercent <= 100 &&
+      (event.pool === undefined || (event.provider === 'antigravity' && isAntigravityQuotaPool(event.pool))) &&
+      typeof event.thresholdLeft === 'number' && event.thresholdLeft >= 0 && event.thresholdLeft <= 100;
   }
   return typeof event.sessionId === 'string' && typeof event.kind === 'string' && typeof event.sourceEvent === 'string';
 }
@@ -63,7 +95,7 @@ function settingsPatch(input: unknown): Partial<AlertSettings> {
       }
       patch[key] = value;
     } else if (key === 'desktopEnabled' || key === 'muted' || key === 'sound' || key === 'suppressWhenEditorFocused' ||
-      key === 'completion' || key === 'input' || key === 'failure' || key === 'quotaReset') {
+      key === 'completion' || key === 'input' || key === 'failure' || key === 'quotaReset' || key === 'lowQuota') {
       if (typeof value !== 'boolean') throw new RuntimeError('Alert toggles require a boolean value.');
       patch[key] = value;
     } else {
@@ -73,12 +105,12 @@ function settingsPatch(input: unknown): Partial<AlertSettings> {
   return patch;
 }
 
-export async function editAlerts<T>(home: string, edit: (state: AlertSnapshot) => Promise<{ value: T; changed: boolean }>): Promise<T> {
+export async function editAlerts<T>(home: string, edit: (state: StoredAlerts) => Promise<{ value: T; changed: boolean }>): Promise<T> {
   const path = alertPath(home);
   for (let attempt = 0; ; attempt++) {
     try {
       return await withFileLock(`${path}.lock`, async () => {
-        const state = await readAlerts(home);
+        const state = await readStoredAlerts(home);
         const { value, changed } = await edit(state);
         if (changed) {
           state.history.length = Math.min(state.history.length, historyLimit);

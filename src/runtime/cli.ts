@@ -3,8 +3,8 @@ async function main(args: string[]): Promise<void> {
   const [command, ...options] = args;
   if (!command || command === '--help' || command === '-h') {
     process.stdout.write([
-      'Usage: agentdeck quotas [--refresh] | events | sessions | alerts | --version',
-      '       agentdeck quotas claude',
+      'Usage: agentdeck quotas [codex|claude|copilot|antigravity] [--refresh]',
+      '       agentdeck events | sessions | alerts | --version',
       '       agentdeck claude-statusline [config]',
       '       agentdeck alerts settings [key=value ...]',
       '       agentdeck runtime <install|status>',
@@ -23,15 +23,13 @@ async function main(args: string[]): Promise<void> {
     return;
   }
 
-  if (command === 'quotas' && (options.length === 0 || (options.length === 1 && options[0] === '--refresh'))) {
-    const { sharedCodexQuotas } = require('./quota-cache') as typeof import('./quota-cache');
-    print(await sharedCodexQuotas(options[0] === '--refresh'));
-    return;
-  }
-
-  if (command === 'quotas' && options.length === 1 && options[0] === 'claude') {
-    const { readClaudeQuotas } = require('./claude-quotas') as typeof import('./claude-quotas');
-    return print(await readClaudeQuotas());
+  if (command === 'quotas') {
+    const { createQuotaCollectorRegistry } = require('./quotas/registry') as typeof import('./quotas/registry');
+    const registry = createQuotaCollectorRegistry();
+    const provider = options[0] === '--refresh' ? 'codex' : (options.shift() ?? 'codex');
+    if (registry.has(provider) && (options.length === 0 || (options.length === 1 && options[0] === '--refresh'))) {
+      return print(await registry.collect(provider, options[0] === '--refresh'));
+    }
   }
 
   if (command === 'claude-statusline') {

@@ -1,7 +1,7 @@
 import { AgentEvent, Provider } from './events';
-import { QuotaResetWindow, quotaWindowName } from './quotas';
+import { AntigravityQuotaPool, QuotaResetWindow, quotaPoolName, quotaWindowName } from './quotas';
 
-export type AlertCategory = 'completion' | 'input' | 'failure' | 'quotaReset';
+export type AlertCategory = 'completion' | 'input' | 'failure' | 'quotaReset' | 'lowQuota';
 export type AlertDelivery = 'disabled' | 'muted' | 'focused' | 'filtered' | 'short-turn' | 'queued' | 'sending' | 'sent' | 'failed';
 
 export interface AlertSettings {
@@ -14,6 +14,7 @@ export interface AlertSettings {
   input: boolean;
   failure: boolean;
   quotaReset: boolean;
+  lowQuota: boolean;
 }
 
 export interface QuotaResetEvent {
@@ -23,9 +24,18 @@ export interface QuotaResetEvent {
   window: QuotaResetWindow;
   resetsAt: string;
   accountId?: string;
+  pool?: AntigravityQuotaPool;
 }
 
-export type AlertEvent = AgentEvent | QuotaResetEvent;
+export interface LowQuotaEvent extends Omit<QuotaResetEvent, 'kind'> {
+  kind: 'quota.low';
+  usedPercent: number;
+  thresholdLeft: number;
+}
+
+export type AlertEvent = AgentEvent | QuotaResetEvent | LowQuotaEvent;
+
+export const lowQuotaThresholds = [20, 5] as const;
 
 export interface AlertRecord {
   id: string;
@@ -53,7 +63,13 @@ export function alertCategory(kind: AgentEvent['kind']): AlertCategory | undefin
 export function alertText(event: AlertEvent): { title: string; body: string } {
   const title = `AgentDeck · ${providerNames[event.provider]}`;
   if (event.kind === 'quota.reset') {
-    return { title, body: `${quotaWindowName(event.window)} usage window reached its scheduled reset.` };
+    const window = event.pool ? `${quotaPoolName(event.pool)} ${quotaWindowName(event.window)}` : quotaWindowName(event.window);
+    return { title, body: `${window} usage window reached its scheduled reset.` };
+  }
+  if (event.kind === 'quota.low') {
+    const remaining = Math.round((100 - event.usedPercent) * 10) / 10;
+    const window = event.pool ? `${quotaPoolName(event.pool)} ${quotaWindowName(event.window)}` : quotaWindowName(event.window);
+    return { title, body: `${window} quota has ${remaining}% left.` };
   }
   const messages: Partial<Record<AgentEvent['kind'], string>> = {
     'agent.finished': event.parentSessionId ? 'Subagent finished.' : 'Turn finished.',

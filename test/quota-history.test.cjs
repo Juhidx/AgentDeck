@@ -1,0 +1,108 @@
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const { mkdir, mkdtemp, readdir, readFile, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join, resolve } = require('node:path');
+const { test } = require('node:test');
+const { QuotaHistory } = require('../dist/runtime/quota-history');
+const { calculateQuotaPace, quotaSample } = require('../dist/shared/quotas');
+
+const minute = 60_000;
+const reset = Date.UTC(2026, 11, 1, 21);
+const iso = value => new Date(value).toISOString();
+const primary = (usedPercent, resetsAt = reset) => ({ kind: 'primary', usedPercent, durationMinutes: 300, resetsAt: iso(resetsAt) });
+
+test('pace uses same-cycle samples, ignores short spans and outliers, and forecasts reset or exhaustion', () => {
+  const now = reset - 60 * minute;
+  const oneHourAgo = now - 60 * minute;
+  const current = primary(80);
+  assert.equal(calculateQuotaPace(current, iso(now), [], now).elapsedPercent, 80);
+  const near = quotaSample(primary(79), iso(now - 4 * minute));
+  const priorCycle = quotaSample(primary(1, reset - 300 * minute), iso(reset - 301 * minute));
+  assert.deepEqual(calculateQuotaPace(current, iso(now), [near, priorCycle], now), { elapsedPercent: 80 });
+  const first = quotaSample(primary(40, reset + 1000), iso(oneHourAgo));
+  assert.deepEqual(calculateQuotaPace(current, iso(now), [near, first, priorCycle], now), {
+    elapsedPercent: 80, burnRatePerHour: 40, forecast: { kind: 'runs-out', minutes: 30 },
+  });
+  assert.deepEqual(calculateQuotaPace(primary(50), iso(now), [first], now).forecast, { kind: 'lasts' });
+  assert.deepEqual(calculateQuotaPace(primary(40), iso(now), [first], now).forecast, { kind: 'stable' });
+  const noisy = quotaSample(primary(0), iso(now - 5 * minute));
+  assert.deepEqual(calculateQuotaPace(current, iso(now), [noisy], now), { elapsedPercent: 80 });
+  assert.equal(calculateQuotaPace(current, iso(now), [first], reset), undefined);
+  assert.deepEqual(calculateQuotaPace(current, iso(now), [first], now + 16 * minute), { elapsedPercent: 85.33333333333334 });
+  const beforeDrop = quotaSample(primary(81), iso(now - 10 * minute));
+  assert.deepEqual(calculateQuotaPace(current, iso(now), [first, beforeDrop], now), { elapsedPercent: 80 });
+  const afterDrop = quotaSample(primary(60), iso(now - 6 * minute));
+  const recovered = calculateQuotaPace(primary(65), iso(now), [first, beforeDrop, afterDrop], now);
+  assert.equal(recovered.burnRatePerHour, 50);
+});
+
+test('local history is bounded, deduplicated and isolated by provider home and account', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'AgentDeck quota history '));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const history = new QuotaHistory(home, () => reset - minute);
+  const providerHome = join(home, 'provider');
+  const snapshot = {
+    provider: 'codex', status: 'available', observedAt: iso(reset - minute), windows: [primary(60)],
+  };
+  await Promise.all([history.record(snapshot, providerHome, 'acct_one'), history.record(snapshot, providerHome, 'acct_one')]);
+  await history.record({ ...snapshot, windows: [primary(15)] }, providerHome, 'acct_two');
+  assert.deepEqual((await history.read('codex', providerHome, 'acct_one')).map(sample => sample.usedPercent), [60]);
+  assert.deepEqual((await history.read('codex', providerHome, 'acct_two')).map(sample => sample.usedPercent), [15]);
+  assert.deepEqual(await history.read('codex', join(home, 'other'), 'acct_one'), []);
+  assert.deepEqual(await history.read('claude', providerHome, 'acct_one'), []);
+  const directory = join(home, 'quotas', 'history');
+  const file = (await readdir(directory)).find(name => name.endsWith('-acct_one.jsonl'));
+  const samples = Array.from({ length: 270 }, (_, index) => quotaSample(primary(10), iso(reset - (280 - index) * minute)));
+  const expired = quotaSample(primary(2, reset - 181 * 24 * 60 * minute), iso(reset - (181 * 24 * 60 + 1) * minute));
+  await writeFile(join(directory, file), ['invalid fixture row', ...samples.concat(expired).map(sample => JSON.stringify(sample))].join('\n'));
+  await history.record(snapshot, providerHome, 'acct_one');
+  const saved = (await readFile(join(directory, file), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(saved.length, 256);
+  assert.equal(saved.at(-1).usedPercent, 60);
+  assert.ok(saved.every(sample => sample.resetsAt === reset));
+});
+
+test('older quota history retains both cycle boundaries and keeps model pools separate', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'AgentDeck quota boundaries '));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const history = new QuotaHistory(home, () => reset);
+  const oldReset = reset - 170 * 24 * 60 * minute;
+  for (const [offset, gemini, claude] of [[60, 10, 90], [30, 20, 91], [1, 30, 92]]) {
+    await history.record({
+      provider: 'antigravity', status: 'available', observedAt: iso(oldReset - offset * minute),
+      windows: [{ ...primary(gemini, oldReset), pool: 'gemini' }, { ...primary(claude, oldReset), pool: 'claude-gpt' }],
+    }, home);
+  }
+  const rows = await history.read('antigravity', home);
+  assert.deepEqual(rows.map(row => [row.pool, row.usedPercent]), [['gemini', 10], ['gemini', 30], ['claude-gpt', 90], ['claude-gpt', 92]]);
+});
+
+test('Codex quota collection and the Claude statusline record history through the CLI', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'AgentDeck quota history CLI '));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const env = { ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude') };
+  const cli = resolve(__dirname, '../dist/runtime/cli.js');
+  const sessions = join(env.CODEX_HOME, 'sessions', '2026', '12', '01');
+  const now = Date.now();
+  const nextReset = now + 60 * minute;
+  await mkdir(sessions, { recursive: true });
+  await writeFile(join(sessions, 'rollout-history.jsonl'), JSON.stringify({
+    timestamp: iso(now), type: 'event_msg', payload: { type: 'token_count', rate_limits: {
+      primary: { used_percent: 42, window_minutes: 300, resets_at: nextReset },
+    } },
+  }));
+  const codex = spawnSync(process.execPath, [cli, 'quotas'], { env, encoding: 'utf8', timeout: 8000 });
+  assert.equal(codex.status, 0, codex.stderr);
+  assert.equal(JSON.parse(codex.stdout).windows[0].usedPercent, 42);
+  const claude = spawnSync(process.execPath, [cli, 'claude-statusline'], {
+    env, encoding: 'utf8', timeout: 8000, input: JSON.stringify({ rate_limits: {
+      five_hour: { used_percentage: 19, resets_at: iso(nextReset) },
+    } }),
+  });
+  assert.equal(claude.stdout.trim(), 'Claude Code | 5h 19%');
+  assert.equal(claude.status, 0, claude.stderr);
+  const history = new QuotaHistory(home);
+  assert.deepEqual((await history.read('codex', env.CODEX_HOME)).map(sample => sample.usedPercent), [42]);
+  assert.deepEqual((await history.read('claude', env.CLAUDE_CONFIG_DIR)).map(sample => sample.usedPercent), [19]);
+});

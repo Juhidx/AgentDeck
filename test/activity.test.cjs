@@ -286,6 +286,8 @@ test('Live titles default on, use the first provider prompt, mask emails and sup
     return rows?.some(row => row.displayTitle) ? rows : undefined;
   });
   assert.equal(withTitles.find(row => row.provider === 'codex').displayTitle, 'Review the build for [email] and summarize the differences');
+  const contextCandidates = [{ provider: 'codex', sessionId: 'codex-title' }];
+  assert.equal((await panel.readTitles(contextCandidates)).get('codex:codex-title'), 'Review the build for [email] and summarize the differences');
   const claudeTitle = withTitles.find(row => row.provider === 'claude').displayTitle;
   assert.ok(claudeTitle.startsWith('Investigate [redacted]') && claudeTitle.endsWith('…'));
   assert.equal(claudeTitle.length, 80);
@@ -295,5 +297,6 @@ test('Live titles default on, use the first provider prompt, mask emails and sup
   panel.setTitleOptions(true, false);
   await eventually(() => lastLive()?.rows.some(row => row.displayTitle?.includes('person@example.com')));
   panel.setTitleOptions(false, true);
+  assert.equal(await panel.readTitles(contextCandidates), undefined);
   await eventually(() => lastLive()?.rows.every(row => row.displayTitle === undefined));
 });

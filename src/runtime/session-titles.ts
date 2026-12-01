@@ -1,12 +1,14 @@
 import { lstat, open } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { eventIdentifier } from '../shared/events';
 import { LiveSession } from '../shared/sessions';
-import { object } from './files';
-import { claudeHome, codexHome } from './paths';
-import { listCodexRollouts, localDirectory } from './rollouts';
+import { localDirectory, object } from './files';
+import { antigravityHomes, claudeHome, codexHome } from './paths';
+import { listAntigravityTranscripts, readAntigravityTranscriptPrompt } from './sources/antigravity-source';
+import { listCodexRollouts, rolloutSessionId } from './sources/codex-source';
 
-type TitleProvider = 'codex' | 'claude';
+type TitleProvider = 'codex' | 'claude' | 'antigravity';
+export type TitleCandidate = Pick<LiveSession, 'provider' | 'sessionId' | 'parentSessionId'>;
 const maxTranscriptBytes = 512 * 1024;
 const maxTitleCharacters = 80;
 
@@ -14,29 +16,43 @@ export function titleKey(row: Pick<LiveSession, 'provider' | 'sessionId'>): stri
   return `${row.provider}:${row.sessionId}`;
 }
 
-export function supportsTitle(row: LiveSession): row is LiveSession & { provider: TitleProvider } {
-  return !row.parentSessionId && (row.provider === 'codex' || row.provider === 'claude') && eventIdentifier(row.sessionId) !== undefined;
+export function supportsTitle(row: TitleCandidate): row is TitleCandidate & { provider: TitleProvider } {
+  return !row.parentSessionId && (row.provider === 'codex' || row.provider === 'claude' || row.provider === 'antigravity') &&
+    eventIdentifier(row.sessionId) !== undefined;
 }
 
 export class SessionTitleReader {
   private readonly transcripts = new Map<string, { path: string; mtime: number; title: string | undefined }>();
-  private readonly nextScan = new Map<TitleProvider, number>();
+  private readonly missingRetryAt = new Map<string, number>();
 
-  constructor(private readonly maskEmails: boolean) {}
+  constructor(private readonly maskEmails: boolean, private readonly antigravityRoots = antigravityHomes) {}
 
-  async read(rows: LiveSession[]): Promise<Map<string, string>> {
+  async read(rows: readonly TitleCandidate[]): Promise<Map<string, string>> {
     const candidates = rows.filter(supportsTitle);
     const titles = new Map<string, string>();
-    for (const [provider, find] of [['codex', codexFiles], ['claude', claudeFiles]] as const) {
-      const missing = candidates.filter(row => row.provider === provider && !this.transcripts.has(titleKey(row)));
-      if (!missing.length || Date.now() < (this.nextScan.get(provider) ?? 0)) continue;
-      this.nextScan.set(provider, Date.now() + 30_000);
+    const antigravityFiles = async (ids: Set<string>) => new Map(
+      (await listAntigravityTranscripts(this.antigravityRoots(), ids)).map(file => [file.sessionId, file.path]),
+    );
+    for (const [provider, find] of [['codex', codexFiles], ['claude', claudeFiles], ['antigravity', antigravityFiles]] as const) {
+      const now = Date.now();
+      const missing = candidates.filter(row => row.provider === provider && !this.transcripts.has(titleKey(row)) &&
+        now >= (this.missingRetryAt.get(titleKey(row)) ?? 0));
+      if (!missing.length) continue;
+      for (const row of missing) this.missingRetryAt.set(titleKey(row), now + 30_000);
       const matches = await find(new Set(missing.map(row => row.sessionId))).catch(() => new Map<string, string>());
-      for (const [id, path] of matches) this.transcripts.set(`${provider}:${id}`, { path, mtime: -1, title: undefined });
+      for (const [id, path] of matches) {
+        const key = `${provider}:${id}`;
+        this.missingRetryAt.delete(key);
+        this.transcripts.set(key, { path, mtime: -1, title: undefined });
+      }
     }
     for (const key of this.transcripts.keys()) {
       if (this.transcripts.size <= 200) break;
       this.transcripts.delete(key);
+    }
+    for (const key of this.missingRetryAt.keys()) {
+      if (this.missingRetryAt.size <= 200) break;
+      this.missingRetryAt.delete(key);
     }
     for (const row of candidates) {
       const key = titleKey(row);
@@ -60,7 +76,7 @@ export class SessionTitleReader {
 async function codexFiles(ids: Set<string>): Promise<Map<string, string>> {
   const matches = new Map<string, string>();
   for (const path of await listCodexRollouts(join(codexHome(), 'sessions'), 30)) {
-    const id = /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl$/.exec(basename(path))?.[1];
+    const id = rolloutSessionId(path);
     if (id && ids.delete(id)) matches.set(id, path);
     if (ids.size === 0) break;
   }
@@ -84,6 +100,12 @@ async function claudeFiles(ids: Set<string>): Promise<Map<string, string>> {
 }
 
 async function readTitle(path: string, provider: TitleProvider, maskEmails: boolean): Promise<string | undefined> {
+  if (provider === 'antigravity') {
+    const prompt = await readAntigravityTranscriptPrompt(path);
+    const text = prompt && userText(prompt);
+    if (text) return displayTitle(text, maskEmails);
+    return;
+  }
   const file = await open(path, 'r');
   try {
     const info = await file.stat();

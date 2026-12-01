@@ -1,8 +1,23 @@
+export type AntigravityQuotaPool = 'gemini' | 'claude-gpt';
+
 export interface QuotaWindow {
   kind: 'primary' | 'secondary';
   usedPercent: number;
   durationMinutes: number | null;
   resetsAt: string | null;
+  pool?: AntigravityQuotaPool;
+}
+
+export function isAntigravityQuotaPool(value: unknown): value is AntigravityQuotaPool {
+  return value === 'gemini' || value === 'claude-gpt';
+}
+
+export function quotaPoolName(pool: AntigravityQuotaPool): string {
+  return pool === 'gemini' ? 'Gemini' : 'Claude and GPT';
+}
+
+export function quotaSeriesKey(window: Pick<QuotaWindow, 'kind' | 'pool'>): string {
+  return window.pool ? `${window.pool}:${window.kind}` : window.kind;
 }
 
 export type QuotaResetWindow = 'five-hour' | 'weekly';
@@ -16,9 +31,31 @@ export function quotaWindowName(window: QuotaResetWindow): string {
   return window === 'five-hour' ? '5-hour' : 'Weekly';
 }
 
+export type UsageResetGrantKind = 'full' | 'five-hour' | 'weekly' | 'fable' | 'other';
+
+export interface UsageResetGrant {
+  kind: UsageResetGrantKind;
+  expiresAt: string | null;
+  count: number;
+}
+
 export type CodexQuotaSnapshot =
-  | { provider: 'codex'; status: 'available'; observedAt: string; windows: QuotaWindow[] }
+  | { provider: 'codex'; status: 'available'; observedAt: string; windows: QuotaWindow[];
+    context?: CodexContextSnapshot; resetGrants?: UsageResetGrant[] }
   | { provider: 'codex'; status: 'no-data' | 'unreadable' };
+
+export interface CodexConversationContext {
+  sessionId: string;
+  observedAt: string;
+  usedTokens: number;
+  capacityTokens: number;
+  usedPercent: number;
+}
+
+export interface CodexContextSnapshot {
+  active: CodexConversationContext;
+  conversations: CodexConversationContext[];
+}
 
 export interface ClaudeContextReading {
   usedPercent: number;
@@ -26,10 +63,114 @@ export interface ClaudeContextReading {
 }
 
 export type ClaudeQuotaSnapshot =
-  | { provider: 'claude'; status: 'available'; observedAt: string; windows: QuotaWindow[]; context?: ClaudeContextReading }
+  | { provider: 'claude'; status: 'available'; observedAt: string; windows: QuotaWindow[];
+    context?: ClaudeContextReading; resetGrants?: UsageResetGrant[] }
   | { provider: 'claude'; status: 'no-data' | 'unreadable' };
 
-export type UsageQuotaSnapshot = CodexQuotaSnapshot | ClaudeQuotaSnapshot;
+export type CopilotQuotaSnapshot =
+  | {
+    provider: 'copilot';
+    status: 'available';
+    observedAt: string;
+    windows: [QuotaWindow];
+    premium: { used: number | null; limit: number; unit: 'requests' | 'credits'; resetDate?: string };
+  }
+  | { provider: 'copilot'; status: 'auth-required' | 'unavailable' | 'unreadable'; disabled?: true };
+
+export interface AntigravityQuotaWindow extends QuotaWindow {
+  pool: AntigravityQuotaPool;
+}
+
+export interface AntigravityConversationContext extends Omit<CodexConversationContext, 'capacityTokens' | 'usedPercent'> {
+  capacityTokens: number | null;
+  usedPercent: number | null;
+}
+
+export interface AntigravityContextSnapshot {
+  active: AntigravityConversationContext;
+  conversations: AntigravityConversationContext[];
+}
+
+export type AntigravityQuotaSnapshot =
+  | { provider: 'antigravity'; status: 'available'; observedAt: string; windows: AntigravityQuotaWindow[];
+    context?: AntigravityContextSnapshot; source?: 'cli' }
+  | { provider: 'antigravity'; status: 'unavailable' | 'unreadable'; disabled?: true };
+
+export type UsageQuotaSnapshot = CodexQuotaSnapshot | ClaudeQuotaSnapshot | CopilotQuotaSnapshot | AntigravityQuotaSnapshot;
+export type QuotaProvider = UsageQuotaSnapshot['provider'];
+export type QuotaProviderSnapshot<P extends QuotaProvider> = Extract<UsageQuotaSnapshot, { provider: P }>;
+export type QuotaSnapshots = { [P in QuotaProvider]: QuotaProviderSnapshot<P> };
+
+export const quotaProviderNames = {
+  codex: 'Codex', claude: 'Claude', copilot: 'Copilot', antigravity: 'Antigravity',
+} satisfies Record<QuotaProvider, string>;
+
+export interface QuotaSample {
+  kind: QuotaWindow['kind'];
+  durationMinutes: number;
+  resetsAt: number;
+  observedAt: number;
+  usedPercent: number;
+  pool?: AntigravityQuotaPool;
+}
+
+export interface QuotaPace {
+  elapsedPercent: number;
+  burnRatePerHour?: number;
+  forecast?: { kind: 'stable' | 'lasts' } | { kind: 'runs-out'; minutes: number };
+}
+
+const minuteMs = 60_000;
+export const resetJitterMs = 3000;
+
+export function quotaResetBucket(resetsAt: number): number {
+  return Math.floor(resetsAt / minuteMs);
+}
+
+export function sameQuotaReset(left: number, right: number): boolean {
+  return quotaResetBucket(left) === quotaResetBucket(right) || Math.abs(left - right) <= resetJitterMs;
+}
+
+export function quotaSample(window: QuotaWindow, observedAt: string): QuotaSample | undefined {
+  return parseQuotaSample({ ...window, resetsAt: Date.parse(window.resetsAt ?? ''), observedAt: Date.parse(observedAt) });
+}
+
+export function parseQuotaSample(value: Record<string, unknown>): QuotaSample | undefined {
+  const { kind, durationMinutes, resetsAt, observedAt, usedPercent, pool } = value;
+  if ((kind !== 'primary' && kind !== 'secondary') || typeof durationMinutes !== 'number' || typeof resetsAt !== 'number' ||
+      typeof observedAt !== 'number' || typeof usedPercent !== 'number' || !Number.isFinite(resetsAt) || !Number.isFinite(observedAt) ||
+      !Number.isFinite(durationMinutes) || durationMinutes <= 0 || observedAt < resetsAt - durationMinutes * minuteMs || observedAt >= resetsAt ||
+      !Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 100 ||
+      (pool !== undefined && !isAntigravityQuotaPool(pool))) return;
+  return { kind, durationMinutes, usedPercent, resetsAt, observedAt, ...(pool && { pool }) };
+}
+
+export function calculateQuotaPace(window: QuotaWindow, observedAt: string, history: readonly QuotaSample[], now = Date.now()): QuotaPace | undefined {
+  const current = quotaSample(window, observedAt);
+  if (!current || !Number.isFinite(now) || now < current.observedAt || now >= current.resetsAt) return;
+  const start = current.resetsAt - current.durationMinutes * minuteMs;
+  const elapsedPercent = Math.min(100, Math.max(0, (now - start) / (current.resetsAt - start) * 100));
+  const weekly = current.durationMinutes === 10_080;
+  if (now - current.observedAt > (weekly ? 30 : 15) * minuteMs) return { elapsedPercent };
+  const sameSeries = history.filter(sample => sample.kind === current.kind && sample.pool === current.pool &&
+    sample.durationMinutes === current.durationMinutes && Math.abs(sample.resetsAt - current.resetsAt) <= resetJitterMs &&
+    sample.observedAt >= start && sample.observedAt < current.observedAt).sort((a, b) => a.observedAt - b.observedAt);
+  let first = sameSeries[0];
+  let previous = first;
+  for (const sample of [...sameSeries.slice(1), current]) {
+    if (previous && sample.usedPercent < previous.usedPercent) first = sample;
+    previous = sample;
+  }
+  const minimumSpan = weekly && elapsedPercent < 5 ? 60 : 5;
+  if (!first || current.observedAt - first.observedAt < minimumSpan * minuteMs) return { elapsedPercent };
+
+  const burnRatePerHour = (current.usedPercent - first.usedPercent) * (60 * minuteMs) / (current.observedAt - first.observedAt);
+  if (!Number.isFinite(burnRatePerHour) || burnRatePerHour > 100) return { elapsedPercent };
+  if (burnRatePerHour <= 0) return { elapsedPercent, burnRatePerHour, forecast: { kind: 'stable' } };
+  const minutes = (100 - current.usedPercent) / burnRatePerHour * 60;
+  const forecast = minutes < (current.resetsAt - now) / minuteMs ? { kind: 'runs-out' as const, minutes } : { kind: 'lasts' as const };
+  return { elapsedPercent, burnRatePerHour, forecast };
+}
 
 export function summarizeQuotaWindows(windows: QuotaWindow[], now = Date.now()): {
   usedPercent: number | null;

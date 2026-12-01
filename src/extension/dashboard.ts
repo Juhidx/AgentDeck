@@ -1,21 +1,26 @@
 import * as vscode from 'vscode';
 import { object } from '../runtime/files';
-import { UsageQuotaSnapshot } from '../shared/quotas';
+import { titleKey } from '../runtime/session-titles';
+import { QuotaPace, QuotaSample, UsageQuotaSnapshot, calculateQuotaPace, quotaSeriesKey } from '../shared/quotas';
 import { ActivityPanel } from './activity';
+
+type DashboardQuota = UsageQuotaSnapshot & { pace?: Partial<Record<string, QuotaPace>> };
 
 export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable {
   private readonly refreshRequested = new vscode.EventEmitter<void>();
   readonly onRefresh = this.refreshRequested.event;
   private view: vscode.WebviewView | undefined;
-  private readonly quotas = new Map<UsageQuotaSnapshot['provider'], UsageQuotaSnapshot>();
-  private readonly activity = new ActivityPanel(message => {
-    if (this.view) void this.view.webview.postMessage(message);
-  });
+  private readonly quotas = new Map<UsageQuotaSnapshot['provider'], DashboardQuota>();
+  private readonly activity: ActivityPanel;
   private readonly titleSettings = vscode.workspace.onDidChangeConfiguration(event => {
     if (event.affectsConfiguration('agentDeck.live')) this.loadTitleOptions();
+    if (event.affectsConfiguration('agentDeck.antigravity.dataDirectory')) this.activity.resetTitles();
   });
 
-  constructor(private readonly extensionUri: vscode.Uri) {
+  constructor(private readonly extensionUri: vscode.Uri, antigravityRoots: () => string[]) {
+    this.activity = new ActivityPanel(message => {
+      if (this.view) void this.view.webview.postMessage(message);
+    }, antigravityRoots);
     this.loadTitleOptions();
   }
 
@@ -31,13 +36,17 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         this.activity.setVisible(view.visible);
       }
       if (message === 'refresh') this.refreshRequested.fire();
+      if (message === 'copilot-sign-in') void vscode.commands.executeCommand('agentDeck.copilot.signIn');
       if (message === 'title-settings') void vscode.commands.executeCommand('workbench.action.openSettings', 'agentDeck.live');
       const request = object(message);
       if (request?.type === 'select-tab' && typeof request.tab === 'string') this.activity.selectTab(request.tab);
       if (request?.type === 'save-alert-settings') void this.activity.saveSettings(request.settings);
     });
     const visibility = view.onDidChangeVisibility(() => {
-      if (this.view === view && ready) this.activity.setVisible(view.visible);
+      if (this.view === view && ready) {
+        this.activity.setVisible(view.visible);
+        if (view.visible) this.publishContextTitles();
+      }
     });
     const disposal = view.onDidDispose(() => {
       messages.dispose();
@@ -55,9 +64,28 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     view.webview.html = dashboardHtml(view.webview.cspSource, script.toString(), activity.toString(), style.toString());
   }
 
-  update(snapshot: UsageQuotaSnapshot): void {
-    this.quotas.set(snapshot.provider, snapshot);
-    if (this.view) void this.view.webview.postMessage(snapshot);
+  update(snapshot: UsageQuotaSnapshot, history: readonly QuotaSample[] = []): void {
+    const pace: DashboardQuota['pace'] = {};
+    if (snapshot.status === 'available') {
+      for (const window of snapshot.windows) {
+        // A context-only Claude statusline update can carry forward the previous quota values.
+        const resetAt = Date.parse(window.resetsAt ?? '');
+        const snapshotTime = Date.parse(snapshot.observedAt);
+        const lastSample = snapshot.provider === 'claude' ? history.filter(sample => sample.kind === window.kind &&
+          sample.resetsAt === resetAt && sample.usedPercent === window.usedPercent && sample.observedAt <= snapshotTime).at(-1) : undefined;
+        const observedAt = lastSample ? new Date(lastSample.observedAt).toISOString() : snapshot.observedAt;
+        const estimate = calculateQuotaPace(window, observedAt, history);
+        if (estimate) pace[quotaSeriesKey(window)] = estimate;
+      }
+    }
+    const message = { ...snapshot, pace };
+    this.quotas.set(snapshot.provider, message);
+    if (this.view) void this.view.webview.postMessage(message);
+    if (snapshot.provider === 'codex' || snapshot.provider === 'antigravity') this.publishContextTitles(snapshot.provider);
+  }
+
+  refreshFailed(): void {
+    if (this.view) void this.view.webview.postMessage({ type: 'quota-refresh-failed' });
   }
 
   dispose(): void {
@@ -69,10 +97,33 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private loadTitleOptions(): void {
     const config = vscode.workspace.getConfiguration('agentDeck.live');
     this.activity.setTitleOptions(config.get('showChatTitles', true), config.get('maskChatTitleEmails', true));
+    this.publishContextTitles();
   }
 
   private sendSnapshot(): void {
     if (this.view) for (const snapshot of this.quotas.values()) void this.view.webview.postMessage(snapshot);
+    this.publishContextTitles();
+  }
+
+  private publishContextTitles(provider?: 'codex' | 'antigravity'): void {
+    if (!provider) {
+      this.publishContextTitles('codex');
+      this.publishContextTitles('antigravity');
+      return;
+    }
+    const view = this.view;
+    const snapshot = this.quotas.get(provider);
+    if (!view?.visible || !snapshot || (snapshot.provider !== 'codex' && snapshot.provider !== 'antigravity') ||
+        snapshot.status !== 'available' || !snapshot.context) return;
+    const candidates = snapshot.context.conversations.map(({ sessionId }) => ({ provider, sessionId }));
+    void this.activity.readTitles(candidates).then(matches => {
+      if (!matches || this.view !== view || !view.visible || snapshot !== this.quotas.get(provider)) return;
+      const entries = candidates.flatMap(candidate => {
+        const title = matches.get(titleKey(candidate));
+        return title ? [[candidate.sessionId, title]] : [];
+      });
+      void view.webview.postMessage({ type: 'context-titles', provider, titles: Object.fromEntries(entries) });
+    }).catch(() => undefined);
   }
 }
 
@@ -98,10 +149,19 @@ function dashboardHtml(source: string, script: string, activity: string, style: 
   <main>
     <section id="quotas" role="tabpanel" aria-labelledby="tab-quotas">
       <header><h2>Quota usage</h2><button id="refresh" type="button">Refresh</button></header>
+      <p id="refresh-feedback" class="muted" role="status" hidden></p>
       <h3>Codex</h3>
       <div id="quota-reading" role="status">Reading local session logs…</div>
       <h3>Claude Code</h3>
       <div id="claude-quota-reading" role="status">Reading local status line data…</div>
+      <section id="copilot-quota" aria-labelledby="copilot-heading" hidden>
+        <h3 id="copilot-heading">GitHub Copilot</h3>
+        <div id="copilot-quota-reading" role="status"></div>
+      </section>
+      <section id="antigravity-quota" aria-labelledby="antigravity-heading" hidden>
+        <h3 id="antigravity-heading">Antigravity</h3>
+        <div id="antigravity-quota-reading" role="status"></div>
+      </section>
       <h3>Cursor</h3>
       <p id="cursor-activity" class="muted">Waiting for Cursor hook activity.</p>
       <h3>Kimi Code</h3>
@@ -132,12 +192,13 @@ function dashboardHtml(source: string, script: string, activity: string, style: 
           <label><input type="checkbox" name="input"> Input</label>
           <label><input type="checkbox" name="failure"> Failure</label>
           <label><input type="checkbox" name="quotaReset"> 5-hour and weekly quota resets</label>
+          <label><input type="checkbox" name="lowQuota"> Low quota</label>
         </fieldset>
         <button id="save-alerts" type="submit" disabled>Save alert settings</button>
         <p id="alert-feedback" class="muted" role="status"></p>
       </form>
       <header class="history-heading"><h2>History</h2>
-        <select id="alert-filter" aria-label="Filter alert history"><option value="all">All categories</option><option value="input">Input</option><option value="completion">Completion</option><option value="failure">Failure</option><option value="quotaReset">Quota resets</option></select>
+        <select id="alert-filter" aria-label="Filter alert history"><option value="all">All categories</option><option value="input">Input</option><option value="completion">Completion</option><option value="failure">Failure</option><option value="quotaReset">Quota resets</option><option value="lowQuota">Low quota</option></select>
       </header>
       <div id="alert-history">Reading alert history…</div>
     </section>

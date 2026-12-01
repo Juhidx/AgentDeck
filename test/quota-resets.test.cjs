@@ -152,7 +152,7 @@ test('quota reset delivery respects focus and discards stale deadlines outside t
 test('installed watcher sends one alert for each independent 5-hour and weekly deadline after the quota CLI exits', async t => {
   const { home, env } = await temporaryHomes(t);
   run(env, 'runtime', 'install');
-  run(env, 'alerts', 'settings', 'desktopEnabled=true');
+  run(env, 'alerts', 'settings', 'desktopEnabled=true', 'lowQuota=false');
   const preload = join(home, 'desktop-fixture.cjs');
   const calls = join(home, 'desktop-calls.jsonl');
   await writeFile(preload, `
@@ -180,12 +180,12 @@ test('installed watcher sends one alert for each independent 5-hour and weekly d
   assert.equal(run(testEnv, 'quotas').status, 'available');
   assert.equal(run(testEnv, 'quotas').status, 'available');
   await eventually(async () => {
-    const { history } = await readAlerts(home);
+    const history = (await readAlerts(home)).history.filter(entry => entry.category === 'quotaReset');
     return history.some(entry => entry.event.window === 'weekly' && entry.delivery === 'sent') &&
       history.some(entry => entry.event.window === 'five-hour' && entry.delivery === 'sending');
   });
   const history = await eventually(async () => {
-    const { history } = await readAlerts(home);
+    const history = (await readAlerts(home)).history.filter(entry => entry.category === 'quotaReset');
     return history.length === 2 && history.every(entry => entry.delivery === 'sent') ? history : undefined;
   });
   assert.deepEqual(history.map(entry => entry.event.window).sort(), ['five-hour', 'weekly']);
@@ -198,5 +198,5 @@ test('installed watcher sends one alert for each independent 5-hour and weekly d
     const lock = await stat(join(home, 'quota-reset-watcher.lock')).catch(() => undefined);
     return !lock && (await readQuotaResets(home)).every(entry => entry.handled);
   });
-  assert.equal(run(testEnv, 'alerts').history.length, 2);
+  assert.equal(run(testEnv, 'alerts').history.filter(entry => entry.category === 'quotaReset').length, 2);
 });

@@ -10,7 +10,7 @@
   const saveButton = document.getElementById('save-alerts');
   const feedback = document.getElementById('alert-feedback');
   const titleSettings = document.getElementById('title-settings');
-  const providerNames = { codex: 'Codex', claude: 'Claude Code', cursor: 'Cursor', kimi: 'Kimi Code' };
+  const providerNames = { codex: 'Codex', claude: 'Claude Code', cursor: 'Cursor', kimi: 'Kimi Code', antigravity: 'Antigravity' };
   const statusNames = {
     ready: 'Ready', active: 'Active', waiting: 'Needs input', finished: 'Finished',
     failed: 'Failed', interrupted: 'Interrupted', ended: 'Ended',
@@ -133,6 +133,14 @@
   }
 
   function eventName(event) {
+    if (event.kind === 'quota.reset' || event.kind === 'quota.low') {
+      const period = event.window === 'five-hour' ? '5-hour' : 'Weekly';
+      const pool = event.pool === 'gemini' ? 'Gemini' : event.pool === 'claude-gpt' ? 'Claude and GPT' : '';
+      const window = pool ? `${pool} ${period}` : period;
+      if (event.kind === 'quota.reset') return `${window} scheduled reset`;
+      const remaining = Math.round((100 - event.usedPercent) * 10) / 10;
+      return `${window} quota has ${remaining}% left`;
+    }
     if (event.kind === 'agent.failed') return event.sourceEvent.toLowerCase() === 'subagentstop' ? 'Subagent failed' : 'Turn failed';
     if (event.kind === 'agent.interrupted') return event.sourceEvent.toLowerCase() === 'subagentstop' ? 'Subagent interrupted' : 'Turn interrupted';
     if (event.kind === 'agent.finished') return event.sourceEvent.toLowerCase() === 'subagentstop' ? 'Subagent finished' : 'Turn finished';
@@ -160,9 +168,7 @@
     for (const record of records) {
       const { event } = record;
       const item = document.createElement('li');
-      let action = event.kind === 'quota.reset' ? '' : eventName(event);
-      if (event.kind === 'agent.idle') action = 'Possible idle session';
-      if (event.kind === 'quota.reset') action = `${event.window === 'five-hour' ? '5-hour' : 'Weekly'} scheduled reset`;
+      const action = event.kind === 'agent.idle' ? 'Possible idle session' : eventName(event);
       item.append(textElement('strong', `${providerNames[event.provider] ?? event.provider} · ${action}`));
       const meta = textElement('div', `${outcomeNames[record.delivery] ?? record.delivery} · `, 'muted');
       meta.append(timeElement(event.occurredAt));

@@ -3,6 +3,8 @@ import { ClaudeContextReading, ClaudeQuotaSnapshot, QuotaWindow } from '../share
 import { errorCode, json, object, writeAtomically } from './files';
 import { LockBusyError, withFileLock } from './locks';
 import { agentDeckHome, claudeHome } from './paths';
+import { QuotaHistory } from './quota-history';
+import { checkLowQuota } from './quota-low';
 import { defaultQuotaAccount, quotaSnapshotPath } from './quota-scope';
 
 type ClaudeReading = Extract<ClaudeQuotaSnapshot, { status: 'available' }>;
@@ -98,6 +100,11 @@ export async function saveClaudeQuotas(reading: ClaudeStatuslineReading, home = 
         provider: 'claude', status: 'available', observedAt: reading.observedAt, windows, ...(context && { context }),
       };
       await writeAtomically(path, json(snapshot));
+      if (reading.windows.length) {
+        const observed = { ...snapshot, windows: reading.windows };
+        await new QuotaHistory(home).record(observed, profile, accountId).catch(() => undefined);
+        await checkLowQuota(observed, profile, home, accountId).catch(() => undefined);
+      }
       return true;
     });
   } catch (error) {

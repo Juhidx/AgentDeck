@@ -76,6 +76,12 @@ and Claude Code transcripts by default. **Chat title settings** can hide them
 or change email masking. Titles stay in the editor view.
 Codex quota snapshots use a shared per-profile cache across the CLI and editor
 windows. Use `agentdeck quotas --refresh` to request a fresh read.
+VS Code checks Codex, Claude Code, GitHub Copilot, and Antigravity usage once per minute by
+default. `agentDeck.refresh.activeIntervalMs` changes the background cadence,
+and `agentDeck.refresh.pauseWhenUnfocused` controls whether the window pauses
+it on blur. The scheduler checks known reset deadlines and briefly retries if
+the last reading still shows an expired window. **Refresh All Quota Providers**
+requests a refresh even when background polling is paused.
 
 The Alerts tab and `agentdeck alerts` share preferences and the latest 200
 notification records. Desktop delivery is opt-in. Enable it in the Alerts tab
@@ -100,6 +106,8 @@ Alerts tab. The quota reset category is on by default. The runtime needs a
 quota refresh with a reported reset time before it can schedule a popup.
 Codex supplies these times through local rollout logs. Claude Code supplies
 them through its optional AgentDeck status line when Claude reports the limits.
+Antigravity reports deadlines separately for Gemini and Claude/GPT. Each pool
+can trigger its own scheduled reset and low-quota alerts.
 
 Install the companion with `agentdeck runtime install` to have the watcher
 run independently of VS Code. It follows the latest reset time observed by
@@ -130,6 +138,105 @@ AgentDeck stores the reported 5-hour and weekly usage percentages, their
 reset times, and context usage locally. Subscription windows appear only when
 Claude Code supplies them. The bridge uses the supported status line input and
 works with Claude Code's own sign-in. [Claude Code status line documentation](https://code.claude.com/docs/en/statusline).
+
+## Read-only usage limit resets
+
+Enable `agentDeck.codex.fetchResetGrants` to read available resets using the
+existing ChatGPT sign-in in `CODEX_HOME`. Enable
+`agentDeck.claudeCode.fetchUsageLimits` to add Claude subscription usage and
+available resets to the local status line data. Both settings default to off.
+On macOS, the Claude Keychain entry is used only for the default profile
+when the credentials file is absent. The local status line stays available
+when the remote read fails.
+
+The CLI accepts the same opt-ins through `AGENTDECK_CODEX_RESET_GRANTS=1`
+and `AGENTDECK_CLAUDE_USAGE_LIMITS=1`. The readings list available resets
+in expiration order and leave redemption to the provider. AgentDeck reads the
+existing access credential and keeps tokens and grant IDs out of quota data.
+[Codex reset-credit reader](https://github.com/openai/codex/blob/main/codex-rs/backend-client/src/client/rate_limit_resets.rs)
+[Claude usage limit resets](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset)
+
+## GitHub Copilot Premium usage
+
+The Quotas tab shows the Premium allowance as requests or AI credits, with a
+reset time or calendar date when GitHub supplies one. AgentDeck looks for an
+authorized VS Code GitHub session, then the active GitHub.com account in
+`gh` (with `gh auth token --no-refresh` support), then supported local
+Copilot `apps.json` or `hosts.json` files.
+Use **Connect GitHub** in the sidebar to grant AgentDeck access to a VS Code
+session. The CLI uses the two local sources.
+
+```text
+agentdeck quotas copilot --refresh
+```
+
+Set `agentDeck.copilot.enable` to `false` to disable collection in VS Code.
+AgentDeck resolves the active credential before looking at the shared cache
+under `AGENTDECK_HOME/quotas`. VS Code windows and CLI invocations using the
+same credential share recent readings and honor the same rate-limit cooldown.
+The cache holds up to eight recent readings or cooldowns, keyed by an opaque
+local fingerprint. Tokens and GitHub account names stay out of the cache.
+AgentDeck sends the credential only to GitHub's HTTPS entitlement endpoint.
+GitHub does not document that endpoint as a public REST API, so quota
+availability depends on the plan, token access, and response format.
+This collector supports GitHub.com.
+[VS Code entitlement endpoint](https://github.com/microsoft/vscode/blob/main/extensions/copilot/CONTRIBUTING.md)
+
+## Antigravity model quotas
+
+The Quotas tab shows the Gemini and Claude/GPT allowances reported by the
+running local Antigravity hub. Each pool can report a five-hour limit, a weekly
+limit, and their reset times. AgentDeck shares recent reads across VS Code
+windows and the CLI, with a two-minute background cache, a 15-second manual
+refresh floor, and an early refresh at a known reset.
+
+```text
+agentdeck quotas antigravity --refresh
+```
+
+By default AgentDeck reads hub discovery files under `~/.gemini/antigravity`
+and `~/.gemini/antigravity-cli`. Use `ANTIGRAVITY_HOME` to point both entry
+points at a different provider root. The VS Code application setting
+`agentDeck.antigravity.dataDirectory` overrides that path for the editor.
+Set `agentDeck.antigravity.enable` to `false` to hide the editor row and stop
+collection. Hub requests go to loopback and the cache stores normalized quota
+readings. [Antigravity model quota documentation](https://antigravity.google/docs/cli/commands/usage)
+
+Enable `agentDeck.antigravity.cliFallback` to run `agy -p /usage` when the
+local hub has no reading. Set `AGENTDECK_ANTIGRAVITY_CLI=1` for the
+standalone command. The CLI uses its own active sign-in.
+[Antigravity headless mode](https://antigravity.google/docs/cli/headless/)
+
+The context dropdown shows up to ten local Antigravity conversations. It adds
+fresh and cached input tokens and shows a percentage when the transcript
+reports capacity. Chat titles share the same visibility and email masking
+settings as Live.
+
+## Local quota history, pace, and context
+
+Codex context usage comes from the latest active token count and the reported
+model context capacity in each local rollout. The dashboard can show up to
+ten recent conversations by observation time, even when subscription limits
+are unavailable. The selector uses the same masked titles and opt-out as the
+Live tab, with observation times as the fallback. Prompts, titles, and
+transcript paths stay out of quota snapshots.
+
+Codex, Claude Code, and Antigravity keep a bounded budget history under
+`AGENTDECK_HOME/quotas/history/`. Each record contains the
+window, reset deadline, observation time, and usage percentage. The quota
+bars mark the share of the window that has elapsed. Hover over a bar for
+the burn rate and forecast when two observations from the same window span
+at least five minutes. The estimates withdraw for stale readings and start
+over when reported usage drops. History retains older cycle boundaries for
+180 days.
+
+**Low quota** alerts use the same local readings. Codex and Claude Code can
+alert when a 5-hour or weekly window reaches 20% or less remaining, and again
+at 5% or less. When the first reading is already critical, AgentDeck sends
+only the critical alert. Each threshold is recorded once per window and
+account. The **Low quota** toggle shares the desktop, sound, mute, and focus
+settings in the Alerts tab. Terminal users can disable this category with
+`agentdeck alerts settings lowQuota=false`.
 
 ## Cursor hooks
 
