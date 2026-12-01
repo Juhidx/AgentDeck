@@ -70,8 +70,9 @@ the VS Code API.
   file-locking quirks, and honor `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, and similar
   overrides.
 - Preserve MIT copyright notices and third-party attribution when porting code
-  from Quota Nexus, Frenemy/Snitch, Notifier, or Codex Accounts Manager, and verify rights before
-  reusing any third-party logos or audio assets.
+  from Quota Nexus, Frenemy/Snitch, Notifier, Codex Accounts Manager, or Claude
+  Code Usage (GrowthJack), and verify rights before reusing any third-party
+  logos or audio assets (never copy raster PNG achievement emblems).
 
 ## Verify changes through their entry points
 
@@ -109,10 +110,12 @@ a fixture with a rollout that reports 42% usage.
 ## Architecture & design references
 
 Before implementing new features or modifying cross-cutting contracts, consult:
-- `docs/ARCHITECTURE.md` — target module map, `~/.agentdeck/` & `~/.fleet/` schemas, CLI/settings tables, privacy & licensing rules.
-- `docs/FLOWS.md` — Mermaid flowcharts and state machines (hooks, live sessions, quotas/resets, multi-account, durable no-kill relay).
-- `docs/UI-DESIGN.md` & `docs/mockups/` — Option B single tabbed webview spec, typed RPC contract, theme tokens, status bar tooltip, and visual layout references.
-- `docs/ACCEPTANCE.md` — current codebase audit fixes (Milestone A) and pass/fail acceptance gates (Milestones B–G).
+- `REQUIREMENTS.md` — canonical product requirements, provider × capability matrix, multi-account & Deep Usage Analytics scope.
+- `docs/ARCHITECTURE.md` — target module map, OOP subsystem contracts, `~/.agentdeck/` & `~/.fleet/` schemas, CLI/settings/command tables, privacy & licensing rules.
+- `docs/FLOWS.md` — Mermaid flowcharts and state machines (hooks, live sessions, quotas/resets, multi-account, durable no-kill relay, deep usage analytics & sealed advice/export flows).
+- `docs/UI-DESIGN.md` & `docs/mockups/` — Option B simple sidebar (1 independent collapsible card per saved account), Main Editor Deep Usage Explorer (`agentDeck.usageAnalytics`), scoped typed RPC contracts, theme tokens, status bar tooltip, and visual layout references.
+- `docs/ACCEPTANCE.md` — current codebase audit fixes (Milestone A) and pass/fail acceptance gates (Milestones B–H).
+- `research/` — archival analysis of `growthjack.claude-code-usage` v2.5.2 and Critic/Examiner synthesis (`REQUIREMENTS.md` and `docs/*.md` are authoritative wherever they supersede earlier research drafts).
 
 ## Git workflow
 

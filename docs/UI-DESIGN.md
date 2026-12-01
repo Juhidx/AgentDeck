@@ -13,12 +13,16 @@ Reference layout mockups live in `docs/mockups/`:
 - **Quotas Tab & Unified Status Bar:** [tab-quotas.jpg](./mockups/tab-quotas.jpg)
 - **Live Tab & Alerts Tab:** [tab-live-and-alerts.jpg](./mockups/tab-live-and-alerts.jpg)
 - **Relay Tab & Multi-Account Manager Drawer:** [tab-relay-and-accounts.jpg](./mockups/tab-relay-and-accounts.jpg)
+- **Simple Sidebar → Main Editor Deep Usage Explorer (Today / 30 Days / Drill-Down):** [analytics-overview.jpg](./mockups/analytics-overview.jpg)
+- **Deep Usage Explorer — Projects 30/90d Matrix, Content Attribution, Insights & Opt-In BYOK Advice:** [analytics-projects-and-insights.jpg](./mockups/analytics-projects-and-insights.jpg)
+- **Deep Usage Explorer — Non-Summing Compare, Preview-First Export, Vector Milestones & Local Data Inventory:** [analytics-compare-and-export.jpg](./mockups/analytics-compare-and-export.jpg)
 
 > **Mockup vs. Spec Reconciliation Notes:**
 > 1. **Tab bar style**: Use VS Code native **bottom-underline tabs** with a pill count badge (`Live 3`, matching `media/dashboard.css:25-36` and `tab-live-and-alerts.jpg` / `tab-relay-and-accounts.jpg`) as the single canonical style; `tab-quotas.jpg`'s filled pill tab is illustrative only.
 > 2. **Status bar split**: Context Window lives in its own optional adjacent `StatusBarItem` (`agentDeck.contextWindow`, controlled by `agentDeck.contextWindow.display`) rather than being duplicated inside `agentDeck.quotas`.
 > 3. **Alert categories**: `tab-live-and-alerts.jpg` displays 5 representative category chips; the full `Alerts` UI exposes all **7** categories (`Completion`, `Input`, `Failure`, `Quota Resets`, `Low Quota`, `Auto-Switch`, `Relay Jobs`).
 > 4. **Privacy boundary on Live & Alert copy**: Mockup strings like `Editing src/runtime/hooks/config.ts` or `D:\Projects\AgentDeck` are visual layout references — persisted `events/` and `alerts.json` remain strictly free of file paths/prompts, and persisted `sessions/` store **workspace basename only** (`projectLabel: "AgentDeck"`), normalized action labels, and optional allowlisted `toolName`.
+> 5. **One independent card per saved account (`analytics-overview.jpg`)**: Saved accounts are never hidden behind a dropdown and are not crammed into a single shared card — **each saved account gets its own independent, collapsible card** on the sidebar (e.g., 2x Codex cards, 2x Antigravity cards, 2x Claude Code cards), as specified in Section 5.2. `tab-quotas.jpg` and `analytics-overview.jpg` are illustrative references; in production: (a) each saved account renders as its own card (active card shows `● Active`, non-active cards show a header `Switch` button, and each card expands/collapses independently with its own bars, resets, and `Deep Usage ↗` link); (b) the Explorer's inline Multi-Account Strip sits on its own row between the single Provider Switcher (`Compare` appears once) and the complete View Tablist (`Today | 30 Days | All Time | Sessions | Projects | Insights | Branches | Export | Milestones | Data & Settings`).
 
 ---
 
@@ -37,10 +41,10 @@ flowchart TD
   BODY --> T_A["Tab: Alerts"]
   BODY --> T_R["Tab: Relay"]
 
-  T_Q --> Q_CARDS["Collapsible Provider Cards: Codex, Antigravity, Claude Code, Copilot, Cursor, Kimi"]
-  Q_CARDS --> Q_EXP["Expanded Card: Usage Bars + Pace Ticks + Usage Limit Reset Grants Dropdown + Context Bar + 10-Conv Dropdown"]
-  Q_CARDS --> Q_COL["Collapsed Card: 2-Col Mini Progress Bars + Pace Ticks + Rich Hover Tooltip"]
-  T_Q --> ACCT_DRW["Multi-Account Manager Drawer (Codex / Claude Code / Antigravity, Refresh All, Switch, Lock, Auto-Switch, Backup/Restore)"]
+  T_Q --> Q_CARDS["Collapsible Account Cards (1 card per saved account: 2x Codex, 2x Antigravity, 2x Claude Code, Copilot, Cursor, Kimi)"]
+  Q_CARDS --> Q_EXP["Expanded Account Card: Full 5h/Weekly Bars + Pace Ticks + Reset Grants + Context (active) + Switch (non-active) + Deep Usage link"]
+  Q_CARDS --> Q_COL["Collapsed Account Card: Compact 2-Col Mini Progress Bars + Pace Ticks + Rich Hover Tooltip"]
+  T_Q --> ACCT_DRW["Multi-Account Manager Drawer (Add/Import, Refresh All, Switch, Lock, Auto-Switch, Backup/Restore)"]
 
   T_L --> L_FILT["Provider Filter Chips: All, Codex, Claude, AG, Copilot, Cursor, Kimi"]
   T_L --> L_CARDS["Live Session Cards (Chat Title + Ctx % + Account Badge + Nested Subagents + Expandable Trail + Remove)"]
@@ -76,10 +80,11 @@ Replace ad-hoc string messages and provider sniffing (`dashboard.ts` / `media/da
 | `tab:select` | `{ tab: 'quotas' \| 'live' \| 'alerts' \| 'relay' }` | Sync active tab for smart polling / lazy hydration. |
 | `quotas:refresh` | `{ provider?: Provider }` | Force refresh all or one provider (always resolves with `quotas:update` or `ui:feedback` so Refresh never stays disabled). |
 | `quotas:selectConversation` | `{ provider: Provider, conversationId: string }` | Switch displayed context window conversation in the 10-conv dropdown. |
-| `ui:toggleCard` | `{ provider: Provider, expanded: boolean }` | Persist card collapse/expand preference. |
+| `ui:toggleCard` | `{ provider: Provider, accountId?: string, expanded: boolean }` | Persist collapse/expand preference independently per saved account card (`accountId` defaults to `'default'`). |
 | `ui:togglePercentMode` | `{}` | Toggle global `Used` vs `Left` display mode. |
 | `ui:toggleMaskEmails` | `{}` | Toggle global email masking across headers, tooltips, chat titles, and accounts. |
 | `ui:openSettings` | `{ query?: string }` | Open VS Code settings filtered to `agentDeck`. |
+| `ui:openAnalytics` | `{ provider?: Provider, accountId?: string, tab?: AnalyticsViewTab }` | Open or reveal the singleton Main Editor `"AgentDeck: Usage Analytics"` `WebviewPanel` pre-selected to the requested provider, account, and view. *(Only addition to sidebar RPC; `ExtensionToWebview` stays unchanged.)* |
 | `ui:copySummary` | `{}` | Copy formatted plain-text quota summary to clipboard. |
 | `ui:showDiagnostics` | `{}` | Open AgentDeck Diagnostics report (Output channel / markdown preview). |
 | `live:dismissSession` | `{ provider: Provider, sessionId: string }` | Dismiss a finished/stale row (`Remove this row`). |
@@ -114,18 +119,18 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 ## 5. Detailed Tab Blueprints
 
 ### 5.1 Global Chrome (Always Visible)
-- **Header (`view/title` actions OR compact webview header — single source, no duplicate buttons)**: Refresh (`$(refresh)`), Mute/Snooze (`$(bell)` / `$(bell-slash)`), Mask Emails (`$(eye)` / `$(eye-closed)`), Settings (`$(settings-gear)`).
+- **Header (`view/title` actions OR compact webview header — single source, no duplicate buttons)**: Refresh (`$(refresh)`), Deep Usage Analytics (`$(graph)` — opens Main Editor Explorer; hidden when `agentDeck.analytics.enable === false`), Mute/Snooze (`$(bell)` / `$(bell-slash)`), Mask Emails (`$(eye)` / `$(eye-closed)`), Settings (`$(settings-gear)`).
 - **Underline Tab Bar (`role="tablist"`)**: `Quotas`, `Live` (pill badge showing `active + waiting` count; hidden when `0`), `Alerts`, `Relay` (pill badge when durable jobs are running). Full `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation preserved from SOL 6.2.
 - **Pinned Bottom Alert Strip**: Compact single-line status (`Sound On · Last: Codex finished (09:11)` or `Muted until 10:30`) with one-click Mute toggle; clicking the text switches to `Alerts`.
 - **Footer**: `Updated just now · Copy summary · Diagnostics`.
 
 ### 5.2 Tab 1: `Quotas` (see [tab-quotas.jpg](./mockups/tab-quotas.jpg))
 
-#### Expanded Card Anatomy (Codex, Claude Code, Antigravity)
+#### Account Card Anatomy (1 Independent Collapsible Card per Saved Account)
 ```text
 ┌──────────────────────────────────────────────────────────┐
-│ [CX] Codex                        [Juho (Plus) ▾]   (^)  │
-│      ● Active · Juho · gpt-6.2-sol (High)                │
+│ [CX] Codex · Juho (Plus)                [Active]    (^)  │
+│      ● Active · gpt-6.2-sol (High)                       │
 │                                                          │
 │ Usage limits                            Used · Resets in │
 │ 5-hour   [███──────|─────────]  16%              2h 19m  │
@@ -134,27 +139,34 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 │ ┌─ Usage limit resets ────────────────── [2 available ▾]┐│
 │ │ Full reset (Weekly + 5 hr)                            ││
 │ │ Expires Dec 13, 2026, 12:58 AM GMT+2                  ││
-│ │ (Expanded dropdown lists remaining grants in exp ord) ││
 │ └───────────────────────────────────────────────────────┘│
 │                                                          │
 │ Context  gpt-6.2-sol (High)          14% · 114.4K/828.4K │
 │ [███──────────────────────────────]                      │
 │ [Latest: Implement AgentDeck hook... ▾]        714K left │
-│ Limits as of 2m ago                                      │
+│ Limits as of 2m ago                       Deep Usage ↗   │
+└──────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────┐
+│ [CX] Codex · Juho (Work)    [1 reset]   [Switch]    (v)  │
+│ 5-hour [█████─|─────] 42%   Weekly [███───|───] 31%      │
 └──────────────────────────────────────────────────────────┘
 ```
 
+*(Never hide saved accounts behind a dropdown — **every saved account renders as its own independent card** on the sidebar, e.g., 2x Codex cards, 2x Antigravity cards, 2x Claude Code cards. Each card can be independently expanded or collapsed, so accounts used in another browser or window stay continuously visible with their own bars, resets, and `Deep Usage ↗` link. Appending `Deep Usage ↗` on the existing footer row adds **0px** vertical height and keeps the sidebar completely free of charts or tables.)*
+
 - **Usage limit resets section** (Codex opt-in & Claude Code):
-  - Placed directly between **Usage limits** and **Context**.
+  - Placed directly between **Usage limits** and **Context** when the account card is expanded (and shown as a compact `{N} reset` pill in the card header when collapsed).
   - Displays the **soonest-expiring** `UsageResetGrant` by default (label + local expiration date/time + timezone).
   - Dropdown reveals all remaining available grants sorted by soonest expiration.
   - **Hides completely** when `resetGrants.length === 0` or the provider opt-in is off (never renders an empty box).
-- **Context section**: Model + effort label, `% · usedTokens / capacityTokens`, blue bar, dropdown of up to **10 recent conversations** (`Latest: {sanitized title}`), and `{leftTokens} left`.
-- **Account switcher pill** (Codex, Claude Code, Antigravity): Active account label (masked if email masking is on) + plan pill (`Plus`, `Max`, `Pro`). Clicking opens quick switch or the **Multi-Account Manager Drawer**.
+- **Context section** (shown on the active account card): Model + effort label, `% · usedTokens / capacityTokens`, blue bar, dropdown of up to **10 recent conversations** (`Latest: {sanitized title}`), and `{leftTokens} left`.
+- **Multi-Account controls**:
+  - Active account cards display a green `Active` badge; non-active saved account cards display a one-click `Switch` button in their header.
+  - A compact `Accounts` action in the `Quotas` header (next to `Refresh`) opens the **Multi-Account Manager Drawer** for adding via OAuth, importing, locking, configuring auto-switch, or backup/restore.
 
-#### Collapsed Card Anatomy (2-Column Mini Bars + Pace Ticks)
-- Collapsed cards for **Antigravity**, **Codex**, **Claude Code**, and **GitHub Copilot** show compact 2-column mini progress bars WITH vertical pace ticks and a compact `Context` mini bar (plus tiny `{N} reset` pill when `resetGrants.length > 0`).
-- **Rich Hover Tooltip** on every expanded and collapsed bar:
+#### Collapsed Account Card Anatomy (2-Column Mini Bars + Pace Ticks)
+- Any collapsed account card for **Antigravity**, **Codex**, **Claude Code**, or **GitHub Copilot** renders compact 2-column mini progress bars WITH vertical pace ticks (plus a compact `Context` mini bar on the active account and `{N} reset` pill when `resetGrants.length > 0`).
+- **Rich Hover Tooltip** on every expanded and collapsed bar (across all visible account cards):
   - When `>=2` samples in the current window AND `>=5m` elapsed:
     - If `burnRate > 0`: `{Label}: {used}% used · Resets in {rel} ({localTime}) · Tick: {elapsed}% of the window gone · ↓ {burnRate}%/hr · At this pace it {lasts until the reset | runs out in X}`
     - If `burnRate <= 0`: `{Label}: {used}% used · Resets in {rel} ({localTime}) · Tick: {elapsed}% of the window gone · Stable at current pace`
@@ -162,7 +174,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 - **Cursor & Kimi rows**: Compact cards showing hook/session status (`1 active session · Hooks OK`, `Ready · Hooks OK`, or `Hooks not configured — Setup`), never fabricating quota percentages.
 
 ### 5.3 Multi-Account Manager Drawer (see [tab-relay-and-accounts.jpg](./mockups/tab-relay-and-accounts.jpg), right)
-- Opened from any multi-account card header pill (`← Back to Quotas`).
+- Opened from the `Accounts` action in the `Quotas` header (`← Back to Quotas`) for account lifecycle management — **never required just to see saved accounts' live quotas**, because every saved account already renders as its own independent card in the `Quotas` tab.
 - Sub-tabs: `Codex (N)`, `Claude Code (N)`, `Antigravity (N)`.
 - Toolbar: `+ Add via OAuth`, `Import Current`, `Refresh All`, `Backup / Restore`.
 - Saved account cards show status dot, label, plan pill, `5-hour` & `Weekly` mini bars, available reset grant count, `Active` badge + `Lock 30m` button on active card, and primary `Switch Active` button on inactive cards.
@@ -193,8 +205,8 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 - **Primary Status Bar Item (`agentDeck.quotas`)**:
   - Formats (`descriptive` | `compact` | `minimal`), `% used` / `% left` mode, threshold warning colors (yellow at warning threshold e.g. `<=20%` left, red at critical e.g. `<=5%` left), compact live-agent count (`● 3 live` when `>0`), and bell-slash icon when muted.
   - **Rich Markdown Hover Tooltip (`vscode.MarkdownString`)**:
-    - Security: **MUST** use scoped command trust `tooltip.isTrusted = { enabledCommands: ['agentDeck.open', 'agentDeck.refresh', 'agentDeck.togglePercentMode', 'agentDeck.snoozeAlerts'] }` (NEVER blanket `isTrusted = true`!) AND escape all dynamic interpolated labels (account names, model names, plan tiers) before injecting into Markdown.
-    - Content: Per-provider ASCII bar table, `% used (% left)`, `Resets in (local time)`, burn-rate/pace forecast bullets (respecting the `>=2` samples / `>=5m` guard), active live sessions count, and footer command links (`Show left instead` · `Open AgentDeck`).
+    - Security: **MUST** use scoped command trust `tooltip.isTrusted = { enabledCommands: ['agentDeck.open', 'agentDeck.openAnalytics', 'agentDeck.refresh', 'agentDeck.togglePercentMode', 'agentDeck.snoozeAlerts'] }` (NEVER blanket `isTrusted = true`!) AND escape all dynamic interpolated labels (account names, model names, plan tiers) before injecting into Markdown.
+    - Content: Per-provider ASCII bar table listing **all saved accounts** (marking the active account with `●` and other accounts with `○` so browser-used accounts are visible in the tooltip too), `% used (% left)`, `Resets in (local time)`, burn-rate/pace forecast bullets (respecting the `>=2` samples / `>=5m` guard), active live sessions count, and footer command links (`Show left instead` · `Open AgentDeck` · `Usage Analytics`).
 - **Optional Second Status Bar Item (`agentDeck.contextWindow`)**: Controlled by `agentDeck.contextWindow.display` (`auto | antigravity | claudeCode | codex | all | off`), positioned adjacent to `agentDeck.quotas`.
 
 ---
@@ -209,3 +221,49 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 | **Unreadable / Error** | Sanitized message with OS error code (`EACCES`, `EBUSY`) and `Diagnostics` link; **never** leave Refresh or action buttons permanently disabled. |
 | **Reset Due** | Window with `resetsAt <= now` shows `Reset due` / `0%` effective usage in status bar and schedules a backoff re-read. |
 | **Accessibility** | Preserve `role="tablist"`, `role="tab"`, `aria-selected`, `aria-controls`, `role="tabpanel"`, `aria-pressed` on filter chips, `role="status"` on live updates, `:focus-visible` outlines, WCAG AA contrast, and keyboard-operable dropdowns & drawers. |
+
+---
+
+## 7. Deep Usage Explorer (`agentDeck.usageAnalytics` — Dedicated Main Editor `WebviewPanel`)
+
+To preserve the simplicity and instant responsiveness of the Activity Bar sidebar (`agentDeck.dashboard`), all long-term usage analytics (carrying forward `Claude Code Usage 2.5.2`'s full analytical depth across all 6 AgentDeck providers) live inside a **dedicated singleton VS Code Editor `WebviewPanel`** (`"AgentDeck: Usage Analytics"`, `viewType: 'agentDeck.usageAnalytics'`, `retainContextWhenHidden: false`, with `WebviewPanelSerializer` reload restoration).
+
+- **Surface rationale:** Opening in `ViewColumn.Active` gives dense stacked charts, 90-day Project × Day matrices, multi-column tables, and 3-provider side-by-side Compare full width (`900–1600px`) without forcing users to stretch the sidebar across their code. Users can monitor `Live`/`Quotas` in the sidebar simultaneously, dismiss the Explorer with `Ctrl+W` (cancelling active workers and freeing memory), or dock it into a split column / Secondary Side Bar via responsive `@container` layout (adapts cleanly down to `~500px`).
+- **Assets & CSP:** Vanilla ES2022 DOM + inline semantic `<svg>` inside `media/analytics/` (`analytics.js`, `analytics-charts.js`, `analytics-export.js`, `analytics.css`) with zero chart libraries and strict CSP (`default-src 'none'; script-src ${cspSource}; style-src ${cspSource}; img-src ${cspSource} data:;` — zero inline `<script>`, zero `onclick=` handlers, all dynamic text rendered via `textContent`).
+
+### 7.1 Two-Level Navigation & View Availability
+
+1. **Primary Bar — Provider Switcher (`role="tablist"`):** `[CC] Claude Code` · `[CX] Codex` · `[AG] Antigravity` · `[CP] Copilot` · `[CR] Cursor` · `[KM] Kimi Code` | `Compare` (shown when `>=2` providers have indexed data), paired with a compact utility strip (`Index Status / Progress + Cancel`, `Refresh`, `Auto-Refresh Pause`, `Timezone · Currency`).
+2. **Always-Visible Multi-Account Strip (shown whenever the selected provider has `>1` saved accounts — never hidden in a dropdown):** Compact horizontal pill bar directly under the Provider Switcher listing `All Accounts` plus each saved account with its live weekly remaining/used % badge (e.g., `[All Accounts]` · `[● Juho (Plus) · 84% wk]` · `[○ Juho (Work) · 31% wk]`), allowing instant single-click filtering of quota timelines and weekly value without hiding any account.
+3. **Secondary Bar — Contextual Analytical Views (`role="tablist"`):** Dynamically exposes only tabs backed by each provider's `AnalyticsCapabilities` (never rendering fabricated token/cost tabs):
+
+| View Tab | Claude Code | Codex | Antigravity | Copilot | Cursor / Kimi | Compare |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Today** | 24h zero-filled chart, 4 KPIs, composition, models, Today's attribution (`>=5%`), opt-in efficiency chips, Weekly Pace | 24h chart, 4 KPIs (`API-Eq`, `Processed`, `Uncached`, `Cache Hit`), composition, models & efforts, limits & quality flags | 24h chart (UTC-hour projected), 4 KPIs, composition, models & efforts, optional CLI quota | Quota & request trend | Hook turns & 24h active hours | — |
+| **30 Days** | Rolling 30 civil days + 6-metric bar & stacked composition + zero-I/O click-to-24h drill-down | Same + indexed-subtotal progress indicator | Same (computed in memory from UTC-hour buckets) | 30d quota history | 30d session/turn trend | — |
+| **All Time** | Monthly (oldest-first) → Daily → 24h drill-down + Weekly API-Equivalent Value + factual streaks/peaks | Same | Same (Weekly Value splits `gemini` & `claude-gpt` pools, excludes `>=99.5%` saturated overage) | All-time quota history | Active days & streaks | Side-by-side non-summing KPI cards + per-provider Weekly Value timelines |
+| **Sessions** | Searchable/sortable (7d/30d/All + model filter), Resume in extension/CLI, opt-in sandboxed `enableScripts: false` Conversation Viewer | Root / Subagent / Reviewer tree, effort badges, patch/tool/compaction counts, memory-only redacted titles | Root / Subagent / Checkpoint counts, effort suffixes | Hook/MCP sessions | Hook sessions + subagents | — |
+| **Projects** | 30/90d **Project × Day Matrix** (`Heatmap` / `Stacked Bars` / `Stacked Area` × `Day`/`Week`/`Month`, HMAC project filters) + Git/Folder/Flat table + Cost/msg | Same 30/90d Matrix + sortable table | Hook-correlated workspace basenames (`~/.agentdeck/sessions/`) + Matrix; honest `Unattributed` fallback for pre-hook logs | — | Workspace basename activity | — |
+| **Insights** | Calibrated numeric Content Breakdown + Efficiency chips + Cache Warmth TTL + Experimental Insights (5 cards) + numeric-first Costliest Turns + Usage Diagnostics + **opt-in BYOK AI Advice & Usage Optimizer** | 5 deterministic numeric structural rules + paste-ready constraints + Usage Diagnostics + Advice Effectiveness pairing | Role/effort/checkpoint efficiency summary | — | — | — |
+| **Branches** | Sortable Git branch & dynamic Workflow runs tables | Omitted | Omitted | — | — | — |
+| **Export** | Preview-first Activity Heatmap, Share Card SVG, CSV/JSON, optional explicit public-only GitHub publish | Activity Heatmap, CSV/JSON | Activity Heatmap, CSV/JSON | CSV/JSON | Activity Heatmap, CSV/JSON | Combined Activity Heatmap (Tokens) & Stacked-Panel Amount Heatmap (never summed!) |
+| **Milestones** | Optional (`enableAchievements`): lightweight programmatic **vector SVG** badges (streaks, peaks, token/equivalent tiers, showcase export) | Same | Same | — | Activity streaks | — |
+| **Data & Settings** | Shared `~/.agentdeck/analytics/preferences.json`, custom pricing JSON, display currency (`≈`), value-free Local Data Inventory table + granular Rebuild / Clear actions | Same | Same | Same | Same | Same |
+
+### 7.2 Chart Semantic Palette & Scroll-Deferred Live Patching
+
+- **Chart Tokens (WCAG AA on Dark, Light, and High-Contrast via `@media (forced-colors: active)`):**
+  - Background: `var(--vscode-editor-background)` (distinguishing the full editor Explorer from `--vscode-sideBar-background`).
+  - Fresh Input: `var(--vscode-charts-blue, #3b82f6)` · Cache Read: `var(--vscode-charts-green, #22c55e)` · Cache Write (5m/1h): `var(--vscode-charts-yellow, #eab308)` · Output / Reasoning: `var(--vscode-charts-purple, #a855f7)` · Unpriced / Partial: `var(--vscode-disabledForeground)` with dashed stroke (`stroke-dasharray: 3 2`) — never rendered as `$0.00`.
+- **Non-Destructive Live Patching:** Incoming background index checkpoints update only live data regions without replacing the full document; active scrolling defers patches (`120ms` quiet / `500ms` max) while preserving horizontal/vertical scroll offsets, active focus, `<details>` state, and text selection ranges.
+- **Sandboxed Conversation Viewer (`conversation-viewer.ts`):** Strictly isolated in a separate `enableScripts: false` `WebviewPanel` (never inside the script-enabled Explorer), HTML-escaped, secret-redacted, and capped to the last 10 turns.
+
+### 7.3 Scoped Explorer RPC Contract (`src/shared/rpc.ts`)
+
+| Direction | Message `type` | Purpose |
+| :--- | :--- | :--- |
+| Host → Explorer | `analytics:init` / `analytics:navigate` / `analytics:snapshot` / `analytics:progress` / `analytics:compare` | Non-blocking cache hydration, provider/tab deep-link switching, live incremental snapshot delivery, `250ms`-coalesced backfill progress, and side-by-side compare data. |
+| Host → Explorer | `analytics:exportPreview` / `analytics:advicePreview` / `analytics:adviceResult` / `analytics:inventory` / `analytics:preferences` / `analytics:feedback` | Immutable accepted SVG/Markdown preview artifacts, `WeakMap`-sealed exact BYOK request preview & result, value-free local data inventory, confirmed preferences, and inline errors. |
+| Explorer → Host | `analytics:ready` / `analytics:selectProvider` / `analytics:selectTab` / `analytics:refresh` / `analytics:cancelIndexing` | Mount handshake, lazy provider check, tab switching, foreground refresh, and safe worker cancellation. |
+| Explorer → Host | `analytics:openConversation` / `analytics:resumeSession` / `analytics:patchPreferences` / `analytics:refreshPricing` | Open separate script-disabled Conversation Viewer, resume Claude session, persist shared `preferences.json`, and trigger explicit manual LiteLLM pricing refresh. |
+| Explorer → Host | `analytics:previewExport` / `analytics:saveExport` / `analytics:publishGitHub` / `analytics:prepareAdvice` / `analytics:sendAdvice` / `analytics:feedbackAdvice` / `analytics:dataAction` | Preview-first local exports (with read-back byte check), optional explicit `public_repo` GitHub publish, `WeakMap`-sealed BYOK advice & local feedback/snooze, and modal-confirmed derived-data rebuild/clear. |
