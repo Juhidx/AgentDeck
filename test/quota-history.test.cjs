@@ -37,6 +37,17 @@ test('pace uses same-cycle samples, ignores short spans and outliers, and foreca
   assert.equal(recovered.burnRatePerHour, 50);
 });
 
+test('pace ages a fresh cached forecast from the observation time', () => {
+  const observedAt = reset - 40 * minute;
+  const now = observedAt + 14 * minute;
+  const first = quotaSample(primary(40), iso(observedAt - 60 * minute));
+  const forecast = usedPercent => calculateQuotaPace(primary(usedPercent), iso(observedAt), [first], now).forecast;
+
+  assert.deepEqual(forecast(80), { kind: 'runs-out', minutes: 16 });
+  assert.deepEqual(forecast(95), { kind: 'runs-out', minutes: 0 });
+  assert.deepEqual(forecast(76), { kind: 'lasts' });
+});
+
 test('local history is bounded, deduplicated and isolated by provider home and account', async t => {
   const home = await mkdtemp(join(tmpdir(), 'AgentDeck quota history '));
   t.after(() => rm(home, { recursive: true, force: true }));
@@ -58,9 +69,44 @@ test('local history is bounded, deduplicated and isolated by provider home and a
   await writeFile(join(directory, file), ['invalid fixture row', ...samples.concat(expired).map(sample => JSON.stringify(sample))].join('\n'));
   await history.record(snapshot, providerHome, 'acct_one');
   const saved = (await readFile(join(directory, file), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(saved.length, 256);
+  assert.equal(saved.length, 258);
+  assert.deepEqual(saved[0], samples[0]);
   assert.equal(saved.at(-1).usedPercent, 60);
   assert.ok(saved.every(sample => sample.resetsAt === reset));
+});
+
+test('recent detail compaction preserves completed cycles before and after the eight-day cutoff', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'AgentDeck quota compaction '));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const day = 24 * 60 * minute;
+  let now = reset - minute;
+  const history = new QuotaHistory(home, () => now);
+  const record = (window, observedAt) => history.record({
+    provider: 'codex', status: 'available', observedAt: iso(observedAt), windows: [window],
+  }, home);
+  const completedResets = [reset - 7 * day, reset - 2 * day];
+  const completed = completedResets.flatMap(cycleReset => [60, 30, 1].map((offset, index) =>
+    quotaSample(primary((index + 1) * 10, cycleReset), iso(cycleReset - offset * minute))));
+  const detailed = Array.from({ length: 270 }, (_, index) =>
+    quotaSample(primary(55), iso(reset - (280 - index) * minute)));
+  await record(primary(10, completedResets[0]), completed[0].observedAt);
+  const directory = join(home, 'quotas', 'history');
+  const [file] = await readdir(directory);
+  const path = join(directory, file);
+  await writeFile(path, [...completed, ...detailed].map(sample => `${JSON.stringify(sample)}\n`).join(''));
+
+  await record(primary(60), now);
+  const persisted = async () => (await readFile(path, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  const expectedBoundaries = completed.filter(sample => sample.usedPercent !== 20);
+  assert.deepEqual((await persisted()).filter(sample => completedResets.includes(sample.resetsAt)), expectedBoundaries);
+
+  now = reset + 9 * day - minute;
+  await record(primary(7, now + 60 * minute), now);
+  const compacted = await persisted();
+  assert.deepEqual(compacted.filter(sample => completedResets.includes(sample.resetsAt)), expectedBoundaries);
+  assert.deepEqual(compacted.filter(sample => sample.resetsAt === reset), [
+    detailed[0], quotaSample(primary(60), iso(reset - minute)),
+  ]);
 });
 
 test('older quota history retains both cycle boundaries and keeps model pools separate', async t => {
