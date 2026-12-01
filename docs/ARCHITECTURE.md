@@ -1,6 +1,6 @@
 # AgentDeck Software Architecture
 
-This document defines the unified target architecture for **AgentDeck** (`D:\Projects\AgentDeck`) so SOL 6.2 can extend the existing TypeScript scaffold cleanly without contradicting working contracts or bolting five separate extensions together.
+This document defines the unified target architecture for **AgentDeck** so SOL 6.2 can extend the existing TypeScript scaffold cleanly without contradicting working contracts or bolting five separate extensions together.
 
 > **Design rule:** Preserve SOL 6.2's strict TypeScript (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`), vanilla ES2022 webview DOM/CSS, `node:test` suite, and zero-runtime-dependency discipline (only narrowly justified vendored helpers: `smol-toml` and Frenemy 2.0.0's minimal C# Windows Job Object supervisor compiled on-demand via built-in .NET `csc.exe`, zero `node-gyp`).
 
@@ -121,7 +121,7 @@ AgentDeck uses idiomatic, extensible TypeScript OOP for all multi-provider subsy
 
 ## 3. Current-vs-Target Module Map & Canonical Contracts
 
-Statuses reflect the verified codebase audit of `D:\Projects\AgentDeck`: `[DONE]` (implemented & tested), `[EXTEND]` (exists, needs targeted fixes/extensions), `[NEW]` (not yet built).
+Statuses reflect the verified codebase state on `main`: `[DONE]` (implemented & tested), `[EXTEND]` (exists, needs targeted extensions), `[NEW]` (not yet built).
 
 ### `src/shared/` (Pure Types & Projections)
 | Module | Status | Responsibility & Canonical Contract |
@@ -147,24 +147,140 @@ Statuses reflect the verified codebase audit of `D:\Projects\AgentDeck`: `[DONE]
 ### `src/runtime/` (Standalone Companion Runtime & CLI)
 | Module | Status | Responsibility & Key Fixes |
 | :--- | :--- | :--- |
-| `files.ts` | `[EXTEND]` | Keep `writeAtomically`, `renameWithRetry`, `readSnapshot`, `RuntimeError`, `errorCodeSuffix`. **Keep default temp staging in `dirname(path)`** (same mount, avoiding cross-drive `EXDEV` on Windows!) and add optional `tempDir?: string` used ONLY for same-home watched dirs (`AGENTDECK_HOME/events/` → `AGENTDECK_HOME/.tmp/`). |
-| `locks.ts` | `[EXTEND]` | Always throw `LockBusyError` on contention exhaustion (never leak raw `EPERM`/`EEXIST` past retry loops), add jittered backoff, and guard long-lived leader locks against Windows PID reuse. |
-| `paths.ts` | `[EXTEND]` | Keep `codexHome`, `claudeHome` (supporting comma-separated `CLAUDE_CONFIG_DIR` + XDG fallback), `cursorHome`, `kimiHome`, `agentDeckHome`; add `fleetDir()` (`FLEET_DIR` or `~/.fleet`) and canonical `antigravityHomes()` (`ANTIGRAVITY_HOME` / `~/.gemini/antigravity` & `~/.gemini/antigravity-cli`, shared by Quotas, Live, and Analytics). |
+| `files.ts` | `[DONE]` | `writeAtomically` (default `dirname(path)` staging for Windows cross-drive safety + optional `tempDir` for watched dirs), `renameWithRetry`, `readSnapshot`, `RuntimeError`, `errorCodeSuffix`. Add bounded corruption quarantine helper for derived JSON state. |
+| `locks.ts` | `[DONE]` | Directory-rename locks throwing `LockBusyError` on contention exhaustion with jittered backoff and dead-PID recovery (plus Windows PID-reuse guard on long-lived leader locks). |
+| `paths.ts` | `[EXTEND]` | Keep `codexHome`, `claudeHome` (supporting comma-separated `CLAUDE_CONFIG_DIR` + XDG fallback), `cursorHome`, `kimiHome`, `agentDeckHome`; add `fleetDir()` (`FLEET_DIR` or `~/.fleet`) and canonical `antigravityHomes()` (`ANTIGRAVITY_HOME` / `agentDeck.antigravity.dataDirectory` / `~/.gemini/antigravity` & `~/.gemini/antigravity-cli`, shared by Quotas, Live, and Analytics). |
 | `sources/*` | `[NEW]` | Unified canonical source readers (`codex-source.ts`, `claude-source.ts`, `antigravity-source.ts`) enforcing `"One provider reader per data source"` with a fast hot tier (Quotas / Live Titles) and an incremental byte-offset stream tier (Analytics worker), symlink/root-escape guards, bounded `lstat` concurrency (`8`), `$CODEX_HOME/session_index.jsonl` title streaming, and capability-detected native Zstd (`>=22.15`) RFC 8878 18-byte header validation. |
-| `input.ts` | `[EXTEND]` | Add bounded stdin read timeout (`1500ms` default; `1000ms` for 3s-capped hooks). |
-| `command-line.ts` | `[EXTEND]` | Avoid wrapping every Windows hook in `powershell.exe -EncodedCommand` (~300–600ms CLR cold start) when direct argv or native quoting works; reserve PowerShell encoding strictly where mixed-shell quoting requires it. |
-| `launcher.ts` & `install.ts` | `[EXTEND]` | Keep stable `launcher.cjs` + hashed releases + 7d pruning. Add Antigravity fallback in `launcher.ts`; bundle `LICENSE`, `THIRD-PARTY-NOTICES.md`, and `dist/runtime/vendor/smol-toml/LICENSE` in `readBundle()`; add standalone-Node auto-discovery for VSIX bootstrap; add `agentdeck uninstall`. |
-| `event-store.ts` | `[EXTEND]` | Stage temp files in `~/.agentdeck/.tmp/` (same volume as `events/`), publish a **lock-free unique change token** (`${Date.now()}-${randomUUID()}`) atomically to `events/.seq` after storing an event (zero ABA race, zero hot-path lock!), and fix multi-turn subagent dedupe. |
-| `live.ts` + `session-store.ts` | `[EXTEND]` / `[NEW]` | Store **one small file per session** (`~/.agentdeck/sessions/{sha256(provider:sessionId)}.json`) so concurrent subagent hooks never contend on a single global index lock and chatty sessions (>300 events) never evict sibling sessions or break `turnDuration()`. Reconcile `~/.fleet/jobs/`, Codex forked rollouts, and Antigravity `AgyFeed`. |
-| `session-titles.ts` | `[EXTEND]` | Keep resolved `sessionId → { transcriptPath, mtimeMs, title }` cache **strictly in-memory** (never persist transcript paths or titles on disk under `~/.agentdeck/`!). Strip leading XML/system wrapper blocks (`<environment_context>`, `<system-reminder>`, `<ide_opened_file>`, `<ide_selection>`, `<permissions`, `<collaboration_mode>`, `# AGENTS.md`, `<USER_REQUEST>`) before extracting text; parse Codex `response_item` + `event_msg` and Antigravity `USER_INPUT`; expand secret redaction (`JWT`, `AIza`, `AKIA`, `xox*`, private keys). |
-| `hooks/*` | `[EXTEND]` | OOP reference subsystem: `HookProviderAdapter` -> `JsonHookAdapter` -> `GroupedJsonHookAdapter` (`CodexHookAdapter`, `ClaudeHookAdapter`) & `CursorHookAdapter`, plus `KimiHookAdapter`, orchestrated via `HookProviderRegistry`, `HookMigrationService`, and `HookDispatcher`. Remaining work: token-based legacy command matching (supporting double-quoted Windows node paths & unquoted POSIX Notifier paths); preserve AgentDeck's existing array position on idempotent re-apply (don't shift to end and break Codex `[hooks.state]` trust hashes); add `AntigravityHookAdapter extends JsonHookAdapter` (`hooks/antigravity.ts`, registered in `HookProviderRegistry`) using owned `"agentdeck"` namespace while `--replace-legacy` cleans legacy `"snitch"` / Notifier entries and preserves `PreInvocation`; add Copilot best-effort MCP `notify`. |
-| `codex.ts`, `rollouts.ts`, `claude-quotas.ts`, `claude-statusline.ts`, `quota-cache.ts` | `[EXTEND]` | Key caches & reset schedules by `(provider, profileHash, accountId)`: for `accountId === 'default'`, keep/fallback-read `{provider}-{profileHash}.json`; for named accounts, use `{provider}-{profileHash}-{accountId}.json`. Add Codex context (10 convs) + opt-in `UsageResetGrant[]`; add Claude opt-in OAuth limits + `UsageResetGrant[]` (strictly read-only on Claude tokens; parse ISO + epoch-sec + epoch-ms `resets_at`; merge cleanly with passive `statusLine`); add rolling quota history & pace calculator; skip empty day folders in `rollouts.ts`. |
-| `antigravity.ts`, `copilot.ts` | `[NEW]` | Antigravity local server/`agy` hub discovery, Gemini & Claude/GPT quotas, transcript context (10 convs), `AgyFeed` subagents. Copilot auth chain (VS Code GitHub sign-in → `gh` → local config) & Premium quota collector. |
-| `quota-resets.ts`, `quota-reset-watcher.ts` | `[EXTEND]` | Scope by `(provider, profileHash, accountId)`, bucket `resetsAt` to 60s window for jitter dedupe, check alert settings inside loop (exit when disabled), retry transient I/O, fire alerts for all tracked saved accounts (including masked `accountLabel`), and spawn desktop delivery non-blockingly. |
-| `alerts/{store,router,desktop}.ts` & `focus.ts` | `[EXTEND]` | Spawn detached `deliver-alert` strictly via `installedRuntime(home).node` + `launcherPath(home)` (never `process.execPath`!); fix multi-turn subagent suppression; add `lowQuota`, `autoSwitch`, `relayJob`, `snoozedUntil`; resolve `notify-send` via `PATH` on Linux; allow `-2000ms` NTFS clock skew in `focus.ts` and use `utimes` on existing lease file instead of 3s `fsync`+rename churn. |
-| `accounts/*` | `[NEW]` | Per-provider credential vault (`~/.agentdeck/accounts/{provider}/`), Codex OAuth/import + `Codex Accounts Manager` import + optional Codex-only background token refresh + desktop restart modes, Claude `.credentials.json` atomic swap (plus macOS Keychain adapter or explicit unsupported diagnostic), Antigravity switch/sign-in, opt-in auto-switch + lock duration + rolling 10-backup retention. |
-| `relay/*` | `[NEW]` | Unified Frenemy 5-CLI stdio MCP servers (`codex`, `claude`, `agy`, `copilot` piped stdin, `kimi` upgraded to durable parity), per-call `model`/`reasoning_effort`, `timeout_seconds = 0` + 24h silence + non-breakaway Windows Job Object supervisor cached ONCE under `~/.agentdeck/bin/` (compiled on-demand via built-in .NET `csc.exe`) / POSIX PGID, isolated write workspaces + `verified_stopped` quiescence + `crew_job_apply`, `~/.fleet/jobs/` discovery pointers for cross-workspace `Relay` tab visibility, and MCP config migration (`agentdeck mcp ...`). |
+| `input.ts`, `command-line.ts` | `[DONE]` | Bounded stdin read timeout (`1500ms` default; `1000ms` for 3s-capped hooks) and native Windows quoting where safe (reserving PowerShell `-EncodedCommand` strictly where mixed-shell quoting requires it). |
+| `launcher.ts` & `install.ts` | `[EXTEND]` | Stable `launcher.cjs`, hashed immutable releases, 7d pruning, downgrade guard, standalone-Node VSIX auto-bootstrap, bundled legal notices (`LICENSE`, `THIRD-PARTY-NOTICES.md`, `smol-toml/LICENSE`), and `agentdeck uninstall`. Extend `launcher.ts` fallback for Antigravity hooks & MCP routes in Milestones D–E. |
+| `event-store.ts` | `[DONE]` | Stages temp files in `~/.agentdeck/.tmp/`, publishes lock-free unique change token (`${Date.now()}-${randomUUID()}`) to `events/.seq`, and handles multi-turn subagent dedupe without suppressing 2nd+ turns. |
+| `live.ts` + `session-store.ts` | `[EXTEND]` | Per-session files (`~/.agentdeck/sessions/{sha256(provider:sessionId)}.json`, zero global lock contention, immune to >300-event eviction). Extend in Milestone D to reconcile `~/.fleet/jobs/`, Codex forked rollouts (`ordinal: 0`), Antigravity `AgyFeed`, `projectLabel` basename, `contextPercent`, `accountLabel`, and `dismissedAt`. |
+| `session-titles.ts` | `[EXTEND]` | In-memory-only `sessionId → { transcriptPath, mtimeMs, title }` cache (never persisted on disk), XML/wrapper stripping, Codex `response_item`/`event_msg` parsing, and secret/email redaction. Extend in Milestone B/D for Antigravity `USER_INPUT` and `$CODEX_HOME/session_index.jsonl`. |
+| `hooks/*` | `[EXTEND]` | OOP reference subsystem (`HookProviderAdapter` → `JsonHookAdapter` → `GroupedJsonHookAdapter` + `CursorHookAdapter` + `KimiHookAdapter`, `HookProviderRegistry`, `HookMigrationService`, `HookDispatcher`) with token-based legacy matching and array-order preservation. Remaining: add `AntigravityHookAdapter extends JsonHookAdapter` (`hooks/antigravity.ts`, owned `"agentdeck"` namespace, `--replace-legacy` cleaning `"snitch"`/`Notifier` while preserving `PreInvocation`) and Copilot best-effort MCP `notify`. |
+| `quotas/*` (`collector.ts`, `registry.ts`, `coordinator.ts`, `codex.ts`, `claude.ts`, `antigravity.ts`, `copilot.ts`, `history.ts`) + `quota-cache.ts`, `quota-scope.ts`, `claude-statusline.ts` | `[EXTEND]` / `[NEW]` | OOP `QuotaCollector` subsystem keyed by `(provider, profileHash, accountId)` (`{provider}-{profileHash}.json` for `default`; `{provider}-{profileHash}-{accountId}.json` for named accounts) using `sources/*`. Covers Codex rollouts + context (10 convs) + opt-in `UsageResetGrant[]` + saved-account OAuth usage; Claude passive `statusLine` + opt-in strictly read-only OAuth limits/`UsageResetGrant[]` (with read-only `curl` JA3/JA4 `403` fallback & default-profile-only macOS Keychain check); Antigravity `agy` hub discovery (active + concurrent signed-in hubs) + transcript context (10 convs); Copilot GitHub/`gh`/local auth chain; 180d boundary-preserving history & pace (`calculateQuotaPace`). |
+| `quota-resets.ts`, `quota-reset-watcher.ts` | `[DONE]` | Scoped by `(provider, profileHash, accountId)`, 60s jitter dedupe bucket, settings re-check inside loop (exits when disabled), transient I/O retry, multi-account toast labels, and non-blocking desktop delivery spawn. |
+| `alerts/{store,router,desktop}.ts` & `focus.ts` | `[EXTEND]` | Detached `deliver-alert` strictly via `installedRuntime(home).node` + `launcherPath(home)` (never Electron `process.execPath`), `PATH`-resolved `notify-send`, `-2000ms` NTFS clock-skew tolerance + `utimes` lease. Extend for `lowQuota`, `autoSwitch`, `relayJob`, and `snoozedUntil`. |
+| `accounts/*` | `[NEW]` | OOP `AccountVault` subsystem (`~/.agentdeck/accounts/{provider}/`): Codex OAuth PKCE/import + `Codex Accounts Manager` import + optional Codex-only background token refresh + desktop restart modes (`off \| manual \| auto`); Claude `.credentials.json` atomic swap (or macOS Keychain adapter / explicit diagnostic); Antigravity hub-managed guided sign-in + snapshot index (`accounts/antigravity/index.json`, zero copied secret files); opt-in auto-switch + lock duration + rolling 10-backup retention. |
+| `relay/*` | `[NEW]` | OOP `RelayProviderAdapter` & `ProcessSupervisor` subsystem: unified Frenemy 5-CLI stdio MCP servers (`codex`, `claude`, `agy`, `copilot` piped stdin + best-effort `notify` tool, `kimi` upgraded to durable parity), per-call `model`/`reasoning_effort`, `timeout_seconds = 0` + 24h silence + non-breakaway Windows Job Object supervisor cached ONCE under `~/.agentdeck/bin/` (compiled on-demand via built-in .NET `csc.exe`) / POSIX PGID, isolated write workspaces (`staged → running → quiescing → verified_stopped → applied/abandoned/recovered/drift_blocked/scope_rejected`), `~/.fleet/jobs/` discovery pointers, and MCP config migration (`agentdeck mcp ...`). |
 | `analytics/*` | `[NEW]` | OOP Deep Usage Analytics engine (`collector.ts`, `claude.ts`, `codex.ts`, `antigravity.ts`, `copilot.ts`, `hook-activity.ts`, `registry.ts`, `pricing.ts`, `insights.ts`, `exporter.ts`, `advice.ts`, `milestones.ts`, `worker.ts`, `worker-client.ts`, `coordinator.ts`). Stores unified timezone-agnostic UTC-hour indices under `~/.agentdeck/analytics/{provider}-{homeHash}.index.json`; runs `node:worker_threads` offloads (`__dirname`-relative); enforces provider-native token semantics (Claude 4-bucket + 5m/1h TTL; Codex `input` includes cached; Antigravity `input` is fresh-only), 4-mode pricing + manual LiteLLM cache, deterministic insights, optional WeakMap-sealed BYOK advice, non-summing Compare, preview-first SVG/Markdown/CSV/JSON exports, decoupled vector-only milestones, and value-free local data controls. |
+
+### 3.1 Canonical Shared Domain Contracts (`src/shared/`)
+
+These interfaces establish the exact cross-layer types shared by `src/runtime/`, `src/extension/`, and `media/` so multi-account cards, durable relay jobs, and Deep Usage Analytics compose cleanly without ad-hoc payload drift:
+
+```ts
+// src/shared/quotas.ts — Multi-account quota snapshot & read-only reset grants
+export interface UsageResetGrant {
+  id: string;
+  label: string;                      // e.g. "Full reset (Weekly + 5 hr)"
+  scope: 'fiveHour' | 'weekly' | 'full' | 'other';
+  expiresAt: string;                  // ISO-8601 UTC timestamp; sorted soonest-first
+}
+
+export interface AccountQuotaCardSnapshot {
+  schemaVersion: 1;
+  provider: Provider;                 // 'codex' | 'claude' | 'antigravity' | 'copilot' | 'cursor' | 'kimi'
+  accountId: string;                  // 'default' or stable opaque id ('acct_...')
+  accountLabel: string;               // Display/masked label (never raw tokens)
+  planTier?: string;                  // e.g. "Plus", "Max", "Pro", "Individual"
+  isActive: boolean;                  // True for the currently active CLI/hub account
+  profileHash: string;
+  status: 'available' | 'no-data' | 'unavailable' | 'auth-required' | 'unreadable';
+  source: 'rollout' | 'statusline' | 'oauth-api' | 'local-server' | 'gh-cli' | 'hook-activity' | 'cached-inactive';
+  windows: QuotaWindowSnapshot[];     // Each carries usedPercent, resetsAt?, pace?
+  resetGrants?: UsageResetGrant[];    // Read-only vouchers; omitted/empty hides UI box
+  context?: {
+    active?: ContextWindowSnapshot;
+    conversations: ConversationContextItem[]; // <= 10 recent, sanitized titles
+  };
+  observedAt: string;                 // ISO-8601 UTC timestamp of underlying reading
+  hint?: string;                      // Optional sanitized actionable guidance (e.g. opt-in off)
+}
+
+// src/shared/accounts.ts — Strictly redacted multi-account metadata (ZERO tokens)
+export type MultiAccountProvider = 'codex' | 'claude' | 'antigravity';
+export type DesktopRestartMode = 'off' | 'manual' | 'auto';
+
+export interface AutoSwitchPolicy {
+  enabled: boolean;                   // Default false (strictly opt-in)
+  weeklyRemainingThreshold: number;   // Default 5 (%)
+  fiveHourRemainingThreshold?: number;
+  lockDurationMinutes: number;        // Default 30
+  codexBackgroundTokenRefresh?: boolean; // Codex-only opt-in; NEVER exists for Claude
+  codexDesktopRestart?: DesktopRestartMode; // Default 'manual'
+}
+
+export interface AccountSummary {
+  accountId: string;
+  provider: MultiAccountProvider;
+  label: string;                      // Masked when privacy.maskEmails is true
+  planTier?: string;
+  isActive: boolean;
+  storageMode: 'vault-file' | 'macos-keychain' | 'hub-managed';
+  lastObservedAt?: string;
+  resetGrantCount: number;
+  authState: 'ok' | 'expired' | 'missing' | 'unsupported';
+}
+
+export interface ProviderAccountsState {
+  schemaVersion: 1;
+  provider: MultiAccountProvider;
+  activeAccountId?: string;
+  lockUntil?: string;                 // ISO-8601 UTC; suppresses auto-switch while now < lockUntil
+  policy: AutoSwitchPolicy;
+  accounts: AccountSummary[];
+}
+
+// src/shared/relay.ts — Durable no-kill jobs & isolated write workspaces
+export type QuiescenceState = 'active' | 'quiescing' | 'verified_stopped' | 'orphaned' | 'unknown';
+export type WorkspaceLifecycleState =
+  | 'staged' | 'running' | 'quiescing' | 'orphaned' | 'verified_stopped'
+  | 'scope_rejected' | 'drift_blocked' | 'applied' | 'abandoned';
+
+export interface DurableJobSummary {
+  jobId: string;
+  workspaceJobId?: string;
+  provider: 'codex' | 'claude' | 'antigravity' | 'copilot' | 'kimi';
+  route: string;                      // e.g. "agy -> codex work"
+  workdirLabel: string;               // Workspace basename for display
+  model?: string;
+  reasoningEffort?: string;
+  timeoutSeconds: number;             // 0 = unlimited (default)
+  supervisor: 'windows-job-object' | 'posix-pgid';
+  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  quiescence: QuiescenceState;
+  workspaceState?: WorkspaceLifecycleState;
+  startedAt: string;
+  lastHeartbeatAt: string;
+  logTail?: string[];                 // Bounded sanitized tail lines
+}
+
+export interface QuotaAdvisory {
+  provider: Provider;
+  accountLabel: string;
+  windowLabel: string;
+  usedPercent: number;
+  level: 'warn' | 'critical';
+}
+
+// src/shared/analytics.ts — Timezone-agnostic UTC-hour index header (zero PII)
+export interface AnalyticsUtcHourIndexV1 {
+  schemaVersion: 1;
+  provider: 'claude' | 'codex' | 'antigravity';
+  homeHash: string;
+  updatedAt: string;
+  files: Record<string, {             // Keyed by HMAC-SHA256(salt, relPath) — never raw path
+    dev: number;
+    ino: number;
+    size: number;
+    mtimeMs: number;
+    byteOffset: number;
+    zstdHeaderHex?: string;           // <= 18 bytes validated RFC 8878 header (Codex .zst)
+    bucketGranularity: 'utc-hour' | 'utc-day'; // Spills to utc-day if >720 distinct hours
+    buckets: Record<string, UtcBucketAggregate>; // 'YYYY-MM-DDTHH' or 'YYYY-MM-DD'
+  }>;
+}
+```
 
 ### `src/extension/` & `media/`
 | Module | Status | Responsibility & Contracts |
@@ -235,7 +351,7 @@ Statuses reflect the verified codebase audit of `D:\Projects\AgentDeck`: `[DONE]
     │   ├── secrets/{accountId}.json             # 0600 — .credentials.json snapshot (or macOS Keychain ref)
     │   └── backups/{YYYYMMDDTHHMMSSZ}-{shortId}.json  # Keep newest 10
     └── antigravity/
-        └── index.json
+        └── index.json                           # Hub-managed accounts, labels, ordering & last captured snapshots (no copied secrets)
 
 ~/.fleet/                                        # Preserved Frenemy/Snitch interop (FLEET_DIR)
 └── jobs/                                        # Relay/shell job records + { jobId, workdir, durableRunDir } discovery pointers
@@ -253,8 +369,8 @@ Statuses reflect the verified codebase audit of `D:\Projects\AgentDeck`: `[DONE]
 | :--- | :--- | :--- |
 | `agentdeck --version` | `[DONE]` | Print bundled/installed runtime version. |
 | `agentdeck runtime <install\|status>` | `[DONE]` | Install/upgrade runtime behind `launcher.cjs` or inspect `current.json`. |
-| `agentdeck uninstall` | `[NEW]` | Cleanly remove AgentDeck-owned hooks & MCP registrations (preserving unrelated entries). |
-| `agentdeck quotas [codex\|claude\|antigravity\|copilot] [--refresh]` | `[EXTEND]` | Read shared quota snapshot(s); bare `quotas [--refresh]` preserves existing Codex JSON output. |
+| `agentdeck uninstall` | `[EXTEND]` | Cleanly remove AgentDeck-owned hooks (`[DONE]`) & MCP registrations (Milestone E), preserving unrelated entries. |
+| `agentdeck quotas [codex\|claude\|antigravity\|copilot] [--account <id>\|--all-accounts] [--refresh]` | `[EXTEND]` | Read shared quota snapshot(s); bare `quotas [--refresh]` preserves existing single-object Codex JSON output, while `--all-accounts` returns multi-account `AccountQuotaCardSnapshot[]`. |
 | `agentdeck claude-statusline [config]` | `[DONE]` | Zero-credential Claude Code statusline feed & snippet generator. |
 | `agentdeck events` / `agentdeck sessions` | `[DONE]` | Inspect recent sanitized events (<=50) or live session projections. |
 | `agentdeck alerts [settings key=value ...]` | `[DONE]` | Inspect or update shared `~/.agentdeck/alerts.json`. |
@@ -264,21 +380,29 @@ Statuses reflect the verified codebase audit of `D:\Projects\AgentDeck`: `[DONE]
 | `agentdeck analytics <summary\|daily\|monthly\|sessions\|projects\|insights\|compare\|export\|pricing\|config\|inventory\|rebuild\|clear> [...]` | `[NEW]` | Full standalone Deep Usage Analytics CLI usable with VS Code closed (aligned tables or `--json`, local SVG/Markdown/CSV/JSON export). |
 | Internal launcher routes: `hook <provider> <event>`, `mcp <agent>`, `deliver-alert <id>`, `watch-quota-resets` | `[EXTEND]` | Invoked by hooks, MCP hosts, and detached supervisors. |
 
-### VS Code Commands (`package.json#contributes.commands` — Deep Usage Analytics Additions)
-| Command ID | Title | Purpose |
-| :--- | :--- | :--- |
-| `agentDeck.openAnalytics` | `AgentDeck: Open Usage Analytics` | Opens/reveals singleton Main Editor `"AgentDeck: Usage Analytics"` panel (accepts optional `{ provider, accountId, tab }`). |
-| `agentDeck.analytics.rebuildIndex` | `AgentDeck: Rebuild Usage Analytics Index…` | Quick-pick provider (`Codex`, `Claude Code`, `Antigravity`, `All`) to rebuild derived UTC-hour index from read-only logs. |
-| `agentDeck.analytics.exportHeatmap` | `AgentDeck: Export Usage Heatmap (SVG)…` | Opens Explorer directly on the `Export` tab with Activity Heatmap preview selected. |
-| `agentDeck.analytics.refreshPricing` | `AgentDeck: Refresh Token Pricing Catalog` | Explicit manual single-flight LiteLLM pricing refresh (zero background network calls). |
-| `agentDeck.analytics.clearDerivedData` | `AgentDeck: Clear Derived Usage Analytics…` | Lists exact targets under `~/.agentdeck/analytics/` and clears after modal confirmation (never deletes source logs). |
+### Master VS Code Commands (`package.json#contributes.commands`)
+| Command ID | Title | Milestone / Status | Purpose |
+| :--- | :--- | :--- | :--- |
+| `agentDeck.open` | `AgentDeck: Open Dashboard` | `[DONE]` | Focus the AgentDeck Activity Bar sidebar webview. |
+| `agentDeck.refresh` | `AgentDeck: Refresh Quotas` | `[DONE]` | Refresh quotas and return `CodexQuotaSnapshot` (preserves `test/vscode-smoke.cjs` contract). |
+| `agentDeck.refreshAll` | `AgentDeck: Refresh All Providers & Accounts` | Milestone B/F | Force refresh across all enabled providers and saved accounts (returns `AccountQuotaCardSnapshot[]`). |
+| `agentDeck.togglePercentMode` | `AgentDeck: Toggle Used / Left Display` | Milestone F | Toggle `agentDeck.display.percentMode` (`used` ↔ `left`); trusted in status bar tooltip. |
+| `agentDeck.snoozeAlerts` | `AgentDeck: Mute / Snooze Alerts` | Milestone F | Toggle mute or quick snooze in `~/.agentdeck/alerts.json`; trusted in status bar tooltip. |
+| `agentDeck.switchAccount` | `AgentDeck: Switch Provider Account…` | Milestone C/F | Quick-pick saved Codex, Claude Code, or Antigravity account and execute atomic/guided switch. |
+| `agentDeck.showDiagnostics` | `AgentDeck: Show Diagnostics` | Milestone F | Open sanitized Diagnostics report (runtime sync, Zstd support, hooks, MCP, accounts, legacy extension conflicts). |
+| `agentDeck.uninstall` | `AgentDeck: Remove Hook & MCP Registrations` | `[EXTEND]` | Cleanly remove AgentDeck-owned user/workspace hook and MCP entries without touching unrelated user configs. |
+| `agentDeck.openAnalytics` | `AgentDeck: Open Usage Analytics` | Milestone H | Opens/reveals singleton Main Editor `"AgentDeck: Usage Analytics"` panel (accepts optional `{ provider, accountId, tab }`). |
+| `agentDeck.analytics.rebuildIndex` | `AgentDeck: Rebuild Usage Analytics Index…` | Milestone H | Quick-pick provider (`Codex`, `Claude Code`, `Antigravity`, `All`) to rebuild derived UTC-hour index from read-only logs. |
+| `agentDeck.analytics.exportHeatmap` | `AgentDeck: Export Usage Heatmap (SVG)…` | Milestone H | Opens Explorer directly on the `Export` tab with Activity Heatmap preview selected. |
+| `agentDeck.analytics.refreshPricing` | `AgentDeck: Refresh Token Pricing Catalog` | Milestone H | Explicit manual single-flight LiteLLM pricing refresh (zero background network calls). |
+| `agentDeck.analytics.clearDerivedData` | `AgentDeck: Clear Derived Usage Analytics…` | Milestone H | Lists exact targets under `~/.agentdeck/analytics/` and clears after modal confirmation (never deletes source logs). |
 
 ### VS Code Settings (`agentDeck.*`)
 | Setting Key | Type | Default | Scope | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
 | `agentDeck.display.percentMode` | `'used' \| 'left'` | `'used'` | application | Display quota as % used or % left. |
 | `agentDeck.privacy.maskEmails` | `boolean` | `true` | application | Mask emails in headers, tooltips, accounts, and diagnostics. |
-| `agentDeck.live.showChatTitles` | `boolean` | **`true`** | application | Show sanitized first-prompt titles in Live (opt-out; requires updating `package.json:50`, `docs/HOOK-MIGRATION.md:65`, `test/activity.test.cjs`, and `test/vscode-smoke.cjs` from prior `false` default). |
+| `agentDeck.live.showChatTitles` | `boolean` | **`true`** | application | Show sanitized first-prompt titles in Live (opt-out; default `true` shipped in Milestone A). |
 | `agentDeck.live.maskChatTitleEmails` | `boolean` | `true` | application | Mask emails inside Live chat titles. |
 | `agentDeck.refresh.activeIntervalMs` | `number` | `60000` | application | Background refresh cadence (`30000`–`300000`). |
 | `agentDeck.refresh.pauseWhenUnfocused` | `boolean` | `true` | application | Pause periodic polling while VS Code is unfocused. |
@@ -309,3 +433,21 @@ Statuses reflect the verified codebase audit of `D:\Projects\AgentDeck`: `[DONE]
   - `npm run build` cleans compiled `dist/` subtrees before `tsc` so deleted files never linger in archives.
   - Maintain a root `THIRD-PARTY-NOTICES.md` covering **Quota Nexus** (MIT), **Frenemy/Snitch** (MIT, Zakariya Syed + carried third-party notices), **Notifier** (MIT, Kamal Pulaparthi), **Codex Accounts Manager** (MIT, wannanbigpig), **Claude Code Usage** (`2.5.2`, MIT, GrowthJack — code/semantics attribution only; zero raster PNG assets reused), and vendored **`smol-toml`** (`1.9.1`, **BSD-3-Clause**).
   - Add `"THIRD-PARTY-NOTICES.md"` to `package.json#files` and bundle the exact same legal set (`LICENSE`, `THIRD-PARTY-NOTICES.md`, `dist/runtime/vendor/smol-toml/LICENSE`) into the repository, `dist/agentdeck.vsix`, `dist/agentdeck-*.tgz`, AND every staged `~/.agentdeck/runtime/releases/{sha256}/` (`install.ts#readBundle()`).
+
+---
+
+## 7. Release & Production Reliability Standards
+
+AgentDeck is engineered as a release-grade developer tool rather than a best-effort script collection. Every subsystem across Milestones B–H must enforce these reliability invariants:
+
+1. **Schema Versioning & Corrupt-State Quarantine:**
+   - All newly introduced persisted JSON files under `~/.agentdeck/` (`quotas/*.json`, `accounts/*/index.json`, `analytics/*.index.json`, `analytics/preferences.json`) carry an explicit `schemaVersion: number` and tolerate additive unknown fields from newer versions.
+   - If a derived/cached file fails JSON parsing or structural validation, quarantine a copy to `{file}.corrupt-{epochMs}` (retaining at most 3 quarantined copies per target), fall back cleanly to defaults or rebuild, and record a sanitized diagnostic entry — never crash activation or leave the UI blank.
+2. **Bounded External Boundaries & Backoff:**
+   - Every external boundary enforces explicit timeouts and size ceilings: stdin reads (`<=1000–1500ms`), local `agy` hub probes (`<=3000ms`), OAuth/network API requests (`<=10000–15000ms`), streaming log reads (per-pass byte/time budget + `lstat` concurrency `8`), and directory locks (`LockBusyError` + jittered retry).
+   - Repeated network failures, HTTP `429`/`5xx`, or stale `Reset due` windows use capped exponential backoff (with per-provider isolation so one failing provider never stalls sibling collectors).
+3. **Deterministic Resource & Concurrency Hygiene:**
+   - Zero unhandled promise rejections across extension and runtime entry points; every async command/RPC handler wraps failure paths in structured `RuntimeError` + `ui:feedback` so UI buttons (`Refresh`, `Switch`, `Apply`, `Export`) never stick disabled.
+   - All timers, file watchers, webview listeners, and `worker_threads` instances register deterministic cleanup via `vscode.Disposable` / `onDidDispose` / `deactivate`; all in-memory caches (`session-titles.ts`, Explorer snapshots, preview seals) are strictly bounded and cleared on disposal or privacy-toggle changes.
+4. **Structured Redacted Diagnostics (`agentDeck.showDiagnostics`):**
+   - Provide a single copy-safe diagnostics report covering: extension & installed companion runtime versions, standalone Node version & native Zstd support, per-provider collector/account/hook/MCP health, active legacy/coexisting extension conflict warnings, Windows `AGENTDECK_HOME` profile check, and recent sanitized OS/HTTP error codes — strictly scrubbed of tokens, emails (when masked), prompts, and raw secret paths.

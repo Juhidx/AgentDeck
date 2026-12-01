@@ -1,12 +1,56 @@
 # AgentDeck Core Flows & State Machines
 
-This document defines the exact runtime flows, hook contracts, and state transitions for AgentDeck. Every diagram reflects SOL 6.2's existing invariants plus target contracts for remaining milestones.
+This document defines the release-grade runtime flows, state machines, failure/recovery paths, and provider boundary contracts for **AgentDeck**. Every diagram reflects the live codebase invariants on `main` alongside the target contracts for Milestones B–H.
+
+> **Reading rule:** Diagrams use standard Mermaid (`flowchart`, `sequenceDiagram`, `stateDiagram-v2`). Every external boundary (disk I/O, stdin, child processes, locks, network APIs) must obey the bounded-timeout, atomic-write, and failure-isolation invariants specified alongside each flow.
 
 ---
 
-## 1. Hook Dispatch → Event Store → Alert Router → Detached Delivery
+## 1. Extension Activation, Runtime Sync, Legacy Coexistence & Multi-Window Coordination
 
-All managed provider hooks invoke the single stable per-user launcher (`~/.agentdeck/launcher.cjs hook {provider} {event}`). Hot-path beat hooks must complete in **`<150ms`**, perform **zero network I/O**, bound stdin reads, and never disrupt the host CLI on failure.
+Activation must never block VS Code startup or webview mount on network calls, heavy log scans, or missing standalone Node installations. Multiple VS Code windows share `~/.agentdeck/` safely via locks, TTL caches, and per-window focus leases.
+
+```mermaid
+flowchart TD
+  ACT["VS Code Activation (onStartupFinished)"] --> REG["Register Sidebar WebviewView, Status Bars, Commands, Analytics Serializer"]
+  REG --> CACHE_INIT["Webview mounts -> flush cached init RPC immediately (under 100ms, 0 network)"]
+
+  ACT --> SYNC["Background: syncInstalledRuntime(AGENTDECK_HOME)"]
+  SYNC --> NODE{"Standalone Node >=20 resolvable?"}
+  NODE -- No --> WARN_NODE["Log actionable setup guide to OutputChannel (extension stays usable read-only)"]
+  NODE -- Yes --> LOCK_RT["Acquire runtime/install.lock (LockBusyError retry + dead-PID reclaim)"]
+  LOCK_RT --> VER{"Bundled version > installed OR launcher missing?"}
+  VER -- Downgrade or equal --> SKIP_RT["Keep newer/current release (downgrade guard)"]
+  VER -- Upgrade or fresh --> STAGE["Stage immutable releases/{sha256} (incl. LICENSE + THIRD-PARTY-NOTICES + smol-toml) -> atomic current.json + launcher.cjs -> prune releases >7d"]
+
+  ACT --> MIG{"globalState quotaNexusImported marker set?"}
+  MIG -- No --> IMPORT["One-shot non-destructive import of quotaNexus.* settings & quota history (never overwrites edited agentDeck.*)"]
+  IMPORT --> MARK["Persist globalState marker"]
+  MIG -- Yes --> COEX
+
+  ACT --> COEX["Detect coexisting extensions via vscode.extensions.getExtension / packageJSON.name"]
+  COEX --> COEX_HIT{"Notifier / Quota Nexus / Snitch / Codex Accounts Mgr / Claude Code Usage active?"}
+  COEX_HIT -- Yes --> DIAG_WARN["Record specific conflict warnings in Diagnostics (e.g., auth.json race, Claude OAuth write-back, duplicate hooks)"]
+  COEX_HIT -- No --> POLL
+
+  ACT --> FOCUS["Focus lease: utimes(editor-focus/{pid}-{uuid}.focus) every 3s while focused (10s TTL, -2s skew tolerance)"]
+  ACT --> POLL["Window-scoped refresh scheduler (pauseWhenUnfocused + reset-deadline timer)"]
+  POLL --> MW{"Another window refreshed within TTL or holds lock?"}
+  MW -- Yes --> REUSE["Read shared ~/.agentdeck/quotas/ snapshot (0 duplicate API calls)"]
+  MW -- No --> RUN_Q["Run QuotaRefreshCoordinator across enabled providers & saved accounts"]
+  ACT --> DISP["Extension deactivate / view dispose -> cancel timers, watchers, analytics workers, clear memory title cache"]
+```
+
+### Startup & Multi-Window Invariants
+1. **Zero Startup Blocking:** Sidebar `init` flushes immediately from cached snapshots and `~/.agentdeck/alerts.json`; fresh reads stream in asynchronously via `quotas:update`, `live:update`, `alerts:update`, `accounts:update`, and `relay:update`.
+2. **Electron Safety:** Any detached background spawn (`deliver-alert`, `watch-quota-resets`, `durable-runner`) resolves `installedRuntime(home).node` + `launcherPath(home)` — **never** `process.execPath` (`Code.exe`).
+3. **Corrupt State Resilience:** If any derived JSON file (`quotas/*.json`, `alerts.json`, `quota-resets.json`, `analytics/*.index.json`) fails JSON parse or schema validation, quarantine a copy to `{file}.corrupt-{epochMs}` (bounded), fall back to safe defaults/rebuild, and surface a sanitized diagnostic — never crash activation.
+
+---
+
+## 2. Hook Dispatch → Event Store → Alert Router → Detached Delivery
+
+All managed provider hooks invoke the single stable per-user launcher (`~/.agentdeck/launcher.cjs hook {provider} {event}`). Hot-path beat hooks must complete in **`<150ms`**, perform **zero network I/O**, bound stdin reads (`<=1500ms` default, `<=1000ms` for 3s-capped hooks), and never disrupt the host CLI on failure.
 
 ```mermaid
 sequenceDiagram
@@ -24,11 +68,11 @@ sequenceDiagram
   else Runtime loaded
     L->>D: dispatchHook(provider, eventName)
     D-->>CLI: Write required neutral stdout immediately before I/O
-    D->>D: readStdinJson(bounded timeout <=1500ms) + normalizeHook()
+    D->>D: readStdinJson(bounded timeout <=1000-1500ms) + adapter.normalizeHook()
     D->>ES: Write sanitized AgentEvent (staged in .tmp/) + update per-session file + write lock-free token to events/.seq
     alt Alertable kind (completion / input / failure)
       D->>AR: routeAgentEvent(event)
-      AR->>AR: Check dedupe, mute, snooze, category, focus lease, min turn duration
+      AR->>AR: Check dedupe, mute, snooze, category, focus lease (-2s..10s), min turn duration
       alt Delivery == queued
         AR-->>D: { id, delivery: queued }
         D->>DT: spawn(installedRuntime.node, [launcher.cjs, deliver-alert, id], detached) + unref()
@@ -45,13 +89,13 @@ sequenceDiagram
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Codex** | `$CODEX_HOME/hooks.json` (`~/.codex/hooks.json`) | JSON (`hooks.{Event}[].hooks[]`) | `SessionStart`, `SessionEnd`, `UserPromptSubmit` (`async`), `PostToolUse` (`async`), `PermissionRequest`, `SubagentStart`, `SubagentStop`, `Stop`, `Interrupt` | `Stop`, `SubagentStop`: `{}\n` | **`3s`** on `SessionEnd`/`Interrupt`; `5s` others | Preserve AgentDeck's existing array position on idempotent re-apply so `[hooks.state]` SHA-256 trust hashes do not churn; warn user to trust in `/hooks` on changes; `commandWindows` on Windows. |
 | **Claude Code** | `$CLAUDE_CONFIG_DIR/settings.json` (`~/.claude/settings.json`) | JSON (`hooks.{Event}[].hooks[]`, exec-form `{ command, args }`) | `SessionStart`, `SessionEnd`, `UserPromptSubmit` (`async`), `PostToolUse` (`async`), `PostToolUseFailure`, `PermissionRequest`, `Notification` (`permission_prompt`, `idle_prompt`), `SubagentStart`, `SubagentStop`, `Stop`, `StopFailure` | Empty stdout | `5s` | Exec-form `args` avoids shell quoting completely; token-based legacy matcher catches `claude-beat.mjs` (`""`, `beat`, `done`, `substart`, `subdone`) with double-quoted Windows node paths and unquoted POSIX Notifier paths; preserve third-party `claude-notifications` (`AskUserQuestion` + `hook-user-prompt.cjs`). |
-| **Antigravity** | `~/.gemini/config/hooks.json` (owned `"agentdeck"` namespace) and workspace `.agents/hooks.json` | JSON | `PreInvocation`, `PostToolUse`, `Stop` (+ subagent enrichment via `AgyFeed`) | Empty stdout | `5s` | Write into owned **`"agentdeck"`** namespace (never overwrite unrelated namespaces); `--replace-legacy` removes recognized Frenemy/Notifier handlers from `"snitch"` / global / workspace configs while preserving `PreInvocation`. Test global+workspace coexistence before picking default scope; deduplicate by `(sessionId, toolCallId/turnId)` if both fire. |
+| **Antigravity** | Default: `~/.gemini/config/hooks.json` (owned `"agentdeck"` namespace); optional `--workspace`: `{workspace}/.agents/hooks.json` | JSON (namespaced object) | `PreInvocation`, `PostToolUse`, `Stop` (+ subagent enrichment via `AgyFeed`) | Empty stdout | `5s` | Default to global `"agentdeck"` namespace in `~/.gemini/config/hooks.json` (never overwrite sibling namespaces); `--workspace` targets `.agents/hooks.json`; `--replace-legacy` removes recognized Frenemy/Notifier handlers from `"snitch"` / global / workspace configs while preserving `PreInvocation`. Deduplicate by `(sessionId, toolCallId/turnId)` if both global and workspace scopes fire. |
 | **Cursor** | `$CURSOR_HOME/hooks.json` or `{workspace}/.cursor/hooks.json` | JSON (`version: 1`, flat `hooks.{event}[]`) | `sessionStart`, `sessionEnd`, `beforeSubmitPrompt`, `postToolUse`, `postToolUseFailure`, `subagentStart`, `subagentStop`, `stop` | `subagentStart`: `{"permission":"allow"}\n`; `stop`, `subagentStop`: `{}\n`; `beforeSubmitPrompt`: empty | `5s` (`failClosed: false`) | Replace legacy Notifier entries including `beforeShellExecution`, `beforeMCPExecution`, `afterAgentResponse`; prefer native quoting over PowerShell CLR wrapper whenever safe (`<150ms` budget). Cursor exposes no approval/input hook today — document as unsupported in Diagnostics. |
 | **Kimi Code** | `$KIMI_CODE_HOME/config.toml` (`~/.kimi-code/config.toml`) | TOML (`[[hooks]]` tables via vendored `smol-toml`) | `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `TurnStarted`, `PostToolUse`, `PostToolUseFailure`, `PermissionRequest`, `PermissionResult`, `Stop`, `StopFailure`, `Interrupt`, `SubagentStart`, `SubagentStop` | Empty stdout | `5s` | Preserve BOM, CRLF/LF, comments, and unrelated TOML tables; verify round-trip AST equality before write; token-based legacy matcher handles double-quoted Windows node paths too. |
 
 ---
 
-## 2. Live Session & Subagent Lifecycle State Machine
+## 3. Live Session & Subagent Lifecycle State Machine
 
 Aligned with `src/shared/sessions.ts` and extended for per-session files (`~/.agentdeck/sessions/{hash}.json`), `~/.fleet`, `AgyFeed`, and Codex forked-rollout subagents.
 
@@ -88,80 +132,107 @@ stateDiagram-v2
 ```
 
 ### Deduplication, Concurrency & Reconciliation Rules
-1. **Multi-Turn Subagent Fix**: `event-store.ts` and `alerts/router.ts` must ONLY treat `parentSessionId` as a strong deduplication key without `turnId` for lifecycle-once events (`SubagentStart`, `SubagentStop`). Multi-turn subagents emitting `UserPromptSubmit` / `Stop` without `turnId` must NOT be suppressed.
-2. **Per-Session Storage (Zero Global Lock Contention)**: Store one compact file per session (`~/.agentdeck/sessions/{sha256(provider:sessionId)}.json`) holding `last` (1 latest action) + `trail` (up to 5 prior actions = 6 total), `turnStartedAt` (for `minimumDurationSeconds`), `projectLabel` (basename only), `contextPercent`, and `accountLabel`. Sibling sessions never lock against each other and 300+ tool calls on session A can never evict active/24h-silent session B.
-3. **Lock-Free Change Notification**: After publishing an event file (staged in `~/.agentdeck/.tmp/`), write a unique token `${Date.now()}-${randomUUID()}` atomically to `events/.seq`. `ActivityPanel` watches `.seq` (no read-modify-write, no lock, no NTFS 15.6ms `mtime` race).
-4. **Source Reconciliation**: Merge hook events and log readers (`AgyFeed`, Codex forked rollouts) by `(provider, sessionId)`: Antigravity subagents (`SYSTEM_MESSAGE` / non-`USER_EXPLICIT`) stay owned by the unified Antigravity reader; Codex forked rollouts preserve their `ordinal: 0` subagent `session_meta` instead of letting the parent's `ordinal: 1` `session_meta` overwrite `meta.id`.
+1. **Multi-Turn Subagent Rule:** `event-store.ts` and `alerts/router.ts` ONLY treat `parentSessionId` as a strong deduplication key without `turnId` for lifecycle-once events (`SubagentStart`, `SubagentStop`). Multi-turn subagents emitting `UserPromptSubmit` / `Stop` without `turnId` must NOT be suppressed.
+2. **Per-Session Storage (Zero Global Lock Contention):** Store one compact file per session (`~/.agentdeck/sessions/{sha256(provider:sessionId)}.json`) holding `last` (1 latest action) + `trail` (up to 5 prior actions = 6 total, never duplicating `last`), `turnStartedAt` (for `minimumDurationSeconds`), `projectLabel` (basename only), `contextPercent`, `accountLabel`, and `dismissedAt`. Sibling sessions never lock against each other and 300+ tool calls on session A can never evict active/24h-silent session B; inactive sessions prune after 7 days.
+3. **Lock-Free Change Notification:** After publishing an event file (staged in `~/.agentdeck/.tmp/`), write a unique token `${Date.now()}-${randomUUID()}` atomically to `events/.seq`. `ActivityPanel` watches `.seq` (no read-modify-write, no lock, no NTFS 15.6ms `mtime` race).
+4. **Source Reconciliation:** Merge hook events and log readers (`AgyFeed`, Codex forked rollouts, `~/.fleet`) by `(provider, sessionId)`: Antigravity subagents (`SYSTEM_MESSAGE` / non-`USER_EXPLICIT`) stay owned by the unified Antigravity reader; Codex forked rollouts preserve their `ordinal: 0` subagent `session_meta` instead of letting the parent's `ordinal: 1` `session_meta` overwrite `meta.id`. Dismissing a row (`Remove this row`) sets `dismissedAt` on the session projection without deleting underlying provider logs; a subsequent new turn clears `dismissedAt`.
 
 ---
 
-## 3. Quotas, Pace Forecast, Usage Limit Reset Grants & Window Reset Watcher
+## 4. Quotas, All-Account Refresh, Pace Forecast, Reset Grants & Window Reset Watcher
+
+Every saved account for multi-account providers (`codex`, `claude`, `antigravity`) renders as its own independent card in the sidebar. Periodic refresh updates **all tracked saved accounts** within each provider's privacy and capability boundary, so accounts used in another browser or window remain visible at all times.
 
 ```mermaid
 flowchart TD
-  TRIG["Trigger: Activation / Window Focus / Manual Refresh / Scheduled Window Reset / Statusline Push"] --> CACHE{"Per-(provider, profileHash, accountId) cache fresh?"}
-  CACHE -- Yes --> UI["Return cached ProviderQuotaSnapshot"]
-  CACHE -- No --> LOCK["Acquire short mutex (locks.ts) and re-check cache"]
-  LOCK --> COLLECT["Run Provider Collector across ALL saved accounts (Codex rollout + saved OAuth accounts + opt-in grants / Claude statusline + read-only OAuth per saved profile / Antigravity agy hub per saved account / Copilot GitHub or gh / Cursor and Kimi activity)"]
-  COLLECT --> SAVE["Write snapshot to ~/.agentdeck/quotas/ and append rolling sample to quotas/history/"]
-  SAVE --> PACE["Compute Pace and Burn Rate (window elapsed % for tick, %/hr burn if >=2 samples and >=5m elapsed)"]
-  SAVE --> GRANTS["Surface UsageResetGrant[] read-only sorted soonest expiration first to Quotas UI dropdown"]
+  TRIG["Trigger: Activation / Window Focus / Manual Refresh / Scheduled Window Reset / Statusline Push"] --> ENUM["Enumerate enabled providers & saved accounts from accounts/{provider}/index.json"]
+  ENUM --> CACHE{"Per-(provider, profileHash, accountId) cache fresh?"}
+  CACHE -- Yes --> UI["Emit cached AccountQuotaCardSnapshot[]"]
+  CACHE -- No --> LOCK["Acquire short mutex (locks.ts) & re-check cache"]
+  LOCK --> SPLIT{"Provider collector & account role"}
+
+  SPLIT -- "Codex (active account)" --> CX_ACT["Read local rollout (fast, 0 network: 5h/wk + context + 10 convs); merge OAuth usage/grants if saved or fetchResetGrants=true"]
+  SPLIT -- "Codex (non-active saved acct)" --> CX_OTH["Poll ChatGPT/Codex OAuth usage endpoint (+ opt-in read-only reset grants; NEVER /consume); optional Codex-only token refresh if enabled"]
+  SPLIT -- "Claude (active account)" --> CC_ACT["Always read passive statusLine (0 credentials); if fetchUsageLimits=true merge read-only OAuth limits + grants (curl JA3/JA4 403 fallback)"]
+  SPLIT -- "Claude (non-active saved acct)" --> CC_OTH{"fetchUsageLimits == true?"}
+  CC_OTH -- Yes --> CC_API["Read-only OAuth poll (NEVER refresh/mutate token; expired -> auth-required)"]
+  CC_OTH -- No --> CC_DEG["Retain last cached snapshot + opt-in hint (0 network calls)"]
+  SPLIT -- "Antigravity (all accounts)" --> AG_ALL["Scan live local agy hub server(s) (active + any concurrent signed-in hubs) + active transcript context (10 convs); inactive saved accounts keep last capturedAt snapshot"]
+  SPLIT -- "Copilot" --> CP_ALL["Auth chain: VS Code GitHub sign-in -> gh CLI -> local config -> Premium quota (or auth-required/unavailable)"]
+  SPLIT -- "Cursor / Kimi" --> CK_ALL["Hook-derived session activity status only (never fabricate quota %)"]
+
+  CX_ACT & CX_OTH & CC_ACT & CC_API & CC_DEG & AG_ALL & CP_ALL & CK_ALL --> SAVE["Atomic write to quotas/{provider}-{profileHash}[-{accountId}].json + append to quotas/history/ (180d boundary-preserving compaction)"]
+  SAVE --> PACE["calculateQuotaPace(): window elapsed % tick, burnRate %/hr (if >=2 samples, >=5m 5h / >=60m wk, fresh, no counter drop)"]
+  SAVE --> GRANTS["Sort UsageResetGrant[] read-only soonest expiration first"]
   SAVE --> SCHED["Update WindowResetSchedule in quota-resets.json (keyed by provider + profileHash + accountId, 60s jitter bucket)"]
-  SAVE --> LOWQ{"Any window <= lowQuota threshold or autoSwitch threshold?"}
-  LOWQ -- Low quota crossed --> ALERT_LOW["routeAlert(lowQuota) once per reset cycle"]
-  LOWQ -- Auto-switch opted in and unlocked --> ASW["Trigger Multi-Account Auto-Switch Flow"]
-  SCHED --> WATCH{"Detached watch-quota-resets running and quotaReset enabled?"}
-  WATCH -- Not running and enabled --> SPAWN["Spawn standalone Node via launcher.cjs (detached, guarded by leader lock)"]
+  SAVE --> LOWQ{"Any window <= lowQuota threshold OR active account <= autoSwitch threshold?"}
+  LOWQ -- Low quota crossed --> ALERT_LOW["routeAlert(lowQuota) once per reset cycle (critical supersedes warning on first sight)"]
+  LOWQ -- Auto-switch opted in & unlocked --> ASW["Trigger Multi-Account Auto-Switch Flow (Section 5)"]
+  SCHED --> WATCH{"Detached watch-quota-resets running & quotaReset enabled?"}
+  WATCH -- Not running & enabled --> SPAWN["Spawn standalone Node via launcher.cjs (detached, leader lock)"]
   WATCH -- At deadline within 30m catch-up --> FIRE["routeQuotaReset() -> non-blocking desktop delivery -> mark handled"]
-  PACE --> UI
-  GRANTS --> UI
+  PACE & GRANTS --> UI
 ```
 
 ### Critical Disambiguation & Edge Cases
-- **Window Reset Watcher Hygiene**: Inside its 15s loop, `watch-quota-resets` must re-read `alerts.json` settings and exit cleanly when `!desktopEnabled || !quotaReset`; wrap transient file reads in retry; dispatch `deliverDesktopAlert` non-blockingly so an 8s OS toast stall never delays sibling alerts. Scheduled window reset alerts fire for **all tracked saved accounts** (including optional masked `accountLabel` in the toast body, e.g., `Codex (Juho Work) · 5-hour window reached its scheduled reset`).
-- **Claude Precedence & Token Policy**: Passive `claude-statusline` readings require zero credentials and stay always-available. When opt-in `agentDeck.claudeCode.fetchUsageLimits` is enabled, read Claude's token **strictly read-only** (never refreshing or mutating it), normalize `resets_at` across ISO-8601 strings / epoch seconds / epoch milliseconds, and merge OAuth limits + `UsageResetGrant[]` with statusline context cleanly.
-- **Pace Boundary Guards**: Never emit `NaN`, `Infinity`, or noisy spikes (`999%/hr`). Require **`>=2` samples** in the current window and **`>=5m` elapsed** before displaying a burn rate; if `burnRate <= 0`, display `"Stable at current pace"`.
-- **Expired Windows**: Any window with `resetsAt <= now` displays `"Reset due"` / `0%` effective usage in the status bar and triggers a backoff-protected collector re-read.
+- **Window Reset Watcher Hygiene:** Inside its 15s loop, `watch-quota-resets` re-reads `alerts.json` settings and exits cleanly when `!desktopEnabled || !quotaReset`; wraps transient file reads in retry; dispatches `deliverDesktopAlert` non-blockingly so an 8s OS toast stall never delays sibling alerts. Scheduled window reset alerts fire for **all tracked saved accounts** (including optional masked `accountLabel` in the toast body, e.g., `Codex (Juho Work) · 5-hour window reached its scheduled reset`).
+- **Claude Read-Only Token Rule:** Passive `claude-statusline` readings require zero credentials and stay always-available. When opt-in `agentDeck.claudeCode.fetchUsageLimits` is enabled, read Claude's token **strictly read-only** (never refreshing or mutating `.credentials.json` or macOS Keychain; default-profile-only Keychain lookup), normalize `resets_at` across ISO-8601 strings / epoch seconds / epoch milliseconds, fall back to read-only `curl` on JA3/JA4 `403`, and surface `auth-required` cleanly if expired.
+- **Codex Rollout vs. OAuth Precedence:** For the active Codex account, local rollouts always provide zero-network context window & 10-conversation data; when saved OAuth usage is also available, prefer the fresher `observedAt` rate-limit reading and surface `UsageResetGrant[]` read-only when `agentDeck.codex.fetchResetGrants` is enabled.
+- **Pace Boundary Guards:** Never emit `NaN`, `Infinity`, or noisy spikes (`999%/hr`). Require `>=2` samples in the current window and `>=5m` elapsed (5-hour) / `>=60m` or `>=5%` elapsed (weekly); withdraw forecasts on staleness (`>15m` for 5h, `>30m` for weekly); reset baseline on counter-drop discontinuity or `accountId` change; display `"Stable at current pace"` when `burnRate <= 0`.
+- **Expired Windows & Backoff:** Any window with `resetsAt <= now` displays `"Reset due"` / `0%` effective usage in the status bar and triggers an exponential backoff-protected collector re-read (preventing tight retry loops if upstream lags).
 
 ---
 
-## 4. Multi-Account Switch & Opt-In Auto-Switch Flow (Codex, Claude Code, Antigravity)
+## 5. Multi-Account Onboarding, Atomic Switch & Opt-In Auto-Switch
+
+AgentDeck supports multi-account lifecycle management for **Codex**, **Claude Code**, and **Antigravity**, while respecting each provider's actual credential ownership model.
 
 ```mermaid
 flowchart TD
-  START["Trigger: Manual Switch / CLI switch / Opt-in Auto-Switch on low 5h or weekly quota"] --> CHECK{"Auto-switch trigger?"}
-  CHECK -- Yes --> GATE{"Opt-in enabled, now > lockUntil, and valid candidate exists?"}
-  GATE -- No --> STOP["Do nothing (keep active account)"]
-  GATE -- Yes --> RANK["Rank saved accounts by best remaining weekly (and 5h if enabled) quota"]
-  CHECK -- Manual switch --> TARGET["Use user-selected target accountId"]
-  RANK --> TARGET
+  subgraph ONBOARD["Onboarding & Vault Maintenance (Accounts Drawer / CLI)"]
+    OB1["Action: Add OAuth / Guided Sign-In / Import Current / Import Legacy CAM / Backup & Restore"] --> OB2{"Provider"}
+    OB2 -- "Codex" --> OB_CX["Local OAuth PKCE flow OR import ~/.codex/auth.json OR import Codex Accounts Manager backup -> save secrets/{accountId}.json (0600) + redacted index.json"]
+    OB2 -- "Claude Code" --> OB_CC["Import current ~/.claude/.credentials.json (or macOS Keychain snapshot) -> save secrets/{accountId}.json (0600) + redacted index.json"]
+    OB2 -- "Antigravity" --> OB_AG["Guided Sign-In in Antigravity -> rescan agy hub -> record account + snapshot in accounts/antigravity/index.json (no local secret file)"]
+  end
 
-  TARGET --> LOCK["Acquire account vault lock (~/.agentdeck/accounts/{provider}/switch.lock)"]
-  LOCK --> SNAP["Backup active credential file to accounts/{provider}/backups/{YYYYMMDDTHHMMSSZ}-{shortId}.json (keep newest 10)"]
-  SNAP --> VERIFY["Verify target secret parses cleanly (Codex-only: optional background token refresh if enabled; Claude tokens stay read-only)"]
-  VERIFY -- Invalid or corrupt --> ABORT["Abort safely — active credential untouched, report sanitized error"]
-  VERIFY -- Valid --> SWAP["writeAtomically() target credential into provider home (Codex auth.json / Claude .credentials.json or Keychain / AG profile)"]
-  SWAP -- Write failed --> ROLLBACK["Restore backup bytes atomically and report error"]
-  SWAP -- Success --> META["Update accounts/{provider}/index.json (activeId, lockUntil)"]
-  META --> NOTIFY["Emit autoSwitch alert + invalidate active quota cache + refresh UI"]
-  NOTIFY --> APP{"Codex desktop app restart mode?"}
-  APP -- off --> DONE["Done"]
-  APP -- manual --> PROMPT["Show VS Code action: Restart Codex/ChatGPT app / Reload Window"]
-  APP -- auto --> RESTART["Gracefully restart Codex/ChatGPT app if detected"]
-  PROMPT --> DONE
-  RESTART --> DONE
+  subgraph SWITCH["Manual Switch & Opt-In Auto-Switch"]
+    START["Trigger: Card Switch button / Drawer / CLI switch / Opt-in Auto-Switch"] --> CHECK{"Auto-switch trigger?"}
+    CHECK -- Yes --> GATE{"Opt-in enabled, now > lockUntil, no active codex-accounts-manager conflict, & healthier candidate exists?"}
+    GATE -- No --> STOP["No-op (keep active account)"]
+    GATE -- Yes --> RANK["Rank saved accounts by highest remaining weekly (then 5h) quota"]
+    CHECK -- Manual switch --> TARGET["Selected target accountId"]
+    RANK --> TARGET
+
+    TARGET --> PROV{"Provider swap model"}
+    PROV -- "Antigravity (hub-managed)" --> AG_SW["Launch guided Antigravity account sign-in -> rescan agy hub -> update accounts/antigravity/index.json -> emit autoSwitch + refresh UI"]
+    PROV -- "Codex / Claude (credential-swapped)" --> LOCK["Acquire accounts/{provider}/switch.lock"]
+    LOCK --> SNAP["Backup active credential to backups/{YYYYMMDDTHHMMSSZ}-{shortId}.json (keep newest 10)"]
+    SNAP --> VERIFY["Verify target secret parses cleanly (Codex-only: optional background token refresh if enabled; Claude stays strictly read-only)"]
+    VERIFY -- Invalid or corrupt --> ABORT["Abort safely — active credential untouched, report sanitized error"]
+    VERIFY -- Valid --> SWAP["writeAtomically() target credential (Codex auth.json / Claude .credentials.json or macOS Keychain adapter)"]
+    SWAP -- Write failed --> ROLLBACK["Restore pre-switch backup bytes atomically & report error"]
+    SWAP -- Success --> META["Update accounts/{provider}/index.json (activeId, lockUntil)"]
+    META --> NOTIFY["Emit autoSwitch alert + invalidate active quota cache + refresh all cards"]
+    NOTIFY --> APP{"Codex desktop app restart mode?"}
+    APP -- off --> DONE["Done"]
+    APP -- manual --> PROMPT["Show VS Code action: Restart Codex/ChatGPT app / Reload Window"]
+    APP -- auto --> RESTART["Gracefully restart Codex/ChatGPT app if detected"]
+    AG_SW & PROMPT & RESTART --> DONE
+  end
 ```
 
 ### Multi-Account Safety & OS Notes
-1. **Claude Credential Storage Across OSes**: On Windows/Linux (and custom `CLAUDE_CONFIG_DIR`), swap `.credentials.json` atomically; on macOS, detect Keychain-managed credentials (`Claude Code-credentials`) and use a macOS Keychain adapter or report an explicit unsupported diagnostic rather than silently writing an unused file.
-2. **Legacy Extension Safety**: Detect `wannanbigpig.codex-accounts-manager` via `vscode.extensions.getExtension(...)` and warn before enabling auto-switch so two extensions never race on `~/.codex/auth.json`. Support one-click non-destructive import from active credentials AND from `Codex Accounts Manager` backups/shared JSON.
-3. **Zero Token Leakage**: `AutoSwitchEvent`, `alerts.json`, `events/`, and Diagnostics record only `accountId`, masked `accountLabel`, plan tier, and timestamp — never access or refresh tokens.
+1. **Claude Credential Storage Across OSes:** On Windows/Linux (and custom `CLAUDE_CONFIG_DIR`), swap `.credentials.json` atomically; on macOS, detect Keychain-managed credentials (`Claude Code-credentials`) and use a macOS Keychain adapter or report an explicit unsupported diagnostic rather than silently writing an unused file.
+2. **Antigravity Hub-Managed Accounts:** Antigravity accounts are authenticated by Antigravity itself (`agy` hub) rather than raw copied secret files; `accounts/antigravity/index.json` tracks known accounts, custom labels, ordering, active identity, and last observed snapshots.
+3. **Legacy Extension Safety:** Detect `wannanbigpig.codex-accounts-manager` via `vscode.extensions.getExtension(...)` and warn before enabling auto-switch so two extensions never race on `~/.codex/auth.json`. Support one-click non-destructive import from active credentials AND from `Codex Accounts Manager` backups/shared JSON.
+4. **Zero Token Leakage:** `AutoSwitchEvent`, `alerts.json`, `events/`, `quotas/`, and Diagnostics record only `accountId`, masked `accountLabel`, plan tier, and timestamp — never access or refresh tokens. On Windows, Diagnostics warns if `AGENTDECK_HOME` resolves outside `%USERPROFILE%`.
 
 ---
 
-## 5. Durable No-Kill Relay & Cross-Agent Delegation Flow
+## 6. Durable No-Kill Relay, Cross-Agent Delegation & Copilot MCP `notify`
 
-All 5 CLI adapters (**`codex`**, **`claude`**, **`agy`**, **`copilot`**, **`kimi`**) expose synchronous tools (`ask_{agent}`, `ask_{agent}_write`) and durable async tools (`ask_{agent}_start`, `ask_{agent}_write_start`, `ask_{agent}_job_status`, `ask_{agent}_job_cancel`, `crew_job_*`) via `launcher.cjs mcp {agent}`.
+All 5 CLI adapters (**`codex`**, **`claude`**, **`agy`**, **`copilot`**, **`kimi`**) expose synchronous tools (`ask_{agent}`, `ask_{agent}_write`) and durable async tools (`ask_{agent}_start`, `ask_{agent}_write_start`, `ask_{agent}_job_status`, `ask_{agent}_job_cancel`, `crew_job_status`, `crew_job_apply`, `crew_job_abandon`, `crew_job_recover`) via `launcher.cjs mcp {agent}`.
 
 ```mermaid
 sequenceDiagram
@@ -171,21 +242,26 @@ sequenceDiagram
   participant DJ as relay/durable-jobs.ts
   participant RUN as Detached durable-runner.ts
   participant SUP as OS Supervisor (~/.agentdeck/bin/JobObject or POSIX PGID)
-  participant WRK as Target CLI Worker (model and effort overrides)
-  participant FL as ~/.fleet/jobs + Alert Router
+  participant WRK as Target CLI Worker (model & effort overrides)
+  participant FL as ~/.fleet/jobs + EventStore + AlertRouter
 
   DRV->>MCP: ask_{agent}_write_start(prompt, workdir, allowed_files, model?, reasoning_effort?, timeout_seconds=0)
-  MCP->>DJ: Validate paths + idempotency_key + claim isolated staging workspace
+  MCP->>DJ: Validate paths + idempotency_key + check quota advisory (>=80% warn) + stage isolated workspace
   DJ->>RUN: Spawn detached runner (timeout_seconds=0 => unlimited, maxSilenceS=86400)
   DJ->>FL: Write ~/.fleet/jobs discovery pointer { jobId, workdir, durableRunDir }
   DJ-->>MCP: Return { job_id, workspace_job_id, status: running } immediately
   MCP-->>DRV: Immediate return (survives MCP timeout, relay restart, VS Code close)
 
   RUN->>SUP: Launch target CLI atomically inside non-breakaway Job Object or POSIX PGID
-  SUP->>WRK: Execute with piped stdin (Copilot), isolated cwd, model and effort flags
+  SUP->>WRK: Execute with piped stdin (Copilot), isolated cwd, model & effort flags
   loop While worker runs (even silent for hours)
     RUN->>FL: Update heartbeat + persist stdout.log, stderr.log, runner.log
     Note over RUN,WRK: timeout_seconds=0 => NEVER kill on silence or elapsed time
+  end
+
+  alt Copilot worker invokes best-effort MCP notify tool
+    WRK->>MCP: notify(kind, summary, sessionId?)
+    MCP->>FL: Normalize sanitized AgentEvent -> EventStore (.seq) -> AlertRouter (never blocks worker)
   end
 
   alt Driver calls ask_{agent}_job_cancel OR explicit timeout_seconds>0 expires
@@ -195,22 +271,59 @@ sequenceDiagram
   end
 
   SUP-->>RUN: Confirm 0 live processes => quiescence.state = verified_stopped
-  RUN->>FL: Mark fleet job done/failed + routeAlert(relayJob) -> detached OS notification
+  RUN->>FL: Mark fleet job done/failed/cancelled + routeAlert(relayJob) -> detached OS notification
   DRV->>MCP: ask_{agent}_job_status(job_id, working_directory)
   MCP-->>DRV: Return status, quiescence, log tails, enveloped output
   DRV->>MCP: crew_job_apply(working_directory, workspace_job_id)
-  MCP->>DJ: Verify quiescence == verified_stopped, allowed_files scope, no external drift -> atomic apply
+  MCP->>DJ: Enforce Isolated Write Workspace gates (Section 7) -> atomic apply
 ```
 
-### Non-Negotiable Delegation Guarantees
-1. **Default Unlimited Runtime**: `timeout_seconds` defaults to **`0`** (no watchdog kill) with `maxSilenceS = 86400` (24h) across all 5 adapters — including **Kimi** (upgraded from Frenemy 2.0.0's sync-only 570s cap).
-2. **Honest Windows Containment (Zero `node-gyp`)**: Carry over Frenemy 2.0.0's C# non-breakaway Windows Job Object supervisor (`KILL_ON_JOB_CLOSE`), compiled on-demand via built-in .NET `csc.exe` and cached **once per user** under `~/.agentdeck/bin/windows-job-supervisor-{hash}.exe` (NOT inside each project repo), while keeping per-run state in `{project}/.worker-state/durable-jobs/runs/{id}/`.
-3. **Cross-Workspace Discovery**: Every durable job writes a lightweight pointer `{ jobId, workdir, durableRunDir }` in `~/.fleet/jobs/` so the `Relay` tab discovers all running and recent durable jobs regardless of which folder VS Code has open.
-4. **Sync Backstops & Quota Advisory**: Preserve `agy`'s high sync backstop (`tool_timeout_sec = 3600`) and startup-retry/lock serialization. Surface non-blocking `QuotaAdvisory` warnings when a target adapter's active account is `>=80%` weekly used.
+### Non-Negotiable Delegation & MCP Migration Guarantees
+1. **Default Unlimited Runtime:** `timeout_seconds` defaults to **`0`** (no watchdog kill) with `maxSilenceS = 86400` (24h) across all 5 adapters — including **Kimi** (upgraded from Frenemy 2.0.0's sync-only 570s cap).
+2. **Honest Windows Containment (Zero `node-gyp`):** Carry over Frenemy 2.0.0's C# non-breakaway Windows Job Object supervisor (`KILL_ON_JOB_CLOSE`), compiled on-demand via built-in .NET `csc.exe` and cached **once per user** under `~/.agentdeck/bin/windows-job-supervisor-{hash}.exe` (NOT inside each project repo), while keeping per-run state in `{project}/.worker-state/durable-jobs/runs/{id}/`.
+3. **Cross-Workspace Discovery:** Every durable job writes a lightweight pointer `{ jobId, workdir, durableRunDir }` in `~/.fleet/jobs/` so the `Relay` tab discovers all running and recent durable jobs regardless of which folder VS Code has open.
+4. **MCP Migration Safety:** `agentdeck mcp plan|apply|remove|rollback <agent> [--replace-legacy]` migrates legacy Frenemy MCP registrations to `launcher.cjs mcp <agent>` using the same dry-run diff, base64 backup, concurrent-edit hash check, and unrelated-server preservation guarantees as `agentdeck hooks`.
+5. **Sync Backstops & Quota Advisory:** Preserve `agy`'s high sync backstop (`tool_timeout_sec = 3600`) and startup-retry/lock serialization. Surface non-blocking `QuotaAdvisory` warnings when a target adapter's active account is `>=80%` weekly used.
 
 ---
 
-## 6. Simple Sidebar → Deep Usage Explorer Handoff & UTC-Hour Worker Indexing
+## 7. Isolated Write Workspace (`crew_job_*`) State Machine
+
+Write delegations (`ask_{agent}_write_start`) execute in an isolated staging workspace so concurrent workers or failed runs never corrupt the user's working tree. Every `crew_job_*` tool enforces strict quiescence, scope, and external-drift verification.
+
+```mermaid
+stateDiagram-v2
+  [*] --> staged : ask_{agent}_write_start (validate workdir, allowed_files, base hashes)
+  staged --> running : Detached runner launches inside OS supervisor
+  running --> quiescing : Worker exits / cancel requested / explicit timeout reached
+  running --> orphaned : Runner heartbeat expired or host rebooted
+
+  orphaned --> quiescing : crew_job_recover (verify OS PID/JobObject dead & terminate stragglers)
+  quiescing --> verified_stopped : 0 live processes verified in process tree
+
+  verified_stopped --> preflight : crew_job_apply
+  preflight --> scope_rejected : Modified path outside allowed_files or symlink escape
+  preflight --> drift_blocked : Target file base hash changed externally since stage
+  preflight --> applied : All checks pass (atomic apply and release lock)
+
+  scope_rejected --> abandoned : crew_job_abandon (cleanup staging)
+  drift_blocked --> abandoned : crew_job_abandon (cleanup staging)
+  verified_stopped --> abandoned : crew_job_abandon (discard changes & cleanup)
+  staged --> abandoned : Launch failure rollback
+
+  applied --> [*]
+  abandoned --> [*]
+```
+
+### Workspace Safety Guarantees
+1. **Strict `verified_stopped` Gate:** `crew_job_apply` MUST refuse if `quiescence.state !== 'verified_stopped'`, preventing partial reads of files still being written by a live child process.
+2. **Path & Symlink Containment:** Every modified file in staging is checked against canonicalized `allowed_files` under `working_directory`; any path traversal (`..`) or symlink escaping the workspace transitions to `scope_rejected` without modifying a single target file.
+3. **Non-Destructive Drift Block:** If the user or another agent modified a target file after staging began, `crew_job_apply` halts in `drift_blocked`, preserving the staged artifacts so the driver can inspect diff (`crew_job_status` / `Review Diff`), recover, or cleanly `crew_job_abandon`.
+4. **Crash Recovery (`crew_job_recover`):** If a runner crashes or the machine reboots mid-run, `crew_job_recover` probes OS process identity/Job Object liveness, confirms zero surviving workers, transitions `orphaned → verified_stopped`, and unlocks safe inspection, apply, or abandon.
+
+---
+
+## 8. Simple Sidebar → Deep Usage Explorer Handoff & UTC-Hour Worker Indexing
 
 The Activity Bar sidebar (`agentDeck.dashboard`) stays completely dormant with respect to historical log scanning. Opening the singleton Main Editor `WebviewPanel` (`"AgentDeck: Usage Analytics"`) hydrates immediately from `~/.agentdeck/analytics/{provider}-{homeHash}.index.json` and offloads incremental byte-offset scanning to `node:worker_threads`.
 
@@ -224,13 +337,13 @@ sequenceDiagram
   participant SRC as Unified Source Readers (src/runtime/sources/)
   participant IDX as ~/.agentdeck/analytics/{provider}-{homeHash}.index.json
 
-  SB->>AP: ui:openAnalytics / agentDeck.openAnalytics({ provider, tab })
+  SB->>AP: ui:openAnalytics / agentDeck.openAnalytics({ provider?, accountId?, tab? })
   alt Panel already open
     AP->>AP: panel.reveal(panel.viewColumn, false) + postMessage(analytics:navigate)
   else Panel closed
     AP->>AP: createWebviewPanel('agentDeck.usageAnalytics', retainContextWhenHidden: false)
-    AP->>COORD: readCachedSnapshots() (instant, non-blocking)
-    AP-->>AP: postMessage(analytics:init) -> first paint in <100ms
+    AP->>COORD: readCachedSnapshots() + saved account summaries (instant, non-blocking)
+    AP-->>AP: postMessage(analytics:init) (first paint under 100ms)
   end
   AP->>COORD: refreshIncremental(provider) (single-flight + generation fence)
   COORD->>WRK: startPass(provider, budget, salt)
@@ -246,16 +359,21 @@ sequenceDiagram
   end
   WRK-->>COORD: Verified snapshot (dataRevision++)
   COORD-->>AP: analytics:snapshot (scroll-deferred 120ms/500ms live DOM patch)
-  Note over AP,WRK: !panel.visible pauses auto-refresh; Ctrl+W (onDidDispose) cancels worker and frees memory-only caches
+  opt User clicks saved account pill in Multi-Account Strip
+    AP->>COORD: analytics:selectAccount({ provider, accountId })
+    COORD-->>AP: Filter quota history & Weekly Value to accountId (home-wide token logs display explicit scope note)
+  end
+  Note over AP,WRK: !panel.visible pauses auto-refresh; Ctrl+W (onDidDispose) cancels worker and frees memory-only caches; WebviewPanelSerializer restores view state on reload
 ```
 
-### Indexing & Timezone Invariants
-- **Timezone-Agnostic UTC-Hour Index**: All three log-indexed providers (`claude`, `codex`, `antigravity`) store compact `YYYY-MM-DDTHH` buckets per file (spilling to UTC-day only if one file exceeds `720` distinct hours). Changing `preferences.timeZone` re-projects `Today`, `7d`, `30d`, `All Time`, and `Project Matrix` in memory with **zero** JSONL re-reads or disk rebuilds; clicking any date expands its 24-hour breakdown with **zero disk I/O**.
-- **Native Zstd Capability Detection**: For Codex `.jsonl.zst` archives, check `typeof zlib.createZstdDecompress === 'function'` (Node `>=22.15`). Validate the 18-byte RFC 8878 header (single explicit-size frame, no dictionary ID, hard ceilings `2 GiB` compressed / `4 GiB` decoded / `64 MiB` window) before streaming. On Node `20.x` (or older VS Code Electron hosts), flag `zstd-unsupported-runtime`, keep all `.jsonl` totals accurate, and optionally delegate `.jsonl.zst` reads to `installedRuntime().node` when standalone Node supports Zstd.
+### Indexing, Multi-Account Scope & Timezone Invariants
+- **Timezone-Agnostic UTC-Hour Index:** All three log-indexed providers (`claude`, `codex`, `antigravity`) store compact `YYYY-MM-DDTHH` buckets per file (spilling to UTC-day only if one file exceeds `720` distinct hours). Changing `preferences.timeZone` re-projects `Today`, `7d`, `30d`, `All Time`, and `Project Matrix` in memory with **zero** JSONL re-reads or disk rebuilds; clicking any date expands its 24-hour breakdown with **zero disk I/O**.
+- **Honest Multi-Account Scope in Explorer:** Because provider JSONL transcripts are stored per provider home directory (`{provider}-{homeHash}.index.json`) rather than per account ID, selecting a specific saved account pill (`analytics:selectAccount`) filters **quota history timelines and Weekly API-Equivalent Value** to that account while clearly annotating home-wide token/project totals (never fabricating per-account log attribution when the provider log omits account identity).
+- **Native Zstd Capability Detection:** For Codex `.jsonl.zst` archives, check `typeof zlib.createZstdDecompress === 'function'` (Node `>=22.15`). Validate the 18-byte RFC 8878 header (single explicit-size frame, no dictionary ID, hard ceilings `2 GiB` compressed / `4 GiB` decoded / `64 MiB` window) before streaming. On Node `20.x` (or older VS Code Electron hosts), flag `zstd-unsupported-runtime`, keep all `.jsonl` totals accurate, and optionally delegate `.jsonl.zst` reads to `installedRuntime().node` when standalone Node supports Zstd.
 
 ---
 
-## 7. Token Normalization, 4-Mode Pricing, Weekly Equivalent Value & Non-Summing Compare
+## 9. Token Normalization, 4-Mode Pricing, Weekly Equivalent Value & Non-Summing Compare
 
 ```mermaid
 flowchart TD
@@ -285,7 +403,7 @@ flowchart TD
 
 ---
 
-## 8. Preview-First Export, Sealed Opt-In BYOK Advice & Local Data Controls
+## 10. Preview-First Export, Sealed Opt-In BYOK Advice & Local Data Controls
 
 ```mermaid
 flowchart LR
@@ -304,7 +422,7 @@ flowchart LR
   end
 
   subgraph DATA["Local Data & Privacy Controls"]
-    D1["Value-Free Inventory Table\n(schema, size, counts, date range, network)"] --> D2["Granular Actions\nRebuild Index / Clear Quota History / Clear Advice / Clear BYOK Key / Reset UI / Clear All Derived"]
+    D1["Value-Free Inventory Table\n(schema, size, counts, date range, network)"] --> D2["Modal-Confirmed Granular Actions\nRebuild Index / Clear Quota History / Clear Advice / Clear BYOK Key / Reset UI / Clear All Derived"]
     D2 --> D3["Never modifies provider source logs or Claude credentials"]
   end
 ```
