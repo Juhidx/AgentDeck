@@ -71,12 +71,10 @@ export class QuotaHistory {
 }
 
 function retainSeries(rows: QuotaSample[], now: number): QuotaSample[] {
-  const recent = rows.filter(row => row.observedAt >= now - 8 * dayMs).slice(-recentSampleLimit);
   const boundaries: QuotaSample[] = [];
   let start: QuotaSample | undefined;
   let last: QuotaSample | undefined;
   for (const sample of rows) {
-    if (sample.observedAt >= now - 8 * dayMs) break;
     if (!start || sample.durationMinutes !== start.durationMinutes || !sameQuotaReset(sample.resetsAt, start.resetsAt)) {
       if (last && last !== start) boundaries.push(last);
       start = sample;
@@ -87,7 +85,12 @@ function retainSeries(rows: QuotaSample[], now: number): QuotaSample[] {
   if (last && last !== start) boundaries.push(last);
   // Five-hour cycles can repeat six times a day. Keep enough entries for both boundaries
   // across the retention period while capping unexpected provider rows.
-  return [...boundaries.slice(-2200), ...recent];
+  const cycleBoundaries = new Set(boundaries);
+  const recentCutoff = now - 8 * dayMs;
+  const recentDetails = rows.filter(sample => sample.observedAt >= recentCutoff && !cycleBoundaries.has(sample))
+    .slice(-recentSampleLimit);
+  const retained = new Set([...boundaries.slice(-2200), ...recentDetails]);
+  return rows.filter(sample => retained.has(sample));
 }
 
 function sameObservation(left: QuotaSample, right: QuotaSample): boolean {
