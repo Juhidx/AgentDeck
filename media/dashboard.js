@@ -185,7 +185,7 @@ function renderAntigravityQuota(snapshot) {
     if (!windows.length) continue;
     const heading = document.createElement('h4');
     heading.textContent = label;
-    groups.push(heading, ...windows.map(window => renderWindow(window)));
+    groups.push(heading, ...windows.map(window => renderWindow(window, snapshot.pace?.[`${pool}:${window.kind}`])));
   }
   const observed = document.createElement('p');
   observed.className = 'muted';

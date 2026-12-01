@@ -1,6 +1,10 @@
-import { AntigravityQuotaPool, AntigravityQuotaSnapshot, AntigravityQuotaWindow } from '../../shared/quotas';
+import { AntigravityQuotaPool, AntigravityQuotaSnapshot, AntigravityQuotaWindow, QuotaSample } from '../../shared/quotas';
 import { hash, json, object } from '../files';
 import { agentDeckHome, antigravityHomes } from '../paths';
+import { QuotaHistory } from '../quota-history';
+import { checkLowQuota } from '../quota-low';
+import { startQuotaResetWatcher } from '../quota-reset-watcher';
+import { rememberQuotaResets } from '../quota-resets';
 import { defaultQuotaAccount, quotaSnapshotPath } from '../quota-scope';
 import { AntigravityHubSource, antigravityRequestTimeoutMs } from '../sources/antigravity-source';
 import { SharedQuotaCache } from './shared-cache';
@@ -20,6 +24,7 @@ interface AntigravityCollectorOptions {
 
 export class AntigravityQuotaCollector {
   readonly provider = 'antigravity';
+  private readonly historyProfiles = new WeakMap<AntigravityQuotaSnapshot, string>();
 
   constructor(private readonly options: AntigravityCollectorOptions = {}) {}
 
@@ -32,7 +37,8 @@ export class AntigravityQuotaCollector {
     if (!hub) return unavailable;
 
     const home = this.options.home ?? agentDeckHome();
-    const file = quotaSnapshotPath(home, this.provider, json(dataRoots), defaultQuotaAccount);
+    const profile = json(dataRoots);
+    const file = quotaSnapshotPath(home, this.provider, profile, defaultQuotaAccount);
     const cache = new SharedQuotaCache(file, parseAntigravitySnapshot, {
       busySnapshot: unavailable, clock, waitMs: antigravityRequestTimeoutMs + 500,
     });
@@ -41,12 +47,29 @@ export class AntigravityQuotaCollector {
       if (!enabled()) return;
       try {
         const summary = await source.readQuotaSummary(hub);
-        if (enabled()) return { snapshot: normalizeAntigravityQuota(summary, clock()) };
+        if (enabled()) {
+          const reading = normalizeAntigravityQuota(summary, clock());
+          await new QuotaHistory(home, clock).record(reading, profile).catch(() => undefined);
+          await checkLowQuota(reading, profile, home, defaultQuotaAccount, clock()).catch(() => undefined);
+          return { snapshot: reading };
+        }
       } catch {
         if (enabled()) return { snapshot: unavailable };
       }
     }, scope);
-    return enabled() ? snapshot : disabled;
+    if (!enabled()) return disabled;
+    if (snapshot.status === 'available') {
+      this.historyProfiles.set(snapshot, profile);
+      await rememberQuotaResets(snapshot, profile, home, clock()).catch(() => undefined);
+      await startQuotaResetWatcher(home).catch(() => undefined);
+    }
+    return snapshot;
+  }
+
+  async readHistory(snapshot: AntigravityQuotaSnapshot): Promise<QuotaSample[]> {
+    const profile = this.historyProfiles.get(snapshot);
+    if (!profile) return [];
+    return new QuotaHistory(this.options.home ?? agentDeckHome(), this.options.clock).read(this.provider, profile);
   }
 }
 

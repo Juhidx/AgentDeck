@@ -8,7 +8,7 @@ import { CopilotQuotaCollector } from './copilot';
 
 interface QuotaCollector<P extends QuotaProvider> {
   collect(force: boolean): Promise<QuotaProviderSnapshot<P>>;
-  readHistory?(): Promise<QuotaSample[]>;
+  readHistory?(snapshot: QuotaProviderSnapshot<P>): Promise<QuotaSample[]>;
 }
 
 type QuotaCollectors = { [P in QuotaProvider]: QuotaCollector<P> };
@@ -38,9 +38,9 @@ export class QuotaCollectorRegistry {
     return Object.fromEntries(pairs) as QuotaSnapshots;
   }
 
-  async readHistory(provider: QuotaProvider): Promise<QuotaSample[]> {
+  async readHistory<P extends QuotaProvider>(provider: P, snapshot: QuotaProviderSnapshot<P>): Promise<QuotaSample[]> {
     try {
-      return await this.collectors[provider].readHistory?.() ?? [];
+      return await this.collectors[provider].readHistory?.(snapshot) ?? [];
     } catch {
       return [];
     }

@@ -9,6 +9,9 @@ const { test } = require('node:test');
 const { promisify } = require('node:util');
 const { AntigravityQuotaCollector, normalizeAntigravityQuota } = require('../dist/runtime/quotas/antigravity');
 const { AntigravityHubSource } = require('../dist/runtime/sources/antigravity-source');
+const { readQuotaResets } = require('../dist/runtime/quota-resets');
+const { processDueQuotaResets } = require('../dist/runtime/quota-reset-watcher');
+const { readAlerts } = require('../dist/runtime/alerts/store');
 
 const now = Date.parse('2026-12-01T08:00:00Z');
 const unavailable = { provider: 'antigravity', status: 'unavailable' };
@@ -118,6 +121,31 @@ test('collector shares refreshes, rechecks at reset, and scopes snapshots to a c
   token = 'fixture-second';
   await collector.collect();
   assert.equal(hits, 3);
+});
+
+test('both Antigravity pools deduplicate reset and low-quota alerts independently', async t => {
+  const home = await temporaryFixture(t);
+  const options = {
+    home, roots: () => [home], clock: () => now,
+    source: {
+      async discover() { return { pid: process.pid, port: 27102, token: 'fixture-token', modifiedAt: now }; },
+      async readQuotaSummary() {
+        return { response: { groups: ['Gemini', 'Claude and GPT'].map(displayName => ({
+          displayName, buckets: [{ window: '5h', remainingFraction: 0.1, resetTime: fiveHourReset }],
+        })) } };
+      },
+    },
+  };
+  await new AntigravityQuotaCollector(options).collect();
+  await new AntigravityQuotaCollector(options).collect(true);
+  const schedules = await readQuotaResets(home);
+  assert.deepEqual(schedules.map(entry => entry.pool).sort(), ['claude-gpt', 'gemini']);
+  await processDueQuotaResets(home, Date.parse(fiveHourReset));
+  await processDueQuotaResets(home, Date.parse(fiveHourReset));
+  const { history } = await readAlerts(home);
+  for (const category of ['quotaReset', 'lowQuota']) {
+    assert.deepEqual(history.filter(record => record.category === category).map(record => record.event.pool).sort(), ['claude-gpt', 'gemini']);
+  }
 });
 
 test('CLI queries only the advertised loopback hub and caches normalized readings', async t => {

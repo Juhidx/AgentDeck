@@ -29,6 +29,12 @@ test('pace uses same-cycle samples, ignores short spans and outliers, and foreca
   const noisy = quotaSample(primary(0), iso(now - 5 * minute));
   assert.deepEqual(calculateQuotaPace(current, iso(now), [noisy], now), { elapsedPercent: 80 });
   assert.equal(calculateQuotaPace(current, iso(now), [first], reset), undefined);
+  assert.deepEqual(calculateQuotaPace(current, iso(now), [first], now + 16 * minute), { elapsedPercent: 85.33333333333334 });
+  const beforeDrop = quotaSample(primary(81), iso(now - 10 * minute));
+  assert.deepEqual(calculateQuotaPace(current, iso(now), [first, beforeDrop], now), { elapsedPercent: 80 });
+  const afterDrop = quotaSample(primary(60), iso(now - 6 * minute));
+  const recovered = calculateQuotaPace(primary(65), iso(now), [first, beforeDrop, afterDrop], now);
+  assert.equal(recovered.burnRatePerHour, 50);
 });
 
 test('local history is bounded, deduplicated and isolated by provider home and account', async t => {
@@ -48,13 +54,28 @@ test('local history is bounded, deduplicated and isolated by provider home and a
   const directory = join(home, 'quotas', 'history');
   const file = (await readdir(directory)).find(name => name.endsWith('-acct_one.jsonl'));
   const samples = Array.from({ length: 270 }, (_, index) => quotaSample(primary(10), iso(reset - (280 - index) * minute)));
-  const expired = quotaSample(primary(2, reset - 9 * 24 * 60 * minute), iso(reset - (9 * 24 * 60 + 1) * minute));
+  const expired = quotaSample(primary(2, reset - 181 * 24 * 60 * minute), iso(reset - (181 * 24 * 60 + 1) * minute));
   await writeFile(join(directory, file), ['invalid fixture row', ...samples.concat(expired).map(sample => JSON.stringify(sample))].join('\n'));
   await history.record(snapshot, providerHome, 'acct_one');
   const saved = (await readFile(join(directory, file), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   assert.equal(saved.length, 256);
   assert.equal(saved.at(-1).usedPercent, 60);
   assert.ok(saved.every(sample => sample.resetsAt === reset));
+});
+
+test('older quota history retains both cycle boundaries and keeps model pools separate', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'AgentDeck quota boundaries '));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const history = new QuotaHistory(home, () => reset);
+  const oldReset = reset - 170 * 24 * 60 * minute;
+  for (const [offset, gemini, claude] of [[60, 10, 90], [30, 20, 91], [1, 30, 92]]) {
+    await history.record({
+      provider: 'antigravity', status: 'available', observedAt: iso(oldReset - offset * minute),
+      windows: [{ ...primary(gemini, oldReset), pool: 'gemini' }, { ...primary(claude, oldReset), pool: 'claude-gpt' }],
+    }, home);
+  }
+  const rows = await history.read('antigravity', home);
+  assert.deepEqual(rows.map(row => [row.pool, row.usedPercent]), [['gemini', 10], ['gemini', 30], ['claude-gpt', 90], ['claude-gpt', 92]]);
 });
 
 test('Codex quota collection and the Claude statusline record history through the CLI', async t => {

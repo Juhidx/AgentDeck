@@ -12,11 +12,13 @@ export async function checkLowQuota(snapshot: UsageQuotaSnapshot, providerHome: 
     const window = resetWindow(reading.durationMinutes);
     const sample = quotaSample(reading, snapshot.observedAt);
     if (!window || !sample || sample.resetsAt <= now || sample.observedAt > now) continue;
-    const scope = hash(json([snapshot.provider, providerHome, accountId, window]));
+    const pool = reading.pool;
+    const scope = hash(json([snapshot.provider, providerHome, accountId, window, ...(pool ? [pool] : [])]));
     const alert = await routeLowQuota({
       kind: 'quota.low', provider: snapshot.provider, occurredAt: new Date(now).toISOString(), window,
       resetsAt: new Date(sample.resetsAt).toISOString(), usedPercent: sample.usedPercent,
       ...(accountId !== defaultQuotaAccount && { accountId }),
+      ...(pool && { pool }),
     }, scope, home, now);
     if (alert?.delivery === 'queued') await queueDesktopAlert(alert.id, home);
   }

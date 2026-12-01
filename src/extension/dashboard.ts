@@ -1,10 +1,10 @@
 import * as vscode from 'vscode';
 import { object } from '../runtime/files';
 import { titleKey } from '../runtime/session-titles';
-import { QuotaPace, QuotaSample, QuotaWindow, UsageQuotaSnapshot, calculateQuotaPace } from '../shared/quotas';
+import { QuotaPace, QuotaSample, UsageQuotaSnapshot, calculateQuotaPace, quotaSeriesKey } from '../shared/quotas';
 import { ActivityPanel } from './activity';
 
-type DashboardQuota = UsageQuotaSnapshot & { pace?: Partial<Record<QuotaWindow['kind'], QuotaPace>> };
+type DashboardQuota = UsageQuotaSnapshot & { pace?: Partial<Record<string, QuotaPace>> };
 
 export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable {
   private readonly refreshRequested = new vscode.EventEmitter<void>();
@@ -64,7 +64,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
 
   update(snapshot: UsageQuotaSnapshot, history: readonly QuotaSample[] = []): void {
     const pace: DashboardQuota['pace'] = {};
-    if (snapshot.status === 'available' && snapshot.provider !== 'antigravity') {
+    if (snapshot.status === 'available') {
       for (const window of snapshot.windows) {
         // A context-only Claude statusline update can carry forward the previous quota values.
         const resetAt = Date.parse(window.resetsAt ?? '');
@@ -73,7 +73,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
           sample.resetsAt === resetAt && sample.usedPercent === window.usedPercent && sample.observedAt <= snapshotTime).at(-1) : undefined;
         const observedAt = lastSample ? new Date(lastSample.observedAt).toISOString() : snapshot.observedAt;
         const estimate = calculateQuotaPace(window, observedAt, history);
-        if (estimate) pace[window.kind] = estimate;
+        if (estimate) pace[quotaSeriesKey(window)] = estimate;
       }
     }
     const message = { ...snapshot, pace };

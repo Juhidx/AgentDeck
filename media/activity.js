@@ -10,7 +10,7 @@
   const saveButton = document.getElementById('save-alerts');
   const feedback = document.getElementById('alert-feedback');
   const titleSettings = document.getElementById('title-settings');
-  const providerNames = { codex: 'Codex', claude: 'Claude Code', cursor: 'Cursor', kimi: 'Kimi Code' };
+  const providerNames = { codex: 'Codex', claude: 'Claude Code', cursor: 'Cursor', kimi: 'Kimi Code', antigravity: 'Antigravity' };
   const statusNames = {
     ready: 'Ready', active: 'Active', waiting: 'Needs input', finished: 'Finished',
     failed: 'Failed', interrupted: 'Interrupted', ended: 'Ended',
@@ -134,7 +134,9 @@
 
   function eventName(event) {
     if (event.kind === 'quota.reset' || event.kind === 'quota.low') {
-      const window = event.window === 'five-hour' ? '5-hour' : 'Weekly';
+      const period = event.window === 'five-hour' ? '5-hour' : 'Weekly';
+      const pool = event.pool === 'gemini' ? 'Gemini' : event.pool === 'claude-gpt' ? 'Claude and GPT' : '';
+      const window = pool ? `${pool} ${period}` : period;
       if (event.kind === 'quota.reset') return `${window} scheduled reset`;
       const remaining = Math.round((100 - event.usedPercent) * 10) / 10;
       return `${window} quota has ${remaining}% left`;

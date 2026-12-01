@@ -1,13 +1,14 @@
 import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { QuotaSample, UsageQuotaSnapshot, parseQuotaSample, quotaSample } from '../shared/quotas';
+import { QuotaSample, UsageQuotaSnapshot, parseQuotaSample, quotaSample, quotaSeriesKey, sameQuotaReset } from '../shared/quotas';
 import { errorCode, object, writeAtomically } from './files';
 import { LockBusyError, withFileLock } from './locks';
 import { agentDeckHome } from './paths';
 import { defaultQuotaAccount, quotaSnapshotPath } from './quota-scope';
 
-const maxSampleAgeMs = 8 * 24 * 60 * 60 * 1000;
-const sampleLimitPerKind = 256;
+const dayMs = 24 * 60 * 60 * 1000;
+const maxSampleAgeMs = 180 * dayMs;
+const recentSampleLimit = 256;
 type QuotaProvider = UsageQuotaSnapshot['provider'];
 
 export class QuotaHistory {
@@ -54,18 +55,43 @@ export class QuotaHistory {
   }
 
   private retain(samples: QuotaSample[]): QuotaSample[] {
-    const cutoff = this.clock() - maxSampleAgeMs;
+    const now = this.clock();
+    const cutoff = now - maxSampleAgeMs;
     const recent = samples.filter(sample => sample.observedAt >= cutoff)
       .sort((left, right) => left.observedAt - right.observedAt);
-    return (['primary', 'secondary'] as const).flatMap(kind => {
-      const matching = recent.filter(sample => sample.kind === kind);
-      return matching.slice(-sampleLimitPerKind);
-    });
+    const series = new Map<string, QuotaSample[]>();
+    for (const sample of recent) {
+      const key = quotaSeriesKey(sample);
+      const rows = series.get(key) ?? [];
+      rows.push(sample);
+      series.set(key, rows);
+    }
+    return [...series.values()].flatMap(rows => retainSeries(rows, now));
   }
 }
 
+function retainSeries(rows: QuotaSample[], now: number): QuotaSample[] {
+  const recent = rows.filter(row => row.observedAt >= now - 8 * dayMs).slice(-recentSampleLimit);
+  const boundaries: QuotaSample[] = [];
+  let start: QuotaSample | undefined;
+  let last: QuotaSample | undefined;
+  for (const sample of rows) {
+    if (sample.observedAt >= now - 8 * dayMs) break;
+    if (!start || sample.durationMinutes !== start.durationMinutes || !sameQuotaReset(sample.resetsAt, start.resetsAt)) {
+      if (last && last !== start) boundaries.push(last);
+      start = sample;
+      boundaries.push(start);
+    }
+    last = sample;
+  }
+  if (last && last !== start) boundaries.push(last);
+  // Five-hour cycles can repeat six times a day. Keep enough entries for both boundaries
+  // across the retention period while capping unexpected provider rows.
+  return [...boundaries.slice(-2200), ...recent];
+}
+
 function sameObservation(left: QuotaSample, right: QuotaSample): boolean {
-  return left.kind === right.kind && left.durationMinutes === right.durationMinutes && left.resetsAt === right.resetsAt &&
+  return left.kind === right.kind && left.pool === right.pool && left.durationMinutes === right.durationMinutes && left.resetsAt === right.resetsAt &&
     left.observedAt === right.observedAt && left.usedPercent === right.usedPercent;
 }
 

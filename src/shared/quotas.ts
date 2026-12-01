@@ -1,8 +1,23 @@
+export type AntigravityQuotaPool = 'gemini' | 'claude-gpt';
+
 export interface QuotaWindow {
   kind: 'primary' | 'secondary';
   usedPercent: number;
   durationMinutes: number | null;
   resetsAt: string | null;
+  pool?: AntigravityQuotaPool;
+}
+
+export function isAntigravityQuotaPool(value: unknown): value is AntigravityQuotaPool {
+  return value === 'gemini' || value === 'claude-gpt';
+}
+
+export function quotaPoolName(pool: AntigravityQuotaPool): string {
+  return pool === 'gemini' ? 'Gemini' : 'Claude and GPT';
+}
+
+export function quotaSeriesKey(window: Pick<QuotaWindow, 'kind' | 'pool'>): string {
+  return window.pool ? `${window.pool}:${window.kind}` : window.kind;
 }
 
 export type QuotaResetWindow = 'five-hour' | 'weekly';
@@ -52,8 +67,6 @@ export type CopilotQuotaSnapshot =
   }
   | { provider: 'copilot'; status: 'auth-required' | 'unavailable' | 'unreadable'; disabled?: true };
 
-export type AntigravityQuotaPool = 'gemini' | 'claude-gpt';
-
 export interface AntigravityQuotaWindow extends QuotaWindow {
   pool: AntigravityQuotaPool;
 }
@@ -77,6 +90,7 @@ export interface QuotaSample {
   resetsAt: number;
   observedAt: number;
   usedPercent: number;
+  pool?: AntigravityQuotaPool;
 }
 
 export interface QuotaPace {
@@ -101,26 +115,33 @@ export function quotaSample(window: QuotaWindow, observedAt: string): QuotaSampl
 }
 
 export function parseQuotaSample(value: Record<string, unknown>): QuotaSample | undefined {
-  const { kind, durationMinutes, resetsAt, observedAt, usedPercent } = value;
+  const { kind, durationMinutes, resetsAt, observedAt, usedPercent, pool } = value;
   if ((kind !== 'primary' && kind !== 'secondary') || typeof durationMinutes !== 'number' || typeof resetsAt !== 'number' ||
       typeof observedAt !== 'number' || typeof usedPercent !== 'number' || !Number.isFinite(resetsAt) || !Number.isFinite(observedAt) ||
       !Number.isFinite(durationMinutes) || durationMinutes <= 0 || observedAt < resetsAt - durationMinutes * minuteMs || observedAt >= resetsAt ||
-      !Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 100) return;
-  return { kind, durationMinutes, usedPercent, resetsAt, observedAt };
+      !Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 100 ||
+      (pool !== undefined && !isAntigravityQuotaPool(pool))) return;
+  return { kind, durationMinutes, usedPercent, resetsAt, observedAt, ...(pool && { pool }) };
 }
 
 export function calculateQuotaPace(window: QuotaWindow, observedAt: string, history: readonly QuotaSample[], now = Date.now()): QuotaPace | undefined {
   const current = quotaSample(window, observedAt);
-  if (!current || !Number.isFinite(now) || now >= current.resetsAt) return;
+  if (!current || !Number.isFinite(now) || now < current.observedAt || now >= current.resetsAt) return;
   const start = current.resetsAt - current.durationMinutes * minuteMs;
   const elapsedPercent = Math.min(100, Math.max(0, (now - start) / (current.resetsAt - start) * 100));
-  const first = history.reduce<QuotaSample | undefined>((earliest, sample) => {
-    if (sample.kind !== current.kind || sample.durationMinutes !== current.durationMinutes ||
-        Math.abs(sample.resetsAt - current.resetsAt) > resetJitterMs || sample.observedAt < start ||
-        sample.observedAt >= current.observedAt || (earliest && earliest.observedAt <= sample.observedAt)) return earliest;
-    return sample;
-  }, undefined);
-  if (!first || current.observedAt - first.observedAt < 5 * minuteMs) return { elapsedPercent };
+  const weekly = current.durationMinutes === 10_080;
+  if (now - current.observedAt > (weekly ? 30 : 15) * minuteMs) return { elapsedPercent };
+  const sameSeries = history.filter(sample => sample.kind === current.kind && sample.pool === current.pool &&
+    sample.durationMinutes === current.durationMinutes && Math.abs(sample.resetsAt - current.resetsAt) <= resetJitterMs &&
+    sample.observedAt >= start && sample.observedAt < current.observedAt).sort((a, b) => a.observedAt - b.observedAt);
+  let first = sameSeries[0];
+  let previous = first;
+  for (const sample of [...sameSeries.slice(1), current]) {
+    if (previous && sample.usedPercent < previous.usedPercent) first = sample;
+    previous = sample;
+  }
+  const minimumSpan = weekly && elapsedPercent < 5 ? 60 : 5;
+  if (!first || current.observedAt - first.observedAt < minimumSpan * minuteMs) return { elapsedPercent };
 
   const burnRatePerHour = (current.usedPercent - first.usedPercent) * (60 * minuteMs) / (current.observedAt - first.observedAt);
   if (!Number.isFinite(burnRatePerHour) || burnRatePerHour > 100) return { elapsedPercent };

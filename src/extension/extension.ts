@@ -38,7 +38,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const scheduler = new QuotaRefreshScheduler(async force => {
     const snapshots = await registry.collectAll(force);
     const readings = await Promise.all(Object.values(snapshots).map(async snapshot => ({
-      snapshot, history: await registry.readHistory(snapshot.provider),
+      snapshot, history: await registry.readHistory(snapshot.provider, snapshot),
     })));
     if (!disposed) {
       for (const { snapshot, history } of readings) dashboard.update(snapshot, history);

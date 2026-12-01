@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import { QuotaResetWindow, UsageQuotaSnapshot, quotaResetBucket, resetJitterMs, resetWindow } from '../shared/quotas';
+import { AntigravityQuotaPool, QuotaResetWindow, UsageQuotaSnapshot, isAntigravityQuotaPool, quotaResetBucket, resetJitterMs, resetWindow } from '../shared/quotas';
 import { errorCode, hash, json, object, RuntimeError, writeAtomically } from './files';
 import { LockBusyError, withFileLock } from './locks';
 import { agentDeckHome } from './paths';
@@ -13,6 +13,7 @@ export interface ScheduledQuotaReset {
   accountId: string;
   provider: UsageQuotaSnapshot['provider'];
   window: QuotaResetWindow;
+  pool?: AntigravityQuotaPool;
   resetsAt: number;
   observedAt: number;
   handled: boolean;
@@ -43,7 +44,8 @@ function isScheduledReset(value: unknown): value is Omit<ScheduledQuotaReset, 'p
   const entry = object(value);
   return !!entry && typeof entry.id === 'string' && typeof entry.profile === 'string' &&
     (entry.accountId === undefined || isQuotaAccountId(entry.accountId)) &&
-    (entry.provider === undefined || entry.provider === 'codex' || entry.provider === 'claude') &&
+    (entry.provider === undefined || entry.provider === 'codex' || entry.provider === 'claude' || entry.provider === 'antigravity') &&
+    (entry.provider === 'antigravity' ? isAntigravityQuotaPool(entry.pool) : entry.pool === undefined) &&
     (entry.window === 'five-hour' || entry.window === 'weekly') && typeof entry.handled === 'boolean' &&
     typeof entry.resetsAt === 'number' && Number.isFinite(entry.resetsAt) &&
     typeof entry.observedAt === 'number' && Number.isFinite(entry.observedAt);
@@ -63,8 +65,9 @@ export async function rememberQuotaResets(snapshot: UsageQuotaSnapshot, provider
     const resetsAt = Date.parse(reading.resetsAt);
     if (!Number.isFinite(resetsAt) || resetsAt <= now || resetsAt <= observedAt || resetsAt - now > scheduleRetention) continue;
     const scope = accountId === defaultQuotaAccount ? [provider, profile] : [provider, profile, accountId];
-    const id = `quota-${hash(json([...scope, window, quotaResetBucket(resetsAt)]))}`;
-    observations.push({ id, provider, profile, accountId, window, resetsAt, observedAt, handled: false });
+    const pool = reading.pool;
+    const id = `quota-${hash(json([...scope, window, ...(pool ? [pool] : []), quotaResetBucket(resetsAt)]))}`;
+    observations.push({ id, provider, profile, accountId, window, ...(pool && { pool }), resetsAt, observedAt, handled: false });
   }
   if (!observations.length) return;
 
@@ -73,7 +76,7 @@ export async function rememberQuotaResets(snapshot: UsageQuotaSnapshot, provider
   await editSchedule(home, entries => {
     for (const next of observations) {
       const sameScope = (entry: ScheduledQuotaReset) => entry.provider === provider && entry.profile === profile &&
-        entry.accountId === accountId && entry.window === next.window;
+        entry.accountId === accountId && entry.window === next.window && entry.pool === next.pool;
       const scope = entries.filter(sameScope);
       if (scope.some(entry => entry.observedAt > next.observedAt)) continue;
       // Reuse the persisted ID, including old exact-timestamp IDs already in alert history.
