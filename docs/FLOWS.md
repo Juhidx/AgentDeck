@@ -19,9 +19,11 @@ flowchart TD
   SYNC --> NODE{"Standalone Node >=20 resolvable?"}
   NODE -- No --> WARN_NODE["Log actionable setup guide to OutputChannel (extension stays usable read-only)"]
   NODE -- Yes --> LOCK_RT["Acquire runtime/install.lock (LockBusyError retry + dead-PID reclaim)"]
-  LOCK_RT --> VER{"Bundled version > installed OR launcher missing?"}
-  VER -- Downgrade or equal --> SKIP_RT["Keep newer/current release (downgrade guard)"]
-  VER -- Upgrade or fresh --> STAGE["Stage immutable releases/{sha256} (incl. LICENSE + THIRD-PARTY-NOTICES + smol-toml) -> atomic current.json + launcher.cjs -> prune releases >7d"]
+  LOCK_RT --> VER{"Bundled version < installed?"}
+  VER -- Downgrade --> SKIP_RT["Keep newer release (downgrade guard)"]
+  VER -- Equal or upgrade --> HASH{"Release content hash, launcher fingerprint, Node selection, and release dir all match?"}
+  HASH -- All match --> SKIP_RT2["Keep current release (no-op)"]
+  HASH -- Changed or missing --> STAGE["Stage immutable releases/{sha256} (incl. LICENSE + THIRD-PARTY-NOTICES + smol-toml) -> atomic current.json + launcher.cjs -> prune releases >7d"]
 
   ACT --> MIG{"globalState quotaNexusImported marker set?"}
   MIG -- No --> IMPORT["One-shot non-destructive import of quotaNexus.* settings & quota history (never overwrites edited agentDeck.*)"]
@@ -361,14 +363,14 @@ sequenceDiagram
   COORD-->>AP: analytics:snapshot (scroll-deferred 120ms/500ms live DOM patch)
   opt User clicks saved account pill in Multi-Account Strip
     AP->>COORD: analytics:selectAccount({ provider, accountId })
-    COORD-->>AP: Filter quota history & Weekly Value to accountId (home-wide token logs display explicit scope note)
+    COORD-->>AP: Filter quota history to accountId; compute account-specific Weekly Value only when cost & quota share verified account attribution (else mark unavailable)
   end
   Note over AP,WRK: !panel.visible pauses auto-refresh; Ctrl+W (onDidDispose) cancels worker and frees memory-only caches; WebviewPanelSerializer restores view state on reload
 ```
 
 ### Indexing, Multi-Account Scope & Timezone Invariants
-- **Timezone-Agnostic UTC-Hour Index:** All three log-indexed providers (`claude`, `codex`, `antigravity`) store compact `YYYY-MM-DDTHH` buckets per file (spilling to UTC-day only if one file exceeds `720` distinct hours). Changing `preferences.timeZone` re-projects `Today`, `7d`, `30d`, `All Time`, and `Project Matrix` in memory with **zero** JSONL re-reads or disk rebuilds; clicking any date expands its 24-hour breakdown with **zero disk I/O**.
-- **Honest Multi-Account Scope in Explorer:** Because provider JSONL transcripts are stored per provider home directory (`{provider}-{homeHash}.index.json`) rather than per account ID, selecting a specific saved account pill (`analytics:selectAccount`) filters **quota history timelines and Weekly API-Equivalent Value** to that account while clearly annotating home-wide token/project totals (never fabricating per-account log attribution when the provider log omits account identity).
+- **Timezone-Agnostic UTC-Hour Index:** All three log-indexed providers (`claude`, `codex`, `antigravity`) store compact `YYYY-MM-DDTHH` buckets per file. Changing `preferences.timeZone` re-projects `Today`, `7d`, `30d`, `All Time`, and `Project Matrix` in memory with **zero** JSONL re-reads or disk rebuilds; clicking any date with hourly buckets expands its 24-hour breakdown with **zero disk I/O**. If a single file exceeds `720` distinct occupied hours and spills to UTC-day totals, hourly drill-down is explicitly marked unavailable for that spilled range (rather than fabricated); similarly, UTC-hour buckets are exact for whole-hour UTC offsets and carry a documented sub-hour boundary approximation for half-hour/45-minute timezones (e.g. `Asia/Kolkata`, `Asia/Kathmandu`).
+- **Honest Multi-Account Scope in Explorer:** Because provider JSONL transcripts are stored per provider home directory (`{provider}-{homeHash}.index.json`) rather than per account ID, selecting a specific saved account pill (`analytics:selectAccount`) filters **quota history timelines** to that account and clearly annotates home-wide token/project totals. Account-filtered **Weekly API-Equivalent Value** requires matching verified account attribution on both cost and quota evidence; when token logs are home-wide without verified account identity, account-specific Weekly Value is marked unavailable rather than pairing mixed-account costs with one account's quota.
 - **Native Zstd Capability Detection:** For Codex `.jsonl.zst` archives, check `typeof zlib.createZstdDecompress === 'function'` (Node `>=22.15`). Validate the 18-byte RFC 8878 header (single explicit-size frame, no dictionary ID, hard ceilings `2 GiB` compressed / `4 GiB` decoded / `64 MiB` window) before streaming. On Node `20.x` (or older VS Code Electron hosts), flag `zstd-unsupported-runtime`, keep all `.jsonl` totals accurate, and optionally delegate `.jsonl.zst` reads to `installedRuntime().node` when standalone Node supports Zstd.
 
 ---
@@ -384,9 +386,11 @@ flowchart TD
     P_OT["Copilot / Cursor / Kimi\n· Quota history + hook session/turn counts\n· ZERO fabricated token or cost numbers"]
   end
 
-  subgraph PRICE["PricingCatalog (USD Storage Invariant)"]
-    M_STRICT["Strict / Exact Mode\n(Codex, Antigravity, Weekly Value, Amount Heatmaps)\nCustom JSON -> LiteLLM cache -> Built-in exact\nUnknown stays Unpriced (—) and lowers pricingCoverage%"]
-    M_EST["Estimated Mode\n(Claude Interactive Views)\nAnthropic direct or AWS Bedrock (+10%)\nFamily fallback allowed with capped diagnostics"]
+  subgraph PRICE["PricingCatalog — 4 Explicit Policies (USD Storage Invariant)"]
+    M_EXACT["1. Exact Mode (Codex & Weekly Value)\nBuilt-in exact table only (excludes custom overrides & LiteLLM)\nUnknown stays Unpriced (—) and lowers pricingCoverage%"]
+    M_STRICT["2. Strict Mode (Antigravity)\nCustom JSON -> LiteLLM cache -> Built-in exact\nNo family fallback; unknown stays Unpriced (—)"]
+    M_EST["3. Estimated Mode (Claude Interactive Views)\nAnthropic direct or AWS Bedrock (+10%)\nFamily fallback allowed with capped diagnostics"]
+    M_HEAT["4. Heatmap Estimate Mode (Amount Heatmaps)\nDedicated fallback policy for per-provider stacked blocks\nNever sums USD across providers"]
   end
 
   subgraph PROJ["Projections & Honesty Guards"]
