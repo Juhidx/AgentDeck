@@ -184,7 +184,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 - The Codex and Claude Code drawer currently supports importing the local sign-in, switching saved accounts, refreshing quotas, and backing up or restoring by timestamp and backup ID. VS Code confirms a restore before changing the local sign-in.
 - Saved account cards show status dot, label, plan pill, `5-hour` & `Weekly` mini bars, available reset grant count, `Active` badge + `Lock 30m` button on active card, and primary `Switch Active` button on inactive cards.
 - **Auto-Switch Policy** card (opt-in, OFF by default): master toggle, weekly threshold %, 5-hour threshold %, lock duration (minutes), and Codex desktop app restart selector (`Off` / `Manual` / `Auto`).
-- For Codex and Claude Code, the drawer saves quota thresholds and lock duration and can lock or unlock automatic switching. Auto-switch runs during VS Code quota refresh and gives a VS Code notification after a successful change. Codex desktop restart controls and alert-history integration are pending.
+- For Codex and Claude Code, the drawer saves quota thresholds and lock duration and can lock or unlock automatic switching. Auto-switch runs during VS Code quota refresh and records successful changes in Alerts history. The **Automatic account switches** category uses the shared desktop, mute, sound, and editor-focus settings. Codex desktop restart controls are pending.
 
 ### 5.4 Tab 2: `Live` (see [tab-live-and-alerts.jpg](./mockups/tab-live-and-alerts.jpg), left)
 - **Provider Filter Chips**: `All`, `Codex`, `Claude`, `AG`, `Copilot`, `Cursor`, `Kimi` (all 6 providers).

@@ -133,6 +133,11 @@
   }
 
   function eventName(event) {
+    if (event.kind === 'account.switched') {
+      const action = event.reason === 'auto' ? 'Automatically switched' : 'Switched';
+      const from = event.fromAccountLabel ? ` from “${event.fromAccountLabel}”` : '';
+      return `${action}${from} to “${event.toAccountLabel}”`;
+    }
     if (event.kind === 'quota.reset' || event.kind === 'quota.low') {
       const period = event.window === 'five-hour' ? '5-hour' : 'Weekly';
       const pool = event.pool === 'gemini' ? 'Gemini' : event.pool === 'claude-gpt' ? 'Claude and GPT' : '';

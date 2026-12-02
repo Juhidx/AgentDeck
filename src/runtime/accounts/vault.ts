@@ -24,6 +24,11 @@ interface SwitchDestination {
   beforePublish?: () => void;
 }
 
+interface QuotaSwitchResult extends AccountSwitchResult {
+  fromAccountLabel: string;
+  occurredAt: string;
+}
+
 export interface AccountVault {
   readonly provider: MultiAccountProvider;
   list(): Promise<ProviderAccountsState>;
@@ -154,7 +159,7 @@ export class FileAccountVault implements AccountVault {
     });
   }
 
-  async switchForQuota(cards: readonly AccountQuotaCardSnapshot[], allowed: () => boolean): Promise<AccountSwitchResult | undefined> {
+  async switchForQuota(cards: readonly AccountQuotaCardSnapshot[], allowed: () => boolean): Promise<QuotaSwitchResult | undefined> {
     if (cards.length < 2 || !allowed() || !(await this.index.list()).policy.enabled) return;
     return this.index.withWriteLock(async () => {
       const state = await this.index.loadForWrite();
@@ -177,7 +182,7 @@ export class FileAccountVault implements AccountVault {
       const target = this.savedAccount(state, targetId);
       const credential = await this.readSavedCredential(key, target);
       if (credential?.authState !== 'ok' || !allowed()) return;
-      return this.replaceActive(state, target, credential, {
+      const result = await this.replaceActive(state, target, credential, {
         path, before: current, lockUntil: switchLock(state, this.clock()),
         beforePublish: () => {
           if (!allowed() || chooseAutoSwitchAccount(eligible, active.accountId, state.policy, this.clock()) !== targetId) {
@@ -185,6 +190,7 @@ export class FileAccountVault implements AccountVault {
           }
         },
       });
+      return { ...result, fromAccountLabel: active.label, occurredAt: new Date(this.clock()).toISOString() };
     });
   }
 

@@ -322,6 +322,12 @@ account. The **Low quota** toggle shares the desktop, sound, mute, and focus
 settings in the Alerts tab. Terminal users can disable this category with
 `agentdeck alerts settings lowQuota=false`.
 
+**Automatic account switches** records successful quota-based switches for
+Codex and Claude Code, including their masked account labels. Desktop delivery
+uses the same settings as other alerts. Turn off delivery for this category
+with `agentdeck alerts settings autoSwitch=false`. The history still records
+the switch and its delivery status.
+
 ## Cursor hooks
 
 ```text

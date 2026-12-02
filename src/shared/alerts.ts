@@ -1,7 +1,8 @@
+import { MultiAccountProvider } from './accounts';
 import { AgentEvent, Provider } from './events';
 import { AntigravityQuotaPool, QuotaResetWindow, quotaPoolName, quotaWindowName } from './quotas';
 
-export type AlertCategory = 'completion' | 'input' | 'failure' | 'quotaReset' | 'lowQuota';
+export type AlertCategory = 'completion' | 'input' | 'failure' | 'quotaReset' | 'lowQuota' | 'autoSwitch';
 export type AlertDelivery = 'disabled' | 'muted' | 'focused' | 'filtered' | 'short-turn' | 'queued' | 'sending' | 'sent' | 'failed';
 
 export interface AlertSettings {
@@ -15,6 +16,7 @@ export interface AlertSettings {
   failure: boolean;
   quotaReset: boolean;
   lowQuota: boolean;
+  autoSwitch: boolean;
 }
 
 export interface QuotaResetEvent {
@@ -33,7 +35,17 @@ export interface LowQuotaEvent extends Omit<QuotaResetEvent, 'kind'> {
   thresholdLeft: number;
 }
 
-export type AlertEvent = AgentEvent | QuotaResetEvent | LowQuotaEvent;
+export interface AutoSwitchEvent {
+  kind: 'account.switched';
+  provider: MultiAccountProvider;
+  switchId: string;
+  fromAccountLabel?: string;
+  toAccountLabel: string;
+  reason: 'manual' | 'auto';
+  occurredAt: string;
+}
+
+export type AlertEvent = AgentEvent | QuotaResetEvent | LowQuotaEvent | AutoSwitchEvent;
 
 export const lowQuotaThresholds = [20, 5] as const;
 
@@ -70,6 +82,11 @@ export function alertText(event: AlertEvent): { title: string; body: string } {
     const remaining = Math.round((100 - event.usedPercent) * 10) / 10;
     const window = event.pool ? `${quotaPoolName(event.pool)} ${quotaWindowName(event.window)}` : quotaWindowName(event.window);
     return { title, body: `${window} quota has ${remaining}% left.` };
+  }
+  if (event.kind === 'account.switched') {
+    const action = event.reason === 'auto' ? 'Automatically switched' : 'Switched';
+    const from = event.fromAccountLabel ? ` from “${event.fromAccountLabel}”` : '';
+    return { title, body: `${action}${from} to “${event.toAccountLabel}”.` };
   }
   const messages: Partial<Record<AgentEvent['kind'], string>> = {
     'agent.finished': event.parentSessionId ? 'Subagent finished.' : 'Turn finished.',

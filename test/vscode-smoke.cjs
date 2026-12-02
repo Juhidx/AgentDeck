@@ -642,6 +642,9 @@ async function verifyAccountPanel(extension, provider, authPath) {
     assert.equal(locked.policy.enabled, true);
     assert.ok(Date.parse(locked.lockUntil) > Date.now());
     assert.equal(activeId(await vscode.commands.executeCommand('agentDeck.refreshAll')), second.accountId);
+    const { readAlerts } = loadedModule(extension, 'dist', 'runtime', 'alerts', 'store.js');
+    const switchHistory = async () => (await readAlerts()).history.filter(row => row.category === 'autoSwitch' && row.event.provider === provider);
+    assert.deepEqual(await switchHistory(), []);
 
     await action('unlock');
     assert.equal(activeId(await vscode.commands.executeCommand('agentDeck.refreshAll')), first.accountId);
@@ -649,8 +652,15 @@ async function verifyAccountPanel(extension, provider, authPath) {
     assert.equal(autoSwitched.accounts.find(account => account.isActive)?.accountId, first.accountId);
     assert.ok(Date.parse(autoSwitched.lockUntil) > Date.now());
     assert.equal(await readFile(authPath, 'utf8'), original);
+    const records = await switchHistory();
+    assert.equal(records.length, 1);
+    assert.equal(records[0].delivery, 'disabled');
+    assert.equal(records[0].event.fromAccountLabel, second.label);
+    assert.equal(records[0].event.toAccountLabel, first.label);
+    assert.doesNotMatch(JSON.stringify(records), /fixture-editor-saved|fixture-drawer-only-credential/);
     assert.deepEqual(errors, []);
     console.log(`AgentDeck applied the ${provider} auto-switch policy during VS Code quota refresh and respected the lock.`);
+    console.log(`AgentDeck recorded the ${provider} automatic switch in shared Alerts history.`);
   } finally {
     actions.dispose();
     disposeView();

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { AlertCategory, AlertDelivery, AlertRecord, AlertSettings, LowQuotaEvent, QuotaResetEvent, alertCategory, lowQuotaThresholds } from '../../shared/alerts';
+import { AlertCategory, AlertDelivery, AlertRecord, AlertSettings, AutoSwitchEvent, LowQuotaEvent, QuotaResetEvent,
+  alertCategory, lowQuotaThresholds } from '../../shared/alerts';
 import { AgentEvent, isPromptEvent, subagentLifecycleEvent } from '../../shared/events';
 import { resetJitterMs, sameQuotaReset } from '../../shared/quotas';
 import { recentEvents } from '../event-store';
@@ -54,11 +55,19 @@ export async function routeLowQuota(
   });
 }
 
-export async function routeQuotaReset(id: string, event: QuotaResetEvent, home: string): Promise<AlertRecord> {
+export function routeQuotaReset(id: string, event: QuotaResetEvent, home: string): Promise<AlertRecord> {
+  return routeOnce(id, event, 'quotaReset', home);
+}
+
+export function routeAutoSwitch(event: AutoSwitchEvent, home: string): Promise<AlertRecord> {
+  return routeOnce(event.switchId, event, 'autoSwitch', home);
+}
+
+function routeOnce(id: string, event: QuotaResetEvent | AutoSwitchEvent, category: 'quotaReset' | 'autoSwitch',
+  home: string): Promise<AlertRecord> {
   return editAlerts(home, async state => {
     const previous = state.history.find(record => record.id === id);
     if (previous) return { value: previous, changed: false };
-    const category = 'quotaReset';
     const delivery = await suppressed(category, state.settings, home) ?? 'queued';
     const alert: AlertRecord = { id, event, category, delivery };
     state.history.unshift(alert);

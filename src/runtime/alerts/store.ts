@@ -9,7 +9,7 @@ import { agentDeckHome } from '../paths';
 
 const defaults: AlertSettings = {
   desktopEnabled: false, muted: false, sound: false, suppressWhenEditorFocused: false, minimumDurationSeconds: 0,
-  completion: true, input: true, failure: true, quotaReset: true, lowQuota: true,
+  completion: true, input: true, failure: true, quotaReset: true, lowQuota: true, autoSwitch: true,
 };
 
 const historyLimit = 200;
@@ -72,7 +72,17 @@ function isAlertRecord(value: unknown): value is AlertRecord {
       (event.pool === undefined || (event.provider === 'antigravity' && isAntigravityQuotaPool(event.pool))) &&
       typeof event.thresholdLeft === 'number' && event.thresholdLeft >= 0 && event.thresholdLeft <= 100;
   }
+  if (event.kind === 'account.switched') {
+    return record.category === 'autoSwitch' && typeof event.switchId === 'string' && /^[a-f\d]{64}$/.test(event.switchId) &&
+      record.id === event.switchId && (event.provider === 'codex' || event.provider === 'claude' || event.provider === 'antigravity') &&
+      (event.reason === 'auto' || event.reason === 'manual') && isSwitchLabel(event.toAccountLabel) &&
+      (event.fromAccountLabel === undefined || isSwitchLabel(event.fromAccountLabel));
+  }
   return typeof event.sessionId === 'string' && typeof event.kind === 'string' && typeof event.sourceEvent === 'string';
+}
+
+function isSwitchLabel(value: unknown): boolean {
+  return typeof value === 'string' && value.length > 0 && value.length <= 160;
 }
 
 export async function updateAlertSettings(update: unknown, home = agentDeckHome()): Promise<AlertSettings> {
@@ -95,7 +105,7 @@ function settingsPatch(input: unknown): Partial<AlertSettings> {
       }
       patch[key] = value;
     } else if (key === 'desktopEnabled' || key === 'muted' || key === 'sound' || key === 'suppressWhenEditorFocused' ||
-      key === 'completion' || key === 'input' || key === 'failure' || key === 'quotaReset' || key === 'lowQuota') {
+      key === 'completion' || key === 'input' || key === 'failure' || key === 'quotaReset' || key === 'lowQuota' || key === 'autoSwitch') {
       if (typeof value !== 'boolean') throw new RuntimeError('Alert toggles require a boolean value.');
       patch[key] = value;
     } else {

@@ -1,14 +1,18 @@
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
-const { AutoSwitchCoordinator } = require('../dist/runtime/accounts/auto-switch');
+const { setTimeout } = require('node:timers/promises');
+const { AutoSwitchCoordinator, publishAutoSwitchAlert } = require('../dist/runtime/accounts/auto-switch');
 const { chooseAutoSwitchAccount } = require('../dist/runtime/accounts/auto-switch-policy');
 const { CodexCredentialFile } = require('../dist/runtime/accounts/credentials');
 const { AccountVaultRegistry } = require('../dist/runtime/accounts/registry');
 const { FileAccountVault } = require('../dist/runtime/accounts/vault');
 const { hash } = require('../dist/runtime/files');
+const { EditorFocusLease } = require('../dist/runtime/focus');
+const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
 
 const now = Date.parse('2026-03-01T10:00:00Z');
 const settings = { enabled: true, weeklyRemainingThreshold: 5, fiveHourRemainingThreshold: 10, lockDurationMinutes: 30 };
@@ -106,6 +110,11 @@ test('the vault rechecks live identity, profile, and persisted locks before one 
 
   const results = (await Promise.all([coordinator.evaluate(cards), coordinator.evaluate(cards)])).flat();
   assert.deepEqual(results.map(result => result.account.accountId), [target.accountId]);
+  assert.deepEqual(results[0].event, {
+    kind: 'account.switched', provider: 'codex', reason: 'auto', switchId: results[0].event.switchId,
+    fromAccountLabel: active.label, toAccountLabel: target.label, occurredAt: new Date(now).toISOString(),
+  });
+  assert.match(results[0].event.switchId, /^[a-f\d]{64}$/);
   assert.deepEqual(failures, []);
   assert.equal(await readFile(auth, 'utf8'), alternate);
   const [backup] = await vault.listBackups();
@@ -149,4 +158,84 @@ test('auto-switch checks its permission again when publishing the replacement', 
   assert.equal(checks, 4);
   assert.equal(await readFile(auth, 'utf8'), starting);
   assert.equal((await vault.list()).lockUntil, undefined);
+});
+
+function switchEvent(name) {
+  return {
+    kind: 'account.switched', provider: 'codex', reason: 'auto',
+    switchId: hash(name), fromAccountLabel: 'Personal [email]', toAccountLabel: 'Work <Team>',
+    occurredAt: new Date(now).toISOString(),
+  };
+}
+
+test('auto-switch alerts migrate old settings and record suppressed changes once', async t => {
+  const { home } = await vaultFixture(t);
+  await writeFile(join(home, 'alerts.json'), JSON.stringify({ settings: { desktopEnabled: false }, history: [] }));
+  assert.equal((await readAlerts(home)).settings.autoSwitch, true);
+  const disabled = switchEvent('desktop off');
+  await Promise.all([publishAutoSwitchAlert(disabled, home), publishAutoSwitchAlert(disabled, home)]);
+  assert.deepEqual((await readAlerts(home)).history.map(row => row.delivery), ['disabled']);
+
+  await updateAlertSettings({ desktopEnabled: true, autoSwitch: false }, home);
+  const filtered = switchEvent('category off');
+  await publishAutoSwitchAlert(filtered, home);
+  await updateAlertSettings({ autoSwitch: true, muted: true }, home);
+  const muted = switchEvent('muted');
+  await publishAutoSwitchAlert(muted, home);
+  const lease = new EditorFocusLease(home);
+  await lease.renew();
+  await updateAlertSettings({ muted: false, suppressWhenEditorFocused: true }, home);
+  const focused = switchEvent('focused');
+  await publishAutoSwitchAlert(focused, home);
+  await lease.clear();
+
+  const { history } = await readAlerts(home);
+  assert.deepEqual(history.map(row => row.delivery), ['focused', 'muted', 'filtered', 'disabled']);
+  assert.deepEqual(history.map(row => row.event), [focused, muted, filtered, disabled]);
+  assert.ok(history.every(row => row.category === 'autoSwitch' && row.id === row.event.switchId));
+});
+
+test('the installed runtime delivers a repeated automatic switch alert exactly once', async t => {
+  const { home, profile } = await vaultFixture(t);
+  const cli = require.resolve('../dist/runtime/cli');
+  const env = { ...process.env, AGENTDECK_HOME: home, CODEX_HOME: profile, NODE_OPTIONS: '' };
+  const run = (args, environment = env) => execFileSync(process.execPath, args, { env: environment, encoding: 'utf8', timeout: 8000 });
+  run([cli, 'runtime', 'install']);
+  const settings = JSON.parse(run([cli, 'alerts', 'settings', 'desktopEnabled=true', 'autoSwitch=true']));
+  assert.equal(settings.autoSwitch, true);
+
+  const preload = join(home, 'auto-switch-desktop.cjs');
+  const calls = join(home, 'auto-switch-desktop.jsonl');
+  await writeFile(preload, `
+    const { appendFileSync } = require('node:fs');
+    require('node:child_process').execFile = (executable, args, options, callback) => {
+      appendFileSync(process.env.AGENTDECK_TEST_SWITCH_DESKTOP, JSON.stringify({ executable, args }) + '\\n');
+      setTimeout(() => callback(null, '', ''), 150);
+    };
+  `);
+  const testEnv = {
+    ...env, NODE_OPTIONS: `--require "${preload.replaceAll('\\', '/')}"`, AGENTDECK_TEST_SWITCH_DESKTOP: calls,
+  };
+  const event = switchEvent('desktop delivery');
+  const publisher = require.resolve('../dist/runtime/accounts/auto-switch');
+  run(['-e', `
+    const { publishAutoSwitchAlert } = require(process.argv[1]);
+    const event = JSON.parse(process.argv[2]);
+    Promise.all([publishAutoSwitchAlert(event), publishAutoSwitchAlert(event)])
+      .catch(error => { console.error(error); process.exitCode = 1; });
+  `, publisher, JSON.stringify(event)], testEnv);
+
+  const deadline = Date.now() + 5000;
+  while ((await readAlerts(home)).history[0]?.delivery !== 'sent' && Date.now() < deadline) await setTimeout(50);
+  assert.deepEqual((await readAlerts(home)).history, [{ id: event.switchId, event, category: 'autoSwitch', delivery: 'sent' }]);
+  const commands = (await readFile(calls, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(commands.length, 1);
+  const { args } = commands[0];
+  if (process.platform === 'win32') {
+    const powershell = Buffer.from(args.at(-1), 'base64').toString('utf16le');
+    const xml = Buffer.from(/FromBase64String\('([^']+)'\)/.exec(powershell)[1], 'base64').toString('utf8');
+    assert.match(xml, /Automatically switched from “Personal \[email\]” to “Work &lt;Team&gt;”/);
+  } else {
+    assert.match(args.join(' '), /Automatically switched from “Personal \[email\]” to “Work <Team>”/);
+  }
 });

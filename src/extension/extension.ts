@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { AutoSwitchCoordinator } from '../runtime/accounts/auto-switch';
+import { AutoSwitchCoordinator, publishAutoSwitchAlert } from '../runtime/accounts/auto-switch';
 import { createAccountVaultRegistry } from '../runtime/accounts/registry';
 import { removeInstalledHooks } from '../runtime/hooks/config';
 import { syncInstalledRuntime } from '../runtime/install';
@@ -47,6 +47,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const vaults = createAccountVaultRegistry(undefined, message => {
     if (!disposed) output.appendLine(message);
   });
+  const runtimeSync = syncInstalledRuntime();
   const autoSwitch = new AutoSwitchCoordinator(vaults, provider => !disposed && !accounts.isBusy() && !autoSwitchBlock(provider),
     provider => { if (!disposed) output.appendLine(`${quotaProviderNames[provider]} automatic account switch could not finish.`); });
   const collectQuotas = (force: boolean) =>
@@ -56,11 +57,15 @@ export function activate(context: vscode.ExtensionContext): void {
   const scheduler = new QuotaRefreshScheduler(async force => {
     const observed = await collectQuotas(force);
     const switched = await autoSwitch.evaluate(observed.accounts);
-    for (const { provider, account } of switched) {
-      if (disposed) break;
-      void vscode.window.showInformationMessage(`AgentDeck automatically switched ${quotaProviderNames[provider]} to “${account.label}”.`);
-      dashboard.publishAccountMessage({ type: 'accounts:changed', provider });
-    }
+    await Promise.all(switched.map(async ({ provider, event }) => {
+      if (!disposed) dashboard.publishAccountMessage({ type: 'accounts:changed', provider });
+      try {
+        await runtimeSync.catch(() => null);
+        await publishAutoSwitchAlert(event);
+      } catch {
+        if (!disposed) output.appendLine(`${quotaProviderNames[provider]} automatic account switch alert could not be recorded.`);
+      }
+    }));
     const result = switched.length && !disposed ? await collectQuotas(false) : observed;
     const readings = await Promise.all(result.accounts.map(async card => ({ card, history: await registry.readAccountHistory(card) })));
     if (!disposed) {
@@ -127,7 +132,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   void scheduler.refresh(false).catch(onRefreshFailure);
-  void syncInstalledRuntime().then(runtime => {
+  void runtimeSync.then(runtime => {
     if (runtime) return startQuotaResetWatcher();
     if (!disposed) output.appendLine('Install standalone Node.js 20 or later, add it to PATH, then reload VS Code to set up the AgentDeck companion runtime.');
   }).catch(() => {
