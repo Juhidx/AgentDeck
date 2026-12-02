@@ -15,6 +15,7 @@ import { legacyHookMatcher, LegacyHookMatcher } from './legacy';
 const managedEvents = ['PreInvocation', 'PostToolUse', 'Stop'] as const;
 const legacyEvents = ['PreToolUse', 'PostToolUse', 'Stop'] as const;
 const groupedEvents = new Set<string>(['PreToolUse', 'PostToolUse']);
+const disabledNamespace = 'The Antigravity agentdeck hook namespace is disabled. Enable it before applying this cutover.';
 type HookEntry = Record<string, unknown>;
 
 export class AntigravityHookAdapter extends JsonHookAdapter {
@@ -27,6 +28,11 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
     private readonly readStopIdentity = readAntigravityStopIdentity,
   ) {
     super();
+  }
+
+  override stdoutResponse(eventName: string): string | undefined {
+    // Antigravity expects an empty JSON object after a tool call.
+    if (eventName === 'PostToolUse') return '{}';
   }
 
   override async resolveEvent(event: AgentEvent, input: unknown): Promise<AgentEvent> {
@@ -114,6 +120,7 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
     const legacy: HookChange[] = [];
     const owned = object(original.agentdeck);
     if (Object.hasOwn(original, 'agentdeck') && !owned) throw new RuntimeError('The AgentDeck hook namespace must be an object.');
+    if (owned?.enabled === false && mode === 'apply') throw new RuntimeError(disabledNamespace);
     const agentdeck = { ...owned };
 
     for (const event of managedEvents) {
@@ -181,7 +188,11 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
         else delete document[namespace];
       }
     }
-    return changes.length ? { changes, legacy, content: json(document) } : { changes, legacy };
+    return {
+      changes, legacy,
+      ...(changes.length > 0 && { content: json(document) }),
+      ...(owned?.enabled === false && mode === 'plan' && { notice: disabledNamespace }),
+    };
   }
 
   private entriesFor(value: unknown, event: string): HookEntry[] {

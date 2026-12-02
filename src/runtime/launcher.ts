@@ -13,6 +13,7 @@ try {
 } catch {
   if (command === 'hook') {
     if (provider === 'codex' && (event === 'Stop' || event === 'SubagentStop')) process.stdout.write('{}\n');
+    if (provider === 'antigravity' && event === 'PostToolUse') process.stdout.write('{}\n');
     if (provider === 'cursor') {
       // This fallback is self-contained because the selected runtime could not be loaded.
       if (event === 'subagentStart') process.stdout.write('{"permission":"allow"}\n');

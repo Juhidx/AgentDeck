@@ -380,7 +380,10 @@ scope when rolling back a backup.
 AgentDeck registers `PreInvocation`, `PostToolUse`, and `Stop` in the
 `agentdeck` namespace. The cutover identifies Frenemy and Notifier commands by
 their launch arguments. It preserves existing `PreInvocation` handlers,
-unrelated commands, and other namespaces. Start with one scope per workspace
+unrelated commands, and other namespaces. A disabled `agentdeck` namespace
+must be enabled before cutover. The preview reports the disabled setting.
+`PostToolUse` replies with `{}`, including during launcher fallback.
+Start with one scope per workspace
 while verifying your install. AgentDeck deduplicates callbacks carrying stable
 event identifiers. For `Stop` without a turn ID, it also deduplicates matching
 execution attempts when the latest input in the local transcript confirms the

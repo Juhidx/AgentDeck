@@ -97,6 +97,19 @@ test('Antigravity cutover isolates scopes, preserves user hooks, and rolls back 
   assert.deepEqual(await readJson(local), localActive);
   success(run(env, 'hooks', 'rollback', 'antigravity', applied.backup));
   assert.deepEqual(await readJson(global), source);
+
+  const disabled = { ...source, agentdeck: { ...active.agentdeck, enabled: false, Stop: [...active.agentdeck.Stop, userHook] } };
+  const disabledBytes = JSON.stringify(disabled);
+  await fs.writeFile(global, disabledBytes);
+  const disabledPreview = success(run(env, 'hooks', 'plan', 'antigravity', '--replace-legacy'));
+  assert.match(disabledPreview.notice, /namespace is disabled/);
+  assert.ok(disabledPreview.legacy.length > 0);
+  const refused = run(env, 'hooks', 'apply', 'antigravity', '--replace-legacy');
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /namespace is disabled/);
+  assert.equal(await fs.readFile(global, 'utf8'), disabledBytes);
+  success(run(env, 'hooks', 'remove', 'antigravity'));
+  assert.deepEqual(await readJson(global), { ...source, agentdeck: { enabled: false, Stop: [userHook] } });
 });
 
 test('the installed Antigravity hooks observe activity and deduplicate callbacks with stable identities', async t => {
@@ -108,11 +121,11 @@ test('the installed Antigravity hooks observe activity and deduplicate callbacks
   };
   function invoke(event, payload) {
     const result = spawnSync(process.execPath, [launcher, 'hook', 'antigravity', event], {
-      env, input: JSON.stringify({ ...input, ...payload }), encoding: 'utf8', timeout: 8000,
+      env, input: typeof payload === 'string' ? payload : JSON.stringify({ ...input, ...payload }), encoding: 'utf8', timeout: 8000,
     });
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout, '');
+    assert.equal(result.stdout, event === 'PostToolUse' ? '{}\n' : '');
   }
   const start = { hookEventName: 'PreInvocation', invocationNum: 0, initialNumSteps: 5 };
   const tool = { toolCall: { id: 'tool-1', args: { Cwd: '/private/path' } }, turnId: 'turn-1' };
@@ -121,6 +134,7 @@ test('the installed Antigravity hooks observe activity and deduplicate callbacks
   invoke('PreInvocation', start);
   invoke('PostToolUse', tool);
   invoke('PostToolUse', tool);
+  invoke('PostToolUse', '{invalid');
   invoke('Stop', { ...stop, fullyIdle: false });
   invoke('Stop', stop);
   invoke('Stop', stop);
@@ -138,6 +152,11 @@ test('the installed Antigravity hooks observe activity and deduplicate callbacks
   ]);
   assert.ok(events.every(event => event.sessionId === sessionId));
   assert.doesNotMatch(JSON.stringify(events), /private/);
+  await fs.writeFile(join(env.AGENTDECK_HOME, 'runtime', 'current.json'), '{invalid');
+  invoke('PostToolUse', tool);
+  invoke('PreInvocation', start);
+  invoke('Stop', stop);
+  assert.deepEqual(await recentEvents(env.AGENTDECK_HOME, 10), events);
 });
 
 test('Antigravity Stop callbacks without a turn ID merge only with transcript evidence', async t => {
