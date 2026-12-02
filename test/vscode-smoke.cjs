@@ -551,8 +551,10 @@ async function verifyAccountPanel(extension, provider, authPath) {
   const dashboard = new Dashboard(extension.extensionUri, () => []);
   const updates = [];
   const errors = [];
+  const notices = [];
   const confirmations = [];
   let label;
+  let importFile;
   let confirmation;
   let refreshes = 0;
   const manager = new AccountManager(createAccountVaultRegistry(), async () => {
@@ -564,12 +566,17 @@ async function verifyAccountPanel(extension, provider, authPath) {
       assert.match(options.validateInput('x'.repeat(81)), /80 characters/);
       return label;
     },
+    showOpenDialog: async options => {
+      assert.equal(options.canSelectMany, false);
+      assert.deepEqual(options.filters, { JSON: ['json'] });
+      return importFile && [importFile];
+    },
     showWarningMessage: async (message, options) => {
       confirmations.push(message);
       assert.equal(options.modal, true);
       return confirmation;
     },
-    showInformationMessage: async () => undefined,
+    showInformationMessage: async message => { notices.push(message); },
     showErrorMessage: async message => { errors.push(message); },
   });
   let receive;
@@ -589,6 +596,7 @@ async function verifyAccountPanel(extension, provider, authPath) {
   const actions = dashboard.onAccountAction(request => { pending = manager.handle(request); });
   dashboard.resolveWebviewView(view);
   assert.match(view.webview.html, /accounts\.js/);
+  assert.match(view.webview.html, /id="import-legacy"/);
   receive('ready');
   const send = async request => {
     receive({ provider, ...request });
@@ -679,6 +687,29 @@ async function verifyAccountPanel(extension, provider, authPath) {
     assert.deepEqual(errors, []);
     console.log(`AgentDeck applied the ${provider} auto-switch policy during VS Code quota refresh and respected the lock.`);
     console.log(`AgentDeck recorded the ${provider} automatic switch in shared Alerts history.`);
+    if (provider === 'codex') {
+      const source = join(process.env.AGENTDECK_HOME, 'Shared Codex Accounts.json');
+      const token = 'fixture-legacy-access-token';
+      const claims = Buffer.from(JSON.stringify({ sub: 'legacy-fixture-user' })).toString('base64url');
+      const contents = JSON.stringify([{ account_name: 'Legacy backup reader@example.test', tokens: {
+        access_token: token, id_token: `fixture.${claims}.signature`,
+      } }]);
+      await writeFile(source, contents);
+      await action('importLegacy', { path: source });
+      assert.equal((await read()).accounts.length, autoSwitched.accounts.length);
+      importFile = vscode.Uri.file(source);
+      await action('importLegacy');
+      const account = (await read()).accounts.find(row => row.label === 'Legacy backup [email]');
+      assert.equal(account?.isActive, false);
+      assert.equal(await readFile(source, 'utf8'), contents);
+      assert.equal(await readFile(authPath, 'utf8'), original);
+      assert.match(notices.at(-1), /Imported 1 Codex account/);
+      await action('importLegacy');
+      assert.match(notices.at(-1), /Skipped 1 already saved/);
+      assert.deepEqual(errors, []);
+      assert.doesNotMatch(JSON.stringify(updates) + JSON.stringify(notices), /fixture-legacy-access-token|legacy-fixture-user|reader@example/);
+      console.log('AgentDeck imported a selected Codex Shared JSON through the Accounts drawer without switching sign-ins.');
+    }
   } finally {
     actions.dispose();
     disposeView();

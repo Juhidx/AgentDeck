@@ -186,6 +186,27 @@ ACLs and import prints a warning when the vault is outside the user profile.
 If an index is damaged, AgentDeck preserves up to three private quarantine
 copies and blocks imports until the index is repaired.
 
+### Migrate from Codex Accounts Manager
+
+Export the selected accounts as **Shared JSON** in Codex Accounts Manager.
+In AgentDeck, open **Accounts → Codex → Import Codex JSON…** and select that
+file. The importer accepts Shared JSON with one or more accounts and
+ChatGPT sign-in backups in Codex `auth.json` format.
+
+```text
+agentdeck accounts import-legacy codex "D:/Backups/codex accounts.json"
+```
+
+AgentDeck skips existing identities and unusable entries. It stores usable
+sign-ins in the local vault and returns redacted account summaries. The
+selected JSON and current Codex sign-in stay in place. If the file is a
+Codex Accounts Manager index backup, restore it in that extension first,
+then export the accounts as Shared JSON. Those index backups contain
+account metadata, while the extension stores credentials separately.
+[Codex Accounts Manager v0.1.22 account storage and export](https://github.com/wannanbigpig/codex-accounts-manager/blob/v0.1.22/src/storage/accounts.ts)
+
+### Switch saved accounts
+
 Use an account ID from `accounts list` to replace the configured provider
 sign-in with a saved snapshot.
 

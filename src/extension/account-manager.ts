@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { readAutoSwitchSettings } from '../runtime/accounts/auto-switch-policy';
 import { isAccountBackupId } from '../runtime/accounts/backup-store';
 import { accountLabel, isSavedAccountId } from '../runtime/accounts/index-store';
+import { importLegacyCodexAccounts } from '../runtime/accounts/legacy-codex';
 import { AccountVaultRegistry } from '../runtime/accounts/registry';
 import { AccountVault } from '../runtime/accounts/vault';
 import { object, RuntimeError } from '../runtime/files';
@@ -9,7 +10,7 @@ import { AccountPanelMessage, AccountPanelRequest, AccountSwitchRequest, Account
   FileAccountProvider, fileAccountProviders } from '../shared/accounts';
 import { quotaProviderNames } from '../shared/quotas';
 
-type AccountDialogs = Pick<typeof vscode.window, 'showInputBox' | 'showQuickPick' | 'showInformationMessage' |
+type AccountDialogs = Pick<typeof vscode.window, 'showInputBox' | 'showOpenDialog' | 'showQuickPick' | 'showInformationMessage' |
   'showWarningMessage' | 'showErrorMessage'>;
 
 export class AccountManager {
@@ -64,6 +65,25 @@ export class AccountManager {
           await vault.backupCurrent();
           void this.dialogs.showInformationMessage(`Backed up the current ${name} sign-in.`);
           break;
+        case 'importLegacy': {
+          const [file] = await this.dialogs.showOpenDialog({
+            title: 'Import Codex Shared JSON or Sign-in Backup',
+            openLabel: 'Import Codex Accounts',
+            canSelectFiles: true,
+            canSelectMany: false,
+            filters: { JSON: ['json'] },
+          }) ?? [];
+          if (!file) return;
+          if (file.scheme !== 'file') throw new RuntimeError('Select a Codex JSON file on this computer.');
+          const { accounts, skippedDuplicates, skippedInvalid } = await importLegacyCodexAccounts(file.fsPath, vault);
+          const count = accounts.length;
+          const summary = `Imported ${count} Codex ${count === 1 ? 'account' : 'accounts'}.` +
+            (skippedDuplicates ? ` Skipped ${skippedDuplicates} already saved.` : '') +
+            (skippedInvalid ? ` Skipped ${skippedInvalid} invalid or unsupported entries.` : '');
+          void this.dialogs.showInformationMessage(summary);
+          if (count) await this.refreshAfterChange();
+          break;
+        }
         case 'restore':
           await this.restore(vault, name, request.backupId);
           break;
@@ -198,6 +218,7 @@ function readPanelRequest(input: unknown): AccountPanelRequest | undefined {
   const { action } = value;
   if (action === 'switch' && isSavedAccountId(value.accountId)) return { type: value.type, action, provider, accountId: value.accountId };
   if (action === 'restore' && isAccountBackupId(value.backupId)) return { type: value.type, action, provider, backupId: value.backupId };
+  if (action === 'importLegacy' && provider === 'codex') return { type: value.type, action, provider };
   if (action === 'importCurrent' || action === 'backup' || action === 'lock' || action === 'unlock') {
     return { type: value.type, action, provider };
   }

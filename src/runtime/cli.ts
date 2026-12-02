@@ -10,6 +10,7 @@ async function main(args: string[]): Promise<void> {
       '       agentdeck alerts settings [key=value ...]',
       '       agentdeck accounts list <codex|claude|antigravity>',
       '       agentdeck accounts import <codex|claude> [--label <label>]',
+      '       agentdeck accounts import-legacy codex <json-file>',
       '       agentdeck accounts switch <codex|claude> <account-id>',
       '       agentdeck accounts backup <codex|claude> [--list]',
       '       agentdeck accounts restore <codex|claude> <backup-id>',
@@ -128,8 +129,17 @@ async function main(args: string[]): Promise<void> {
 
 async function runAccounts(options: string[]): Promise<boolean> {
   const [action, provider, ...args] = options;
+  if (!provider) return false;
   const { createAccountVaultRegistry } = require('./accounts/registry') as typeof import('./accounts/registry');
-  const vault = provider && createAccountVaultRegistry(undefined, message => process.stderr.write(`Warning: ${message}\n`)).find(provider);
+  const registry = createAccountVaultRegistry(undefined, message => process.stderr.write(`Warning: ${message}\n`));
+  if (action === 'import-legacy' && provider === 'codex' && args.length === 1 && args[0]) {
+    const vault = registry.fileVault(provider);
+    if (!vault) return false;
+    const { importLegacyCodexAccounts } = require('./accounts/legacy-codex') as typeof import('./accounts/legacy-codex');
+    print(await importLegacyCodexAccounts(args[0], vault));
+    return true;
+  }
+  const vault = registry.find(provider);
   if (!vault) return false;
   if (action === 'list' && args.length === 0) print(await vault.list());
   else if (action === 'import' && (args.length === 0 || (args.length === 2 && args[0] === '--label' && args[1] && !args[1].startsWith('--')))) {

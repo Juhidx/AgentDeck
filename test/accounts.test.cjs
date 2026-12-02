@@ -6,6 +6,7 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { promisify } = require('node:util');
 const { FileAccountVault } = require('../dist/runtime/accounts/vault');
+const { importLegacyCodexAccounts } = require('../dist/runtime/accounts/legacy-codex');
 const { ClaudeCredentialFile, CodexCredentialFile } = require('../dist/runtime/accounts/credentials');
 const { isInsideWindowsProfile } = require('../dist/runtime/accounts/private-files');
 const claudeTransport = require('../dist/runtime/quotas/claude-transport');
@@ -50,6 +51,114 @@ function fromCli(result) {
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
+
+test('legacy Codex import keeps the active sign-in and skips existing and invalid export entries', async t => {
+  const { root, codexAuth, run, accountDir } = await fixture(t);
+  const existing = codexCredentials('fixture-existing-live-token', 'existing-user');
+  await writeFile(codexAuth, existing);
+  const saved = fromCli(run('import', 'codex', '--label', 'Existing label'));
+
+  const current = codexCredentials('fixture-current-live-token', 'current-user');
+  await writeFile(codexAuth, current);
+  const newAccount = JSON.parse(codexCredentials('fixture-new-access-token', 'new-user'));
+  newAccount.tokens.refresh_token = 'fixture-new-refresh-token';
+  const source = join(root, 'shared codex accounts.json');
+  const entries = [
+    { ...JSON.parse(codexCredentials('fixture-existing-stale-token', 'existing-user')), account_name: 'Old name' },
+    { ...JSON.parse(codexCredentials('fixture-current-stale-token', 'current-user')), account_name: 'Current' },
+    { tokens: { ...newAccount.tokens, account_id: null }, account_id: workspace, account_name: 'Work reader@example.test',
+      email: 'raw@example.test', quota: { raw_data: 'ignored-private-export' } },
+    { ...newAccount, account_name: 'Duplicate of Work' },
+    { auth_mode: 'apikey', OPENAI_API_KEY: 'sk-fixture-not-a-subscription' },
+    { tokens: { access_token: 'fixture-missing-id-token' } },
+  ];
+  const original = '\uFEFF' + JSON.stringify(entries);
+  await writeFile(source, original);
+  const imported = run('import-legacy', 'codex', source);
+  const result = fromCli(imported);
+  assert.deepEqual(result.accounts.map(account => [account.label, account.isActive, account.planTier]), [
+    ['Current', true, 'Plus'], ['Work [email]', false, 'Plus'],
+  ]);
+  assert.equal(result.skippedDuplicates, 2);
+  assert.equal(result.skippedInvalid, 2);
+  assert.equal(await readFile(source, 'utf8'), original);
+  assert.equal(await readFile(codexAuth, 'utf8'), current);
+  const directory = accountDir('codex');
+  const secret = accountId => join(directory, 'secrets', accountId + '.json');
+  assert.equal(await readFile(secret(saved.accountId), 'utf8'), existing);
+  assert.equal(await readFile(secret(result.accounts[0].accountId), 'utf8'), current);
+  assert.doesNotMatch(imported.stdout + imported.stderr + await readFile(join(directory, 'index.json'), 'utf8'),
+    /raw@example|reader@example|ignored-private-export|fixture-.*token|provider-workspace|(?:existing|current|new)-user/);
+  assert.deepEqual(fromCli(run('import-legacy', 'codex', source)), { accounts: [], skippedDuplicates: 4, skippedInvalid: 2 });
+  assert.deepEqual(fromCli(run('list', 'codex')).accounts.map(account => account.label), ['Existing label', 'Current', 'Work [email]']);
+
+  const switched = fromCli(run('switch', 'codex', result.accounts[1].accountId));
+  assert.equal(switched.changed, true);
+  assert.equal(await readFile(join(directory, 'backups', switched.backupId + '.json'), 'utf8'), current);
+  assert.deepEqual(JSON.parse(await readFile(codexAuth, 'utf8')), {
+    auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: newAccount.tokens, last_refresh: '1970-01-01T00:00:00.000Z',
+  });
+});
+
+test('legacy Codex import accepts a sign-in backup and rejects metadata-only or unusable files without modifying the vault', async t => {
+  const { root, home, codexAuth, run, accountDir } = await fixture(t);
+  const backup = join(root, 'accounts-index.backup-1.json');
+  await writeFile(backup, JSON.stringify({
+    currentAccountId: 'legacy-id', accounts: [{ id: 'legacy-id', email: 'private@example.test', createdAt: 1, updatedAt: 1 }],
+  }));
+  const rejected = run('import-legacy', 'codex', backup);
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /metadata only.*export the accounts as Shared JSON/);
+  assert.doesNotMatch(rejected.stderr, /private@example|legacy-id/);
+  await assert.rejects(lstat(home), { code: 'ENOENT' });
+  await writeFile(backup, '{"tokens":{"access_token":"fixture-incomplete"');
+  assert.match(run('import-legacy', 'codex', backup).stderr, /malformed JSON/);
+  await writeFile(backup, JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'sk-fixture-api-key' }));
+  const apiKey = run('import-legacy', 'codex', backup);
+  assert.equal(apiKey.status, 1);
+  assert.match(apiKey.stderr, /no usable ChatGPT account credentials/);
+  assert.doesNotMatch(apiKey.stderr, /sk-fixture-api-key/);
+  await assert.rejects(lstat(home), { code: 'ENOENT' });
+
+  const auth = JSON.parse(codexCredentials('fixture-local-backup-token'));
+  auth.last_refresh = '2026-01-02T03:04:05.123Z';
+  const savedBackup = { ...auth, account_name: 'Alias ' + auth.tokens.access_token,
+    tokens: { ...auth.tokens, oauth_provenance: { issuer: 'https://not-a-provider.example.test', client_id: 'external' } } };
+  await writeFile(backup, JSON.stringify(savedBackup));
+  const imported = fromCli(run('import-legacy', 'codex', backup));
+  assert.equal(imported.accounts[0].isActive, false);
+  assert.equal(imported.accounts[0].label, 'Codex account 1');
+  assert.equal(imported.skippedInvalid, 0);
+  await assert.rejects(lstat(codexAuth), { code: 'ENOENT' });
+  const secret = join(accountDir('codex'), 'secrets', imported.accounts[0].accountId + '.json');
+  assert.deepEqual(JSON.parse(await readFile(secret, 'utf8')), {
+    auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: { ...auth.tokens, refresh_token: '' }, last_refresh: auth.last_refresh,
+  });
+});
+
+test('legacy import rolls back new credentials if the vault index cannot be published', async t => {
+  const { root, home, codex, codexAuth, accountDir } = await fixture(t);
+  const vault = new FileAccountVault(new CodexCredentialFile(() => codex), home);
+  const current = codexCredentials();
+  await writeFile(codexAuth, current);
+  const saved = await vault.importCurrent('Existing');
+  const directory = accountDir('codex');
+  const index = join(directory, 'index.json');
+  const original = await readFile(index, 'utf8');
+  const backup = join(root, 'rollback-export.json');
+  await writeFile(backup, JSON.stringify(['one', 'two'].map(user => JSON.parse(codexCredentials('fixture-new-token-' + user, user)))));
+  const writeAtomically = files.writeAtomically;
+  const injected = t.mock.method(files, 'writeAtomically', async (path, data, options) => {
+    if (path === index) throw Error('Simulated index publish failure');
+    return writeAtomically(path, data, options);
+  });
+  await assert.rejects(importLegacyCodexAccounts(backup, vault), /Simulated index publish failure/);
+  assert.equal(await readFile(index, 'utf8'), original);
+  assert.equal(await readFile(codexAuth, 'utf8'), current);
+  assert.deepEqual(await readdir(join(directory, 'secrets')), [saved.accountId + '.json']);
+  injected.mock.restore();
+  assert.equal((await importLegacyCodexAccounts(backup, vault)).accounts.length, 2);
+});
 
 test('CLI imports Codex credentials with isolated secrets and separates users in the same workspace', async t => {
   const { home, codexAuth, run, accountDir } = await fixture(t);

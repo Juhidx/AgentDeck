@@ -219,6 +219,7 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
         </div>
         <div class="account-toolbar">
           <button id="import-current" class="account-control" type="button">Import Current</button>
+          <button id="import-legacy" class="account-control" type="button">Import Codex JSON…</button>
           <button id="accounts-refresh" class="account-control" type="button">Refresh All</button>
         </div>
         <p id="accounts-refresh-feedback" class="muted" role="status"></p>

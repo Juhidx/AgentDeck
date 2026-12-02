@@ -29,6 +29,11 @@ interface QuotaSwitchResult extends AccountSwitchResult {
   occurredAt: string;
 }
 
+export interface SavedAccountImport {
+  content: Buffer;
+  label?: string;
+}
+
 export interface AccountVault {
   readonly provider: MultiAccountProvider;
   list(): Promise<ProviderAccountsState>;
@@ -106,8 +111,49 @@ export class FileAccountVault implements AccountVault {
         ...(existing?.lastObservedAt && { lastObservedAt: existing.lastObservedAt }),
       };
       const updated = withActiveAccount(state, account, switchLock(state, this.clock()));
-      await this.publish(accountId, credential.content, updated);
+      await this.publish([{ accountId, content: credential.content }], updated);
       return account;
+    });
+  }
+
+  async importSavedCredentials(entries: readonly SavedAccountImport[]): Promise<{ accounts: AccountSummary[]; skippedDuplicates: number }> {
+    if (!entries.length) return { accounts: [], skippedDuplicates: 0 };
+    return this.index.withWriteLock(async () => {
+      const state = await this.index.loadForWrite();
+      await this.switching.requireSettled();
+      const now = this.clock();
+      const key = await this.identityKey(state.accounts.length > 0);
+      const current = await this.source.capture(now).catch(() => undefined);
+      const currentId = current ? identityFor(key, current.identity) : undefined;
+      const known = new Set(state.accounts.map(account => account.accountId));
+      const accounts: AccountSummary[] = [];
+      const credentials: { accountId: string; content: Buffer }[] = [];
+      let skippedDuplicates = 0;
+      for (const entry of entries) {
+        const parsed = this.source.inspect(entry.content, now);
+        const accountId = identityFor(key, parsed.identity);
+        if (known.has(accountId)) {
+          skippedDuplicates++;
+          continue;
+        }
+        if (known.size >= maxSavedAccounts) throw new RuntimeError('The import would exceed the account vault limit.');
+        const active = accountId === currentId ? current : undefined;
+        const credential = active ?? parsed;
+        const label = entry.label ?? `${this.source.name} account ${known.size + 1}`;
+        accounts.push({
+          accountId, provider: this.provider, label: accountLabel(label), isActive: !!active, storageMode: 'vault-file',
+          authState: credential.authState, resetGrantCount: 0, ...(credential.planTier && { planTier: credential.planTier }),
+        });
+        credentials.push({ accountId, content: credential.content });
+        known.add(accountId);
+      }
+      if (accounts.length) {
+        await warnWindowsVaultLocation(this.home, this.warn);
+        const extended = { ...state, accounts: [...state.accounts, ...accounts] };
+        const active = accounts.find(account => account.isActive);
+        await this.publish(credentials, active ? withActiveAccount(extended, active) : extended);
+      }
+      return { accounts, skippedDuplicates };
     });
   }
 
@@ -307,18 +353,23 @@ export class FileAccountVault implements AccountVault {
     return created;
   }
 
-  private async publish(accountId: string, content: Buffer, state: ProviderAccountsState): Promise<void> {
+  private async publish(credentials: readonly { accountId: string; content: Buffer }[], state: ProviderAccountsState): Promise<void> {
     await accountDirectory(this.home, ['accounts', this.provider, 'secrets'], true);
-    const path = this.secretPath(accountId);
-    const previous = await readAccountFile(path, credentialFileLimit, true);
-    const changed = !previous?.equals(content);
-    if (changed) await writeAtomically(path, content);
+    const changed: { path: string; previous: Buffer | undefined }[] = [];
     try {
+      for (const { accountId, content } of credentials) {
+        const path = this.secretPath(accountId);
+        const previous = await readAccountFile(path, credentialFileLimit, true);
+        if (previous?.equals(content)) continue;
+        await writeAtomically(path, content);
+        changed.push({ path, previous });
+      }
       await this.index.save(state);
     } catch (error) {
-      if (changed) {
-        if (previous) await writeAtomically(path, previous);
-        else await unlink(path);
+      const restored = await Promise.allSettled(changed.map(({ path, previous }) =>
+        previous ? writeAtomically(path, previous) : unlink(path)));
+      if (restored.some(result => result.status === 'rejected')) {
+        throw new RuntimeError('The account import could not be saved and credential cleanup was incomplete.');
       }
       throw error;
     }
