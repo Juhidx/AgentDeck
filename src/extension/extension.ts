@@ -16,7 +16,7 @@ import { createQuotaCollectorRegistry } from '../runtime/quotas/registry';
 import { AntigravityHubSource } from '../runtime/sources/antigravity-source';
 import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult, quotaProviderNames,
   summarizeQuotaWindows } from '../shared/quotas';
-import { AccountManager, autoSwitchBlock, claudeUsageEnabled, codexAccountsManagerActive } from './account-manager';
+import { AccountManager, autoSwitchBlock, claudeUsageEnabled, codexAccountsManagerStatus } from './account-manager';
 import { readEditorGitHubToken, signInToGitHub } from './copilot-auth';
 import { Dashboard } from './dashboard';
 import { EditorFocusReporter } from './focus';
@@ -69,14 +69,13 @@ export function activate(context: vscode.ExtensionContext): void {
     const switched = await autoSwitch.evaluate(observed.accounts);
     await Promise.all(switched.map(async ({ provider, event }) => {
       if (!disposed) dashboard.publishAccountMessage({ type: 'accounts:changed', provider });
-      let allowManualPrompt = false;
+      if (provider === 'codex' && !disposed) accounts.afterCodexChange();
       try {
         await runtimeSync.catch(() => null);
-        allowManualPrompt = await publishAutoSwitchAlert(event);
+        await publishAutoSwitchAlert(event);
       } catch {
         if (!disposed) output.appendLine(`${quotaProviderNames[provider]} automatic account switch alert could not be recorded.`);
       }
-      if (provider === 'codex' && !disposed) accounts.afterCodexChange(allowManualPrompt);
     }));
     const result = switched.length && !disposed ? await collectQuotas(false) : observed;
     const readings = await Promise.all(result.accounts.map(async card => ({ card, history: await registry.readAccountHistory(card) })));
@@ -122,7 +121,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('agentDeck.refreshAll', async () => quotaCards(await scheduler.refresh())),
     vscode.commands.registerCommand('agentDeck.switchAccount', (target?: unknown) => accounts.switchAccount(target)),
     vscode.commands.registerCommand('agentDeck.showDiagnostics', async () => {
-      const report = await accountDiagnostics({ codexAccountsManagerActive: codexAccountsManagerActive() });
+      const report = await accountDiagnostics({ codexAccountsManager: codexAccountsManagerStatus() });
       if (disposed) return report;
       output.appendLine('AgentDeck account diagnostics');
       output.appendLine(`Windows vault location: ${report.vaultLocation}`);
@@ -133,7 +132,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (report.vaultLocation === 'outside-profile') {
         output.appendLine('The account vault is outside the Windows user profile. Check its directory permissions.');
       }
-      if (report.codex.accountsManager === 'active') {
+      if (report.codex.accountsManager === 'active' || report.codex.accountsManager === 'enabled') {
         output.appendLine('Disable Codex Accounts Manager before using AgentDeck auto-switch or token refresh.');
       }
       if (report.claude.credentialStore === 'keychain-unsupported') {

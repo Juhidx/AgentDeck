@@ -5,7 +5,7 @@ import { claudeHome, codexHome } from '../paths';
 import { useClaudeKeychain } from '../quotas/claude-transport';
 import { validBearer } from '../quotas/provider-usage';
 import { codexTokenClaims } from '../sources/codex-auth';
-import { CodexTokenRefresh } from '../sources/codex-refresh';
+import { CodexTokenRefresh, TokenRefreshStrategy } from '../sources/codex-refresh';
 import { accountPlan } from './index-store';
 import { readAccountFile } from './private-files';
 
@@ -20,6 +20,7 @@ export interface CapturedCredential {
   authState: Extract<AccountSummary['authState'], 'ok' | 'expired'>;
   planTier?: string;
   refreshedAt?: number;
+  privateLabelValues?: readonly unknown[];
 }
 
 export type QuotaCredential = Pick<CapturedCredential, 'accessToken' | 'workspaceId' | 'authState'>;
@@ -27,7 +28,7 @@ export type QuotaCredential = Pick<CapturedCredential, 'accessToken' | 'workspac
 export interface CredentialFileSource {
   readonly provider: 'codex' | 'claude';
   readonly name: string;
-  readonly tokenRefresh?: CodexTokenRefresh;
+  readonly tokenRefresh?: TokenRefreshStrategy;
   activePath(): string;
   switchPath(): Promise<string>;
   capture(now: number): Promise<CapturedCredential>;
@@ -60,7 +61,7 @@ export class CodexCredentialFile extends ProviderCredentialFile {
   readonly provider = 'codex';
   readonly name = 'Codex';
 
-  constructor(private readonly profile = codexHome, readonly tokenRefresh = new CodexTokenRefresh()) { super(); }
+  constructor(private readonly profile = codexHome, readonly tokenRefresh: TokenRefreshStrategy = new CodexTokenRefresh()) { super(); }
 
   activePath(): string {
     return join(this.profile(), 'auth.json');
@@ -112,11 +113,14 @@ export class CodexCredentialFile extends ProviderCredentialFile {
     // Claims are hints for local deduplication. No authentication decision is based on them.
     const identity = workspace && user ? json(['workspace-user', workspace, user]) :
       owner ? json(['login', owner]) : json(['credential', validBearer(tokens?.refresh_token) ? tokens.refresh_token : access]);
-    const refreshedAt = typeof body?.last_refresh === 'string' ? Date.parse(body.last_refresh) : expireAt(accessClaims?.iat, 1000);
+    const recordedRefresh = typeof body?.last_refresh === 'string' ? Date.parse(body.last_refresh) : NaN;
+    const latestAllowed = now + 60_000;
+    const refreshedAt = recordedRefresh > 0 && recordedRefresh <= latestAllowed ? recordedRefresh : expireAt(accessClaims?.iat, 1000);
     return {
       ...captured(content, identity, access, expireAt(accessClaims?.exp, 1000), accountPlan(accountClaims?.chatgpt_plan_type), now),
       ...(workspace && { workspaceId: workspace }),
-      ...(refreshedAt !== undefined && refreshedAt > 0 && refreshedAt <= now && { refreshedAt }),
+      ...(refreshedAt !== undefined && refreshedAt > 0 && refreshedAt <= latestAllowed && { refreshedAt }),
+      privateLabelValues: [access, tokens?.refresh_token, tokens?.id_token, workspace, user, owner],
     };
   }
 }
@@ -142,7 +146,8 @@ export class ClaudeCredentialFile extends ProviderCredentialFile {
     const access = oauth?.accessToken;
     if (!validBearer(access)) throw new RuntimeError('The credential must contain a Claude Code subscription sign-in.');
     const identity = json(['credential', validBearer(oauth?.refreshToken) ? oauth.refreshToken : access]);
-    return captured(content, identity, access, expireAt(oauth?.expiresAt, 1), accountPlan(oauth?.subscriptionType), now);
+    return { ...captured(content, identity, access, expireAt(oauth?.expiresAt, 1), accountPlan(oauth?.subscriptionType), now),
+      privateLabelValues: [access, oauth?.refreshToken] };
   }
 }
 

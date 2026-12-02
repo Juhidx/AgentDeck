@@ -64,7 +64,7 @@ export class ClaudeQuotaCollector implements SavedQuotaReader {
     const { request = fetch, curl = curlClaudeUsage, clock = Date.now, home = agentDeckHome(), profile = claudeHome() } = this.options;
     const file = quotaSnapshotPath(home, this.provider, json([profile, 'oauth-usage']), accountId);
     const cache = new SharedQuotaCache(file, parseCachedClaudeUsage, {
-      busySnapshot: claudeUnavailable, clock, waitMs: 16_000, retainLastAvailable: true,
+      busySnapshot: claudeUnavailable, clock, waitMs: 16_000, retainLastAvailable: true, retainAcrossScopes: true,
     });
     const enabled = () => this.enabled();
     if (!enabled()) return this.readCachedSavedUsage(cache);
@@ -76,6 +76,7 @@ export class ClaudeQuotaCollector implements SavedQuotaReader {
     if (!credential || credential.authState === 'expired') {
       return { snapshot: claudeAuthRequired, source, hint: signInHint };
     }
+    const scope = hash(json([home, credential.accessToken]));
     const snapshot = await cache.load(force ? 60_000 : 300_000, async () => {
       const result = await readUsageEndpoint(credential.accessToken, request, curl, enabled);
       if (!enabled()) return;
@@ -86,7 +87,7 @@ export class ClaudeQuotaCollector implements SavedQuotaReader {
         return { snapshot: claudeUnavailable, ...(retryAt && { retryAt }) };
       }
       return { snapshot: normalizeClaudeUsage(result.data, now) };
-    });
+    }, scope);
     if (!enabled()) return this.readCachedSavedUsage(cache);
     if (snapshot.status === 'auth-required') return { snapshot, source, hint: signInHint };
     if (snapshot.status !== 'available') return { snapshot, source };
@@ -94,7 +95,7 @@ export class ClaudeQuotaCollector implements SavedQuotaReader {
   }
 
   private async readCachedSavedUsage(cache: SharedQuotaCache<ClaudeQuotaSnapshot>): Promise<SavedQuotaReading> {
-    const previous = await cache.readLastAvailable();
+    const previous = await cache.readLatestAvailable();
     return {
       source: 'cached-inactive', hint: 'Enable Claude Code usage-limit reads for current account quotas.',
       snapshot: previous?.status === 'available' ? claudeUsageSnapshot(previous.windows, [], previous.observedAt) : noUsage,

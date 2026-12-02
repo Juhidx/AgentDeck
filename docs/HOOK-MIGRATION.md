@@ -253,13 +253,17 @@ file already matches the provider file, the command leaves it in place.
 agentdeck quotas codex --all-accounts --refresh
 agentdeck quotas codex --account <account-id>
 agentdeck quotas claude --all-accounts
+agentdeck quotas antigravity --all-accounts
 ```
 
-These commands return redacted quota cards for saved file-based sign-ins,
-including inactive accounts. Use `accounts list` to look up IDs. Quota reads
-leave the active sign-in and saved credentials in place. Codex uses its
-subscription usage endpoint. Set `AGENTDECK_CODEX_RESET_GRANTS=1` to also read
-available reset grants.
+These commands return redacted quota cards for saved accounts, including
+inactive accounts. Use `accounts list` to look up IDs. Antigravity keeps its
+last verified reading when a hub disconnects. Codex uses its subscription
+usage endpoint. Set `AGENTDECK_CODEX_RESET_GRANTS=1` to also read available reset
+grants. If **Refresh inactive Codex tokens** is enabled, quota collection can
+renew eligible saved credentials in the vault. Sign-ins without the official
+OAuth issuer and client metadata remain available for ordinary account
+operations.
 
 For standalone Claude reads, set `AGENTDECK_CLAUDE_USAGE_LIMITS=1`. With that
 setting off, cards report the last cached account reading and when it was

@@ -384,7 +384,7 @@ export interface AnalyticsUtcHourIndexV1 {
 | `agentdeck alerts [settings key=value ...]` | `[DONE]` | Inspect or update shared `~/.agentdeck/alerts.json`. |
 | `agentdeck hooks <plan\|apply\|remove\|rollback> <codex\|claude\|antigravity\|cursor\|kimi> [--replace-legacy] [--workspace <path>]` | `[EXTEND]` | Idempotent hook cutover with dry-run plan, backups, and hash-checked rollback. |
 | `agentdeck mcp <plan\|apply\|remove\|rollback> <codex\|claude\|antigravity\|copilot\|kimi> [--replace-legacy]` | `[NEW]` | Migrate Frenemy/legacy MCP entries to `launcher.cjs mcp <agent>`. |
-| `agentdeck accounts <list\|switch\|import\|refresh\|lock\|backup\|restore> <codex\|claude\|antigravity> [...]` | `[NEW]` | CLI multi-account management usable with VS Code closed. |
+| `agentdeck accounts <list\|switch\|import\|import-legacy\|backup\|restore> <provider> [...]` | `[DONE]` | List, import, and switch saved accounts, verify Antigravity sign-in after switching in Antigravity, and back up or restore file-based sign-ins. |
 | `agentdeck accounts sign-in codex [--label <label>]` | `[DONE]` | Add a saved account through the installed Codex CLI and local browser. Cancel with Ctrl+C. |
 | `agentdeck accounts diagnostics` | `[DONE]` | Report credential storage compatibility and Windows vault placement as redacted JSON. |
 | `agentdeck analytics <summary\|daily\|monthly\|sessions\|projects\|insights\|compare\|export\|pricing\|config\|inventory\|rebuild\|clear> [...]` | `[NEW]` | Full standalone Deep Usage Analytics CLI usable with VS Code closed (aligned tables or `--json`, local SVG/Markdown/CSV/JSON export). |

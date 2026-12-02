@@ -6,6 +6,7 @@ import { isAntigravityQuotaPool } from '../../shared/quotas';
 import { errorCode, json, object, RuntimeError, writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
 import { agentDeckHome } from '../paths';
+import { isQuotaAccountId, quotaAccountLabel } from '../quota-scope';
 
 const defaults: AlertSettings = {
   desktopEnabled: false, muted: false, sound: false, suppressWhenEditorFocused: false, minimumDurationSeconds: 0,
@@ -69,13 +70,13 @@ function isAlertRecord(value: unknown): value is AlertRecord {
       typeof event?.provider !== 'string' || typeof event.occurredAt !== 'string') return false;
   if (event.kind === 'quota.reset') {
     return record.category === 'quotaReset' && (event.window === 'five-hour' || event.window === 'weekly') && typeof event.resetsAt === 'string' &&
-      (event.pool === undefined || (event.provider === 'antigravity' && isAntigravityQuotaPool(event.pool)));
+      validAccountFields(event) && (event.pool === undefined || (event.provider === 'antigravity' && isAntigravityQuotaPool(event.pool)));
   }
   if (event.kind === 'quota.low') {
     return record.category === 'lowQuota' && (event.window === 'five-hour' || event.window === 'weekly') &&
       typeof event.resetsAt === 'string' && typeof event.usedPercent === 'number' && event.usedPercent >= 0 && event.usedPercent <= 100 &&
       (event.pool === undefined || (event.provider === 'antigravity' && isAntigravityQuotaPool(event.pool))) &&
-      typeof event.thresholdLeft === 'number' && event.thresholdLeft >= 0 && event.thresholdLeft <= 100;
+      validAccountFields(event) && typeof event.thresholdLeft === 'number' && event.thresholdLeft >= 0 && event.thresholdLeft <= 100;
   }
   if (event.kind === 'account.switched') {
     return record.category === 'autoSwitch' && typeof event.switchId === 'string' && /^[a-f\d]{64}$/.test(event.switchId) &&
@@ -84,6 +85,13 @@ function isAlertRecord(value: unknown): value is AlertRecord {
       (event.fromAccountLabel === undefined || isSwitchLabel(event.fromAccountLabel));
   }
   return typeof event.sessionId === 'string' && typeof event.kind === 'string' && typeof event.sourceEvent === 'string';
+}
+
+function validAccountFields(event: Record<string, unknown>): boolean {
+  const { accountId, accountLabel } = event;
+  if (accountId === undefined) return accountLabel === undefined;
+  return isQuotaAccountId(accountId) && (accountLabel === undefined ||
+    (typeof accountLabel === 'string' && quotaAccountLabel(accountLabel, accountId) === accountLabel));
 }
 
 function isSwitchLabel(value: unknown): boolean {

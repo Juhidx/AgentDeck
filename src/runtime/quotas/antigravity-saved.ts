@@ -75,7 +75,7 @@ export class AntigravitySavedQuotas implements SavedAccountQuotaCollector {
     for (const entry of readings) {
       if (entry && !distinct.has(entry.account.identity)) distinct.set(entry.account.identity, entry);
     }
-    const { state, ids } = await this.vault.observe([...distinct.values()].map(entry => entry.account), readings[0]?.account);
+    const { state, ids } = await this.vault.observe([...distinct.values()].map(entry => entry.account), readings.find(Boolean)?.account);
     for (const [identity, id] of ids) {
       const entry = distinct.get(identity);
       if (entry) hubs.set(id, entry);

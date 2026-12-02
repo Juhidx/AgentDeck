@@ -7,7 +7,21 @@ const codexClientId = 'app_EMoamEEZ73f0CkXaXp7hrann';
 const refreshWindowMs = 5 * 60_000;
 const authClaimName = 'https://api.openai.com/auth';
 
-export class CodexTokenRefresh {
+interface RefreshCandidate {
+  body: Record<string, unknown>;
+  tokens: Record<string, unknown>;
+  identity: { workspace: string; user: string };
+  refreshToken: string;
+  expiresAt: number;
+}
+
+export interface TokenRefreshStrategy {
+  candidate(content: Buffer, now: number): RefreshCandidate | undefined;
+  usesRefreshToken(content: Buffer, token: string): boolean;
+  exchange(candidate: RefreshCandidate, clock: () => number): Promise<Buffer | undefined>;
+}
+
+export class CodexTokenRefresh implements TokenRefreshStrategy {
   constructor(private readonly request: typeof fetch = (url, options) => fetch(url, options)) {}
 
   usesRefreshToken(content: Buffer, token: string): boolean {
@@ -15,7 +29,7 @@ export class CodexTokenRefresh {
     return object(body?.tokens)?.refresh_token === token;
   }
 
-  candidate(content: Buffer, now: number) {
+  candidate(content: Buffer, now: number): RefreshCandidate | undefined {
     const body = object(JSON.parse(content.toString('utf8').replace(/^\uFEFF/, '')));
     const tokens = object(body?.tokens);
     const provenance = object(tokens?.oauth_provenance);
@@ -30,7 +44,7 @@ export class CodexTokenRefresh {
     return { body, tokens, identity, refreshToken: tokens.refresh_token, expiresAt };
   }
 
-  async exchange(candidate: NonNullable<ReturnType<CodexTokenRefresh['candidate']>>, clock: () => number): Promise<Buffer | undefined> {
+  async exchange(candidate: RefreshCandidate, clock: () => number): Promise<Buffer | undefined> {
     try {
       const response = await this.request(`${issuer}/oauth/token`, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(usageRequestTimeoutMs),

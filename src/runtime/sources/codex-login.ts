@@ -52,7 +52,9 @@ function isolatedLoginEnvironment(profile: string): NodeJS.ProcessEnv {
 async function findCodexBinary(): Promise<string | undefined> {
   const windows = process.platform === 'win32';
   const name = windows ? 'codex.exe' : 'codex';
-  const directories = (process.env.PATH ?? '').split(delimiter).filter(directory => isAbsolute(directory));
+  const directories = (process.env.PATH ?? '').split(delimiter)
+    .map(directory => windows ? directory.trim().replace(/^"(.*)"$/, '$1') : directory)
+    .filter(directory => isAbsolute(directory));
   if (windows) {
     directories.push(join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'Programs', 'OpenAI', 'Codex', 'bin'));
   } else {
@@ -64,11 +66,11 @@ async function findCodexBinary(): Promise<string | undefined> {
     // npm points at a JavaScript launcher. Run its native binary directly so cancelling
     // also stops the OAuth callback server, including on Windows.
     const launcher = windows ? await executable(join(directory, 'node_modules', '@openai', 'codex', 'bin', 'codex.js')) : direct;
-    if (launcher && basename(launcher) === 'codex.js') {
+    if (launcher && basename(launcher).toLowerCase() === 'codex.js') {
       const native = await npmCodexBinary(launcher, name);
       if (native) return native;
     }
-    if (direct && basename(direct) !== 'codex.js') return direct;
+    if (direct && basename(direct).toLowerCase() !== 'codex.js') return direct;
   }
 }
 

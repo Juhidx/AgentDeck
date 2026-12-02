@@ -202,7 +202,8 @@ test('standalone Claude saved quotas honor opt-in, retain cached usage after rej
   const saved = (await readdir(quotaFolder)).find(name => name.endsWith(`${first.accountId}.json`));
   const cachePath = join(quotaFolder, saved);
   const cache = JSON.parse(await readFile(cachePath, 'utf8'));
-  await writeFile(cachePath, JSON.stringify({ ...cache, checkedAt: Date.now() - 61_000 }));
+  for (const entry of Object.values(cache.entries)) entry.checkedAt = Date.now() - 61_000;
+  await writeFile(cachePath, JSON.stringify(cache));
   env.AGENTDECK_TEST_REJECT_USAGE = 'first';
   assert.equal(run(['quotas', 'claude', '--account', first.accountId, '--refresh']).status, 'auth-required');
   env.AGENTDECK_CLAUDE_USAGE_LIMITS = '0';
@@ -217,6 +218,12 @@ test('standalone Claude saved quotas honor opt-in, retain cached usage after rej
   ].sort());
   assert.equal((await requests()).length, 3);
   assert.equal(await readFile(file, 'utf8'), secondAuth);
+  env.AGENTDECK_CLAUDE_USAGE_LIMITS = '1';
+  const fresh = auth('first', Date.now() + hour).replace('fixture-access-first', 'fixture-access-rotated');
+  assert.equal((await save('first', fresh)).accountId, first.accountId);
+  const renewed = run(['quotas', 'claude', '--account', first.accountId, '--refresh']);
+  assert.equal(renewed.windows[0].usedPercent, 78);
+  assert.equal(await readFile(file, 'utf8'), fresh);
   await assertRedactedUsageFiles(home);
 });
 

@@ -267,9 +267,12 @@ test('Antigravity CLI tracks concurrent accounts, keeps their last verified quot
 
   const personal = await accountHub(t, provider, 'personal@example.test', 0.75, reset);
   const work = await accountHub(t, provider, 'work@example.test', 0.15, reset);
+  const signedOut = await accountHub(t, provider, 'signed-out@example.test', 0.5, reset);
+  signedOut.signIn(undefined, 0.5);
   const timestamp = Date.now();
   await Promise.all([utimes(personal.path, new Date(timestamp), new Date(timestamp)),
-    utimes(work.path, new Date(timestamp - 2000), new Date(timestamp - 2000))]);
+    utimes(work.path, new Date(timestamp - 2000), new Date(timestamp - 2000)),
+    utimes(signedOut.path, new Date(timestamp + 2000), new Date(timestamp + 2000))]);
   const saved = await cliJson('accounts', 'import', 'antigravity', '--label', 'Personal');
   assert.equal(saved.storageMode, 'hub-managed');
   assert.equal(saved.isActive, true);

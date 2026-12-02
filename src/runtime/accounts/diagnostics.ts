@@ -11,12 +11,12 @@ interface AccountDiagnosticsOptions {
   windowsProfile?: string;
   claudeProfile?: string;
   codexStore?: Pick<CodexCredentialFile, 'switchPath'>;
-  codexAccountsManagerActive?: boolean;
+  codexAccountsManager?: 'active' | 'enabled' | 'inactive';
 }
 
 export async function accountDiagnostics({
   home = agentDeckHome(), platform = process.platform, userHome = homedir(), windowsProfile,
-  claudeProfile = claudeHome(), codexStore = new CodexCredentialFile(), codexAccountsManagerActive,
+  claudeProfile = claudeHome(), codexStore = new CodexCredentialFile(), codexAccountsManager,
 }: AccountDiagnosticsOptions = {}) {
   const [vaultLocation, codexFileSupported] = await Promise.all([
     windowsVaultLocation(home, platform, windowsProfile),
@@ -27,8 +27,7 @@ export async function accountDiagnostics({
     vaultLocation,
     codex: {
       credentialStore: codexFileSupported ? 'file' as const : 'unsupported-or-unreadable' as const,
-      accountsManager: codexAccountsManagerActive === undefined ? 'unchecked' as const :
-        codexAccountsManagerActive ? 'active' as const : 'inactive' as const,
+      accountsManager: codexAccountsManager ?? 'unchecked',
     },
     claude: { credentialStore: useClaudeKeychain(claudeProfile, platform, userHome) ? 'keychain-unsupported' as const : 'file' as const },
     antigravity: { credentialStore: 'hub-managed' as const },

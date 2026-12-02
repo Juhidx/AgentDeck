@@ -71,11 +71,11 @@ test('account diagnostics report storage and legacy conflicts without exposing c
 
   const mac = await accountDiagnostics({
     home, userHome: root, platform: 'darwin', claudeProfile: join(root, '.claude'),
-    codexStore: new CodexCredentialFile(() => codex), codexAccountsManagerActive: true,
+    codexStore: new CodexCredentialFile(() => codex), codexAccountsManager: 'enabled',
   });
   assert.equal(mac.vaultLocation, 'not-applicable');
   assert.equal(mac.claude.credentialStore, 'keychain-unsupported');
-  assert.equal(mac.codex.accountsManager, 'active');
+  assert.equal(mac.codex.accountsManager, 'enabled');
   if (process.platform === 'win32') {
     const profile = join(root, 'profile');
     const outside = join(root, 'elsewhere');
@@ -572,6 +572,54 @@ test('a concurrent provider write prevents both a stale checkpoint and an atomic
   assert.equal(await readFile(saved, 'utf8'), secondBytes);
   assert.equal(JSON.parse(await readFile(index, 'utf8')).activeAccountId, second.accountId);
   await assert.rejects(lstat(pending), { code: 'ENOENT' });
+});
+
+test('a corrupt outgoing Codex copy does not block switching or backup restoration', async t => {
+  const { first, second, codexAuth, vault, accountDir, firstBytes, secondBytes } = await twoCodexAccounts(t);
+  const fresh = content => JSON.stringify({ ...JSON.parse(content), last_refresh: new Date().toISOString() });
+  const secret = id => join(accountDir('codex'), 'secrets', id + '.json');
+  await writeFile(codexAuth, fresh(secondBytes));
+  await writeFile(secret(second.accountId), 'corrupt saved bytes');
+  const switched = await vault.switchTo(first.accountId);
+  assert.equal(switched.changed, true);
+  assert.equal(await readFile(secret(second.accountId), 'utf8'), 'corrupt saved bytes');
+  await writeFile(codexAuth, fresh(firstBytes));
+  await writeFile(secret(first.accountId), secondBytes);
+  assert.equal((await vault.restoreBackup(switched.backupId)).changed, true);
+  assert.equal(await readFile(secret(first.accountId), 'utf8'), secondBytes);
+});
+
+test('a slow Codex refresh allows unrelated vault writes and protects the account being refreshed', { timeout: 5000 }, async t => {
+  const { home, codex, codexAuth, first, second } = await twoCodexAccounts(t);
+  let release;
+  let started;
+  const exchanged = new Promise(resolve => { started = resolve; });
+  const finished = new Promise(resolve => { release = resolve; });
+  const strategy = {
+    candidate(content) {
+      return content.includes(Buffer.from(fakeCodexToken)) ? { refreshToken: 'fixture-refresh-awaiting' } : undefined;
+    },
+    usesRefreshToken() { return false; },
+    async exchange() { started(); await finished; },
+  };
+  const vault = new FileAccountVault(new CodexCredentialFile(() => codex, strategy), home);
+  const settings = { enabled: false, weeklyRemainingThreshold: 5, fiveHourRemainingThreshold: null,
+    lockDurationMinutes: 30, codexBackgroundTokenRefresh: true };
+  await vault.updateAutoSwitchSettings(settings);
+  const inactive = (await vault.list()).accounts.find(account => account.accountId === first.accountId);
+  const pending = vault.readQuotaCredential(inactive);
+  try {
+    await Promise.race([exchanged, pending.then(() => assert.fail('Refresh never reached the exchange'))]);
+    await vault.updateAutoSwitchSettings({ ...settings, weeklyRemainingThreshold: 9 });
+    await vault.backupCurrent();
+    await assert.rejects(vault.switchTo(first.accountId), /refreshing its credentials/);
+    assert.equal((await vault.list()).activeAccountId, second.accountId);
+    assert.match(await readFile(codexAuth, 'utf8'), /fixture-second-token/);
+  } finally {
+    release();
+    await pending;
+  }
+  assert.equal((await vault.switchTo(first.accountId)).changed, true);
 });
 
 test('failed switch metadata publication restores the backed-up credential and leaves the index intact', async t => {

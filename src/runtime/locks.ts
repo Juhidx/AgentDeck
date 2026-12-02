@@ -45,7 +45,7 @@ async function recoverLock(path: string): Promise<boolean> {
     if (!info.isDirectory()) return false;
     const owners = await readdir(path, { withFileTypes: true });
     if (owners.length === 0) {
-      await removeEmptyDirectory(path);
+      await removeEmptyDirectory(path, true);
       return true;
     }
     const owner = owners[0];
@@ -87,11 +87,23 @@ function deadProcess(pid: number): boolean {
 async function removeOwner(path: string, name: string): Promise<void> {
   // Remove only this owner. Another process may have already acquired the path with a different owner name.
   await removeEmptyDirectory(join(path, name));
-  await removeEmptyDirectory(path);
+  await removeEmptyDirectory(path, true);
 }
 
-async function removeEmptyDirectory(path: string): Promise<void> {
-  await rmdir(path).catch(error => {
-    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(errorCode(error) ?? '')) throw error;
-  });
+async function removeEmptyDirectory(path: string, allowEmptyLock = false): Promise<void> {
+  for (const delay of [20, 40, 80, 160, 0]) {
+    try {
+      await rmdir(path);
+      return;
+    } catch (error) {
+      const code = errorCode(error) ?? '';
+      if (['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(code)) return;
+      if (process.platform !== 'win32' || !['EBUSY', 'EPERM', 'EACCES'].includes(code)) throw error;
+      if (!delay) {
+        if (allowEmptyLock) return;
+        throw error;
+      }
+      await setTimeout(delay);
+    }
+  }
 }

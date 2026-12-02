@@ -11,6 +11,7 @@ import { CredentialBackupStore } from './backup-store';
 import { CapturedCredential, CredentialFileSource, QuotaCredential, credentialFileLimit } from './credentials';
 import { AccountIndexStore, accountLabel, identityFor, isSavedAccountId, maxSavedAccounts } from './index-store';
 import { accountDirectory, readAccountFile, warnWindowsVaultLocation } from './private-files';
+import { SavedTokenRefresh } from './saved-token-refresh';
 import { CredentialSwitch } from './switch';
 
 const maxDateMs = 8.64e15;
@@ -47,18 +48,26 @@ export class FileAccountVault implements AccountVault {
   private readonly index: AccountIndexStore;
   private readonly switching: CredentialSwitch;
   private readonly backups: CredentialBackupStore;
+  private readonly tokenRefresh?: SavedTokenRefresh;
 
   constructor(
     private readonly source: CredentialFileSource,
     private readonly home: string,
     private readonly warn: (message: string) => void = () => undefined,
     private readonly clock = Date.now,
-    private readonly allowTokenRefresh = () => true,
+    allowTokenRefresh = () => true,
   ) {
     this.provider = source.provider;
     this.index = new AccountIndexStore(home, source.provider, warn, clock);
     this.backups = new CredentialBackupStore(home, source.provider, warn, clock);
     this.switching = new CredentialSwitch(this.index.directory, this.backups, warn);
+    if (source.tokenRefresh) {
+      this.tokenRefresh = new SavedTokenRefresh(home, this.index, this.switching, source, source.tokenRefresh, {
+        path: accountId => this.secretPath(accountId),
+        read: (key, account) => this.readSavedCredential(key, account),
+        verify: (key, account, content) => this.checkIdentity(key, account, content),
+      }, allowTokenRefresh, clock);
+    }
   }
 
   async list(): Promise<ProviderAccountsState> {
@@ -83,9 +92,8 @@ export class FileAccountVault implements AccountVault {
     const current = account.isActive ? await this.source.capture(this.clock()).catch(() => undefined) : undefined;
     const active = current && identityFor(key, current.identity) === account.accountId;
     let credential = active ? current : await this.readSavedCredential(key, account);
-    if (!account.isActive && credential && this.source.tokenRefresh?.candidate(credential.content, this.clock()) &&
-        this.allowTokenRefresh() && (await this.index.list()).policy.codexBackgroundTokenRefresh) {
-      credential = await this.refreshSavedCredential(account.accountId).catch(() => undefined) ?? credential;
+    if (!account.isActive && credential && this.tokenRefresh) {
+      credential = await this.tokenRefresh.refresh(account.accountId, credential).catch(() => undefined) ?? credential;
     }
     if (!credential) return;
     const { accessToken, workspaceId, authState } = credential;
@@ -104,7 +112,8 @@ export class FileAccountVault implements AccountVault {
       const existing = state.accounts.find(account => account.accountId === accountId);
       if (!existing && state.accounts.length >= maxSavedAccounts) throw new RuntimeError('The account vault is full.');
       const resolvedLabel = displayLabel ?? existing?.label ?? `${this.source.name} account ${state.accounts.length + 1}`;
-      if (displayLabel && credential.content.includes(Buffer.from(JSON.stringify(displayLabel)))) {
+      if (displayLabel && credential.privateLabelValues?.some(value =>
+        typeof value === 'string' && value.length > 3 && displayLabel.includes(value))) {
         throw new RuntimeError('Use an account label that is separate from the credential file.');
       }
       const account: AccountSummary = {
@@ -164,6 +173,7 @@ export class FileAccountVault implements AccountVault {
     return this.index.withWriteLock(async () => {
       let state = await this.index.loadForWrite();
       const selected = this.savedAccount(state, accountId);
+      await this.tokenRefresh?.requireSettled(accountId);
       const path = await this.source.switchPath();
       const key = await this.index.identityKey(true);
       const credential = await this.readSavedCredential(key, selected);
@@ -237,6 +247,7 @@ export class FileAccountVault implements AccountVault {
       const active = this.savedAccount(state, observedActive.accountId);
       if (!current || this.identifyCurrentTarget(key, active, current)?.authState !== 'ok') return;
       const target = this.savedAccount(state, targetId);
+      await this.tokenRefresh?.requireSettled(targetId);
       const credential = await this.readSavedCredential(key, target);
       if (credential?.authState !== 'ok' || !allowed()) return;
       const result = await this.replaceActive(state, key, target, credential, {
@@ -291,6 +302,7 @@ export class FileAccountVault implements AccountVault {
       state = await this.recover(path, state, key);
       const identity = credential && key ? identityFor(key, credential.identity) : undefined;
       const saved = state.accounts.find(row => row.accountId === identity);
+      if (saved) await this.tokenRefresh?.requireSettled(saved.accountId);
       const account = saved && credential ? activeSummary(saved, credential) : undefined;
       const current = await this.switching.current(path);
       if (current?.equals(target)) {
@@ -347,48 +359,6 @@ export class FileAccountVault implements AccountVault {
     if (content) return this.checkIdentity(key, account, content);
   }
 
-  private async refreshSavedCredential(accountId: string): Promise<CapturedCredential | undefined> {
-    const source = this.source.tokenRefresh;
-    if (!source) return;
-    return this.index.withWriteLock(async () => {
-      const state = await this.index.loadForWrite();
-      if (!state.policy.codexBackgroundTokenRefresh || !this.allowTokenRefresh() || state.activeAccountId === accountId) return;
-      await this.switching.requireSettled();
-      const account = this.savedAccount(state, accountId);
-      const key = await this.index.identityKey(true);
-      const saved = await this.readSavedCredential(key, account);
-      if (!saved) return;
-      const candidate = source.candidate(saved.content, this.clock());
-      if (!candidate) return saved;
-      const path = await this.source.switchPath();
-      const current = await this.switching.current(path);
-      if (current) {
-        const active = this.source.inspectBackup(current, this.clock());
-        if (active && (identityFor(key, active.identity) === accountId ||
-            source.usesRefreshToken(active.content, candidate.refreshToken))) return;
-      }
-
-      await accountDirectory(this.home, ['accounts', this.provider, 'refresh-attempts'], true);
-      const attemptPath = join(this.index.directory, 'refresh-attempts', accountId);
-      const fingerprint = identityFor(key, candidate.refreshToken);
-      const previous = await readAccountFile(attemptPath, 2048, true);
-      const attempted = previous?.toString('utf8').trim().split('\n') ?? [];
-      if (attempted.includes(fingerprint)) return;
-      // A timeout or crash can happen after the issuer consumes a refresh token.
-      await writeAtomically(attemptPath, [fingerprint, ...attempted.slice(0, 15)].join('\n') + '\n', {
-        beforePublish: async () => {
-          await this.switching.assertCurrent(path, current);
-          if (!this.allowTokenRefresh()) throw new RuntimeError('Codex token refresh was canceled.');
-        },
-      });
-      const refreshed = await source.exchange(candidate, this.clock);
-      if (!refreshed || refreshed.byteLength > credentialFileLimit) return;
-      const verified = this.checkIdentity(key, account, refreshed);
-      await writeAtomically(this.secretPath(accountId), refreshed);
-      return verified;
-    });
-  }
-
   private async checkpointOutgoing(state: ProviderAccountsState, key: Buffer, path: string, current: Buffer | undefined): Promise<void> {
     if (!current) return;
     let active: CapturedCredential | undefined;
@@ -401,7 +371,11 @@ export class FileAccountVault implements AccountVault {
     const outgoingId = identityFor(key, active.identity);
     const outgoing = state.accounts.find(account => account.accountId === outgoingId);
     if (!outgoing) return;
-    const saved = await this.readSavedCredential(key, outgoing);
+    const saved = await this.readSavedCredential(key, outgoing).catch(error => {
+      if (!(error instanceof RuntimeError)) throw error;
+      this.warn('Skipped a damaged outgoing credential. Import its sign-in again to repair the saved copy.');
+      return undefined;
+    });
     if (!saved || active.refreshedAt <= (saved.refreshedAt ?? -1)) return;
     // Keep a provider rotation even if the subsequent switch rolls back or is interrupted.
     await writeAtomically(this.secretPath(outgoingId), current, { beforePublish: () => this.switching.assertCurrent(path, current) });

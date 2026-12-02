@@ -277,6 +277,26 @@ test('lock publish retry exhaustion reports LockBusyError and removes the staged
   assert.deepEqual((await fs.readdir(home)).sort(), ['claude home', 'codex home']);
 });
 
+test('Windows lock cleanup retries the owner and tolerates a busy empty lock directory', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const { home } = await temporaryHomes(t);
+  const { withFileLock } = require('../dist/runtime/locks');
+  const lock = join(home, 'cleanup.lock');
+  const remove = fs.rmdir;
+  let ownerFailures = 0;
+  const mock = t.mock.method(fs, 'rmdir', async path => {
+    if (path === lock || (path.startsWith(lock + '\\') && ownerFailures++ === 0)) {
+      throw Object.assign(new Error('Fixture lock in use'), { code: 'EBUSY' });
+    }
+    return remove(path);
+  });
+  assert.equal(await withFileLock(lock, () => 'committed'), 'committed');
+  assert.deepEqual(await fs.readdir(lock), []);
+  mock.mock.restore();
+  assert.equal(await withFileLock(lock, () => 'recovered'), 'recovered');
+});
+
 test('legacy matching accepts installed Node paths and rejects appended shell commands', () => {
   const { legacyHookMatcher } = require('../dist/runtime/hooks/legacy');
   const cmd = '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\fixture\\.local\\share\\frenemy\\2.0.0\\snitch\\hooks\\claude-beat.mjs" substart';

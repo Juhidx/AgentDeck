@@ -39,7 +39,10 @@ export class AccountManager implements vscode.Disposable {
 
   async handle(input: unknown): Promise<void> {
     const request = readPanelRequest(input);
-    if (!request) return;
+    if (!request) {
+      this.publish({ type: 'accounts:busy', busy: this.busy });
+      return;
+    }
     if (request.type === 'accounts:read') {
       await this.readDetails(request.provider, request.requestId);
       return;
@@ -127,21 +130,21 @@ export class AccountManager implements vscode.Disposable {
     });
   }
 
-  afterCodexChange(allowManualPrompt = true): void {
+  afterCodexChange(): void {
     const sequence = ++this.desktopRestartSequence;
-    void this.restartCodexDesktop(sequence, allowManualPrompt).catch(() => {
+    void this.restartCodexDesktop(sequence).catch(() => {
       if (!this.lifetime.signal.aborted) {
         this.warn('AgentDeck could not check Codex desktop restart settings after changing the sign-in.');
       }
     });
   }
 
-  private async restartCodexDesktop(sequence: number, allowManualPrompt: boolean): Promise<void> {
+  private async restartCodexDesktop(sequence: number): Promise<void> {
     const vault = this.fileVault('codex');
     const mode = await vault.desktopRestartMode();
     const stillCurrent = async () => !this.lifetime.signal.aborted && sequence === this.desktopRestartSequence &&
       await vault.desktopRestartMode() === mode;
-    const confirm = allowManualPrompt ? async (desktopRunning: boolean) => {
+    const confirm = async (desktopRunning: boolean) => {
       if (!desktopRunning && !vscode.extensions.getExtension('openai.chatgpt')?.isActive) return false;
       const action = desktopRunning ? 'Restart Desktop App' : 'Reload Window';
       const message = desktopRunning ? 'Restart the Codex desktop app to use the current sign-in.' :
@@ -150,12 +153,9 @@ export class AccountManager implements vscode.Disposable {
       if (desktopRunning) return true;
       await vscode.commands.executeCommand('workbench.action.reloadWindow');
       return false;
-    } : undefined;
+    };
     const issue = desktopRestartIssue(await this.desktopRestart.afterSwitch(mode, confirm, stillCurrent));
-    if (issue && !this.lifetime.signal.aborted) {
-      if (allowManualPrompt) void this.dialogs.showWarningMessage(issue);
-      else this.warn(issue);
-    }
+    if (issue && !this.lifetime.signal.aborted) void this.dialogs.showWarningMessage(issue);
   }
 
   private async perform<T>(failure: string, operation: () => Promise<T>): Promise<T | undefined> {
@@ -353,7 +353,7 @@ function readPanelRequest(input: unknown): AccountPanelRequest | undefined {
 }
 
 export function autoSwitchBlock(provider: FileAccountProvider): string | undefined {
-  if (provider === 'codex' && codexAccountsManagerActive()) {
+  if (provider === 'codex' && codexAccountsManagerStatus() !== 'inactive') {
     return 'Disable Codex Accounts Manager before using AgentDeck auto-switch or token refresh.';
   }
   if (provider === 'claude' && !claudeUsageEnabled()) {
@@ -361,8 +361,10 @@ export function autoSwitchBlock(provider: FileAccountProvider): string | undefin
   }
 }
 
-export function codexAccountsManagerActive(): boolean {
-  return vscode.extensions.getExtension('wannanbigpig.codex-accounts-manager')?.isActive === true;
+export function codexAccountsManagerStatus(): 'active' | 'enabled' | 'inactive' {
+  const extension = vscode.extensions.getExtension('wannanbigpig.codex-accounts-manager');
+  if (extension?.isActive) return 'active';
+  return extension ? 'enabled' : 'inactive';
 }
 
 export function claudeUsageEnabled(): boolean {

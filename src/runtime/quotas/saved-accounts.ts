@@ -43,6 +43,7 @@ export class SavedAccountQuotas implements SavedAccountQuotaCollector {
     private readonly profile: string,
     private readonly history: QuotaHistory,
     private readonly home = agentDeckHome(),
+    private readonly clock = Date.now,
   ) {}
 
   async collectAll(force: boolean): Promise<AccountQuotaCardSnapshot[]> {
@@ -99,9 +100,10 @@ export class SavedAccountQuotas implements SavedAccountQuotaCollector {
       provider: card.provider, observedAt: card.observedAt, windows: card.windows,
       accountId: card.accountId, accountLabel: card.accountLabel, mirrorsProfile: card.isActive && card.accountId === activeId,
     }] : []);
+    const now = this.clock();
     await Promise.all([
-      rememberQuotaResetReadings(readings, this.profile, this.home).catch(() => undefined),
-      checkLowQuotaReadings(readings, this.profile, this.home).catch(() => undefined),
+      rememberQuotaResetReadings(readings, this.profile, this.home, now).catch(() => undefined),
+      checkLowQuotaReadings(readings, this.profile, this.home, now).catch(() => undefined),
     ]);
     await startQuotaResetWatcher(this.home).catch(() => undefined);
   }

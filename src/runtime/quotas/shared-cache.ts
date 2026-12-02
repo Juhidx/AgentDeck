@@ -21,6 +21,7 @@ interface CacheOptions<T> {
   waitMs?: number;
   clock?: () => number;
   retainLastAvailable?: boolean;
+  retainAcrossScopes?: boolean;
 }
 
 const maxCacheBytes = 64 * 1024;
@@ -50,7 +51,7 @@ export class SharedQuotaCache<T extends UsageQuotaSnapshot> {
           const result = await readSource();
           if (!result) return this.options.busySnapshot;
           const lastAvailable = this.options.retainLastAvailable && result.snapshot.status !== 'available'
-            ? await this.readLastAvailable(scope) : undefined;
+            ? this.options.retainAcrossScopes ? await this.readLatestAvailable() : await this.readLastAvailable(scope) : undefined;
           await this.publish({ ...result, checkedAt: this.now(), ...(lastAvailable && { lastAvailable }) }, scope).catch(() => undefined);
           return result.snapshot;
         });
@@ -71,6 +72,19 @@ export class SharedQuotaCache<T extends UsageQuotaSnapshot> {
     const entry = await this.readEntry(scope);
     if (entry?.snapshot.status === 'available') return entry.snapshot;
     return entry?.lastAvailable;
+  }
+
+  async readLatestAvailable(): Promise<T | undefined> {
+    const envelope = await this.readEnvelope();
+    const now = this.now();
+    let latest: T | undefined;
+    for (const raw of [envelope, ...Object.values(object(envelope?.entries) ?? {})]) {
+      const entry = this.parseEntry(raw, now);
+      const snapshot = entry?.snapshot.status === 'available' ? entry.snapshot : entry?.lastAvailable;
+      if (snapshot?.status === 'available' && (latest?.status !== 'available' ||
+          Date.parse(snapshot.observedAt) > Date.parse(latest.observedAt))) latest = snapshot;
+    }
+    return latest;
   }
 
   private now(): number {

@@ -13,7 +13,7 @@ export class AntigravityAccountVault implements AccountVault {
     home = agentDeckHome(),
     warn?: (message: string) => void,
     private readonly roots: () => readonly string[] = antigravityHomes,
-    private readonly source: Pick<AntigravityHubSource, 'discover' | 'readAccount'> = new AntigravityHubSource(),
+    private readonly source: Pick<AntigravityHubSource, 'discoverAll' | 'readAccount'> = new AntigravityHubSource(),
     private readonly enabled = () => true,
   ) {
     this.index = new AccountIndexStore(home, this.provider, warn);
@@ -56,7 +56,7 @@ export class AntigravityAccountVault implements AccountVault {
         if (previous?.label === displayLabel && previous?.planTier === planTier) continue;
         accounts.set(accountId, {
           ...previous, provider: this.provider, accountId, label: displayLabel, isActive: false, authState: 'ok',
-          storageMode: 'hub-managed', resetGrantCount: 0, ...(planTier && { planTier }),
+          storageMode: 'hub-managed', resetGrantCount: previous?.resetGrantCount ?? 0, ...(planTier && { planTier }),
         });
         updated = true;
       }
@@ -90,8 +90,10 @@ export class AntigravityAccountVault implements AccountVault {
 
   private async readActive(): Promise<AntigravityHubAccount | undefined> {
     if (!this.enabled()) return;
-    const hub = await this.source.discover(this.roots());
-    if (hub && this.enabled()) return this.source.readAccount(hub).catch(() => undefined);
+    const hubs = (await this.source.discoverAll(this.roots())).slice(0, 8);
+    if (!this.enabled()) return;
+    const readings = await Promise.all(hubs.map(hub => this.source.readAccount(hub).catch(() => undefined)));
+    if (this.enabled()) return readings.find(Boolean);
   }
 }
 

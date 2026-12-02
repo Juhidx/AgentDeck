@@ -692,6 +692,8 @@ async function verifyAccountPanel(extension, provider, authPath) {
     };
     const original = await readFile(authPath, 'utf8');
     const initial = await read();
+    await action('restore', { backupId: '../invalid' });
+    assert.deepEqual(updates.at(-1), { type: 'accounts:busy', busy: false });
     await action('backup');
     const backedUp = await read();
     const backup = backedUp.backups.find(candidate => !initial.backups.some(row => row.backupId === candidate.backupId));
@@ -773,7 +775,7 @@ async function verifyAccountPanel(extension, provider, authPath) {
     console.log(`AgentDeck recorded the ${provider} automatic switch in shared Alerts history.`);
     if (provider === 'codex') {
       for (let attempt = 0; attempt < 20 && !desktopRequests.some(request => request.mode === 'auto'); attempt++) await setTimeout(50);
-      assert.deepEqual(desktopRequests.at(-1), { mode: 'auto', canPrompt: false });
+      assert.deepEqual(desktopRequests.at(-1), { mode: 'auto', canPrompt: true });
       console.log('AgentDeck applied the Codex desktop restart mode after a committed automatic account switch.');
       const source = join(process.env.AGENTDECK_HOME, 'Shared Codex Accounts.json');
       const token = 'fixture-legacy-access-token';

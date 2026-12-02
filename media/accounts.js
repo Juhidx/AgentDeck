@@ -34,7 +34,7 @@ class AccountPanel {
     this.#openButton.addEventListener('click', () => this.#setOpen(true));
     this.#backButton.addEventListener('click', () => this.#setOpen(false));
     this.#panel.addEventListener('keydown', event => {
-      if (event.key === 'Escape' && event.target !== this.#backups) this.#setOpen(false);
+      if (event.key === 'Escape' && !(event.target instanceof HTMLSelectElement)) this.#setOpen(false);
     });
     for (const button of this.#providerButtons) {
       button.addEventListener('click', () => this.#selectProvider(button.dataset.provider));

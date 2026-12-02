@@ -94,7 +94,7 @@ Replace ad-hoc string messages and provider sniffing (`dashboard.ts` / `media/da
 | `alerts:patchSettings` | `{ patch: Partial<AlertSettings> }` | Instant auto-save of a single toggled setting (optimistic UI with revert on error — no separate "Save" submit button). |
 | `alerts:toggleSnooze` | `{ minutes?: number }` | Toggle quick snooze / mute from header bell or pinned bottom strip. |
 | `accounts:read` | `{ provider, requestId }` | Read drawer metadata on open, provider change, or completion of an account action. |
-| `accounts:action` | `{ action: 'switch' \| 'addOAuth' \| 'importCurrent' \| 'importLegacy' \| 'refreshAll' \| 'lock' \| 'unlock' \| 'remove' \| 'backup' \| 'restore', provider, accountId?, lockMinutes?, backupId? }` | Execute multi-account operation in runtime. |
+| `accounts:action` | `{ action: 'switch' \| 'signIn' \| 'signInAntigravity' \| 'importCurrent' \| 'importLegacy' \| 'lock' \| 'unlock' \| 'backup' \| 'restore', provider, accountId?, backupId? }` | Execute a provider-supported account operation. |
 | `accounts:patchPolicy` | `{ provider, settings: AutoSwitchSettings }` | Save auto-switch opt-in, quota thresholds, and lock duration. |
 | `relay:action` | `{ action: 'viewLogs' \| 'cancel' \| 'reviewDiff' \| 'apply' \| 'abandon', jobId, workingDirectory? }` | Control or inspect a durable relay job. |
 
