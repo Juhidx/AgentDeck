@@ -2,11 +2,10 @@ import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { alertPath, readAlerts, updateAlertSettings } from '../runtime/alerts/store';
 import { eventChangePath } from '../runtime/event-store';
-import { readSessions } from '../runtime/live';
+import { readSessions, readSupplementalSessions } from '../runtime/live';
 import { agentDeckHome, antigravityHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
 import { SessionTitleReader, TitleCandidate, supportsTitle, titleKey } from '../runtime/session-titles';
-import { FleetJobReader } from '../runtime/sources/fleet';
 import { AlertSettings, AlertSnapshot } from '../shared/alerts';
 import { LiveSession } from '../shared/sessions';
 
@@ -23,8 +22,8 @@ export class ActivityPanel {
   private timer: NodeJS.Timeout | undefined;
   private eventStamp: string | undefined;
   private alertStamp: string | undefined;
-  private nextFleetRead = 0;
-  private fleetRows: LiveSession[] = [];
+  private nextSupplementalRead = 0;
+  private supplementalRows: LiveSession[] = [];
   private titlesEnabled = true;
   private maskTitleEmails = true;
   private titleReader: SessionTitleReader;
@@ -35,7 +34,7 @@ export class ActivityPanel {
   constructor(
     private readonly send: (message: ActivityMessage) => void,
     private readonly antigravityRoots = antigravityHomes,
-    private readonly fleet = new FleetJobReader(),
+    private readonly readSupplemental = readSupplementalSessions,
   ) {
     this.titleReader = new SessionTitleReader(true, antigravityRoots);
   }
@@ -46,7 +45,7 @@ export class ActivityPanel {
     if (visible) {
       this.eventStamp = undefined;
       this.alertStamp = undefined;
-      this.nextFleetRead = 0;
+      this.nextSupplementalRead = 0;
       void this.poll();
     }
   }
@@ -56,7 +55,7 @@ export class ActivityPanel {
     const live = tab === 'live';
     if (live !== this.showingLive) {
       this.eventStamp = undefined;
-      this.nextFleetRead = 0;
+      this.nextSupplementalRead = 0;
     }
     this.showingLive = live;
     if (this.showingAlerts) this.alertStamp = undefined;
@@ -118,12 +117,12 @@ export class ActivityPanel {
     try {
       const next = await eventStamp(this.home);
       const liveTab = this.showingLive;
-      if (liveTab) await this.updateFleet();
+      if (liveTab) await this.updateSupplemental();
       const showTitles = liveTab && this.titlesEnabled;
       const retry = showTitles && this.titleRetryAt !== undefined && Date.now() >= this.titleRetryAt;
       if (next === this.eventStamp && !retry) return;
       const generation = this.titleGeneration;
-      const rows = await readSessions(this.home, this.fleetRows);
+      const rows = await readSessions(this.home, this.supplementalRows);
       if (!this.watching) return;
       if (showTitles && this.showingLive && generation === this.titleGeneration) await this.resolveTitles(rows);
       if (generation !== this.titleGeneration || liveTab !== this.showingLive) return;
@@ -138,12 +137,12 @@ export class ActivityPanel {
     }
   }
 
-  private async updateFleet(): Promise<void> {
-    if (Date.now() < this.nextFleetRead) return;
-    const rows = await this.fleet.read();
-    this.nextFleetRead = Date.now() + 3000;
-    if (JSON.stringify(this.fleetRows) === JSON.stringify(rows)) return;
-    this.fleetRows = rows;
+  private async updateSupplemental(): Promise<void> {
+    if (Date.now() < this.nextSupplementalRead) return;
+    const rows = await this.readSupplemental();
+    this.nextSupplementalRead = Date.now() + 3000;
+    if (JSON.stringify(this.supplementalRows) === JSON.stringify(rows)) return;
+    this.supplementalRows = rows;
     this.eventStamp = undefined;
   }
 

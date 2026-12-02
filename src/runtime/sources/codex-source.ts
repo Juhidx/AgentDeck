@@ -1,8 +1,12 @@
+import { constants } from 'node:fs';
 import { FileHandle, lstat, open } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { eventIdentifier } from '../../shared/events';
 import { QuotaWindow, CodexQuotaSnapshot, CodexConversationContext } from '../../shared/quotas';
+import { LiveSession } from '../../shared/sessions';
 import { localDirectory, object } from '../files';
+import { codexHome } from '../paths';
+import { activityRetentionMs } from '../stored-event';
 
 const maxRollouts = 16;
 const maxDayFolders = 7;
@@ -44,7 +48,7 @@ async function datedFolders(path: string, pattern: RegExp): Promise<string[]> {
     .map(entry => entry.name).sort().reverse();
 }
 
-export async function recentCodexRollouts(sessions: string): Promise<string[]> {
+export async function recentCodexRollouts(sessions: string, limit = maxRollouts): Promise<string[]> {
   const paths = await listCodexRollouts(sessions, maxDayFolders);
   const candidates: Array<{ path: string; modifiedAt: number }> = [];
   for (let index = 0; index < paths.length; index += 32) {
@@ -55,7 +59,108 @@ export async function recentCodexRollouts(sessions: string): Promise<string[]> {
     candidates.push(...batch.filter(candidate => candidate !== undefined));
   }
   return candidates.sort((left, right) => right.modifiedAt - left.modifiedAt)
-    .slice(0, maxRollouts).map(candidate => candidate.path);
+    .slice(0, limit).map(candidate => candidate.path);
+}
+
+export class CodexSubagentReader {
+  constructor(private readonly sessions = join(codexHome(), 'sessions'), private readonly clock = Date.now) {}
+
+  async read(): Promise<LiveSession[]> {
+    const paths = await recentCodexRollouts(this.sessions, 64).catch(() => []);
+    const cutoff = this.clock() - activityRetentionMs;
+    const subagents = new Map<string, LiveSession>();
+    for (let index = 0; index < paths.length; index += 8) {
+      const batch = await Promise.all(paths.slice(index, index + 8).map(path => readSubagentRollout(path, cutoff)));
+      for (const row of batch) {
+        if (!row) continue;
+        const previous = subagents.get(row.sessionId);
+        if (!previous || row.last.occurredAt > previous.last.occurredAt) subagents.set(row.sessionId, row);
+      }
+    }
+    return [...subagents.values()];
+  }
+}
+
+async function readSubagentRollout(path: string, cutoff: number): Promise<LiveSession | undefined> {
+  try {
+    const before = await lstat(path);
+    if (!before.isFile() || before.mtimeMs < cutoff) return;
+    const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const info = await file.stat();
+      if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino) return;
+      const header = await readRolloutHeader(file, info.size);
+      if (header?.type !== 'session_meta' || (header.ordinal !== undefined && header.ordinal !== 0)) return;
+      const meta = object(header.payload);
+      const subagent = object(object(object(meta?.source)?.subagent)?.thread_spawn);
+      const sessionId = eventIdentifier(meta?.id);
+      const parentSessionId = eventIdentifier(subagent?.parent_thread_id) ??
+        (meta?.thread_source === 'subagent' ? eventIdentifier(meta.parent_thread_id) : undefined);
+      const startedAt = timestamp(meta?.timestamp) ?? timestamp(header.timestamp);
+      if (!sessionId || !parentSessionId || sessionId === parentSessionId || !startedAt) return;
+      const row: LiveSession = {
+        provider: 'codex', source: 'rollout', sessionId, parentSessionId, startedAt, status: 'active',
+        last: { kind: 'session.started', sourceEvent: 'SubagentStart', occurredAt: startedAt },
+      };
+      // The first meta record belongs to the child. Copied records from the
+      // parent are present in older inline forks and must not drive child state.
+      const tail = await readTail(file, info.size, initialTailBytes);
+      for (const line of tail.split('\n')) {
+        if (!line.includes('"event_msg"')) continue;
+        const entry = rolloutRecord(line);
+        if (entry?.type !== 'event_msg') continue;
+        const occurredAt = timestamp(entry.timestamp);
+        if (!occurredAt || occurredAt < row.last.occurredAt) continue;
+        const event = object(entry.payload);
+        switch (event?.type) {
+          case 'task_started': case 'turn_started':
+            row.status = 'active';
+            row.last = { kind: 'agent.active', sourceEvent: 'TurnStarted', occurredAt };
+            break;
+          case 'task_complete': case 'turn_complete':
+            row.status = object(event.error) ? 'failed' : 'finished';
+            row.last = { kind: row.status === 'failed' ? 'agent.failed' : 'agent.finished', sourceEvent: 'SubagentStop', occurredAt };
+            break;
+          case 'turn_aborted':
+            row.status = 'interrupted';
+            row.last = { kind: 'agent.interrupted', sourceEvent: 'SubagentStop', occurredAt };
+            break;
+          case 'turn_failed':
+            row.status = 'failed';
+            row.last = { kind: 'agent.failed', sourceEvent: 'SubagentStop', occurredAt };
+            break;
+        }
+      }
+      return row;
+    } finally {
+      await file.close();
+    }
+  } catch {
+    // The rollout may be rotated or still be written by Codex.
+  }
+}
+
+async function readRolloutHeader(file: FileHandle, size: number): Promise<Record<string, unknown> | undefined> {
+  for (const limit of [16 * 1024, 512 * 1024]) {
+    const head = Buffer.alloc(Math.min(size, limit));
+    const { bytesRead } = await file.read(head, 0, head.length, 0);
+    const firstNewline = head.subarray(0, bytesRead).indexOf(10);
+    if (firstNewline >= 0) return rolloutRecord(head.subarray(0, firstNewline).toString('utf8'));
+    if (size <= limit) return;
+  }
+}
+
+function rolloutRecord(text: string): Record<string, unknown> | undefined {
+  try {
+    return object(JSON.parse(text));
+  } catch {
+    // A partially written JSONL record is retried on the next scan.
+  }
+}
+
+function timestamp(value: unknown): string | undefined {
+  const parsed = typeof value === 'string' ? Date.parse(value) : NaN;
+  if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
 }
 
 export async function readCodexRollout(path: string): Promise<RolloutReading> {

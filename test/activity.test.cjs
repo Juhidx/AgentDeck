@@ -173,7 +173,7 @@ test('dashboard activity refreshes on new events and persists only changed alert
 
 test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook event', async t => {
   const { home, env } = await tempHome(t);
-  const original = Object.fromEntries(['AGENTDECK_HOME', 'FLEET_DIR'].map(key => [key, process.env[key]]));
+  const original = Object.fromEntries(['AGENTDECK_HOME', 'CODEX_HOME', 'FLEET_DIR'].map(key => [key, process.env[key]]));
   for (const key of Object.keys(original)) process.env[key] = env[key];
   const messages = [];
   const panel = new ActivityPanel(message => messages.push(message));
@@ -269,6 +269,44 @@ test('Live follows durable Fleet pointers to in-workspace job metadata and ignor
   assert.equal(completed[0].last.occurredAt, new Date(finished).toISOString());
   assert.equal(await readFile(pointerPath, 'utf8'), pointer());
   assert.equal(await readFile(join(run, 'meta.json'), 'utf8'), finalBytes);
+});
+
+test('Codex fork metadata preserves child identity and reconciles a corresponding hook row', async t => {
+  const { home, env } = await tempHome(t);
+  const at = Date.now();
+  const time = offset => new Date(at + offset).toISOString();
+  const directory = join(env.CODEX_HOME, 'sessions', '2026', '12', '02');
+  await mkdir(directory, { recursive: true });
+  const path = join(directory, 'rollout-2026-12-02T10-00-00-child.jsonl');
+  const fork = [
+    { type: 'session_meta', ordinal: 0, timestamp: time(0), payload: { id: 'child', session_id: 'parent',
+      source: { subagent: { thread_spawn: { parent_thread_id: 'parent' } } } } },
+    { type: 'session_meta', ordinal: 1, timestamp: time(-1000), payload: { id: 'parent', source: 'vscode' } },
+    { type: 'event_msg', ordinal: 2, timestamp: time(-500), payload: { type: 'task_complete', last_agent_message: 'private parent output' } },
+    { type: 'event_msg', ordinal: 3, timestamp: time(1000), payload: { type: 'task_started' } },
+  ];
+  await writeFile(path, fork.map(record => JSON.stringify(record)).join('\n') + '\n');
+  const hook = { provider: 'codex', sessionId: 'parent', sourceEvent: 'UserPromptSubmit', kind: 'agent.active', occurredAt: time(0) };
+  await storeEvent(hook, home);
+  const discovered = runCli(env, 'sessions');
+  assert.deepEqual(discovered.map(row => [row.sessionId, row.parentSessionId, row.status]), [
+    ['child', 'parent', 'active'], ['parent', undefined, 'active'],
+  ]);
+  assert.equal(discovered[0].source, 'rollout');
+
+  await storeEvent({ ...hook, sessionId: 'child', sourceEvent: 'SubagentStart', kind: 'session.started',
+    parentSessionId: 'parent', occurredAt: time(1500) }, home);
+  const running = runCli(env, 'sessions');
+  assert.equal(running.length, 2);
+  assert.equal(running[0].last.occurredAt, time(1500));
+  await writeFile(path, [...fork, { type: 'event_msg', ordinal: 4, timestamp: time(2000),
+    payload: { type: 'turn_complete', last_agent_message: 'private child output' } }]
+    .map(record => JSON.stringify(record)).join('\n') + '\n');
+  const completed = runCli(env, 'sessions');
+  assert.deepEqual(completed.map(row => [row.sessionId, row.parentSessionId, row.status]), [
+    ['child', 'parent', 'finished'], ['parent', undefined, 'active'],
+  ]);
+  assert.doesNotMatch(JSON.stringify(completed), /private/);
 });
 
 test('stores and alerts on separate subagent turns without a turn ID, while deduplicating lifecycle events', async t => {
