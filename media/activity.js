@@ -25,7 +25,9 @@
     permissionrequest: 'Approval requested', permissionresult: 'Approval resolved',
     subagentstart: 'Subagent started', subagentstop: 'Subagent stopped', stop: 'Turn ended',
     stopfailure: 'Turn failed', interrupt: 'Turn interrupted', notification: 'Notification received',
-    fleetrunning: 'Job running', fleetdone: 'Job finished', fleetfailed: 'Job failed', fleetcancelled: 'Job cancelled',
+    fleetqueued: 'Job queued', fleetrunning: 'Job running', fleetcancelling: 'Job cancelling',
+    fleetdone: 'Job finished', fleetfailed: 'Job failed', fleetcancelled: 'Job cancelled',
+    fleettimedout: 'Job timed out', fleetrunnerlost: 'Job runner lost',
   };
   const outcomeNames = {
     disabled: 'Desktop alerts off', muted: 'Muted', focused: 'VS Code was focused', filtered: 'Category turned off', 'short-turn': 'Below minimum duration',

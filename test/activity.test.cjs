@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { mkdir, mkdtemp, readFile, rm, stat, writeFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
@@ -217,6 +217,58 @@ test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook 
   await eventually(() => messages.find(message => message.type === 'live' && message.rows[0]?.status === 'finished'));
   await assert.rejects(stat(tokenPath), { code: 'ENOENT' });
   assert.equal(await readFile(path, 'utf8'), finished);
+});
+
+test('Live follows durable Fleet pointers to in-workspace job metadata and ignores unsafe pointers', async t => {
+  const { home, env } = await tempHome(t);
+  const jobs = join(env.FLEET_DIR, 'jobs');
+  const project = join(home, 'Fixture workspace');
+  const store = join(project, '.worker-state', 'durable-jobs');
+  const id = 'a'.repeat(16);
+  const run = join(store, 'runs', id);
+  const outside = join(home, 'outside');
+  const created = Date.now() - 15_000;
+  const heartbeat = created + 500;
+  const record = { id, agent: 'codex', status: 'running', created_at: created, runner: { heartbeat_at: heartbeat },
+    extra: 'private prompt', working_directory: project };
+  await Promise.all([jobs, run, outside, join(store, 'jobs')].map(path => mkdir(path, { recursive: true })));
+  const pointer = fields => JSON.stringify({ jobId: id, workdir: project, durableRunDir: run, ...fields });
+  const pointerPath = join(jobs, `${id}.json`);
+  const legacyMeta = join(store, 'jobs', `${id}.json`);
+  await writeFile(pointerPath, pointer());
+  await writeFile(legacyMeta, JSON.stringify(record));
+  await writeFile(join(run, 'meta.json'), JSON.stringify({ ...record, status: 'queued' }));
+
+  const externalId = 'b'.repeat(16);
+  const linkedId = 'c'.repeat(16);
+  const brokenId = 'd'.repeat(16);
+  const oldId = 'e'.repeat(16);
+  const oldRun = join(store, 'runs', oldId);
+  await mkdir(oldRun);
+  await symlink(outside, join(store, 'runs', linkedId), process.platform === 'win32' ? 'junction' : 'dir');
+  await Promise.all([
+    writeFile(join(jobs, `${externalId}.json`), pointer({ jobId: externalId, durableRunDir: outside })),
+    writeFile(join(jobs, `${linkedId}.json`), pointer({ jobId: linkedId, durableRunDir: join(store, 'runs', linkedId) })),
+    writeFile(join(jobs, `${brokenId}.json`), pointer({ jobId: brokenId, durableRunDir: join(store, 'runs', brokenId) })),
+    writeFile(join(jobs, `${oldId}.json`), pointer({ jobId: oldId, durableRunDir: oldRun })),
+    writeFile(join(outside, 'meta.json'), JSON.stringify({ ...record, id: linkedId })),
+    writeFile(join(oldRun, 'meta.json'), JSON.stringify({ ...record, id: oldId, status: 'completed', created_at: 1000, finished_at: 2000 })),
+  ]);
+  const rows = runCli(env, 'sessions');
+  assert.deepEqual(rows.map(row => [row.sessionId, row.status]), [[`fleet:${id}`, 'active']]);
+  assert.equal(rows[0].projectLabel, 'Fixture workspace');
+  assert.equal(rows[0].last.occurredAt, new Date(heartbeat).toISOString());
+  assert.doesNotMatch(JSON.stringify(rows), /private|\.worker-state/);
+
+  const finished = created + 1000;
+  const finalBytes = JSON.stringify({ ...record, status: 'completed', finished_at: finished });
+  await rm(legacyMeta);
+  await writeFile(join(run, 'meta.json'), finalBytes);
+  const completed = runCli(env, 'sessions');
+  assert.deepEqual(completed.map(row => [row.sessionId, row.status]), [[`fleet:${id}`, 'finished']]);
+  assert.equal(completed[0].last.occurredAt, new Date(finished).toISOString());
+  assert.equal(await readFile(pointerPath, 'utf8'), pointer());
+  assert.equal(await readFile(join(run, 'meta.json'), 'utf8'), finalBytes);
 });
 
 test('stores and alerts on separate subagent turns without a turn ID, while deduplicating lifecycle events', async t => {
