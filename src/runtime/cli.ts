@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import type { FileAccountVault } from './accounts/vault';
+
 async function main(args: string[]): Promise<void> {
   const [command, ...options] = args;
   if (!command || command === '--help' || command === '-h') {
@@ -167,13 +169,32 @@ async function runAccounts(options: string[]): Promise<boolean> {
   else if (action === 'import' && acceptsLabel) {
     print(await vault.importCurrent(label));
   } else if (action === 'switch' && args.length === 1 && args[0]) {
-    print(await vault.switchTo(args[0]));
+    const result = await vault.switchTo(args[0]);
+    print(result);
+    if (result.changed && provider === 'codex') await afterCodexCliSwitch(registry.fileVault(provider));
   } else if (action === 'backup' && (args.length === 0 || (args.length === 1 && args[0] === '--list'))) {
     print(args[0] === '--list' ? await vault.listBackups() : await vault.backupCurrent());
   } else if (action === 'restore' && args.length === 1 && args[0]) {
-    print(await vault.restoreBackup(args[0]));
+    const result = await vault.restoreBackup(args[0]);
+    print(result);
+    if (result.changed && provider === 'codex') await afterCodexCliSwitch(registry.fileVault(provider));
   } else return false;
   return true;
+}
+
+async function afterCodexCliSwitch(vault: FileAccountVault | undefined): Promise<void> {
+  if (!vault) return;
+  try {
+    const { CodexDesktopRestart, desktopRestartIssue } = require('./accounts/codex-desktop') as typeof import('./accounts/codex-desktop');
+    const mode = await vault.desktopRestartMode();
+    const issue = desktopRestartIssue(await new CodexDesktopRestart().afterSwitch(mode, async running => {
+      if (running) process.stderr.write('Restart the Codex desktop app to use the current sign-in.\n');
+      return false;
+    }, async () => await vault.desktopRestartMode() === mode));
+    if (issue) process.stderr.write(`Warning: ${issue}\n`);
+  } catch {
+    process.stderr.write('Warning: AgentDeck could not check Codex desktop restart settings after changing the sign-in.\n');
+  }
 }
 
 async function runHookConfig(options: string[]): Promise<boolean> {

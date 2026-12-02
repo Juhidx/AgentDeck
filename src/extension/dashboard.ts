@@ -239,7 +239,14 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
             <label>5-hour quota left (%) <input type="number" name="fiveHourRemainingThreshold" min="0" max="100" step="any" placeholder="Off"></label>
             <p class="muted">Set a threshold to 0 to ignore that window.</p>
             <label>Lock duration (minutes) <input type="number" name="lockDurationMinutes" min="0" max="9007199254740991" step="1" required></label>
-            <button type="submit" class="account-control">Save Auto-Switch Settings</button>
+            <label id="codex-desktop-restart-control" title="After an account change, Auto asks the running desktop app to quit and reopens it after it exits.">Codex desktop restart
+              <select name="codexDesktopRestart">
+                <option value="off">Off</option>
+                <option value="manual" selected>Manual</option>
+                <option value="auto">Auto</option>
+              </select>
+            </label>
+            <button type="submit" class="account-control">Save Account Settings</button>
             <button id="account-lock" class="account-control" type="button" disabled>Lock Auto-Switch</button>
           </fieldset>
           <p id="account-lock-status" class="muted" role="status"></p>

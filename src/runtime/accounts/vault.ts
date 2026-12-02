@@ -1,7 +1,7 @@
 import { unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
-  AccountBackupSummary, AccountRestoreResult, AccountSummary, AccountSwitchResult, AutoSwitchSettings,
+  AccountBackupSummary, AccountRestoreResult, AccountSummary, AccountSwitchResult, AutoSwitchSettings, DesktopRestartMode,
   MultiAccountProvider, ProviderAccountsState,
 } from '../../shared/accounts';
 import { AccountQuotaCardSnapshot } from '../../shared/quotas';
@@ -182,6 +182,9 @@ export class FileAccountVault implements AccountVault {
   async updateAutoSwitchSettings(input: AutoSwitchSettings): Promise<void> {
     const settings = readAutoSwitchSettings(input);
     if (!settings) throw new RuntimeError('Enter valid thresholds and a nonnegative lock duration.');
+    if (settings.codexDesktopRestart !== undefined && this.provider !== 'codex') {
+      throw new RuntimeError('Desktop restart settings are available for Codex.');
+    }
     await this.index.withWriteLock(async () => {
       await this.switching.requireSettled();
       const state = await this.index.loadForWrite();
@@ -191,6 +194,11 @@ export class FileAccountVault implements AccountVault {
       else policy.fiveHourRemainingThreshold = fiveHourRemainingThreshold;
       await this.index.save({ ...state, policy });
     });
+  }
+
+  async desktopRestartMode(): Promise<DesktopRestartMode> {
+    if (this.provider !== 'codex') return 'off';
+    return (await this.index.list()).policy.codexDesktopRestart ?? 'manual';
   }
 
   async setAutoSwitchLock(locked: boolean): Promise<void> {

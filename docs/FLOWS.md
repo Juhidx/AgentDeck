@@ -215,11 +215,11 @@ flowchart TD
     VERIFY -- Valid --> SWAP["writeAtomically() target credential (Codex auth.json / Claude .credentials.json or macOS Keychain adapter)"]
     SWAP -- Write failed --> ROLLBACK["Restore pre-switch backup bytes atomically & report error"]
     SWAP -- Success --> META["Update accounts/{provider}/index.json (activeId, lockUntil)"]
-    META --> NOTIFY["Emit autoSwitch alert + invalidate active quota cache + refresh all cards"]
-    NOTIFY --> APP{"Codex desktop app restart mode?"}
+    META --> NOTIFY["Refresh account cards + record autoSwitch alert for automatic switches"]
+    NOTIFY --> APP{"Committed Codex switch or restore and desktop restart mode?"}
     APP -- off --> DONE["Done"]
-    APP -- manual --> PROMPT["Show VS Code action: Restart Codex/ChatGPT app / Reload Window"]
-    APP -- auto --> RESTART["Gracefully restart Codex/ChatGPT app if detected"]
+    APP -- manual --> PROMPT["Offer restart or reload in VS Code when applicable, or print restart guidance in CLI"]
+    APP -- auto --> RESTART["Verify the running desktop app, request quit, and reopen after exit"]
     AG_SW & PROMPT & RESTART --> DONE
   end
 ```

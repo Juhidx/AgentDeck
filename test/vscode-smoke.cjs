@@ -603,6 +603,9 @@ async function verifyAccountPanel(extension, provider, authPath) {
   const { AccountManager } = loadedModule(extension, 'dist', 'extension', 'account-manager.js');
   const { Dashboard } = loadedModule(extension, 'dist', 'extension', 'dashboard.js');
   const { createAccountVaultRegistry } = loadedModule(extension, 'dist', 'runtime', 'accounts', 'registry.js');
+  const { CodexDesktopRestart } = loadedModule(extension, 'dist', 'runtime', 'accounts', 'codex-desktop.js');
+  const restartDesktop = CodexDesktopRestart.prototype.afterSwitch;
+  const desktopRequests = [];
   const dashboard = new Dashboard(extension.extensionUri, () => []);
   const updates = [];
   const errors = [];
@@ -663,6 +666,7 @@ async function verifyAccountPanel(extension, provider, authPath) {
   assert.match(view.webview.html, /accounts\.js/);
   assert.match(view.webview.html, /id="import-legacy"/);
   assert.match(view.webview.html, /id="sign-in-codex"/);
+  assert.match(view.webview.html, /name="codexDesktopRestart"/);
   receive('ready');
   const send = async request => {
     receive({ provider, ...request });
@@ -677,6 +681,9 @@ async function verifyAccountPanel(extension, provider, authPath) {
     return reading;
   };
   try {
+    if (provider === 'codex') CodexDesktopRestart.prototype.afterSwitch = async (mode, confirm, stillCurrent) => {
+      if (await stillCurrent()) desktopRequests.push({ mode, canPrompt: !!confirm });
+    };
     const original = await readFile(authPath, 'utf8');
     const initial = await read();
     await action('backup');
@@ -713,11 +720,14 @@ async function verifyAccountPanel(extension, provider, authPath) {
     assert.equal(updates.findLast(message => message.type === 'accounts:busy').busy, false);
     assert.deepEqual(errors, []);
     assert.doesNotMatch(JSON.stringify(updates), /fixture-drawer-only-credential|fixture-editor-saved/);
+    if (provider === 'codex') assert.deepEqual(desktopRequests, [{ mode: 'manual', canPrompt: true }]);
     console.log(`AgentDeck Accounts drawer imported, backed up, and restored a ${provider} sign-in through its webview handler.`);
 
     const second = initial.accounts.find(account => account.label === 'Second');
     const first = initial.accounts.find(account => account.label === 'First');
-    const settings = { enabled: true, weeklyRemainingThreshold: 5, fiveHourRemainingThreshold: 60, lockDurationMinutes: 30 };
+    const settings = { enabled: true, weeklyRemainingThreshold: 5, fiveHourRemainingThreshold: 60, lockDurationMinutes: 30,
+      ...(provider === 'codex' && { codexDesktopRestart: 'auto' }),
+    };
     const policy = settings => send({ type: 'accounts:patchPolicy', settings });
     const activeId = cards => cards.find(card => card.provider === provider && card.isActive)?.accountId;
     if (provider === 'claude') {
@@ -732,6 +742,7 @@ async function verifyAccountPanel(extension, provider, authPath) {
     await policy(settings);
     const locked = await read();
     assert.equal(locked.policy.enabled, true);
+    assert.equal(locked.policy.codexDesktopRestart, settings.codexDesktopRestart);
     assert.ok(Date.parse(locked.lockUntil) > Date.now());
     assert.equal(activeId(await vscode.commands.executeCommand('agentDeck.refreshAll')), second.accountId);
     const { readAlerts } = loadedModule(extension, 'dist', 'runtime', 'alerts', 'store.js');
@@ -754,6 +765,9 @@ async function verifyAccountPanel(extension, provider, authPath) {
     console.log(`AgentDeck applied the ${provider} auto-switch policy during VS Code quota refresh and respected the lock.`);
     console.log(`AgentDeck recorded the ${provider} automatic switch in shared Alerts history.`);
     if (provider === 'codex') {
+      for (let attempt = 0; attempt < 20 && !desktopRequests.some(request => request.mode === 'auto'); attempt++) await setTimeout(50);
+      assert.deepEqual(desktopRequests.at(-1), { mode: 'auto', canPrompt: false });
+      console.log('AgentDeck applied the Codex desktop restart mode after a committed automatic account switch.');
       const source = join(process.env.AGENTDECK_HOME, 'Shared Codex Accounts.json');
       const token = 'fixture-legacy-access-token';
       const claims = Buffer.from(JSON.stringify({ sub: 'legacy-fixture-user' })).toString('base64url');
@@ -810,6 +824,7 @@ async function verifyAccountPanel(extension, provider, authPath) {
       console.log('AgentDeck saved a Codex browser sign-in through the Accounts drawer without activating it.');
     }
   } finally {
+    CodexDesktopRestart.prototype.afterSwitch = restartDesktop;
     manager.dispose();
     actions.dispose();
     disposeView();

@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import { AccountSummary, AutoSwitchPolicy, MultiAccountProvider, ProviderAccountsState } from '../../shared/accounts';
+import { AccountSummary, AutoSwitchPolicy, isDesktopRestartMode, MultiAccountProvider, ProviderAccountsState } from '../../shared/accounts';
 import { json, localDirectory, object, RuntimeError, writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
 import { accountDirectory, readAccountFile } from './private-files';
@@ -159,8 +159,7 @@ function parsePolicy(input: unknown, provider: MultiAccountProvider): AutoSwitch
     ...(fiveHourRemainingThreshold !== undefined && { fiveHourRemainingThreshold }) };
   if (provider === 'codex') {
     if (typeof policy.codexBackgroundTokenRefresh === 'boolean') result.codexBackgroundTokenRefresh = policy.codexBackgroundTokenRefresh;
-    const restart = policy.codexDesktopRestart;
-    if (restart === 'off' || restart === 'manual' || restart === 'auto') result.codexDesktopRestart = restart;
+    if (isDesktopRestartMode(policy.codexDesktopRestart)) result.codexDesktopRestart = policy.codexDesktopRestart;
   }
   return result;
 }

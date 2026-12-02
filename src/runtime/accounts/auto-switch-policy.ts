@@ -1,4 +1,4 @@
-import { AutoSwitchPolicy, AutoSwitchSettings } from '../../shared/accounts';
+import { AutoSwitchPolicy, AutoSwitchSettings, isDesktopRestartMode } from '../../shared/accounts';
 import { AccountQuotaCardSnapshot, QuotaResetWindow, resetWindow } from '../../shared/quotas';
 import { object } from '../files';
 
@@ -9,11 +9,13 @@ type RemainingQuota = Partial<Record<QuotaResetWindow, number>>;
 export function readAutoSwitchSettings(value: unknown): AutoSwitchSettings | undefined {
   const settings = object(value);
   if (!settings) return;
-  const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes } = settings;
+  const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes, codexDesktopRestart } = settings;
   if (typeof enabled !== 'boolean' || !percentage(weeklyRemainingThreshold) ||
       (fiveHourRemainingThreshold !== null && !percentage(fiveHourRemainingThreshold)) ||
-      typeof lockDurationMinutes !== 'number' || !Number.isSafeInteger(lockDurationMinutes) || lockDurationMinutes < 0) return;
-  return { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes };
+      typeof lockDurationMinutes !== 'number' || !Number.isSafeInteger(lockDurationMinutes) || lockDurationMinutes < 0 ||
+      (codexDesktopRestart !== undefined && !isDesktopRestartMode(codexDesktopRestart))) return;
+  return { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes,
+    ...(codexDesktopRestart && { codexDesktopRestart }) };
 }
 
 export function chooseAutoSwitchAccount(cards: readonly AccountQuotaCardSnapshot[], activeId: string,

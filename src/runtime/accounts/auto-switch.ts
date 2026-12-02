@@ -38,7 +38,9 @@ export class AutoSwitchCoordinator {
   }
 }
 
-export async function publishAutoSwitchAlert(event: AutoSwitchEvent, home = agentDeckHome()): Promise<void> {
+export async function publishAutoSwitchAlert(event: AutoSwitchEvent, home = agentDeckHome()): Promise<boolean> {
   const alert = await routeAutoSwitch(event, home);
-  if (alert.delivery === 'queued') await queueDesktopAlert(alert.id, home);
+  if (alert.delivery !== 'queued') return false;
+  await queueDesktopAlert(alert.id, home);
+  return true;
 }

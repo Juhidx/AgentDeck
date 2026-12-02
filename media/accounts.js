@@ -15,6 +15,7 @@ class AccountPanel {
   #backupControls = document.getElementById('account-backup-controls');
   #restore = document.getElementById('restore-backup');
   #autoSwitch = document.getElementById('auto-switch');
+  #desktopRestartControl = document.getElementById('codex-desktop-restart-control');
   #policyFields = document.getElementById('auto-switch-fields');
   #policyFeedback = document.getElementById('auto-switch-feedback');
   #lockButton = document.getElementById('account-lock');
@@ -55,7 +56,7 @@ class AccountPanel {
     this.#autoSwitch.addEventListener('submit', event => {
       event.preventDefault();
       if (this.#busy || !this.#policy || !this.#autoSwitch.reportValidity()) return;
-      const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes } = this.#autoSwitch.elements;
+      const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes, codexDesktopRestart } = this.#autoSwitch.elements;
       this.#policyDirty = false;
       this.#sendAction({
         type: 'accounts:patchPolicy', provider: this.#provider,
@@ -63,6 +64,7 @@ class AccountPanel {
           enabled: enabled.checked, weeklyRemainingThreshold: weeklyRemainingThreshold.valueAsNumber,
           fiveHourRemainingThreshold: fiveHourRemainingThreshold.value === '' ? null : fiveHourRemainingThreshold.valueAsNumber,
           lockDurationMinutes: lockDurationMinutes.valueAsNumber,
+          ...(this.#provider === 'codex' && { codexDesktopRestart: codexDesktopRestart.value }),
         },
       });
     });
@@ -131,6 +133,7 @@ class AccountPanel {
     this.#signIn.hidden = provider !== 'codex';
     this.#signInAntigravity.hidden = provider !== 'antigravity';
     this.#importLegacy.hidden = provider !== 'codex';
+    this.#desktopRestartControl.hidden = provider !== 'codex';
     this.#backupControls.hidden = provider === 'antigravity';
     this.#autoSwitch.hidden = provider === 'antigravity';
     this.#policyDirty = false;
@@ -166,11 +169,12 @@ class AccountPanel {
     this.#policy = policy;
     this.#lockUntil = Date.parse(lockUntil ?? '');
     if (!this.#policyDirty) {
-      const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes } = this.#autoSwitch.elements;
+      const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes, codexDesktopRestart } = this.#autoSwitch.elements;
       enabled.checked = policy?.enabled ?? false;
       weeklyRemainingThreshold.value = policy?.weeklyRemainingThreshold ?? '';
       fiveHourRemainingThreshold.value = policy?.fiveHourRemainingThreshold ?? '';
       lockDurationMinutes.value = policy?.lockDurationMinutes ?? '';
+      codexDesktopRestart.value = policy?.codexDesktopRestart ?? 'manual';
     }
     this.#policyFields.disabled = this.#busy || !policy;
     this.#policyFeedback.textContent = block ?? '';

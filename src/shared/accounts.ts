@@ -1,4 +1,8 @@
 export type DesktopRestartMode = 'off' | 'manual' | 'auto';
+
+export function isDesktopRestartMode(value: unknown): value is DesktopRestartMode {
+  return value === 'off' || value === 'manual' || value === 'auto';
+}
 export const fileAccountProviders = ['codex', 'claude'] as const;
 export type FileAccountProvider = typeof fileAccountProviders[number];
 export const multiAccountProviders = [...fileAccountProviders, 'antigravity'] as const;
@@ -18,6 +22,7 @@ export interface AutoSwitchSettings {
   weeklyRemainingThreshold: number;
   fiveHourRemainingThreshold: number | null;
   lockDurationMinutes: number;
+  codexDesktopRestart?: DesktopRestartMode;
 }
 
 export interface AccountSummary {

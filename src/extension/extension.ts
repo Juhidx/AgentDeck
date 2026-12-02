@@ -67,12 +67,14 @@ export function activate(context: vscode.ExtensionContext): void {
     const switched = await autoSwitch.evaluate(observed.accounts);
     await Promise.all(switched.map(async ({ provider, event }) => {
       if (!disposed) dashboard.publishAccountMessage({ type: 'accounts:changed', provider });
+      let allowManualPrompt = false;
       try {
         await runtimeSync.catch(() => null);
-        await publishAutoSwitchAlert(event);
+        allowManualPrompt = await publishAutoSwitchAlert(event);
       } catch {
         if (!disposed) output.appendLine(`${quotaProviderNames[provider]} automatic account switch alert could not be recorded.`);
       }
+      if (provider === 'codex' && !disposed) accounts.afterCodexChange(allowManualPrompt);
     }));
     const result = switched.length && !disposed ? await collectQuotas(false) : observed;
     const readings = await Promise.all(result.accounts.map(async card => ({ card, history: await registry.readAccountHistory(card) })));
