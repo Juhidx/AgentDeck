@@ -1,17 +1,39 @@
 const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const { mkdir, readFile, rm, writeFile } = require('node:fs/promises');
 const { once } = require('node:events');
 const { createServer } = require('node:http');
 const { join } = require('node:path');
 const { setTimeout } = require('node:timers/promises');
+const { promisify } = require('node:util');
 const vscode = require('vscode');
 
 exports.run = async function () {
+  const fetchNetwork = global.fetch;
+  global.fetch = (input, options) => {
+    assert.equal(new URL(input).hostname, '127.0.0.1', 'Use a fixture for provider requests');
+    return fetchNetwork(input, options);
+  };
+  try {
+    await verifyExtension();
+  } finally {
+    global.fetch = fetchNetwork;
+  }
+};
+
+async function verifyExtension() {
   const extension = vscode.extensions.getExtension('juhidx.agentdeck');
   assert.ok(extension, 'AgentDeck should be installed in the test host');
   await extension.activate();
   assert.equal(extension.isActive, true);
+  const accountReport = await vscode.commands.executeCommand('agentDeck.showDiagnostics');
+  assert.deepEqual(accountReport.codex, { credentialStore: 'file', accountsManager: 'inactive' });
+  assert.equal(accountReport.antigravity.credentialStore, 'hub-managed');
+  assert.doesNotMatch(JSON.stringify(accountReport), /auth\.json|fixture-|agentdeck home/i);
+  console.log('AgentDeck published redacted account diagnostics in VS Code.');
 
+  let companion;
   if (process.env.AGENTDECK_SMOKE_BOOTSTRAP === '1') {
     const { installedRuntime, launcherPath } = loadedModule(extension, 'dist', 'runtime', 'install.js');
     let runtime;
@@ -22,7 +44,9 @@ exports.run = async function () {
     assert.ok(runtime, 'Extension should install the companion into the fixture home');
     assert.match(runtime.node, /[\\/]node(?:js)?(?:\.exe)?$/i);
     assert.match(await readFile(launcherPath(), 'utf8'), /current\.json/);
+    companion = { node: runtime.node, launcher: launcherPath() };
     console.log('AgentDeck bootstrapped the companion with standalone Node.');
+    if (process.env.AGENTDECK_SMOKE_ACCOUNTS === '1') await verifyAccountImport(runtime.node, launcherPath());
   }
 
   let restoreQuotaUpdate;
@@ -46,10 +70,9 @@ exports.run = async function () {
   }
   assert.equal(snapshot.status, 'available');
   assert.equal(snapshot.windows[0].usedPercent, 42);
-  const allQuotas = await vscode.commands.executeCommand('agentDeck.refreshAll');
+  const allQuotas = await refreshProfiles();
   assert.deepEqual(allQuotas.codex, snapshot);
   assert.equal(allQuotas.claude.provider, 'claude');
-  assert.equal(allQuotas.copilot.provider, 'copilot');
   assert.equal(allQuotas.antigravity.provider, 'antigravity');
   if (process.env.AGENTDECK_SMOKE_COPILOT === '1') {
     await verifyCopilot(extension, allQuotas.copilot);
@@ -188,6 +211,11 @@ exports.run = async function () {
   assert.equal(recovered.windows[0].usedPercent, 42);
   console.log('AgentDeck published a refresh failure and recovered on retry.');
 
+  if (process.env.AGENTDECK_SMOKE_SAVED_QUOTAS === '1') {
+    assert.ok(companion, 'Bootstrap the companion for saved-account smoke tests');
+    await verifySavedQuotas(extension, companion);
+  }
+
   if (process.env.AGENTDECK_SMOKE_SYNC === '1') {
     const pointer = join(process.env.AGENTDECK_HOME, 'runtime', 'current.json');
     for (let attempt = 0; attempt < 30; attempt++) {
@@ -200,13 +228,64 @@ exports.run = async function () {
     }
     assert.fail('VS Code did not synchronize the installed runtime');
   }
-};
+}
+
+async function refreshProfiles() {
+  const cards = await vscode.commands.executeCommand('agentDeck.refreshAll');
+  assert.ok(Array.isArray(cards));
+  return Object.fromEntries(cards.filter(card => card.accountId === 'default').map(card => {
+    const { schemaVersion, accountId, accountLabel, isActive, ...snapshot } = card;
+    assert.equal(schemaVersion, 1);
+    return [snapshot.provider, snapshot];
+  }));
+}
+
+async function verifyAccountImport(node, launcher) {
+  assert.ok(process.env.CODEX_HOME && process.env.AGENTDECK_HOME, 'Use dedicated Codex and AgentDeck fixture roots');
+  const auth = join(process.env.CODEX_HOME, 'auth.json');
+  const credential = JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: 'fixture-companion-account-token' } });
+  const run = promisify(execFile);
+  const command = (...args) => run(node, [launcher, 'accounts', ...args], { timeout: 8000, windowsHide: true });
+  await writeFile(auth, credential, { flag: 'wx' });
+  try {
+    const imported = await command('import', 'codex', '--label', 'Smoke account');
+    const result = JSON.parse(imported.stdout);
+    const listed = JSON.parse((await command('list', 'codex')).stdout);
+    assert.equal(result.label, 'Smoke account');
+    assert.deepEqual(listed.accounts, [result]);
+    assert.equal(listed.activeAccountId, result.accountId);
+    assert.doesNotMatch(JSON.stringify(listed) + imported.stderr, /fixture-companion-account-token/);
+    assert.equal(await readFile(auth, 'utf8'), credential);
+    console.log('AgentDeck companion imported and listed a fixture account through its stable launcher.');
+    const alternate = JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: 'fixture-companion-alternate-token' } });
+    await writeFile(auth, alternate);
+    await command('import', 'codex');
+    const switched = JSON.parse((await command('switch', 'codex', result.accountId)).stdout);
+    assert.deepEqual(switched.account, result);
+    assert.equal(switched.changed, true);
+    assert.match(switched.backupId, /^\d{8}T\d{6}Z-[\da-f]{12}$/);
+    assert.equal(await readFile(auth, 'utf8'), credential);
+    assert.equal(await readFile(join(process.env.AGENTDECK_HOME, 'accounts', 'codex', 'backups', switched.backupId + '.json'), 'utf8'), alternate);
+    console.log('AgentDeck companion switched a fixture account and kept a pre-switch backup.');
+    const manualBackup = JSON.parse((await command('backup', 'codex')).stdout);
+    const backups = JSON.parse((await command('backup', 'codex', '--list')).stdout);
+    assert.ok(backups.some(backup => backup.backupId === manualBackup.backupId));
+    const restored = JSON.parse((await command('restore', 'codex', switched.backupId)).stdout);
+    assert.equal(restored.changed, true);
+    assert.equal(restored.backupId, switched.backupId);
+    assert.equal(await readFile(auth, 'utf8'), alternate);
+    assert.equal(await readFile(join(process.env.AGENTDECK_HOME, 'accounts', 'codex', 'backups', restored.previousBackupId + '.json'), 'utf8'), credential);
+    console.log('AgentDeck companion backed up and restored a fixture sign-in through its stable launcher.');
+  } finally {
+    await rm(auth, { force: true });
+  }
+}
 
 async function verifyCopilot(extension, initial) {
   const config = vscode.workspace.getConfiguration('agentDeck.copilot');
   const target = vscode.ConfigurationTarget.Global;
   assert.equal(config.inspect('enable').globalValue, false, 'Disable Copilot in the isolated test profile before activating AgentDeck');
-  assert.deepEqual(initial, { provider: 'copilot', status: 'unavailable', disabled: true });
+  assert.equal(initial, undefined);
 
   const { CopilotAuth } = loadedModule(extension, 'dist', 'runtime', 'quotas', 'copilot-auth.js');
   const { CopilotQuotaCollector, normalizeCopilotQuota } = loadedModule(extension, 'dist', 'runtime', 'quotas', 'copilot.js');
@@ -230,7 +309,7 @@ async function verifyCopilot(extension, initial) {
   };
   try {
     await config.update('enable', true, target);
-    const { copilot } = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    const { copilot } = await refreshProfiles();
     assert.deepEqual(copilot.premium, { used: 50, limit: 200, unit: 'requests' });
     assert.deepEqual(reading, copilot);
     assert.equal(requestToken, 'fixture-editor');
@@ -253,9 +332,14 @@ async function verifyAntigravity(extension, initial) {
     { displayName: 'Gemini Models', buckets: [{ window: '5h', remainingFraction: 0.6 }] },
     { displayName: 'Claude and GPT models', buckets: [{ window: 'weekly', remainingFraction: 0.2 }] },
   ];
+  let email;
   const server = createServer((request, response) => {
     request.resume();
-    response.end(JSON.stringify({ response: { groups } }));
+    if (request.url.endsWith('/GetUserStatus')) {
+      response.end(JSON.stringify(email ? { userStatus: { email } } : {}));
+    } else {
+      response.end(JSON.stringify({ response: { groups, ...(email && { email }) } }));
+    }
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -272,18 +356,70 @@ async function verifyAntigravity(extension, initial) {
   };
   try {
     await mkdir(directory, { recursive: true });
-    await writeFile(hub, JSON.stringify({ pid: process.pid, httpPort: port, csrfToken: 'smoke-token' }));
     await mkdir(transcriptDirectory, { recursive: true });
     await writeFile(transcript, [
       JSON.stringify({ type: 'USER_INPUT', content: 'Review usage for reader@example.test' }),
       JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 3000, cache_read_tokens: 2000, context_window_size: 10000 }),
     ].join('\n'));
-    const { antigravity } = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    await writeFile(hub, JSON.stringify({ pid: process.pid, httpPort: port, csrfToken: 'smoke-token' }));
+    let { antigravity } = await refreshProfiles();
+    // A settings-triggered refresh can already be in progress when the fixture becomes available.
+    if (!antigravity.context || !antigravity.windows?.length) ({ antigravity } = await refreshProfiles());
     assert.deepEqual(antigravity.windows.map(window => [window.pool, window.usedPercent]), [['gemini', 40], ['claude-gpt', 80]]);
     assert.equal(antigravity.context.active.usedPercent, 50);
     assert.doesNotMatch(JSON.stringify(antigravity), /reader@example/);
     assert.deepEqual(reading, antigravity);
     console.log('AgentDeck published both quota pools from a local Antigravity fixture hub.');
+
+    email = 'first-antigravity@example.test';
+    const refresh = async () => (await vscode.commands.executeCommand('agentDeck.refreshAll'))
+      .filter(card => card.provider === 'antigravity');
+    let cards = await refresh();
+    if (!cards.some(card => card.source === 'local-hub')) cards = await refresh();
+    const [first] = cards;
+    assert.equal(cards.length, 1);
+    assert.equal(first.source, 'local-hub');
+    assert.equal(first.isActive, true);
+    assert.equal(reading.context.active.usedPercent, 50);
+
+    const { AccountManager } = loadedModule(extension, 'dist', 'extension', 'account-manager.js');
+    const { createAccountVaultRegistry } = loadedModule(extension, 'dist', 'runtime', 'accounts', 'registry.js');
+    const details = [];
+    const errors = [];
+    let chosenEmail = 'second-antigravity@example.test';
+    let prompts = 0;
+    const manager = new AccountManager(createAccountVaultRegistry(), refresh, message => details.push(message), {
+      showInformationMessage: async (_message, options, action) => {
+        if (!options?.modal) return;
+        assert.equal(action, 'Check Sign-in');
+        email = chosenEmail;
+        prompts++;
+        return action;
+      },
+      showErrorMessage: async message => { errors.push(message); },
+      showWarningMessage: async message => { errors.push(message); },
+    });
+    try {
+      await manager.handle({ type: 'accounts:action', action: 'signInAntigravity', provider: 'antigravity' });
+      await manager.handle({ type: 'accounts:read', provider: 'antigravity', requestId: randomUUID() });
+      assert.equal(details.at(-1).accounts.length, 2);
+      assert.deepEqual(details.at(-1).backups, []);
+      assert.equal((await refresh()).find(card => card.accountId === first.accountId)?.source, 'cached-inactive');
+
+      const target = { provider: 'antigravity', accountId: first.accountId };
+      assert.equal(await manager.switchAccount(target), undefined);
+      assert.match(errors.pop(), /Sign in to that account in Antigravity/);
+      chosenEmail = 'first-antigravity@example.test';
+      const switched = await manager.switchAccount(target);
+      assert.equal(switched.changed, true);
+      assert.equal(switched.account.accountId, first.accountId);
+      assert.equal(prompts, 3);
+      assert.deepEqual(errors, []);
+      assert.doesNotMatch(JSON.stringify(details) + JSON.stringify(await refresh()), /antigravity@example|smoke-token/);
+      console.log('AgentDeck guided and verified Antigravity sign-in and switching through the Accounts drawer.');
+    } finally {
+      manager.dispose();
+    }
   } finally {
     Dashboard.prototype.update = update;
     await rm(hub, { force: true });
@@ -322,7 +458,7 @@ async function verifyUsageGrants(initial) {
   try {
     await codex.update('fetchResetGrants', true, target);
     await claude.update('fetchUsageLimits', true, target);
-    const { codex: codexReading, claude: claudeReading } = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    const { codex: codexReading, claude: claudeReading } = await refreshProfiles();
     assert.equal(codexReading.windows[0].usedPercent, 42);
     assert.deepEqual(codexReading.resetGrants, [{ kind: 'full', expiresAt: expiry, count: 1 }]);
     assert.equal(claudeReading.windows[0].usedPercent, 49);
@@ -333,6 +469,375 @@ async function verifyUsageGrants(initial) {
     await claude.update('fetchUsageLimits', undefined, target);
     await Promise.all([rm(codexAuth, { force: true }), rm(claudeAuth, { force: true })]);
     global.fetch = originalFetch;
+  }
+}
+
+async function verifySavedQuotas(extension, companion) {
+  const claude = vscode.workspace.getConfiguration('agentDeck.claudeCode');
+  const target = vscode.ConfigurationTarget.Global;
+  assert.equal(claude.get('fetchUsageLimits'), false);
+  const { Dashboard } = loadedModule(extension, 'dist', 'extension', 'dashboard.js');
+  const { updateSavedAccounts } = Dashboard.prototype;
+  const fetchFixture = global.fetch;
+  const run = promisify(execFile);
+  const codexAuth = join(process.env.CODEX_HOME, 'auth.json');
+  const claudeAuth = join(process.env.CLAUDE_CONFIG_DIR, '.credentials.json');
+  const reset = Date.now() + 2 * 3600_000;
+  const fixtures = new Map();
+  const trace = [];
+  const accounts = [];
+  let update;
+  await mkdir(process.env.CLAUDE_CONFIG_DIR, { recursive: true });
+  Dashboard.prototype.updateSavedAccounts = function (...args) {
+    updateSavedAccounts.apply(this, args);
+    update = this.savedQuotas;
+  };
+  global.fetch = async (url, options) => {
+    const fixture = fixtures.get(options?.headers?.Authorization);
+    if (!fixture) {
+      if (new URL(url).hostname === '127.0.0.1') return fetchFixture(url, options);
+      return new Response(null, { status: 401 });
+    }
+    trace.push([fixture.provider, fixture.percent, url, options.method]);
+    const weeklyUsed = fixture.percent === 17 ? 82 : 12;
+    if (fixture.provider === 'codex') {
+      return Response.json({ rate_limit: {
+        primary_window: { used_percent: fixture.percent, limit_window_seconds: 18_000, reset_at: reset / 1000 },
+        secondary_window: { used_percent: weeklyUsed, limit_window_seconds: 604_800, reset_at: reset / 1000 },
+      } });
+    }
+    return Response.json({
+      five_hour: { utilization: fixture.percent, resets_at: reset },
+      seven_day: { utilization: weeklyUsed, resets_at: reset },
+    });
+  };
+  try {
+    for (const [provider, path] of [['codex', codexAuth], ['claude', claudeAuth]]) {
+      for (const [label, percent] of [['First', 17], ['Second', 58]]) {
+        const token = `fixture-editor-saved-${provider}-${label}`;
+        fixtures.set(`Bearer ${token}`, { provider, percent });
+        const credentials = provider === 'codex' ? { tokens: { access_token: token } } : { claudeAiOauth: { accessToken: token } };
+        await writeFile(path, JSON.stringify(credentials));
+        const { stdout } = await run(companion.node, [companion.launcher, 'accounts', 'import', provider, '--label', label], {
+          timeout: 8000, windowsHide: true,
+        });
+        accounts.push({ ...JSON.parse(stdout), percent, active: label === 'Second' });
+      }
+    }
+    const findCard = (cards, account) => cards.find(card => card.provider === account.provider && card.accountId === account.accountId);
+    const cold = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    assert.equal(trace.filter(([provider]) => provider === 'claude').length, 0);
+    for (const account of accounts.filter(account => account.provider === 'claude')) {
+      assert.equal(findCard(cold, account).source, 'cached-inactive');
+      assert.equal(findCard(cold, account).status, 'no-data');
+    }
+    await claude.update('fetchUsageLimits', true, target);
+    const cards = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    assert.equal(update.type, 'quotas:update');
+    assert.ok(Number.isFinite(Date.parse(update.updatedAt)));
+    for (const account of accounts) {
+      const card = findCard(cards, account);
+      assert.equal(card.isActive, account.active);
+      assert.equal(card.windows[0].usedPercent, account.percent);
+      assert.equal(card.context, undefined);
+      assert.equal(findCard(update.cards, account).windows[0].usedPercent, account.percent);
+    }
+    assert.deepEqual(trace.filter(([provider]) => provider === 'codex').map(request => request.slice(2)),
+      Array(2).fill(['https://chatgpt.com/backend-api/wham/usage', 'GET']));
+    assert.deepEqual(trace.filter(([provider]) => provider === 'claude').map(request => request.slice(2)),
+      Array(2).fill(['https://api.anthropic.com/api/oauth/usage?cedar_ember=1', 'GET']));
+    assert.doesNotMatch(JSON.stringify(update), /fixture-editor-saved/);
+    const { readQuotaResets } = loadedModule(extension, 'dist', 'runtime', 'quota-resets.js');
+    const deadlines = await readQuotaResets();
+    for (const account of accounts) {
+      const deadline = deadlines.find(row => row.provider === account.provider && row.accountId === account.accountId && row.window === 'five-hour');
+      assert.equal(deadline?.accountLabel, account.label);
+      assert.equal(!!deadline?.mirrorsProfile, account.active);
+    }
+    console.log('AgentDeck scheduled resets for active and inactive saved Codex and Claude accounts.');
+    const { readAlerts } = loadedModule(extension, 'dist', 'runtime', 'alerts', 'store.js');
+    const warnings = (await readAlerts()).history.filter(row => row.category === 'lowQuota' && row.event.accountId);
+    assert.deepEqual(warnings.map(({ event }) => [event.provider, event.accountId, event.accountLabel, event.window, event.thresholdLeft]).sort(),
+      accounts.filter(account => !account.active).map(account => [account.provider, account.accountId, account.label, 'weekly', 20]).sort());
+    console.log('AgentDeck recorded named weekly low-quota alerts for inactive Codex and Claude accounts.');
+    await claude.update('fetchUsageLimits', false, target);
+    const degraded = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    for (const account of accounts.filter(account => account.provider === 'claude')) {
+      assert.equal(findCard(degraded, account).source, 'cached-inactive');
+      assert.equal(findCard(degraded, account).windows[0].usedPercent, account.percent);
+    }
+    assert.equal(trace.length, 4);
+    console.log('AgentDeck refreshed independent saved Codex and Claude quota cards, coalesced the active reading, and honored Claude opt-in.');
+
+    for (const [provider, path] of [['codex', codexAuth], ['claude', claudeAuth]]) {
+      const first = accounts.find(account => account.provider === provider && account.label === 'First');
+      const second = accounts.find(account => account.provider === provider && account.label === 'Second');
+      const previous = await readFile(path, 'utf8');
+      const target = { provider, accountId: first.accountId };
+      const switched = await vscode.commands.executeCommand('agentDeck.switchAccount', target);
+      assert.equal(switched.changed, true);
+      assert.equal(switched.account.accountId, first.accountId);
+      assert.equal(switched.account.isActive, true);
+      assert.doesNotMatch(JSON.stringify(switched), /fixture-editor-saved/);
+      assert.match(await readFile(path, 'utf8'), new RegExp(`fixture-editor-saved-${provider}-First`));
+      const backup = join(process.env.AGENTDECK_HOME, 'accounts', provider, 'backups', switched.backupId + '.json');
+      assert.equal(await readFile(backup, 'utf8'), previous);
+      assert.equal(findCard(update.cards, first).isActive, true);
+      assert.equal(findCard(update.cards, second).isActive, false);
+
+      const noChange = await vscode.commands.executeCommand('agentDeck.switchAccount', target);
+      assert.equal(noChange.changed, false);
+      assert.equal(noChange.backupId, undefined);
+      const current = await readFile(path, 'utf8');
+      assert.equal(await vscode.commands.executeCommand('agentDeck.switchAccount', { provider, accountId: '../invalid' }), undefined);
+      assert.equal(await readFile(path, 'utf8'), current);
+    }
+    assert.equal(trace.filter(([provider]) => provider === 'claude').length, 2);
+    console.log('AgentDeck switched saved Codex and Claude accounts through VS Code, kept backups, and refreshed the active cards.');
+    await verifyAccountPanel(extension, 'codex', codexAuth);
+    await verifyAccountPanel(extension, 'claude', claudeAuth);
+  } finally {
+    await claude.update('fetchUsageLimits', undefined, target);
+    await Promise.all([rm(codexAuth, { force: true }), rm(claudeAuth, { force: true })]);
+    global.fetch = fetchFixture;
+    Dashboard.prototype.updateSavedAccounts = updateSavedAccounts;
+  }
+}
+
+async function verifyAccountPanel(extension, provider, authPath) {
+  const { AccountManager } = loadedModule(extension, 'dist', 'extension', 'account-manager.js');
+  const { Dashboard } = loadedModule(extension, 'dist', 'extension', 'dashboard.js');
+  const { createAccountVaultRegistry } = loadedModule(extension, 'dist', 'runtime', 'accounts', 'registry.js');
+  const { CodexDesktopRestart } = loadedModule(extension, 'dist', 'runtime', 'accounts', 'codex-desktop.js');
+  const restartDesktop = CodexDesktopRestart.prototype.afterSwitch;
+  const desktopRequests = [];
+  const dashboard = new Dashboard(extension.extensionUri, () => []);
+  const updates = [];
+  const errors = [];
+  const notices = [];
+  const confirmations = [];
+  let label;
+  let importFile;
+  let confirmation;
+  let refreshes = 0;
+  const manager = new AccountManager(createAccountVaultRegistry(), async () => {
+    await vscode.commands.executeCommand('agentDeck.refreshAll');
+    refreshes++;
+  }, message => dashboard.publishAccountMessage(message), {
+    showInputBox: async options => {
+      assert.equal(options.validateInput('Drawer account'), undefined);
+      assert.match(options.validateInput('x'.repeat(81)), /80 characters/);
+      return label;
+    },
+    withProgress: async (options, task) => {
+      assert.equal(options.location, vscode.ProgressLocation.Notification);
+      assert.equal(options.cancellable, true);
+      const cancellation = new vscode.CancellationTokenSource();
+      try {
+        return await task({ report() {} }, cancellation.token);
+      } finally {
+        cancellation.dispose();
+      }
+    },
+    showOpenDialog: async options => {
+      assert.equal(options.canSelectMany, false);
+      assert.deepEqual(options.filters, { JSON: ['json'] });
+      return importFile && [importFile];
+    },
+    showWarningMessage: async (message, options) => {
+      confirmations.push(message);
+      assert.equal(options.modal, true);
+      return confirmation;
+    },
+    showInformationMessage: async message => { notices.push(message); },
+    showErrorMessage: async message => { errors.push(message); },
+  });
+  let receive;
+  let disposeView;
+  let pending;
+  const disposable = { dispose() {} };
+  const view = {
+    webview: {
+      onDidReceiveMessage: listener => { receive = listener; return disposable; },
+      asWebviewUri: uri => uri,
+      postMessage: message => { updates.push(message); return Promise.resolve(true); },
+    },
+    onDidChangeVisibility: () => disposable,
+    onDidDispose: listener => { disposeView = listener; return disposable; },
+    visible: false,
+  };
+  const actions = dashboard.onAccountAction(request => { pending = manager.handle(request); });
+  dashboard.resolveWebviewView(view);
+  assert.match(view.webview.html, /accounts\.js/);
+  assert.match(view.webview.html, /id="import-legacy"/);
+  assert.match(view.webview.html, /id="sign-in-codex"/);
+  assert.match(view.webview.html, /name="codexDesktopRestart"/);
+  assert.match(view.webview.html, /name="codexBackgroundTokenRefresh"/);
+  receive('ready');
+  const send = async request => {
+    receive({ provider, ...request });
+    await pending;
+  };
+  const action = (action, options) => send({ type: 'accounts:action', action, ...options });
+  const read = async () => {
+    const requestId = randomUUID();
+    await send({ type: 'accounts:read', requestId });
+    const reading = updates.findLast(message => message.type === 'accounts:details' && message.requestId === requestId);
+    assert.equal(reading?.status, 'available');
+    return reading;
+  };
+  try {
+    if (provider === 'codex') CodexDesktopRestart.prototype.afterSwitch = async (mode, confirm, stillCurrent) => {
+      if (await stillCurrent()) desktopRequests.push({ mode, canPrompt: !!confirm });
+    };
+    const original = await readFile(authPath, 'utf8');
+    const initial = await read();
+    await action('restore', { backupId: '../invalid' });
+    assert.deepEqual(updates.at(-1), { type: 'accounts:busy', busy: false });
+    await action('backup');
+    const backedUp = await read();
+    const backup = backedUp.backups.find(candidate => !initial.backups.some(row => row.backupId === candidate.backupId));
+    assert.ok(backup);
+    assert.equal(await readFile(authPath, 'utf8'), original);
+
+    const token = 'fixture-drawer-only-credential';
+    const other = JSON.stringify(provider === 'codex' ? { tokens: { access_token: token } } : { claudeAiOauth: { accessToken: token } });
+    await writeFile(authPath, other);
+    await action('importCurrent');
+    assert.equal((await read()).accounts.length, initial.accounts.length);
+    label = 'Drawer account';
+    await action('importCurrent');
+    const imported = (await read()).accounts.find(account => account.label === label);
+    assert.equal(imported?.isActive, true);
+
+    await action('restore', { backupId: backup.backupId });
+    assert.equal(await readFile(authPath, 'utf8'), other);
+    confirmation = 'Restore';
+    await action('restore', { backupId: backup.backupId });
+    assert.equal(await readFile(authPath, 'utf8'), original);
+    const restored = await read();
+    assert.equal(restored.accounts.find(account => account.isActive)?.accountId, initial.accounts.find(account => account.isActive)?.accountId);
+    assert.ok(restored.backups.some(row => row.backupId === backup.backupId));
+    const recovery = restored.backups.find(row => !backedUp.backups.some(candidate => candidate.backupId === row.backupId));
+    assert.ok(recovery);
+    const recoveryPath = join(process.env.AGENTDECK_HOME, 'accounts', provider, 'backups', recovery.backupId + '.json');
+    assert.equal(await readFile(recoveryPath, 'utf8'), other);
+    assert.equal(refreshes, 2);
+    assert.equal(confirmations.length, 2);
+    assert.ok(confirmations.every(message => message.includes(backup.backupId.slice(-6))));
+    assert.equal(updates.findLast(message => message.type === 'accounts:busy').busy, false);
+    assert.deepEqual(errors, []);
+    assert.doesNotMatch(JSON.stringify(updates), /fixture-drawer-only-credential|fixture-editor-saved/);
+    if (provider === 'codex') assert.deepEqual(desktopRequests, [{ mode: 'manual', canPrompt: true }]);
+    console.log(`AgentDeck Accounts drawer imported, backed up, and restored a ${provider} sign-in through its webview handler.`);
+
+    const second = initial.accounts.find(account => account.label === 'Second');
+    const first = initial.accounts.find(account => account.label === 'First');
+    const settings = { enabled: true, weeklyRemainingThreshold: 5, fiveHourRemainingThreshold: 60, lockDurationMinutes: 30,
+      ...(provider === 'codex' && { codexDesktopRestart: 'auto', codexBackgroundTokenRefresh: true }),
+    };
+    const policy = settings => send({ type: 'accounts:patchPolicy', settings });
+    const activeId = cards => cards.find(card => card.provider === provider && card.isActive)?.accountId;
+    if (provider === 'claude') {
+      await policy(settings);
+      assert.match(errors.pop(), /Enable Claude Code usage-limit reads/);
+      assert.equal((await read()).policy.enabled, false);
+      await vscode.workspace.getConfiguration('agentDeck.claudeCode').update('fetchUsageLimits', true, vscode.ConfigurationTarget.Global);
+    }
+    const manual = await vscode.commands.executeCommand('agentDeck.switchAccount', { provider, accountId: second.accountId });
+    assert.equal(manual.changed, true);
+    await action('lock');
+    await policy(settings);
+    const locked = await read();
+    assert.equal(locked.policy.enabled, true);
+    assert.equal(locked.policy.codexDesktopRestart, settings.codexDesktopRestart);
+    assert.equal(locked.policy.codexBackgroundTokenRefresh, settings.codexBackgroundTokenRefresh);
+    assert.ok(Date.parse(locked.lockUntil) > Date.now());
+    assert.equal(activeId(await vscode.commands.executeCommand('agentDeck.refreshAll')), second.accountId);
+    const { readAlerts } = loadedModule(extension, 'dist', 'runtime', 'alerts', 'store.js');
+    const switchHistory = async () => (await readAlerts()).history.filter(row => row.category === 'autoSwitch' && row.event.provider === provider);
+    assert.deepEqual(await switchHistory(), []);
+
+    await action('unlock');
+    assert.equal(activeId(await vscode.commands.executeCommand('agentDeck.refreshAll')), first.accountId);
+    const autoSwitched = await read();
+    assert.equal(autoSwitched.accounts.find(account => account.isActive)?.accountId, first.accountId);
+    assert.ok(Date.parse(autoSwitched.lockUntil) > Date.now());
+    assert.equal(await readFile(authPath, 'utf8'), original);
+    const records = await switchHistory();
+    assert.equal(records.length, 1);
+    assert.equal(records[0].delivery, 'disabled');
+    assert.equal(records[0].event.fromAccountLabel, second.label);
+    assert.equal(records[0].event.toAccountLabel, first.label);
+    assert.doesNotMatch(JSON.stringify(records), /fixture-editor-saved|fixture-drawer-only-credential/);
+    assert.deepEqual(errors, []);
+    console.log(`AgentDeck applied the ${provider} auto-switch policy during VS Code quota refresh and respected the lock.`);
+    console.log(`AgentDeck recorded the ${provider} automatic switch in shared Alerts history.`);
+    if (provider === 'codex') {
+      for (let attempt = 0; attempt < 20 && !desktopRequests.some(request => request.mode === 'auto'); attempt++) await setTimeout(50);
+      assert.deepEqual(desktopRequests.at(-1), { mode: 'auto', canPrompt: true });
+      console.log('AgentDeck applied the Codex desktop restart mode after a committed automatic account switch.');
+      const source = join(process.env.AGENTDECK_HOME, 'Shared Codex Accounts.json');
+      const token = 'fixture-legacy-access-token';
+      const claims = Buffer.from(JSON.stringify({ sub: 'legacy-fixture-user' })).toString('base64url');
+      const contents = JSON.stringify([{ account_name: 'Legacy backup reader@example.test', tokens: {
+        access_token: token, id_token: `fixture.${claims}.signature`,
+      } }]);
+      await writeFile(source, contents);
+      await action('importLegacy', { path: source });
+      assert.equal((await read()).accounts.length, autoSwitched.accounts.length);
+      importFile = vscode.Uri.file(source);
+      await action('importLegacy');
+      const account = (await read()).accounts.find(row => row.label === 'Legacy backup [email]');
+      assert.equal(account?.isActive, false);
+      assert.equal(await readFile(source, 'utf8'), contents);
+      assert.equal(await readFile(authPath, 'utf8'), original);
+      assert.match(notices.at(-1), /Imported 1 Codex account/);
+      await action('importLegacy');
+      assert.match(notices.at(-1), /Skipped 1 already saved/);
+      assert.deepEqual(errors, []);
+      assert.doesNotMatch(JSON.stringify(updates) + JSON.stringify(notices), /fixture-legacy-access-token|legacy-fixture-user|reader@example/);
+      console.log('AgentDeck imported a selected Codex Shared JSON through the Accounts drawer without switching sign-ins.');
+      const { CodexBrowserLogin } = loadedModule(extension, 'dist', 'runtime', 'sources', 'codex-login.js');
+      const runBrowser = CodexBrowserLogin.prototype.run;
+      const browserAccess = 'fixture-browser-smoke-access-token';
+      const browserUser = Buffer.from(JSON.stringify({ sub: 'browser-smoke-user' })).toString('base64url');
+      let loginRuns = 0;
+      CodexBrowserLogin.prototype.run = async (profile, signal) => {
+        assert.equal(signal.aborted, false);
+        assert.notEqual(profile, process.env.CODEX_HOME);
+        loginRuns++;
+        await writeFile(join(profile, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt', tokens: {
+          access_token: browserAccess, id_token: `fixture.${browserUser}.signature`,
+        } }), { mode: 0o600 });
+        return true;
+      };
+      try {
+        label = undefined;
+        await action('signIn');
+        assert.equal(loginRuns, 0);
+        label = 'Browser sign-in';
+        const beforeRefresh = refreshes;
+        await action('signIn');
+        assert.equal(loginRuns, 1);
+        assert.equal(refreshes, beforeRefresh + 1);
+        const saved = (await read()).accounts.find(row => row.label === label);
+        assert.equal(saved?.isActive, false);
+        assert.equal(await readFile(authPath, 'utf8'), original);
+        assert.match(notices.at(-1), /Saved Codex account/);
+        assert.doesNotMatch(JSON.stringify(updates) + JSON.stringify(notices), /fixture-browser-smoke-access-token|browser-smoke-user/);
+        assert.deepEqual(errors, []);
+      } finally {
+        CodexBrowserLogin.prototype.run = runBrowser;
+      }
+      console.log('AgentDeck saved a Codex browser sign-in through the Accounts drawer without activating it.');
+    }
+  } finally {
+    CodexDesktopRestart.prototype.afterSwitch = restartDesktop;
+    manager.dispose();
+    actions.dispose();
+    disposeView();
+    dashboard.dispose();
   }
 }
 

@@ -1,0 +1,107 @@
+import { AccountSummary, AccountSwitchResult, ProviderAccountsState } from '../../shared/accounts';
+import { RuntimeError } from '../files';
+import { agentDeckHome, antigravityHomes } from '../paths';
+import { AntigravityHubAccount, AntigravityHubSource } from '../sources/antigravity-source';
+import { AccountIndexStore, accountLabel, accountPlan, identityFor, maxSavedAccounts } from './index-store';
+import type { AccountVault } from './vault';
+
+export class AntigravityAccountVault implements AccountVault {
+  readonly provider = 'antigravity';
+  private readonly index: AccountIndexStore;
+
+  constructor(
+    home = agentDeckHome(),
+    warn?: (message: string) => void,
+    private readonly roots: () => readonly string[] = antigravityHomes,
+    private readonly source: Pick<AntigravityHubSource, 'discoverAll' | 'readAccount'> = new AntigravityHubSource(),
+    private readonly enabled = () => true,
+  ) {
+    this.index = new AccountIndexStore(home, this.provider, warn);
+  }
+
+  async list(): Promise<ProviderAccountsState> {
+    const state = await this.index.list();
+    if (!state.accounts.length || !this.enabled()) return markActive(state);
+    const [key, active] = await Promise.all([this.index.readIdentityKey(), this.readActive()]);
+    return markActive(state, key && active && identityFor(key, active.identity));
+  }
+
+  async importCurrent(label?: string): Promise<AccountSummary> {
+    if (!this.enabled()) throw new RuntimeError('Enable Antigravity quota reads before checking the local sign-in.');
+    const displayLabel = label === undefined ? undefined : accountLabel(label);
+    const active = await this.readActive();
+    if (!active) throw new RuntimeError('Sign in to Antigravity and keep its local hub running, then try again.');
+    const { state } = await this.observe([active], active, displayLabel);
+    const account = state.accounts.find(row => row.accountId === state.activeAccountId);
+    if (!account) throw new RuntimeError('The Antigravity account list is full.');
+    return account;
+  }
+
+  async observe(readings: readonly AntigravityHubAccount[], active?: AntigravityHubAccount, label?: string) {
+    if (!readings.length) return { state: markActive(await this.index.list()), ids: new Map<string, string>() };
+    return this.index.withWriteLock(async () => {
+      const state = await this.index.loadForWrite();
+      const key = await this.index.identityKey(state.accounts.length > 0);
+      const accounts = new Map(state.accounts.map(account => [account.accountId, { ...account, isActive: false }]));
+      const ids = new Map<string, string>();
+      let updated = false;
+      for (const reading of readings) {
+        const accountId = identityFor(key, reading.identity);
+        const previous = accounts.get(accountId);
+        if (!previous && accounts.size >= maxSavedAccounts) continue;
+        const planTier = accountPlan(reading.plan) ?? previous?.planTier;
+        const displayLabel = (reading.identity === active?.identity ? label : undefined) ??
+          previous?.label ?? `Antigravity account ${accounts.size + 1}`;
+        ids.set(reading.identity, accountId);
+        if (previous?.label === displayLabel && previous?.planTier === planTier) continue;
+        accounts.set(accountId, {
+          ...previous, provider: this.provider, accountId, label: displayLabel, isActive: false, authState: 'ok',
+          storageMode: 'hub-managed', resetGrantCount: previous?.resetGrantCount ?? 0, ...(planTier && { planTier }),
+        });
+        updated = true;
+      }
+      const stored = markActive({ ...state, accounts: [...accounts.values()] });
+      if (updated) await this.index.save(stored);
+      const activeAccountId = active && ids.get(active.identity);
+      return { state: markActive(stored, activeAccountId), ids };
+    });
+  }
+
+  async switchTo(accountId: string): Promise<AccountSwitchResult> {
+    if (!this.enabled()) throw new RuntimeError('Enable Antigravity quota reads before checking the local sign-in.');
+    const state = await this.list();
+    const selected = state.accounts.find(account => account.accountId === accountId);
+    if (!selected) throw new RuntimeError('No saved Antigravity account matches that ID.');
+    if (!selected.isActive) throw new RuntimeError('Sign in to that account in Antigravity, then check the active sign-in again.');
+    return { account: selected, changed: false };
+  }
+
+  async listBackups(): Promise<[]> {
+    return [];
+  }
+
+  async backupCurrent(): Promise<never> {
+    throw new RuntimeError('Antigravity credentials are managed by its local hub.');
+  }
+
+  async restoreBackup(): Promise<never> {
+    throw new RuntimeError('Antigravity credentials are managed by its local hub.');
+  }
+
+  private async readActive(): Promise<AntigravityHubAccount | undefined> {
+    if (!this.enabled()) return;
+    const hubs = (await this.source.discoverAll(this.roots())).slice(0, 8);
+    if (!this.enabled()) return;
+    const readings = await Promise.all(hubs.map(hub => this.source.readAccount(hub).catch(() => undefined)));
+    if (this.enabled()) return readings.find(Boolean);
+  }
+}
+
+function markActive(state: ProviderAccountsState, activeAccountId?: string): ProviderAccountsState {
+  const { activeAccountId: previous, ...stored } = state;
+  const active = state.accounts.some(account => account.accountId === activeAccountId) ? activeAccountId : undefined;
+  return {
+    ...stored, ...(active && { activeAccountId: active }),
+    accounts: state.accounts.map(account => ({ ...account, isActive: account.accountId === active })),
+  };
+}

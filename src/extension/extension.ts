@@ -1,4 +1,8 @@
 import * as vscode from 'vscode';
+import { AntigravityAccountVault } from '../runtime/accounts/antigravity';
+import { AutoSwitchCoordinator, publishAutoSwitchAlert } from '../runtime/accounts/auto-switch';
+import { accountDiagnostics } from '../runtime/accounts/diagnostics';
+import { createAccountVaultRegistry } from '../runtime/accounts/registry';
 import { removeInstalledHooks } from '../runtime/hooks/config';
 import { syncInstalledRuntime } from '../runtime/install';
 import { antigravityHomes } from '../runtime/paths';
@@ -9,7 +13,10 @@ import { CodexQuotaCollector } from '../runtime/quotas/codex-grants';
 import { CopilotAuth, readGhToken, readLocalCopilotToken } from '../runtime/quotas/copilot-auth';
 import { CopilotQuotaCollector } from '../runtime/quotas/copilot';
 import { createQuotaCollectorRegistry } from '../runtime/quotas/registry';
-import { QuotaSnapshots, quotaProviderNames, summarizeQuotaWindows } from '../shared/quotas';
+import { AntigravityHubSource } from '../runtime/sources/antigravity-source';
+import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult, quotaProviderNames,
+  summarizeQuotaWindows } from '../shared/quotas';
+import { AccountManager, autoSwitchBlock, claudeUsageEnabled, codexAccountsManagerStatus } from './account-manager';
 import { readEditorGitHubToken, signInToGitHub } from './copilot-auth';
 import { Dashboard } from './dashboard';
 import { EditorFocusReporter } from './focus';
@@ -25,35 +32,65 @@ export function activate(context: vscode.ExtensionContext): void {
   status.show();
 
   let disposed = false;
+  const warnAccountVault = (message: string) => {
+    if (!disposed) output.appendLine(message);
+  };
   const copilotAuth = new CopilotAuth([readEditorGitHubToken, readGhToken, readLocalCopilotToken]);
   const copilot = new CopilotQuotaCollector({ auth: copilotAuth, enabled: copilotEnabled });
+  const antigravityEnabled = () => vscode.workspace.getConfiguration('agentDeck.antigravity').get('enable', true);
+  const antigravitySource = new AntigravityHubSource();
+  const antigravityVault = new AntigravityAccountVault(undefined, warnAccountVault, antigravityDataRoots, antigravitySource, antigravityEnabled);
   const antigravity = new AntigravityQuotaCollector({
-    enabled: () => vscode.workspace.getConfiguration('agentDeck.antigravity').get('enable', true),
+    enabled: antigravityEnabled,
     cliFallback: () => vscode.workspace.getConfiguration('agentDeck.antigravity').get('cliFallback', false),
     roots: antigravityDataRoots,
+    source: antigravitySource,
+    vault: antigravityVault,
   });
   const registry = createQuotaCollectorRegistry({
     copilot, antigravity,
+    allowCodexTokenRefresh: () => !disposed && !accounts.isBusy() && !autoSwitchBlock('codex'),
     codex: new CodexQuotaCollector({ enabled: () => vscode.workspace.getConfiguration('agentDeck.codex').get('fetchResetGrants', false) }),
-    claude: new ClaudeQuotaCollector({ enabled: () => vscode.workspace.getConfiguration('agentDeck.claudeCode').get('fetchUsageLimits', false) }),
+    claude: new ClaudeQuotaCollector({ enabled: claudeUsageEnabled }),
     onFailure: provider => {
       if (!disposed) output.appendLine(`${quotaProviderNames[provider]} quota refresh failed.`);
     },
   });
+  const vaults = createAccountVaultRegistry(undefined, warnAccountVault, antigravityVault);
+  const runtimeSync = syncInstalledRuntime();
+  const autoSwitch = new AutoSwitchCoordinator(vaults, provider => !disposed && !accounts.isBusy() && !autoSwitchBlock(provider),
+    provider => { if (!disposed) output.appendLine(`${quotaProviderNames[provider]} automatic account switch could not finish.`); });
+  const collectQuotas = (force: boolean) =>
+    registry.collectWithSavedAccounts(force, (snapshot, history) => {
+      if (!disposed) dashboard.update(snapshot, history);
+    });
   const scheduler = new QuotaRefreshScheduler(async force => {
-    const snapshots = await registry.collectAll(force);
-    const readings = await Promise.all(Object.values(snapshots).map(async snapshot => ({
-      snapshot, history: await registry.readHistory(snapshot.provider, snapshot),
-    })));
+    const observed = await collectQuotas(force);
+    const switched = await autoSwitch.evaluate(observed.accounts);
+    await Promise.all(switched.map(async ({ provider, event }) => {
+      if (!disposed) dashboard.publishAccountMessage({ type: 'accounts:changed', provider });
+      if (provider === 'codex' && !disposed) accounts.afterCodexChange();
+      try {
+        await runtimeSync.catch(() => null);
+        await publishAutoSwitchAlert(event);
+      } catch {
+        if (!disposed) output.appendLine(`${quotaProviderNames[provider]} automatic account switch alert could not be recorded.`);
+      }
+    }));
+    const result = switched.length && !disposed ? await collectQuotas(false) : observed;
+    const readings = await Promise.all(result.accounts.map(async card => ({ card, history: await registry.readAccountHistory(card) })));
     if (!disposed) {
-      for (const { snapshot, history } of readings) dashboard.update(snapshot, history);
-      updateStatus(status, snapshots);
+      dashboard.updateSavedAccounts(readings);
+      updateStatus(status, result);
     }
-    return snapshots;
+    return result;
   }, refreshSettings(), vscode.window.state.focused);
   const onRefreshFailure = () => {
     if (!disposed) dashboard.refreshFailed();
   };
+  const accounts: AccountManager = new AccountManager(vaults, () => scheduler.refreshAfterCurrent(), message => {
+    if (!disposed) dashboard.publishAccountMessage(message);
+  }, undefined, warnAccountVault);
 
   context.subscriptions.push(
     new EditorFocusReporter(),
@@ -62,6 +99,7 @@ export function activate(context: vscode.ExtensionContext): void {
       disposed = true;
       scheduler.dispose();
     }),
+    accounts,
     vscode.window.onDidChangeWindowState(state => scheduler.setFocus(state.focused)),
     vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration('agentDeck.refresh')) scheduler.configure(refreshSettings());
@@ -76,10 +114,33 @@ export function activate(context: vscode.ExtensionContext): void {
     status,
     vscode.window.registerWebviewViewProvider('agentDeck.dashboard', dashboard),
     dashboard.onRefresh(() => void scheduler.refresh().catch(onRefreshFailure)),
+    dashboard.onAccountAction(request => void accounts.handle(request)),
     dashboard,
     vscode.commands.registerCommand('agentDeck.open', () => vscode.commands.executeCommand('agentDeck.dashboard.focus')),
-    vscode.commands.registerCommand('agentDeck.refresh', async () => (await scheduler.refresh()).codex),
-    vscode.commands.registerCommand('agentDeck.refreshAll', () => scheduler.refresh()),
+    vscode.commands.registerCommand('agentDeck.refresh', async () => (await scheduler.refresh()).profiles.codex),
+    vscode.commands.registerCommand('agentDeck.refreshAll', async () => quotaCards(await scheduler.refresh())),
+    vscode.commands.registerCommand('agentDeck.switchAccount', (target?: unknown) => accounts.switchAccount(target)),
+    vscode.commands.registerCommand('agentDeck.showDiagnostics', async () => {
+      const report = await accountDiagnostics({ codexAccountsManager: codexAccountsManagerStatus() });
+      if (disposed) return report;
+      output.appendLine('AgentDeck account diagnostics');
+      output.appendLine(`Windows vault location: ${report.vaultLocation}`);
+      output.appendLine(`Codex credential store: ${report.codex.credentialStore}`);
+      output.appendLine(`Codex Accounts Manager: ${report.codex.accountsManager}`);
+      output.appendLine(`Claude Code credential store: ${report.claude.credentialStore}`);
+      output.appendLine(`Antigravity credential store: ${report.antigravity.credentialStore}`);
+      if (report.vaultLocation === 'outside-profile') {
+        output.appendLine('The account vault is outside the Windows user profile. Check its directory permissions.');
+      }
+      if (report.codex.accountsManager === 'active' || report.codex.accountsManager === 'enabled') {
+        output.appendLine('Disable Codex Accounts Manager before using AgentDeck auto-switch or token refresh.');
+      }
+      if (report.claude.credentialStore === 'keychain-unsupported') {
+        output.appendLine('The default macOS Claude Code profile uses Keychain. Account switching requires a file-based profile.');
+      }
+      output.show(true);
+      return report;
+    }),
     vscode.commands.registerCommand('agentDeck.copilot.signIn', async () => {
       if (!copilotEnabled() || disposed) return;
       try {
@@ -104,7 +165,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   void scheduler.refresh(false).catch(onRefreshFailure);
-  void syncInstalledRuntime().then(runtime => {
+  void runtimeSync.then(runtime => {
     if (runtime) return startQuotaResetWatcher();
     if (!disposed) output.appendLine('Install standalone Node.js 20 or later, add it to PATH, then reload VS Code to set up the AgentDeck companion runtime.');
   }).catch(() => {
@@ -130,19 +191,44 @@ function refreshSettings(): QuotaRefreshSettings {
   };
 }
 
-function updateStatus(status: vscode.StatusBarItem, snapshots: QuotaSnapshots): void {
+function quotaCards(result: QuotaRefreshResult): (ProfileQuotaCardSnapshot | AccountQuotaCardSnapshot)[] {
+  return Object.values(result.profiles).flatMap((snapshot): (ProfileQuotaCardSnapshot | AccountQuotaCardSnapshot)[] => {
+    if ('disabled' in snapshot && snapshot.disabled) return [];
+    const accounts = result.accounts.filter(card => card.provider === snapshot.provider);
+    if (accounts.some(card => card.isActive)) return accounts;
+    return [
+      { ...snapshot, schemaVersion: 1, accountId: 'default', accountLabel: quotaProviderNames[snapshot.provider], isActive: true },
+      ...accounts,
+    ];
+  });
+}
+
+function updateStatus(status: vscode.StatusBarItem, result: QuotaRefreshResult): void {
   const labels: string[] = [];
   const details: string[] = [];
-  for (const snapshot of Object.values(snapshots)) {
-    if (snapshot.status !== 'available') continue;
+  for (const snapshot of Object.values(result.profiles)) {
     const name = quotaProviderNames[snapshot.provider];
-    if (snapshot.windows.length) {
-      const summary = summarizeQuotaWindows(snapshot.windows);
+    const active = result.accounts.find(card => card.provider === snapshot.provider && card.isActive &&
+      card.status === 'available' && card.source !== 'cached-inactive' && card.windows.length > 0);
+    const windows = active?.windows ?? (snapshot.status === 'available' ? snapshot.windows : []);
+    if (windows.length) {
+      const summary = summarizeQuotaWindows(windows);
       labels.push(summary.usedPercent === null ? `${name} reset due` : `${name} ${Math.round(summary.usedPercent)}% used`);
-    } else if (snapshot.provider === 'claude' && snapshot.context) {
+    } else if (snapshot.provider === 'claude' && snapshot.status === 'available' && snapshot.context) {
       labels.push(`${name} context ${Math.round(snapshot.context.usedPercent)}%`);
     }
-    details.push(`${name} last received ${new Date(snapshot.observedAt).toLocaleString()}`);
+    if (snapshot.status === 'available') {
+      const scope = result.accounts.some(card => card.provider === snapshot.provider) ? ' local profile' : '';
+      details.push(`${name}${scope} last received ${new Date(snapshot.observedAt).toLocaleString()}`);
+    }
+  }
+  for (const card of result.accounts) {
+    const label = `${quotaProviderNames[card.provider]} (${card.accountLabel})${card.isActive ? ' · Active' : ''}`;
+    const summary = summarizeQuotaWindows(card.windows);
+    const usage = summary.usedPercent !== null ? `${Math.round(summary.usedPercent)}% used` : card.windows.length ? 'Reset due' : 'Quota unavailable';
+    const received = card.observedAt ? ` · ${new Date(card.observedAt).toLocaleString()}` : '';
+    const cached = card.source === 'cached-inactive' && card.observedAt ? ' · Cached' : '';
+    details.push(`${label} · ${usage}${cached}${received}`);
   }
   status.text = `$(dashboard) ${labels.length ? labels.join(' · ') : 'AgentDeck'}`;
   status.tooltip = details.length ? details.join('\n') : 'No recent quota readings';

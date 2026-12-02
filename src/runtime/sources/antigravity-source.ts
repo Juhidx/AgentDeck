@@ -22,28 +22,68 @@ export interface AntigravityHub {
   modifiedAt: number;
 }
 
+export interface AntigravityHubAccount {
+  identity: string;
+  plan?: string;
+  quotaEvidence: { model: string; remaining: number; resetsAt: string }[];
+}
+
+export function antigravityIdentity(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.length <= 320 && /^[^\s\p{C}@]+@[^\s\p{C}@]+$/u.test(value)) {
+    return value.toLowerCase();
+  }
+}
+
 export class AntigravityHubSource {
   async discover(roots: readonly string[]): Promise<AntigravityHub | undefined> {
-    let active: AntigravityHub | undefined;
-    for (const root of roots) {
-      for (const candidate of await readHubs(root)) {
-        if (!active || candidate.modifiedAt > active.modifiedAt ||
-            (candidate.modifiedAt === active.modifiedAt && candidate.pid > active.pid)) {
-          active = candidate;
-        }
-      }
-    }
-    return active;
+    return (await this.discoverAll(roots))[0];
+  }
+
+  async discoverAll(roots: readonly string[]): Promise<AntigravityHub[]> {
+    const hubs = (await Promise.all(roots.map(readHubs))).flat()
+      .sort((left, right) => right.modifiedAt - left.modifiedAt || right.pid - left.pid);
+    const ports = new Set<number>();
+    return hubs.filter(hub => {
+      if (ports.has(hub.port)) return false;
+      ports.add(hub.port);
+      return true;
+    });
+  }
+
+  async readAccount(hub: AntigravityHub): Promise<AntigravityHubAccount | undefined> {
+    const payload = object(await this.readHub(hub, 'GetUserStatus', {
+      metadata: { ideName: 'antigravity', extensionName: 'antigravity', locale: 'en' },
+    }));
+    const status = object(payload?.userStatus);
+    const identity = antigravityIdentity(status?.email);
+    if (!identity) return;
+    const models = object(status?.cascadeModelConfigData)?.clientModelConfigs;
+    const rawPlan = object(object(status?.planStatus)?.planInfo)?.planName ?? object(status?.userTier)?.name;
+    const plan = typeof rawPlan === 'string' ? rawPlan.replace(/^(?:Google AI |Gemini )/i, '').trim() : undefined;
+    const quotaEvidence = Array.isArray(models) ? models.flatMap(entry => {
+      const model = object(entry);
+      const quota = object(model?.quotaInfo);
+      if (typeof model?.label !== 'string' || typeof quota?.remainingFraction !== 'number' ||
+          !Number.isFinite(quota.remainingFraction) || quota.remainingFraction < 0 || quota.remainingFraction > 1 ||
+          typeof quota.resetTime !== 'string') return [];
+      return [{ model: model.label, remaining: quota.remainingFraction, resetsAt: quota.resetTime }];
+    }) : [];
+    return { identity, ...(plan && { plan }), quotaEvidence };
   }
 
   async readQuotaSummary(hub: AntigravityHub): Promise<unknown> {
     // The local hub can retain the previous account's summary after switching accounts.
     // The collector throttles this fresh read across processes.
-    const body = JSON.stringify({ forceRefresh: true });
+    return this.readHub(hub, 'RetrieveUserQuotaSummary', { forceRefresh: true });
+  }
+
+  private async readHub(hub: AntigravityHub, method: 'GetUserStatus' | 'RetrieveUserQuotaSummary',
+    payload: Record<string, unknown>): Promise<unknown> {
+    const body = JSON.stringify(payload);
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       const call = request({
         host: '127.0.0.1', port: hub.port, method: 'POST', agent: false,
-        path: '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary',
+        path: `/exa.language_server_pb.LanguageServerService/${method}`,
         signal: AbortSignal.timeout(antigravityRequestTimeoutMs),
         headers: {
           'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body),

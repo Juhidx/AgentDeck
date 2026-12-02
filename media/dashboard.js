@@ -6,11 +6,21 @@ const copilotQuota = document.getElementById('copilot-quota');
 const copilotReading = document.getElementById('copilot-quota-reading');
 const antigravityQuota = document.getElementById('antigravity-quota');
 const antigravityReading = document.getElementById('antigravity-quota-reading');
+const antigravityProfileHeading = document.getElementById('antigravity-profile-heading');
 const refresh = document.getElementById('refresh');
 const refreshFeedback = document.getElementById('refresh-feedback');
+const savedQuotaProviders = [
+  { provider: 'codex', container: document.getElementById('codex-saved-quotas'), heading: document.getElementById('codex-profile-heading') },
+  { provider: 'claude', container: document.getElementById('claude-saved-quotas'), heading: document.getElementById('claude-profile-heading') },
+  { provider: 'antigravity', container: document.getElementById('antigravity-saved-quotas'), heading: antigravityProfileHeading },
+];
+const antigravityPools = { gemini: 'Gemini', 'claude-gpt': 'Claude and GPT' };
+let antigravityAccountCount = 0;
+let antigravityHasActiveAccount = false;
 const selectedConversations = new Map();
 const contextSnapshots = new Map();
 const contextTitles = new Map();
+const accountPanel = new AccountPanel(vscode, requestQuotaRefresh);
 
 function selectTab(selected, focus = false) {
   for (const tab of tabs) {
@@ -51,7 +61,7 @@ function describeDuration(window) {
   return `${window.durationMinutes} minutes`;
 }
 
-function renderWindow(window, pace, name = describeDuration(window), usageText = `${Math.round(window.usedPercent)}% used`) {
+function renderWindow(window, pace, name = describeDuration(window), usageText = `${Math.round(window.usedPercent)}% used`, showReset = true) {
   const reset = window.resetsAt ? new Date(window.resetsAt) : null;
   const resetDue = reset !== null && reset.getTime() <= Date.now();
   const group = document.createElement('div');
@@ -87,7 +97,7 @@ function renderWindow(window, pace, name = describeDuration(window), usageText =
     group.append(track);
   }
 
-  if (reset) {
+  if (reset && showReset) {
     const description = document.createElement('p');
     description.className = 'muted';
     description.textContent = `${resetDue ? 'Scheduled reset was' : 'Resets'} ${reset.toLocaleString()}`;
@@ -109,10 +119,22 @@ function quotaPaceDetails(pace) {
 }
 
 window.addEventListener('message', ({ data: snapshot }) => {
+  if (snapshot?.type === 'accounts:busy' || snapshot?.type === 'accounts:details' || snapshot?.type === 'accounts:changed') {
+    accountPanel.handle(snapshot);
+    return;
+  }
   if (snapshot?.type === 'quota-refresh-failed') {
     refresh.disabled = false;
+    accountPanel.refreshFinished(true);
     refreshFeedback.textContent = 'Quota refresh failed. Try again.';
     refreshFeedback.hidden = false;
+    return;
+  }
+  if (snapshot?.type === 'quotas:update') {
+    renderSavedQuotas(snapshot.cards);
+    refresh.disabled = false;
+    accountPanel.refreshFinished();
+    refreshFeedback.hidden = true;
     return;
   }
   if (snapshot?.type === 'context-titles' || snapshot?.type === 'clear-titles') {
@@ -139,11 +161,100 @@ window.addEventListener('message', ({ data: snapshot }) => {
   if (!snapshot || (snapshot.provider !== 'codex' && snapshot.provider !== 'claude')) return;
   if (snapshot.provider === 'codex') {
     contextSnapshots.set(snapshot.provider, snapshot);
-    refresh.disabled = false;
-    refreshFeedback.hidden = true;
   }
   renderQuotaSnapshot(snapshot);
 });
+
+function renderSavedQuotas(cards) {
+  for (const { provider, container, heading } of savedQuotaProviders) {
+    const accounts = cards.filter(card => card.provider === provider);
+    const previous = new Map([...container.children].map(panel => [panel.dataset.accountId, panel]));
+    const activeElement = document.activeElement;
+    const focused = activeElement?.closest('.saved-quota-card');
+    const panels = accounts.map(card => renderSavedQuota(card, previous.get(card.accountId)?.querySelector('details').open));
+    container.replaceChildren(...panels);
+    heading.hidden = accounts.length === 0;
+    if (focused && previous.get(focused.dataset.accountId) === focused) {
+      const index = accounts.findIndex(card => card.accountId === focused.dataset.accountId);
+      const panel = panels[index];
+      const switchButton = activeElement.matches('.saved-quota-switch') && panel?.querySelector('.saved-quota-switch');
+      (switchButton || panel?.querySelector('summary'))?.focus();
+    }
+    if (provider === 'antigravity') {
+      antigravityAccountCount = accounts.length;
+      antigravityHasActiveAccount = accounts.some(card => card.isActive);
+      const profile = contextSnapshots.get(provider);
+      if (profile) renderAntigravityQuota(profile);
+    }
+  }
+}
+
+function renderSavedQuota(card, open = card.isActive) {
+  const group = document.createElement('div');
+  group.className = 'saved-quota-card';
+  group.dataset.accountId = card.accountId;
+  const details = document.createElement('details');
+  details.open = open;
+  const summary = document.createElement('summary');
+  const label = document.createElement('strong');
+  label.textContent = card.accountLabel;
+  summary.append(label);
+  if (card.isActive) {
+    const active = document.createElement('span');
+    active.className = 'badge';
+    active.textContent = 'Active';
+    summary.append(active);
+  }
+  if (card.planTier) summary.append(` · ${card.planTier}`);
+  details.append(summary);
+
+  const preview = document.createElement('div');
+  preview.className = 'saved-quota-preview';
+  const noData = { 'auth-required': 'Sign-in required.', unreadable: 'Could not read quota data.', unavailable: 'Quota service unavailable.' };
+  if (card.windows.length) {
+    for (const quota of card.windows) {
+      const pool = antigravityPools[quota.pool];
+      const pace = card.pace?.[pool ? `${quota.pool}:${quota.kind}` : quota.kind];
+      const name = pool ? `${pool} · ${describeDuration(quota)}` : undefined;
+      details.append(renderWindow(quota, pace, name));
+      preview.append(renderWindow(quota, pace, name, undefined, false));
+    }
+  } else {
+    const message = noData[card.status] ?? 'No quota reading.';
+    const note = document.createElement('p');
+    note.className = 'muted';
+    note.textContent = message;
+    details.append(note);
+    preview.append(message);
+  }
+
+  const grants = renderResetGrants(card.resetGrants);
+  if (grants) details.append(grants);
+  if (card.observedAt) {
+    const observed = document.createElement('p');
+    observed.className = 'muted';
+    const source = card.source === 'cached-inactive' ? 'Cached reading' : 'Last received';
+    observed.textContent = `${source} ${new Date(card.observedAt).toLocaleString()}`;
+    details.append(observed);
+  }
+  if (card.hint) {
+    const hint = document.createElement('p');
+    hint.className = 'muted';
+    hint.textContent = card.hint;
+    details.append(hint);
+  }
+  group.append(details, preview);
+  if (!card.isActive) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'saved-quota-switch';
+    button.textContent = 'Switch';
+    button.setAttribute('aria-label', `Switch to ${card.accountLabel}`);
+    accountPanel.wireAction(button, () => ({ action: 'switch', provider: card.provider, accountId: card.accountId }));
+    group.append(button);
+  }
+  return group;
+}
 
 function renderCopilotQuota(snapshot) {
   copilotQuota.hidden = snapshot.disabled === true;
@@ -181,13 +292,21 @@ function renderCopilotQuota(snapshot) {
 
 function renderAntigravityQuota(snapshot) {
   antigravityQuota.hidden = snapshot.disabled === true;
+  antigravityReading.hidden = antigravityHasActiveAccount && !snapshot.context;
+  antigravityProfileHeading.hidden = !antigravityAccountCount || antigravityReading.hidden;
+  if (antigravityQuota.hidden || antigravityReading.hidden) return;
   if (snapshot.status !== 'available') {
     antigravityReading.textContent = 'Quota usage is unavailable from the local Antigravity hub.';
     return;
   }
   const restoreFocus = antigravityReading.contains(document.activeElement) && document.activeElement?.matches('.conversation-context select');
+  if (antigravityHasActiveAccount && snapshot.context) {
+    antigravityReading.replaceChildren(renderConversationContext(snapshot.context, 'antigravity', 'Antigravity'));
+    if (restoreFocus) antigravityReading.querySelector('.conversation-context select')?.focus();
+    return;
+  }
   const groups = [];
-  for (const [pool, label] of [['gemini', 'Gemini'], ['claude-gpt', 'Claude and GPT']]) {
+  for (const [pool, label] of Object.entries(antigravityPools)) {
     const windows = snapshot.windows.filter(window => window.pool === pool);
     if (!windows.length) continue;
     const heading = document.createElement('h4');
@@ -312,10 +431,14 @@ function renderContext(context, provider) {
   return group;
 }
 
-refresh.addEventListener('click', () => {
+function requestQuotaRefresh() {
+  if (refresh.disabled) return;
   refresh.disabled = true;
-  vscode.postMessage('refresh');
-});
+  accountPanel.refreshStarted();
+  vscode.postMessage({ type: 'quotas:refresh' });
+}
+
+refresh.addEventListener('click', requestQuotaRefresh);
 
 selectTab(tabs.find(tab => tab.id === vscode.getState()?.selectedTab) ?? tabs[0]);
 vscode.postMessage('ready');

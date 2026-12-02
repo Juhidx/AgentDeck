@@ -119,6 +119,12 @@ Small changes to the reported deadline update the pending schedule without
 generating another popup for the same reset. Turning off Desktop alerts or
 the quota reset category stops the watcher at its next check.
 
+Refreshing saved Codex or Claude Code accounts schedules their known 5-hour
+and weekly deadlines, including for inactive accounts. Use **Refresh All**
+or `agentdeck quotas <codex|claude> --all-accounts`. Claude Code live reads
+require opt-in. The desktop alert and Alerts history show the saved account
+label when available.
+
 ## Claude Code quotas and context
 
 ```text
@@ -155,6 +161,115 @@ in expiration order and leave redemption to the provider. AgentDeck reads the
 existing access credential and keeps tokens and grant IDs out of quota data.
 [Codex reset-credit reader](https://github.com/openai/codex/blob/main/codex-rs/backend-client/src/client/rate_limit_resets.rs)
 [Claude usage limit resets](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset)
+
+## Import current accounts
+
+The standalone companion can save the current file-based Codex or Claude Code
+subscription sign-in and list the saved accounts.
+
+```text
+agentdeck accounts import codex --label "Work"
+agentdeck accounts import claude --label "Personal"
+agentdeck accounts list codex
+agentdeck accounts list claude
+```
+
+Import reads `CODEX_HOME/auth.json` or `CLAUDE_CONFIG_DIR/.credentials.json`
+and leaves the provider file intact. Each provider has a versioned account
+index and separate credential snapshots under `AGENTDECK_HOME/accounts/`.
+AgentDeck uses the existing profile sign-in to identify a matching saved
+account when listing and masks email addresses in labels.
+
+On macOS this command supports custom file-based Claude profiles. Antigravity
+sign-ins are managed by its local hub. On Windows the vault inherits filesystem
+ACLs and import prints a warning when the vault is outside the user profile.
+If an index is damaged, AgentDeck preserves up to three private quarantine
+copies and blocks imports until the index is repaired.
+
+### Migrate from Codex Accounts Manager
+
+Export the selected accounts as **Shared JSON** in Codex Accounts Manager.
+In AgentDeck, open **Accounts → Codex → Import Codex JSON…** and select that
+file. The importer accepts Shared JSON with one or more accounts and
+ChatGPT sign-in backups in Codex `auth.json` format.
+
+```text
+agentdeck accounts import-legacy codex "D:/Backups/codex accounts.json"
+```
+
+AgentDeck skips existing identities and unusable entries. It stores usable
+sign-ins in the local vault and returns redacted account summaries. The
+selected JSON and current Codex sign-in stay in place. If the file is a
+Codex Accounts Manager index backup, restore it in that extension first,
+then export the accounts as Shared JSON. Those index backups contain
+account metadata, while the extension stores credentials separately.
+[Codex Accounts Manager v0.1.22 account storage and export](https://github.com/wannanbigpig/codex-accounts-manager/blob/v0.1.22/src/storage/accounts.ts)
+
+### Switch saved accounts
+
+Use an account ID from `accounts list` to replace the configured provider
+sign-in with a saved snapshot.
+
+```text
+agentdeck accounts switch codex <account-id>
+agentdeck accounts switch claude <account-id>
+```
+
+Switching validates the saved credential and checks for concurrent provider
+changes before publishing it. When a provider file already exists, AgentDeck
+saves its exact bytes under `accounts/<provider>/backups/` and keeps the ten
+newest backups. The command returns a backup ID when it saves one. A failed
+index update rolls back the credential change. Retry an interrupted switch
+with the same provider profile so AgentDeck can reconcile the recorded change.
+A switch to the already active account keeps its current credential bytes.
+
+Codex switching supports the default file store or an explicit
+`cli_auth_credentials_store = "file"` in `config.toml`.
+[Codex credential store configuration](https://github.com/openai/codex/blob/main/codex-rs/config/src/config_toml.rs)
+
+### Account backup and restore
+
+```text
+agentdeck accounts backup codex
+agentdeck accounts backup codex --list
+agentdeck accounts restore codex <backup-id>
+```
+
+Use the same commands with `claude` for a file-based Claude Code profile. The
+backup list gives IDs and timestamps for both manual and pre-switch backups.
+Restore validates the selected file, backs up the sign-in it replaces, and
+returns the replacement backup's ID as `previousBackupId` when available.
+If the restored sign-in matches a saved account, AgentDeck marks it active.
+Restoring an untracked sign-in, including a supported Codex API-key backup,
+leaves the saved account list intact.
+
+A failed restore retains the selected backup for retry. A successful restore
+applies the same ten-backup retention policy as switching. If the restored
+file already matches the provider file, the command leaves it in place.
+
+### Read quotas for saved accounts
+
+```text
+agentdeck quotas codex --all-accounts --refresh
+agentdeck quotas codex --account <account-id>
+agentdeck quotas claude --all-accounts
+agentdeck quotas antigravity --all-accounts
+```
+
+These commands return redacted quota cards for saved accounts, including
+inactive accounts. Use `accounts list` to look up IDs. Antigravity keeps its
+last verified reading when a hub disconnects. Codex uses its subscription
+usage endpoint. Set `AGENTDECK_CODEX_RESET_GRANTS=1` to also read available reset
+grants. If **Refresh inactive Codex tokens** is enabled, quota collection can
+renew eligible saved credentials in the vault. Sign-ins without the official
+OAuth issuer and client metadata remain available for ordinary account
+operations.
+
+For standalone Claude reads, set `AGENTDECK_CLAUDE_USAGE_LIMITS=1`. With that
+setting off, cards report the last cached account reading and when it was
+observed, or show `no-data` if the account has never been sampled. Enabled
+reads report `auth-required` when the saved sign-in has expired or is rejected.
+Regular `agentdeck quotas` continues to provide the local profile reading.
 
 ## GitHub Copilot Premium usage
 
@@ -230,13 +345,21 @@ at least five minutes. The estimates withdraw for stale readings and start
 over when reported usage drops. History retains older cycle boundaries for
 180 days.
 
-**Low quota** alerts use the same local readings. Codex and Claude Code can
-alert when a 5-hour or weekly window reaches 20% or less remaining, and again
+**Low quota** alerts use local readings and verified quotas for active and
+inactive saved accounts. Codex and Claude Code can alert when a 5-hour or
+weekly window reaches 20% or less remaining, and again
 at 5% or less. When the first reading is already critical, AgentDeck sends
 only the critical alert. Each threshold is recorded once per window and
-account. The **Low quota** toggle shares the desktop, sound, mute, and focus
+account. Saved-account warnings include the masked account label. The
+**Low quota** toggle shares the desktop, sound, mute, and focus
 settings in the Alerts tab. Terminal users can disable this category with
 `agentdeck alerts settings lowQuota=false`.
+
+**Automatic account switches** records successful quota-based switches for
+Codex and Claude Code, including their masked account labels. Desktop delivery
+uses the same settings as other alerts. Turn off delivery for this category
+with `agentdeck alerts settings autoSwitch=false`. The history still records
+the switch and its delivery status.
 
 ## Cursor hooks
 

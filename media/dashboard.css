@@ -51,25 +51,127 @@ h2 {
   margin: 0 0 0.7rem;
 }
 
-#refresh, #save-alerts, #title-settings, .filters button {
+#refresh, #save-alerts, #title-settings, .filters button, .account-control {
   background: var(--vscode-button-secondaryBackground);
   color: var(--vscode-button-secondaryForeground);
   border: 1px solid var(--vscode-button-border, transparent);
   padding: 0.2rem 0.5rem;
 }
 
-#refresh:not(:disabled):hover, #save-alerts:not(:disabled):hover, #title-settings:hover, .filters button:hover {
+#refresh:not(:disabled):hover, #save-alerts:not(:disabled):hover, #title-settings:hover, .filters button:hover,
+.account-control:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--vscode-button-secondaryHoverBackground);
 }
 
-#refresh:disabled, #save-alerts:disabled {
+#refresh:disabled, #save-alerts:disabled, .account-control:disabled, [data-account-action][aria-disabled="true"] {
   opacity: 0.65;
   cursor: default;
+}
+
+.account-toolbar, #accounts-panel header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+#accounts-panel header { margin-bottom: 0.5rem; }
+
+#managed-accounts li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem;
+  padding: 0.35rem 0;
+  overflow-wrap: anywhere;
+}
+
+#managed-accounts button { margin-inline-start: auto; }
+
+.account-restore {
+  display: grid;
+  gap: 0.35rem;
+  justify-items: start;
+  margin-top: 0.7rem;
+}
+
+.account-restore select {
+  max-width: 100%;
+  font: inherit;
+  color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
+  background: var(--vscode-dropdown-background, var(--vscode-input-background));
+  border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border));
+}
+
+#auto-switch { margin-top: 0.7rem; }
+
+#auto-switch fieldset {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--vscode-panel-border);
+  padding: 0.55rem;
+  justify-items: start;
+}
+
+#auto-switch input[type="number"] {
+  width: 5rem;
+  font: inherit;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, transparent);
 }
 
 .quota {
   padding: 0.6rem 0;
   border-top: 1px solid var(--vscode-sideBarSectionHeader-border, transparent);
+}
+
+.saved-quota-card {
+  position: relative;
+  border: 1px solid var(--vscode-sideBarSectionHeader-border, var(--vscode-panel-border));
+  margin-bottom: 0.55rem;
+  padding: 0.55rem;
+}
+
+.saved-quota-card summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.saved-quota-card > details > summary {
+  margin-bottom: 0.35rem;
+}
+
+.saved-quota-card:has(.saved-quota-switch) > details > summary {
+  padding-inline-end: 4.5rem;
+  min-height: 1.5rem;
+}
+
+.saved-quota-switch {
+  position: absolute;
+  inset-block-start: 0.55rem;
+  inset-inline-end: 0.55rem;
+  color: var(--vscode-button-secondaryForeground);
+  background: var(--vscode-button-secondaryBackground);
+  border: 1px solid var(--vscode-button-border, transparent);
+  padding: 0.15rem 0.45rem;
+}
+
+.saved-quota-switch:hover:not([aria-disabled="true"]) {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.saved-quota-card > details[open] + .saved-quota-preview { display: none; }
+.saved-quota-preview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr));
+  gap: 0.5rem;
+}
+
+.saved-quota-preview .quota {
+  padding: 0.25rem 0 0;
+  border: 0;
 }
 
 .conversation-context select {

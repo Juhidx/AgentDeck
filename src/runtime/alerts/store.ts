@@ -6,17 +6,21 @@ import { isAntigravityQuotaPool } from '../../shared/quotas';
 import { errorCode, json, object, RuntimeError, writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
 import { agentDeckHome } from '../paths';
+import { isQuotaAccountId, quotaAccountLabel } from '../quota-scope';
 
 const defaults: AlertSettings = {
   desktopEnabled: false, muted: false, sound: false, suppressWhenEditorFocused: false, minimumDurationSeconds: 0,
-  completion: true, input: true, failure: true, quotaReset: true, lowQuota: true,
+  completion: true, input: true, failure: true, quotaReset: true, lowQuota: true, autoSwitch: true,
 };
 
 const historyLimit = 200;
-export const lowQuotaCycleLimit = 2000;
+// Keep two threshold markers per window across both supported file account vaults.
+export const lowQuotaCycleLimit = 12_288;
 
-interface LowQuotaCycle {
+export interface LowQuotaCycle {
   scope: string;
+  profileScope?: string;
+  alertId?: string;
   thresholdLeft: number;
   resetsAt: number;
 }
@@ -53,6 +57,8 @@ async function readStoredAlerts(home: string): Promise<StoredAlerts> {
 function isLowQuotaCycle(value: unknown): value is LowQuotaCycle {
   const entry = object(value);
   return !!entry && typeof entry.scope === 'string' && /^[a-f0-9]{64}$/.test(entry.scope) &&
+    (entry.profileScope === undefined || (typeof entry.profileScope === 'string' && /^[a-f0-9]{64}$/.test(entry.profileScope))) &&
+    (entry.alertId === undefined || typeof entry.alertId === 'string') &&
     typeof entry.thresholdLeft === 'number' && entry.thresholdLeft >= 0 && entry.thresholdLeft <= 100 &&
     typeof entry.resetsAt === 'number' && Number.isFinite(entry.resetsAt);
 }
@@ -64,15 +70,32 @@ function isAlertRecord(value: unknown): value is AlertRecord {
       typeof event?.provider !== 'string' || typeof event.occurredAt !== 'string') return false;
   if (event.kind === 'quota.reset') {
     return record.category === 'quotaReset' && (event.window === 'five-hour' || event.window === 'weekly') && typeof event.resetsAt === 'string' &&
-      (event.pool === undefined || (event.provider === 'antigravity' && isAntigravityQuotaPool(event.pool)));
+      validAccountFields(event) && (event.pool === undefined || (event.provider === 'antigravity' && isAntigravityQuotaPool(event.pool)));
   }
   if (event.kind === 'quota.low') {
     return record.category === 'lowQuota' && (event.window === 'five-hour' || event.window === 'weekly') &&
       typeof event.resetsAt === 'string' && typeof event.usedPercent === 'number' && event.usedPercent >= 0 && event.usedPercent <= 100 &&
       (event.pool === undefined || (event.provider === 'antigravity' && isAntigravityQuotaPool(event.pool))) &&
-      typeof event.thresholdLeft === 'number' && event.thresholdLeft >= 0 && event.thresholdLeft <= 100;
+      validAccountFields(event) && typeof event.thresholdLeft === 'number' && event.thresholdLeft >= 0 && event.thresholdLeft <= 100;
+  }
+  if (event.kind === 'account.switched') {
+    return record.category === 'autoSwitch' && typeof event.switchId === 'string' && /^[a-f\d]{64}$/.test(event.switchId) &&
+      record.id === event.switchId && (event.provider === 'codex' || event.provider === 'claude' || event.provider === 'antigravity') &&
+      (event.reason === 'auto' || event.reason === 'manual') && isSwitchLabel(event.toAccountLabel) &&
+      (event.fromAccountLabel === undefined || isSwitchLabel(event.fromAccountLabel));
   }
   return typeof event.sessionId === 'string' && typeof event.kind === 'string' && typeof event.sourceEvent === 'string';
+}
+
+function validAccountFields(event: Record<string, unknown>): boolean {
+  const { accountId, accountLabel } = event;
+  if (accountId === undefined) return accountLabel === undefined;
+  return isQuotaAccountId(accountId) && (accountLabel === undefined ||
+    (typeof accountLabel === 'string' && quotaAccountLabel(accountLabel, accountId) === accountLabel));
+}
+
+function isSwitchLabel(value: unknown): boolean {
+  return typeof value === 'string' && value.length > 0 && value.length <= 160;
 }
 
 export async function updateAlertSettings(update: unknown, home = agentDeckHome()): Promise<AlertSettings> {
@@ -95,7 +118,7 @@ function settingsPatch(input: unknown): Partial<AlertSettings> {
       }
       patch[key] = value;
     } else if (key === 'desktopEnabled' || key === 'muted' || key === 'sound' || key === 'suppressWhenEditorFocused' ||
-      key === 'completion' || key === 'input' || key === 'failure' || key === 'quotaReset' || key === 'lowQuota') {
+      key === 'completion' || key === 'input' || key === 'failure' || key === 'quotaReset' || key === 'lowQuota' || key === 'autoSwitch') {
       if (typeof value !== 'boolean') throw new RuntimeError('Alert toggles require a boolean value.');
       patch[key] = value;
     } else {

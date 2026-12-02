@@ -204,28 +204,14 @@ test('quota summary excludes expired windows and marks all-expired readings as r
   assert.deepEqual(summarizeQuotaWindows(windows, Date.parse(resetLater)), { usedPercent: null, nextResetAt: null });
 });
 
-test('standalone CLI honors CODEX_HOME and outputs only normalized quota data', async t => {
-  const home = await temporaryHome(t);
-  await writeRollout(home, 'cli', [
-    JSON.stringify({ type: 'session_meta', payload: { title: 'private conversation' } }),
-    quotaEvent('2026-11-30T11:00:00Z', { primary: { used_percent: 4, token: 'private token' } }),
-  ]);
-
-  const cli = resolve(__dirname, '../dist/runtime/cli.js');
-  const json = execFileSync(process.execPath, [cli, 'quotas'], {
-    env: { ...process.env, CODEX_HOME: home, AGENTDECK_HOME: join(home, 'agentdeck') }, encoding: 'utf8',
-  });
-  assert.deepEqual(JSON.parse(json), {
-    provider: 'codex', status: 'available', observedAt: '2026-11-30T11:00:00.000Z',
-    windows: [{ kind: 'primary', usedPercent: 4, durationMinutes: null, resetsAt: null }],
-  });
-});
-
-test('shares cached quota reads across launches and isolates Codex homes', async t => {
+test('the CLI returns normalized Codex quotas and shares its cache only within the same provider home', async t => {
   const home = await temporaryHome(t);
   const firstProfile = join(home, 'first');
   const secondProfile = join(home, 'second');
-  await writeRollout(firstProfile, 'test', [quotaEvent('2026-11-30T11:00:00Z', { primary: { used_percent: 4 } })]);
+  await writeRollout(firstProfile, 'test', [
+    JSON.stringify({ type: 'session_meta', payload: { title: 'private conversation' } }),
+    quotaEvent('2026-11-30T11:00:00Z', { primary: { used_percent: 4, token: 'private token' } }),
+  ]);
   const shared = join(home, 'agentdeck');
   const cli = resolve(__dirname, '../dist/runtime/cli.js');
   function quota(profile, ...args) {
@@ -234,7 +220,10 @@ test('shares cached quota reads across launches and isolates Codex homes', async
     }));
   }
 
-  assert.equal(quota(firstProfile).windows[0].usedPercent, 4);
+  assert.deepEqual(quota(firstProfile), {
+    provider: 'codex', status: 'available', observedAt: '2026-11-30T11:00:00.000Z',
+    windows: [{ kind: 'primary', usedPercent: 4, durationMinutes: null, resetsAt: null }],
+  });
   const directory = join(shared, 'quotas');
   const [name] = await readdir(directory);
   const cacheFile = join(directory, name);

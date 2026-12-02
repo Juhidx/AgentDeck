@@ -96,6 +96,8 @@ remains unverified.
 
 Run `npm ci` to install the pinned development dependencies. Use
 `npm run typecheck`, `npm test`, and `npm run build` for local checks.
+Run `npm test -- test/accounts.test.cjs` to check a single suite. Pass more
+`.test.cjs` paths to check several suites. `npm test` runs the full Node suite.
 Use `npm run package:vsix` and `npm run package:runtime` to produce archives in
 `dist/`. To try the CLI without reading real provider data, set `CODEX_HOME`
 and `AGENTDECK_HOME` to temporary directories before running

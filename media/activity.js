@@ -133,6 +133,11 @@
   }
 
   function eventName(event) {
+    if (event.kind === 'account.switched') {
+      const action = event.reason === 'auto' ? 'Automatically switched' : 'Switched';
+      const from = event.fromAccountLabel ? ` from “${event.fromAccountLabel}”` : '';
+      return `${action}${from} to “${event.toAccountLabel}”`;
+    }
     if (event.kind === 'quota.reset' || event.kind === 'quota.low') {
       const period = event.window === 'five-hour' ? '5-hour' : 'Weekly';
       const pool = event.pool === 'gemini' ? 'Gemini' : event.pool === 'claude-gpt' ? 'Claude and GPT' : '';
@@ -169,7 +174,9 @@
       const { event } = record;
       const item = document.createElement('li');
       const action = event.kind === 'agent.idle' ? 'Possible idle session' : eventName(event);
-      item.append(textElement('strong', `${providerNames[event.provider] ?? event.provider} · ${action}`));
+      const name = providerNames[event.provider] ?? event.provider;
+      const account = (event.kind === 'quota.reset' || event.kind === 'quota.low') && event.accountLabel ? ` (${event.accountLabel})` : '';
+      item.append(textElement('strong', `${name}${account} · ${action}`));
       const meta = textElement('div', `${outcomeNames[record.delivery] ?? record.delivery} · `, 'muted');
       meta.append(timeElement(event.occurredAt));
       item.append(meta);

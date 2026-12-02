@@ -89,8 +89,9 @@ test('generated status line opens the stable launcher, captures readings and pre
   const malformed = run(process.execPath, [cli, 'claude-statusline'], env, '{invalid');
   assert.equal(malformed.trim(), 'Claude Code');
   run(process.execPath, [cli, 'claude-statusline'], env, '{"context_window":{"used_percentage":null}}');
-  assert.equal(cliJson(env, 'quotas', 'claude').context, undefined);
-  assert.equal(cliJson(env, 'quotas', 'claude').windows.length, 2);
+  const cleared = cliJson(env, 'quotas', 'claude');
+  assert.equal(cleared.context, undefined);
+  assert.equal(cleared.windows.length, 2);
   run(process.execPath, [cli, 'claude-statusline'], env, JSON.stringify({ rate_limits: { five_hour: { used_percentage: 66, resets_at: reset * 1000 } } }));
   assert.deepEqual(cliJson(env, 'quotas', 'claude').windows.map(window => [window.kind, window.resetsAt]), [['primary', new Date(reset * 1000).toISOString()]]);
   run(process.execPath, [cli, 'claude-statusline'], env, JSON.stringify({ rate_limits: { seven_day: { used_percentage: 10, resets_at: new Date(reset * 1000).toISOString() } } }));

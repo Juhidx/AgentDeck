@@ -70,6 +70,9 @@ Replace ad-hoc string messages and provider sniffing (`dashboard.ts` / `media/da
 | `live:update` | `{ rows: LiveSession[], activeCount: number }` | Updated live session & subagent tree (triggered by `events/.seq` or `~/.fleet` change). |
 | `alerts:update` | `{ snapshot: AlertSnapshot }` | Synced shared alert settings, snooze state, and history. |
 | `accounts:update` | `{ providers: Record<'codex' \| 'claude' \| 'antigravity', ProviderAccountsState> }` | Updated saved accounts, active account, lock expiry, and auto-switch policy. |
+| `accounts:busy` | `{ busy: boolean }` | Disable account actions while a switch, import, backup, or restore is pending. |
+| `accounts:details` | `{ provider, requestId, status: 'available', accounts, backups, policy, lockUntil?, autoSwitchBlock? } \| { provider, requestId, status: 'unavailable' }` | Return local account, backup, and auto-switch settings for the selected provider. |
+| `accounts:changed` | `{ provider }` | Refresh the drawer after an automatic switch. |
 | `relay:update` | `{ adapters: McpAdapterStatus[], jobs: DurableJobSummary[], advisories: QuotaAdvisory[] }` | MCP health, quota-aware advisories, and durable job state. |
 | `ui:feedback` | `{ scope: string, level: 'info' \| 'warn' \| 'error', message: string }` | Non-blocking inline feedback (always re-enables pending buttons on error). |
 
@@ -90,8 +93,9 @@ Replace ad-hoc string messages and provider sniffing (`dashboard.ts` / `media/da
 | `live:dismissSession` | `{ provider: Provider, sessionId: string }` | Dismiss a finished/stale row (`Remove this row`). |
 | `alerts:patchSettings` | `{ patch: Partial<AlertSettings> }` | Instant auto-save of a single toggled setting (optimistic UI with revert on error — no separate "Save" submit button). |
 | `alerts:toggleSnooze` | `{ minutes?: number }` | Toggle quick snooze / mute from header bell or pinned bottom strip. |
-| `accounts:action` | `{ action: 'switch' \| 'addOAuth' \| 'importCurrent' \| 'importLegacy' \| 'refreshAll' \| 'lock' \| 'unlock' \| 'remove' \| 'backup' \| 'restore', provider, accountId?, lockMinutes? }` | Execute multi-account operation in runtime. |
-| `accounts:patchPolicy` | `{ provider, patch: Partial<AutoSwitchPolicy> }` | Update opt-in auto-switch thresholds, lock duration, or Codex desktop restart mode. |
+| `accounts:read` | `{ provider, requestId }` | Read drawer metadata on open, provider change, or completion of an account action. |
+| `accounts:action` | `{ action: 'switch' \| 'signIn' \| 'signInAntigravity' \| 'importCurrent' \| 'importLegacy' \| 'lock' \| 'unlock' \| 'backup' \| 'restore', provider, accountId?, backupId? }` | Execute a provider-supported account operation. |
+| `accounts:patchPolicy` | `{ provider, settings: AutoSwitchSettings }` | Save auto-switch opt-in, quota thresholds, and lock duration. |
 | `relay:action` | `{ action: 'viewLogs' \| 'cancel' \| 'reviewDiff' \| 'apply' \| 'abandon', jobId, workingDirectory? }` | Control or inspect a durable relay job. |
 
 ---
@@ -159,7 +163,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
   - Displays the **soonest-expiring** `UsageResetGrant` by default (label + local expiration date/time + timezone).
   - Dropdown reveals all remaining available grants sorted by soonest expiration.
   - **Hides completely** when `resetGrants.length === 0` or the provider opt-in is off (never renders an empty box).
-- **Context section** (shown on the active account card): Model + effort label, `% · usedTokens / capacityTokens`, blue bar, dropdown of up to **10 recent conversations** (`Latest: {sanitized title}`), and `{leftTokens} left`.
+- **Context section** (shown on the active account card when attribution is verified): Model + effort label, `% · usedTokens / capacityTokens`, blue bar, dropdown of up to **10 recent conversations** (`Latest: {sanitized title}`), and `{leftTokens} left`. Rollout and status-line context without verified account attribution stays in the provider's `Local profile` section.
 - **Multi-Account controls**:
   - Active account cards display a green `Active` badge; non-active saved account cards display a one-click `Switch` button in their header.
   - A compact `Accounts` action in the `Quotas` header (next to `Refresh`) opens the **Multi-Account Manager Drawer** for adding via OAuth, importing, locking, configuring auto-switch, or backup/restore.
@@ -177,8 +181,15 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 - Opened from the `Accounts` action in the `Quotas` header (`← Back to Quotas`) for account lifecycle management — **never required just to see saved accounts' live quotas**, because every saved account already renders as its own independent card in the `Quotas` tab.
 - Sub-tabs: `Codex (N)`, `Claude Code (N)`, `Antigravity (N)`.
 - Toolbar: `+ Add via OAuth`, `Import Current`, `Refresh All`, `Backup / Restore`.
+- The Codex and Claude Code drawer currently supports importing the local sign-in, switching saved accounts, refreshing quotas, and backing up or restoring by timestamp and backup ID. VS Code confirms a restore before changing the local sign-in.
+- The Codex drawer also offers **Import Codex JSON…** for selected Shared JSON exports and Codex sign-in backups. It adds accounts to the vault while preserving the current sign-in.
+- **Add via OAuth…** opens the installed Codex CLI's browser sign-in. The drawer shows cancellable progress and refreshes the account cards after a successful save. Choose **Switch** separately to activate the account.
+- The Antigravity drawer offers **Sign In With Another Account…**, **Import Current** for labeling the active account, and **Switch** for saved accounts. Complete sign-in in Antigravity and choose **Check Sign-in** to verify it. Each observed account has its own quota card, with the last verified reading marked cached after its hub disconnects.
 - Saved account cards show status dot, label, plan pill, `5-hour` & `Weekly` mini bars, available reset grant count, `Active` badge + `Lock 30m` button on active card, and primary `Switch Active` button on inactive cards.
 - **Auto-Switch Policy** card (opt-in, OFF by default): master toggle, weekly threshold %, 5-hour threshold %, lock duration (minutes), and Codex desktop app restart selector (`Off` / `Manual` / `Auto`).
+- For Codex and Claude Code, the drawer saves quota thresholds and lock duration and can lock or unlock automatic switching. Auto-switch runs during VS Code quota refresh and records successful changes in Alerts history. The **Automatic account switches** category uses the shared desktop, mute, sound, and editor-focus settings.
+- **Codex desktop restart** applies after a switch or backup restore. **Off** skips restart handling. **Manual** offers to restart the detected desktop app or reload VS Code if the Codex extension is active. **Auto** requests a graceful quit and reopens the official desktop app on Windows or macOS after it exits. Desktop app restart targets the default Codex profile.
+- **Refresh inactive Codex tokens** is off by default. Enable it when AgentDeck manages those saved sign-ins. Quota refresh can renew a native Codex sign-in within five minutes of expiry or after expiry when its file records the official OAuth issuer and client.
 
 ### 5.4 Tab 2: `Live` (see [tab-live-and-alerts.jpg](./mockups/tab-live-and-alerts.jpg), left)
 - **Provider Filter Chips**: `All`, `Codex`, `Claude`, `AG`, `Copilot`, `Cursor`, `Kimi` (all 6 providers).

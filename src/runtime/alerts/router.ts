@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { AlertCategory, AlertDelivery, AlertRecord, AlertSettings, LowQuotaEvent, QuotaResetEvent, alertCategory, lowQuotaThresholds } from '../../shared/alerts';
+import { AlertCategory, AlertDelivery, AlertRecord, AlertSettings, AutoSwitchEvent, LowQuotaEvent, QuotaResetEvent,
+  alertCategory, lowQuotaThresholds } from '../../shared/alerts';
 import { AgentEvent, isPromptEvent, subagentLifecycleEvent } from '../../shared/events';
 import { resetJitterMs, sameQuotaReset } from '../../shared/quotas';
 import { recentEvents } from '../event-store';
 import { hasFocusedEditor } from '../focus';
 import { agentDeckHome } from '../paths';
 import { readSessionEvents } from '../session-store';
-import { editAlerts, lowQuotaCycleLimit } from './store';
+import { editAlerts, LowQuotaCycle, lowQuotaCycleLimit } from './store';
 
 const permissionOverlapMs = 3000;
 
@@ -30,35 +31,89 @@ export async function routeAgentEvent(event: AgentEvent, home = agentDeckHome())
   });
 }
 
-export async function routeLowQuota(
-  reading: Omit<LowQuotaEvent, 'thresholdLeft'>, scope: string, home: string, now: number,
-): Promise<AlertRecord | undefined> {
-  const breached = lowQuotaThresholds.filter(threshold => 100 - reading.usedPercent <= threshold);
-  if (!breached.length) return;
-  const resetsAt = Date.parse(reading.resetsAt);
-  return editAlerts(home, async state => {
-    const fresh = breached.filter(thresholdLeft => !state.lowQuotaCycles.some(cycle => cycle.scope === scope &&
-      cycle.thresholdLeft === thresholdLeft && sameQuotaReset(cycle.resetsAt, resetsAt)));
-    const thresholdLeft = fresh.at(-1);
-    if (thresholdLeft === undefined) return { value: undefined, changed: false };
+export interface LowQuotaReading {
+  event: Omit<LowQuotaEvent, 'thresholdLeft'>;
+  scope: string;
+  /** Present only when this reading is verified to belong to the current file account. */
+  profileScope?: string;
+}
 
-    // Keep deduplication markers after the bounded visible history rotates.
-    const markers = fresh.map(threshold => ({ scope, thresholdLeft: threshold, resetsAt }));
-    state.lowQuotaCycles = [...markers, ...state.lowQuotaCycles.filter(cycle => cycle.resetsAt >= now - resetJitterMs)]
-      .slice(0, lowQuotaCycleLimit);
+export async function routeLowQuotaReadings(readings: readonly LowQuotaReading[], home: string, now: number): Promise<AlertRecord[]> {
+  if (!readings.length) return [];
+  return editAlerts(home, async state => {
     const category = 'lowQuota';
-    const delivery = await suppressed(category, state.settings, home) ?? 'queued';
-    const alert: AlertRecord = { id: randomUUID(), event: { ...reading, thresholdLeft }, category, delivery };
-    state.history.unshift(alert);
-    return { value: alert, changed: true };
+    const cycles = state.lowQuotaCycles.filter(cycle => cycle.resetsAt >= now - resetJitterMs);
+    let changed = cycles.length !== state.lowQuotaCycles.length;
+    let delivery: AlertDelivery | undefined;
+    const alerts: AlertRecord[] = [];
+    for (const reading of readings) {
+      const { event, scope, profileScope } = reading;
+      const resetsAt = Date.parse(event.resetsAt);
+      if (profileScope && adoptProfileCycles(cycles, state.history, reading, profileScope, resetsAt)) changed = true;
+      const fresh = lowQuotaThresholds.filter(threshold => 100 - event.usedPercent <= threshold &&
+        !cycles.some(cycle => cycle.thresholdLeft === threshold && sameQuotaReset(cycle.resetsAt, resetsAt) &&
+          (cycle.scope === scope || (!event.accountId && cycle.profileScope === scope))));
+      const thresholdLeft = fresh.at(-1);
+      if (thresholdLeft === undefined) continue;
+
+      delivery ??= await suppressed(category, state.settings, home) ?? 'queued';
+      const id = randomUUID();
+      cycles.unshift(...fresh.map(threshold => ({
+        scope, resetsAt, thresholdLeft: threshold, alertId: id, ...(profileScope && { profileScope }),
+      })));
+      const alert: AlertRecord = { id, event: { ...event, thresholdLeft }, category, delivery };
+      state.history.unshift(alert);
+      alerts.push(alert);
+      changed = true;
+    }
+    // Keep deduplication markers after the bounded visible history rotates.
+    state.lowQuotaCycles = cycles.slice(0, lowQuotaCycleLimit);
+    return { value: alerts, changed };
   });
 }
 
-export async function routeQuotaReset(id: string, event: QuotaResetEvent, home: string): Promise<AlertRecord> {
+function adoptProfileCycles(cycles: LowQuotaCycle[], history: AlertRecord[], reading: LowQuotaReading,
+  profileScope: string, resetsAt: number): boolean {
+  const { event, scope } = reading;
+  const matching = cycles.filter(cycle => (cycle.scope === scope || cycle.scope === profileScope) &&
+    sameQuotaReset(cycle.resetsAt, resetsAt));
+  const named = new Set(matching.filter(cycle => cycle.scope === scope).map(cycle => cycle.thresholdLeft));
+  let changed = false;
+  for (const cycle of matching) {
+    if (cycle.scope === scope) {
+      if (cycle.profileScope === profileScope) continue;
+      cycle.profileScope = profileScope;
+    } else if (named.has(cycle.thresholdLeft)) {
+      cycles.splice(cycles.indexOf(cycle), 1);
+    } else {
+      // Move the marker so a different account with the same deadline can still warn independently.
+      cycle.scope = scope;
+      cycle.profileScope = profileScope;
+      named.add(cycle.thresholdLeft);
+      const alert = cycle.alertId && history.find(record => record.id === cycle.alertId);
+      if (alert && alert.event.kind === 'quota.low' && !alert.event.accountId && event.accountId) {
+        alert.event.accountId = event.accountId;
+        if (event.accountLabel) alert.event.accountLabel = event.accountLabel;
+      }
+    }
+    changed = true;
+  }
+  return changed;
+}
+
+export function routeQuotaReset(id: string, event: QuotaResetEvent, home: string): Promise<AlertRecord> {
+  return routeOnce(id, event, 'quotaReset', home);
+}
+
+export function routeAutoSwitch(event: AutoSwitchEvent, home: string): Promise<AlertRecord> {
+  return routeOnce(event.switchId, event, 'autoSwitch', home);
+}
+
+function routeOnce(id: string, event: QuotaResetEvent | AutoSwitchEvent, category: 'quotaReset' | 'autoSwitch',
+  home: string): Promise<AlertRecord> {
   return editAlerts(home, async state => {
     const previous = state.history.find(record => record.id === id);
     if (previous) return { value: previous, changed: false };
-    const category = 'quotaReset';
     const delivery = await suppressed(category, state.settings, home) ?? 'queued';
     const alert: AlertRecord = { id, event, category, delivery };
     state.history.unshift(alert);

@@ -1,14 +1,19 @@
 import { join } from 'node:path';
-import { CodexQuotaSnapshot, UsageResetGrant } from '../../shared/quotas';
+import { CodexQuotaSnapshot, QuotaWindow, UsageResetGrant } from '../../shared/quotas';
 import { hash, json, object } from '../files';
 import { agentDeckHome, codexHome } from '../paths';
-import { sharedCodexQuotas } from '../quota-cache';
+import { parseCodexSnapshot, sharedCodexQuotas } from '../quota-cache';
 import { defaultQuotaAccount, quotaSnapshotPath } from '../quota-scope';
+import { codexTokenClaims } from '../sources/codex-auth';
 import { availableGrants, cachedGrants, fetchUsage, readProviderJson, usageGrant, usageRequestTimeoutMs, usageRetryAt, usageTimestamp, validBearer } from './provider-usage';
+import { ReadQuotaCredential, SavedQuotaReader, SavedQuotaReading, SavedQuotaRefresh } from './saved-accounts';
 import { SharedQuotaCache } from './shared-cache';
 
 const grantEndpoint = 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits';
+const usageEndpoint = 'https://chatgpt.com/backend-api/wham/usage';
 const noGrants: CodexQuotaSnapshot = { provider: 'codex', status: 'no-data' };
+const codexAuthRequired: CodexQuotaSnapshot = { provider: 'codex', status: 'auth-required' };
+const codexUnavailable: CodexQuotaSnapshot = { provider: 'codex', status: 'unavailable' };
 
 interface CodexGrantOptions {
   enabled?: () => boolean;
@@ -18,25 +23,71 @@ interface CodexGrantOptions {
   profile?: string;
 }
 
-export class CodexQuotaCollector {
+export class CodexQuotaCollector implements SavedQuotaReader {
+  readonly provider = 'codex';
+
   constructor(private readonly options: CodexGrantOptions = {}) {}
 
-  async collect(force = false): Promise<CodexQuotaSnapshot> {
-    const [local, remote] = await Promise.all([sharedCodexQuotas(force), this.readGrants(force)]);
+  async collect(force = false, savedActive?: SavedQuotaRefresh['active']): Promise<CodexQuotaSnapshot> {
+    const [local, remote] = await Promise.all([sharedCodexQuotas(force), this.readProfileGrants(force, savedActive)]);
     if (remote.status !== 'available' || !remote.resetGrants?.length || !this.enabled()) return local;
     if (local.status !== 'available') return remote;
     return { ...local, resetGrants: remote.resetGrants };
   }
 
+  private async readProfileGrants(force: boolean, savedActive?: SavedQuotaRefresh['active']): Promise<CodexQuotaSnapshot> {
+    if (!this.enabled()) return noGrants;
+    const active = await savedActive;
+    if (!active) return this.readGrants(force);
+    return active.observedAt && active.resetGrants ? codexGrantSnapshot(active.resetGrants, active.observedAt) : noGrants;
+  }
+
   async readGrants(force = false): Promise<CodexQuotaSnapshot> {
-    const { request = fetch, clock = Date.now,
-      home = agentDeckHome(), profile = codexHome() } = this.options;
+    const { clock = Date.now, profile = codexHome() } = this.options;
     if (!this.enabled()) return noGrants;
     const signIn = await readCodexSignIn(profile, clock());
-    if (!this.enabled() || !signIn) return noGrants;
+    return signIn ? this.fetchGrants(signIn, force, defaultQuotaAccount) : noGrants;
+  }
 
-    const scope = hash(json([home, signIn.token, signIn.accountId]));
-    const file = quotaSnapshotPath(home, 'codex', json([profile, 'reset-grants']), defaultQuotaAccount);
+  async readSaved(accountId: string, readCredential: ReadQuotaCredential, force: boolean): Promise<SavedQuotaReading> {
+    const { request = fetch, clock = Date.now, home = agentDeckHome(), profile = codexHome() } = this.options;
+    const source = 'oauth-api';
+    const credential = await readCredential();
+    if (!credential || credential.authState === 'expired') {
+      return { snapshot: codexAuthRequired, source, hint: 'Sign in and import this Codex account again.' };
+    }
+    const signIn = codexSignIn(credential.accessToken, credential.workspaceId);
+    const file = quotaSnapshotPath(home, this.provider, json([profile, 'oauth-usage']), accountId);
+    const cache = new SharedQuotaCache(file, parseCodexSnapshot, {
+      busySnapshot: codexUnavailable, clock, waitMs: usageRequestTimeoutMs + 500,
+    });
+    const scope = hash(json([home, signIn.token, signIn.workspaceId]));
+    const snapshot = await cache.load(force ? 60_000 : 300_000, async () => {
+      const response = await fetchUsage(usageEndpoint, signIn.headers, request);
+      const now = clock();
+      if (response.status === 401 || response.status === 403) return { snapshot: codexAuthRequired };
+      if (response.status !== 200) {
+        const retryAt = usageRetryAt(response, now);
+        return { snapshot: codexUnavailable, ...(retryAt && { retryAt }) };
+      }
+      const body = object(response.data);
+      if (signIn.workspaceId && typeof body?.account_id === 'string' && body.account_id !== signIn.workspaceId) {
+        return { snapshot: codexUnavailable };
+      }
+      return { snapshot: normalizeCodexUsage(body, now) };
+    }, scope);
+    if (snapshot.status === 'auth-required') return { snapshot, source, hint: 'Sign in and import this Codex account again.' };
+    if (snapshot.status !== 'available' || !this.enabled()) return { snapshot, source };
+    const grants = await this.fetchGrants(signIn, force, accountId);
+    return { snapshot: grants.status === 'available' && grants.resetGrants ? { ...snapshot, resetGrants: grants.resetGrants } : snapshot, source };
+  }
+
+  private async fetchGrants(signIn: CodexSignIn, force: boolean, accountId: string): Promise<CodexQuotaSnapshot> {
+    const { request = fetch, clock = Date.now, home = agentDeckHome(), profile = codexHome() } = this.options;
+    if (!this.enabled()) return noGrants;
+
+    const scope = hash(json([home, signIn.token, signIn.workspaceId]));
+    const file = quotaSnapshotPath(home, 'codex', json([profile, 'reset-grants']), accountId);
     const cache = new SharedQuotaCache(file, parseCachedCodexGrants, { busySnapshot: noGrants, clock, waitMs: usageRequestTimeoutMs + 500 });
     const snapshot = await cache.load(force ? 60_000 : 300_000, async () => {
       if (!this.enabled()) return;
@@ -56,30 +107,43 @@ export class CodexQuotaCollector {
   }
 }
 
-async function readCodexSignIn(profile: string, now: number) {
+interface CodexSignIn {
+  token: string;
+  workspaceId?: string;
+  headers: Record<string, string>;
+}
+
+async function readCodexSignIn(profile: string, now: number): Promise<CodexSignIn | undefined> {
   const auth = object(await readProviderJson(join(profile, 'auth.json')));
   const tokens = object(auth?.tokens);
   const token = tokens?.access_token;
   if (auth?.auth_mode === 'apikey' || !validBearer(token)) return;
-  const claims = jwtClaims(token);
+  const claims = codexTokenClaims(token);
   if (typeof claims?.exp === 'number' && claims.exp * 1000 <= now) return;
   const claimName = 'https://api.openai.com/auth';
   const authClaim = object(claims?.[claimName]);
-  const candidate = tokens?.account_id ?? authClaim?.chatgpt_account_id;
-  const accountId = typeof candidate === 'string' && /^[a-z\d_-]{1,128}$/i.test(candidate) ? candidate : undefined;
-  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
-  if (accountId) headers['ChatGPT-Account-Id'] = accountId;
-  return { token, accountId, headers };
+  return codexSignIn(token, tokens?.account_id ?? authClaim?.chatgpt_account_id);
 }
 
-function jwtClaims(token: string): Record<string, unknown> | undefined {
-  const payload = token.split('.')[1];
-  if (!payload) return;
-  try {
-    return object(JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')));
-  } catch {
-    // Opaque access tokens can still be validated by the provider.
+function codexSignIn(token: string, candidate: unknown): CodexSignIn {
+  const workspaceId = typeof candidate === 'string' && /^[a-z\d_-]{1,128}$/i.test(candidate) ? candidate : undefined;
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+  if (workspaceId) headers['ChatGPT-Account-Id'] = workspaceId;
+  return { token, headers, ...(workspaceId && { workspaceId }) };
+}
+
+function normalizeCodexUsage(body: Record<string, unknown> | undefined, now: number): CodexQuotaSnapshot {
+  const limits = object(body?.rate_limit);
+  const windows: QuotaWindow[] = [];
+  for (const kind of ['primary', 'secondary'] as const) {
+    const limit = object(limits?.[`${kind}_window`]);
+    const usedPercent = limit?.used_percent;
+    if (typeof usedPercent !== 'number' || !(usedPercent >= 0 && usedPercent <= 100)) continue;
+    const seconds = limit?.limit_window_seconds;
+    const durationMinutes = typeof seconds === 'number' && Number.isSafeInteger(seconds) && seconds > 0 ? seconds / 60 : null;
+    windows.push({ kind, usedPercent, durationMinutes, resetsAt: usageTimestamp(limit?.reset_at) ?? null });
   }
+  return windows.length ? { provider: 'codex', status: 'available', observedAt: new Date(now).toISOString(), windows } : noGrants;
 }
 
 export function normalizeCodexGrants(payload: unknown, now = Date.now()): UsageResetGrant[] {

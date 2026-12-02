@@ -1,11 +1,11 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { mkdir, mkdtemp, rm, writeFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { editAlerts, readAlerts } = require('../dist/runtime/alerts/store');
-const { checkLowQuota } = require('../dist/runtime/quota-low');
+const { checkLowQuota, checkLowQuotaReadings } = require('../dist/runtime/quota-low');
 const { alertText } = require('../dist/shared/alerts');
 
 const minute = 60_000;
@@ -58,6 +58,39 @@ test('low-quota thresholds deduplicate concurrent readings, reset jitter and his
   await checkLowQuota(snapshot('codex', next, next + 300 * minute, 85), providerHome, home, 'acct_one', next);
   assert.equal((await readAlerts(home)).history[0].event.thresholdLeft, 20);
   assert.equal((await readAlerts(home)).history.length, 3);
+});
+
+test('named low-quota warnings absorb matching profile markers and stay separate through account switches', async t => {
+  const home = await temporaryHome(t);
+  const providerHome = join(home, 'codex');
+  const now = Date.now();
+  const reset = now + 60 * minute;
+  const warning = snapshot('codex', now, reset, 81);
+  const active = { ...warning, accountId: 'acct_one', accountLabel: 'Work work@example.test', mirrorsProfile: true };
+  const inactive = { ...warning, accountId: 'acct_two', accountLabel: 'Personal' };
+
+  await checkLowQuota(warning, providerHome, home, 'default', now);
+  const [unlabeled] = (await readAlerts(home)).history;
+  await checkLowQuotaReadings([active, inactive], providerHome, home, now);
+  const adopted = (await readAlerts(home)).history;
+  assert.equal(adopted.length, 2);
+  assert.equal(adopted[1].id, unlabeled.id);
+  assert.equal(adopted[1].event.accountId, active.accountId);
+  assert.equal(alertText(adopted[1].event).title, 'AgentDeck · Codex (Work [email])');
+  assert.doesNotMatch(await readFile(join(home, 'alerts.json'), 'utf8'), /work@example/);
+
+  const critical = snapshot('codex', now + 1, reset, 95);
+  await checkLowQuotaReadings([{ ...active, mirrorsProfile: false }, { ...inactive, mirrorsProfile: true }], providerHome, home, now + 1);
+  const readings = [{ ...active, ...critical, mirrorsProfile: false }, { ...inactive, ...critical, mirrorsProfile: true }];
+  await Promise.all([
+    checkLowQuotaReadings(readings, providerHome, home, now + 1),
+    checkLowQuotaReadings(readings, providerHome, home, now + 1),
+  ]);
+  await checkLowQuota(critical, providerHome, home, 'default', now + 1);
+  const { history } = await readAlerts(home);
+  assert.deepEqual(history.map(row => [row.event.accountId, row.event.thresholdLeft]).sort(), [
+    ['acct_one', 20], ['acct_one', 5], ['acct_two', 20], ['acct_two', 5],
+  ]);
 });
 
 test('local Codex and Claude CLI quota readings route low-quota alerts through shared settings', async t => {

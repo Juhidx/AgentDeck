@@ -42,7 +42,7 @@ export interface UsageResetGrant {
 export type CodexQuotaSnapshot =
   | { provider: 'codex'; status: 'available'; observedAt: string; windows: QuotaWindow[];
     context?: CodexContextSnapshot; resetGrants?: UsageResetGrant[] }
-  | { provider: 'codex'; status: 'no-data' | 'unreadable' };
+  | { provider: 'codex'; status: 'no-data' | 'unreadable' | 'unavailable' | 'auth-required' };
 
 export interface CodexConversationContext {
   sessionId: string;
@@ -65,7 +65,7 @@ export interface ClaudeContextReading {
 export type ClaudeQuotaSnapshot =
   | { provider: 'claude'; status: 'available'; observedAt: string; windows: QuotaWindow[];
     context?: ClaudeContextReading; resetGrants?: UsageResetGrant[] }
-  | { provider: 'claude'; status: 'no-data' | 'unreadable' };
+  | { provider: 'claude'; status: 'no-data' | 'unreadable' | 'unavailable' | 'auth-required' };
 
 export type CopilotQuotaSnapshot =
   | {
@@ -100,6 +100,40 @@ export type UsageQuotaSnapshot = CodexQuotaSnapshot | ClaudeQuotaSnapshot | Copi
 export type QuotaProvider = UsageQuotaSnapshot['provider'];
 export type QuotaProviderSnapshot<P extends QuotaProvider> = Extract<UsageQuotaSnapshot, { provider: P }>;
 export type QuotaSnapshots = { [P in QuotaProvider]: QuotaProviderSnapshot<P> };
+
+export interface AccountQuotaCardSnapshot {
+  schemaVersion: 1;
+  provider: 'codex' | 'claude' | 'antigravity';
+  accountId: string;
+  accountLabel: string;
+  isActive: boolean;
+  planTier?: string;
+  profileHash: string;
+  status: (CodexQuotaSnapshot | ClaudeQuotaSnapshot | AntigravityQuotaSnapshot)['status'];
+  source: 'oauth-api' | 'local-hub' | 'cached-inactive';
+  windows: QuotaWindow[];
+  observedAt?: string;
+  resetGrants?: UsageResetGrant[];
+  hint?: string;
+}
+
+export type ProfileQuotaCardSnapshot = UsageQuotaSnapshot & {
+  schemaVersion: 1;
+  accountId: 'default';
+  accountLabel: string;
+  isActive: true;
+};
+
+export interface QuotaRefreshResult {
+  profiles: QuotaSnapshots;
+  accounts: AccountQuotaCardSnapshot[];
+}
+
+export interface SavedQuotasUpdate {
+  type: 'quotas:update';
+  cards: (AccountQuotaCardSnapshot & { pace?: Partial<Record<string, QuotaPace>> })[];
+  updatedAt: string;
+}
 
 export const quotaProviderNames = {
   codex: 'Codex', claude: 'Claude', copilot: 'Copilot', antigravity: 'Antigravity',
