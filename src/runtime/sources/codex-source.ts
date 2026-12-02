@@ -99,18 +99,29 @@ export class CodexSubagentReader {
     const cutoff = this.clock() - activityRetentionMs;
     const subagents = new Map<string, LiveSession>();
     for (let index = 0; index < paths.length; index += 8) {
-      const batch = await Promise.all(paths.slice(index, index + 8).map(path => readSubagentRollout(path, cutoff)));
+      const batch = await Promise.all(paths.slice(index, index + 8).map(path => readLiveRollout(path, cutoff)));
       for (const row of batch) {
         if (!row) continue;
         const previous = subagents.get(row.sessionId);
         if (!previous || row.last.occurredAt > previous.last.occurredAt) subagents.set(row.sessionId, row);
       }
     }
-    return [...subagents.values()];
+    const parents = new Map<string, LiveSession>();
+    const parentIds = new Set([...subagents.values()].flatMap(row =>
+      row.parentSessionId && !subagents.has(row.parentSessionId) ? [row.parentSessionId] : []));
+    // A copied parent header inside a fork does not establish a parent card.
+    // Read a parent only from its own rollout, within the same bounded scan.
+    for (const path of paths) {
+      const id = rolloutSessionId(path);
+      if (!id || !parentIds.has(id) || parents.has(id)) continue;
+      const parent = await readLiveRollout(path, cutoff, id);
+      if (parent) parents.set(id, parent);
+    }
+    return [...subagents.values(), ...parents.values()];
   }
 }
 
-async function readSubagentRollout(path: string, cutoff: number): Promise<LiveSession | undefined> {
+async function readLiveRollout(path: string, cutoff: number, expectedParentId?: string): Promise<LiveSession | undefined> {
   try {
     const before = await lstat(path);
     if (!before.isFile() || before.mtimeMs < cutoff) return;
@@ -121,16 +132,24 @@ async function readSubagentRollout(path: string, cutoff: number): Promise<LiveSe
       const header = await readRolloutHeader(file, info.size);
       if (header?.type !== 'session_meta' || (header.ordinal !== undefined && header.ordinal !== 0)) return;
       const meta = object(header.payload);
-      const subagent = object(object(object(meta?.source)?.subagent)?.thread_spawn);
+      const subagent = object(meta?.source)?.subagent;
+      const spawn = object(object(subagent)?.thread_spawn);
       const sessionId = eventIdentifier(meta?.id);
-      const parentSessionId = eventIdentifier(subagent?.parent_thread_id) ??
+      const parentSessionId = eventIdentifier(spawn?.parent_thread_id) ??
         (meta?.thread_source === 'subagent' ? eventIdentifier(meta.parent_thread_id) : undefined);
       const startedAt = timestamp(meta?.timestamp) ?? timestamp(header.timestamp);
-      if (!sessionId || !parentSessionId || sessionId === parentSessionId || !startedAt) return;
+      if (!sessionId || !startedAt) return;
+      if (expectedParentId) {
+        if (sessionId !== expectedParentId || subagent !== undefined || meta?.thread_source === 'subagent') return;
+      } else if (!parentSessionId || sessionId === parentSessionId) {
+        return;
+      }
+      const stopEvent = parentSessionId ? 'SubagentStop' : 'Stop';
       const row: LiveSession = {
-        provider: 'codex', source: 'rollout', sessionId, parentSessionId, origin: 'subagent',
+        provider: 'codex', source: 'rollout', sessionId,
+        ...(parentSessionId && { parentSessionId, origin: 'subagent' as const }),
         startedAt, turnStartedAt: startedAt, status: 'active',
-        last: { kind: 'session.started', sourceEvent: 'SubagentStart', occurredAt: startedAt },
+        last: { kind: 'session.started', sourceEvent: parentSessionId ? 'SubagentStart' : 'SessionStart', occurredAt: startedAt },
       };
       const projectLabel = workspaceLabel(meta?.cwd);
       if (projectLabel) row.projectLabel = projectLabel;
@@ -152,15 +171,15 @@ async function readSubagentRollout(path: string, cutoff: number): Promise<LiveSe
             break;
           case 'task_complete': case 'turn_complete':
             row.status = object(event.error) ? 'failed' : 'finished';
-            row.last = { kind: row.status === 'failed' ? 'agent.failed' : 'agent.finished', sourceEvent: 'SubagentStop', occurredAt };
+            row.last = { kind: row.status === 'failed' ? 'agent.failed' : 'agent.finished', sourceEvent: stopEvent, occurredAt };
             break;
           case 'turn_aborted':
             row.status = 'interrupted';
-            row.last = { kind: 'agent.interrupted', sourceEvent: 'SubagentStop', occurredAt };
+            row.last = { kind: 'agent.interrupted', sourceEvent: stopEvent, occurredAt };
             break;
           case 'turn_failed':
             row.status = 'failed';
-            row.last = { kind: 'agent.failed', sourceEvent: 'SubagentStop', occurredAt };
+            row.last = { kind: 'agent.failed', sourceEvent: stopEvent, occurredAt };
             break;
         }
       }

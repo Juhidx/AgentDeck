@@ -243,6 +243,17 @@ async function verifyLiveSources(extension, codexContext) {
   const child = '22222222-0000-0000-0000-000000000002';
   const started = Date.now() - 10_000;
   const time = offset => new Date(started + offset).toISOString();
+  const codexParent = 'smoke-codex-parent';
+  const codexChild = 'smoke-codex-child';
+  const day = time(0).slice(0, 10);
+  const rollouts = join(codex, 'sessions', ...day.split('-'));
+  await mkdir(rollouts, { recursive: true });
+  const writeRollout = (id, source, timestamp) => writeFile(join(rollouts, `rollout-${day}T08-00-00-${id}.jsonl`),
+    JSON.stringify({ type: 'session_meta', ordinal: 0, timestamp, payload: { id, source } }) + '\n');
+  await Promise.all([
+    writeRollout(codexParent, 'vscode', time(0)),
+    writeRollout(codexChild, { subagent: { thread_spawn: { parent_thread_id: codexParent } } }, time(1000)),
+  ]);
   const transcript = async (id, rows) => {
     const logs = join(antigravity, 'brain', id, '.system_generated', 'logs');
     await mkdir(logs, { recursive: true });
@@ -329,6 +340,9 @@ async function verifyLiveSources(extension, codexContext) {
     assert.equal(codexRow?.displayTitle, 'Review fixture in [path]');
     assert.equal(codexRow?.projectLabel, 'Repo');
     console.log('AgentDeck published the Codex thread title, project, and context to the Live webview.');
+    const rolloutTree = liveTree.find(node => node.key === `codex:${codexParent}`);
+    assert.deepEqual(rolloutTree?.children.map(node => node.key), [`codex:${codexChild}`]);
+    console.log('AgentDeck published a Codex parent and worker from rollouts to the Live webview.');
     const relayRows = live.filter(row => row.relayJobId === relayId);
     assert.deepEqual(relayRows.map(row => [row.provider, row.sessionId, row.parentProvider, row.parentSessionId]), [
       ['antigravity', 'smoke-relay-worker', 'codex', codexContext.sessionId],

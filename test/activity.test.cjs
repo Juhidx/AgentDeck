@@ -421,7 +421,7 @@ test('Live merges verified Relay jobs with hook sessions and detaches ongoing wo
   assert.equal(survivor.detachedFromParent, true);
 });
 
-test('Codex fork metadata preserves child identity and reconciles a corresponding hook row', async t => {
+test('Codex forks preserve child identity, recover verified parents and reconcile hook rows', async t => {
   const { home, env } = await tempHome(t);
   const at = Date.now();
   const time = offset => new Date(at + offset).toISOString();
@@ -436,19 +436,29 @@ test('Codex fork metadata preserves child identity and reconciles a correspondin
     { type: 'event_msg', ordinal: 3, timestamp: time(1000), payload: { type: 'task_started' } },
   ];
   await writeFile(path, fork.map(record => JSON.stringify(record)).join('\n') + '\n');
-  const hook = { provider: 'codex', sessionId: 'parent', sourceEvent: 'UserPromptSubmit', kind: 'agent.active', occurredAt: time(0) };
-  await storeEvent(hook, home);
+  const writeRoot = (filenameId, headerId) => writeFile(join(directory, `rollout-2026-12-02T09-00-00-${filenameId}.jsonl`), [
+    { type: 'session_meta', ordinal: 0, timestamp: time(-1000), payload: { id: headerId, source: 'vscode' } },
+    { type: 'event_msg', timestamp: time(-500), payload: { type: 'task_started' } },
+  ].map(record => JSON.stringify(record)).join('\n') + '\n');
+  await writeRoot('peer', 'peer');
+  await writeRoot('parent', 'wrong-id');
+  assert.deepEqual(runCli(env, 'sessions').map(row => row.sessionId), ['child']);
+
+  await writeRoot('parent', 'parent');
   const discovered = runCli(env, 'sessions');
   assert.deepEqual(discovered.map(row => [row.sessionId, row.parentSessionId, row.status]), [
     ['child', 'parent', 'active'], ['parent', undefined, 'active'],
   ]);
-  assert.equal(discovered[0].source, 'rollout');
+  assert.deepEqual(discovered.map(row => row.source), ['rollout', 'rollout']);
 
+  const hook = { provider: 'codex', sessionId: 'parent', sourceEvent: 'UserPromptSubmit', kind: 'agent.active', occurredAt: time(0) };
+  await storeEvent(hook, home);
   await storeEvent({ ...hook, sessionId: 'child', sourceEvent: 'SubagentStart', kind: 'session.started',
     parentSessionId: 'parent', occurredAt: time(1500) }, home);
   const running = runCli(env, 'sessions');
   assert.equal(running.length, 2);
   assert.equal(running[0].last.occurredAt, time(1500));
+  assert.equal(running[1].last.sourceEvent, 'UserPromptSubmit');
   await writeFile(path, [...fork, { type: 'event_msg', ordinal: 4, timestamp: time(2000),
     payload: { type: 'turn_complete', last_agent_message: 'private child output' } }]
     .map(record => JSON.stringify(record)).join('\n') + '\n');
