@@ -24,6 +24,7 @@
   const eventNames = {
     sessionstart: 'Session started', sessionend: 'Session ended', userpromptsubmit: 'Prompt submitted', beforesubmitprompt: 'Prompt submitted',
     turnstarted: 'Turn started', preinvocation: 'Model invocation started',
+    postinvocation: 'Model responded',
     posttooluse: 'Tool finished', posttoolusefailure: 'Tool failed',
     permissionrequest: 'Approval requested', permissionresult: 'Approval resolved',
     subagentstart: 'Subagent started', subagentstop: 'Subagent stopped', stop: 'Turn ended',

@@ -466,6 +466,7 @@ test('Antigravity transcript subagents reconcile with hooks and existing Snitch 
   const child = makeId('b');
   const unrelated = makeId('c');
   const standalone = makeId('d');
+  const competingParents = [makeId('e'), makeId('f')];
   const now = Date.now() - 10_000;
   const time = offset => new Date(now + offset).toISOString();
   const userInput = (source, offset) => ({ type: 'USER_INPUT', created_at: time(offset), source, content: 'private fixture prompt' });
@@ -492,10 +493,14 @@ test('Antigravity transcript subagents reconcile with hooks and existing Snitch 
     ]),
     writeTranscript(unrelated, [userInput('USER_EXPLICIT', 1500)]),
     writeTranscript(standalone, [userInput('SYSTEM_MESSAGE', 1400)]),
+    ...competingParents.map(id => writeTranscript(id, [
+      userInput('USER_EXPLICIT', 0),
+      { type: 'PLANNER_RESPONSE', created_at: time(1000), tool_calls: [{ name: 'invoke_subagent' }] },
+      { type: 'GENERIC', created_at: time(1100), content: `Spawned ${standalone}` },
+    ])),
     writeFile(join(jobs, `${snitchId}.json`), snitch),
   ]);
   const common = { provider: 'antigravity', sourceEvent: 'PostToolUse', kind: 'agent.active' };
-  await storeEvent({ ...common, sessionId: parent, occurredAt: time(1500) }, home);
   await storeEvent({ ...common, sessionId: child, occurredAt: time(2000) }, home);
   await storeEvent({ ...common, sessionId: standalone, occurredAt: time(2200) }, home);
   const { SessionTitleReader } = require('../dist/runtime/session-titles');
@@ -503,6 +508,14 @@ test('Antigravity transcript subagents reconcile with hooks and existing Snitch 
     [parent, child, standalone].map(sessionId => ({ provider: 'antigravity', sessionId })),
   );
   assert.deepEqual([...titles], [[`antigravity:${parent}`, 'private fixture prompt']]);
+  const fallback = runCli(env, 'sessions');
+  assert.deepEqual(fallback.map(row => row.sessionId), [child, standalone, parent]);
+  assert.equal(fallback[2].source, 'agyfeed');
+  assert.equal(fallback[2].last.sourceEvent, 'PostInvocation');
+  assert.equal(fallback[1].parentSessionId, undefined);
+  const parentNode = liveWorkerTree(fallback).find(row => row.key === `antigravity:${parent}`);
+  assert.deepEqual(parentNode.children.map(row => row.key), [`antigravity:${child}`]);
+  await storeEvent({ ...common, sessionId: parent, occurredAt: time(1500) }, home);
   const result = runCli(env, 'sessions');
   assert.deepEqual(result.map(row => [row.sessionId, row.parentSessionId, row.status, row.isSubagent]), [
     [child, parent, 'finished', true], [standalone, undefined, 'active', true], [parent, undefined, 'active', undefined],
@@ -510,6 +523,7 @@ test('Antigravity transcript subagents reconcile with hooks and existing Snitch 
   assert.equal(result[0].source, 'agyfeed');
   assert.equal(result[0].origin, 'swarm');
   assert.equal(result[1].origin, 'subagent');
+  assert.equal(result[2].last.sourceEvent, 'PostToolUse');
   assert.doesNotMatch(JSON.stringify(result), /private fixture/);
   assert.equal(await readFile(join(jobs, `${snitchId}.json`), 'utf8'), snitch);
 });

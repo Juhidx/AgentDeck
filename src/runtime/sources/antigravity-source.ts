@@ -139,6 +139,7 @@ export class AntigravitySubagentReader {
     const files = (await listAntigravityTranscripts(this.roots())).filter(file => file.modifiedAt >= cutoff).slice(0, 64);
     const nextCache = new Map<string, CachedTranscriptActivity>();
     const children = new Map<string, LiveSession>();
+    const coordinators = new Map<string, LiveSession>();
     const parents = new Map<string, { parentSessionId: string; origin: NativeWorkerOrigin } | undefined>();
     for (let index = 0; index < files.length; index += 8) {
       const batch = await Promise.all(files.slice(index, index + 8).map(async file => {
@@ -150,7 +151,8 @@ export class AntigravitySubagentReader {
       for (const { file, activity } of batch) {
         if (!activity) continue;
         nextCache.set(file.path, { modifiedAt: file.modifiedAt, size: file.size, activity });
-        if (activity.row) children.set(file.sessionId.toLowerCase(), activity.row);
+        if (activity.row?.isSubagent) children.set(file.sessionId.toLowerCase(), activity.row);
+        else if (activity.row && activity.spawned.size) coordinators.set(file.sessionId, activity.row);
         for (const [child, origin] of activity.spawned) {
           // Competing claims are ambiguous. Keep the subagent visible without a parent.
           const previous = parents.get(child);
@@ -160,10 +162,15 @@ export class AntigravitySubagentReader {
       }
     }
     this.cache = nextCache;
-    return [...children].map(([id, row]) => {
+    const visibleParents = new Set<LiveSession>();
+    const workers = [...children].map(([id, row]) => {
       const lineage = parents.get(id);
-      return lineage ? { ...row, ...lineage } : row;
+      if (!lineage) return row;
+      const coordinator = coordinators.get(lineage.parentSessionId);
+      if (coordinator) visibleParents.add(coordinator);
+      return { ...row, ...lineage };
     });
+    return [...workers, ...visibleParents];
   }
 }
 
@@ -221,12 +228,14 @@ async function readTranscriptActivity(file: TranscriptFile): Promise<TranscriptA
     .find(record => record?.type === 'USER_INPUT');
   const start = recordTime(input);
   const subagent = isNonUserInput(input);
+  const explicitParent = input?.source === 'USER_EXPLICIT';
   const tail = file.size > maxTitleBytes ? await readTranscriptLines(file.path, maxContextBytes, true) : [];
   const activity: TranscriptActivity = { spawned: new Map() };
   let spawn: { at: number; origin: NativeWorkerOrigin } | undefined;
   let status: LiveSession['status'] = 'active';
   let lastAt = start;
   let turnStartedAt = start;
+  let latestAction = 'PreInvocation';
   for (const line of [...head, ...tail]) {
     if (!/"(?:USER_INPUT|PLANNER_RESPONSE|GENERIC)"/.test(line)) continue;
     const record = parseTranscriptLine(line);
@@ -239,6 +248,7 @@ async function readTranscriptActivity(file: TranscriptFile): Promise<TranscriptA
       if (lastAt === undefined || time >= lastAt) {
         status = calls.length > 0 ? 'active' : 'finished';
         lastAt = time;
+        latestAction = status === 'finished' ? 'Stop' : 'PostInvocation';
       }
     } else if (record?.type === 'USER_INPUT') {
       spawn = undefined;
@@ -246,6 +256,7 @@ async function readTranscriptActivity(file: TranscriptFile): Promise<TranscriptA
       if (lastAt === undefined || time >= lastAt) {
         status = 'active';
         lastAt = time;
+        latestAction = 'PreInvocation';
       }
     } else if (record?.type === 'GENERIC' && spawn) {
       if (time >= spawn.at && time - spawn.at <= spawnResultWindowMs && typeof record.content === 'string') {
@@ -258,15 +269,17 @@ async function readTranscriptActivity(file: TranscriptFile): Promise<TranscriptA
       spawn = undefined;
     }
   }
-  if (subagent && start !== undefined && lastAt !== undefined && turnStartedAt !== undefined) {
+  if ((subagent || (explicitParent && activity.spawned.size)) &&
+      start !== undefined && lastAt !== undefined && turnStartedAt !== undefined) {
     const finished = status === 'finished';
     activity.row = {
-      provider: 'antigravity', source: 'agyfeed', sessionId: file.sessionId, isSubagent: true, origin: 'subagent', status,
+      provider: 'antigravity', source: 'agyfeed', sessionId: file.sessionId, status,
+      ...(subagent && { isSubagent: true, origin: 'subagent' }),
       startedAt: new Date(start).toISOString(),
       turnStartedAt: new Date(turnStartedAt).toISOString(),
       last: {
         kind: finished ? 'agent.finished' : 'agent.active',
-        sourceEvent: finished ? 'SubagentStop' : 'SubagentStart',
+        sourceEvent: subagent ? (finished ? 'SubagentStop' : 'SubagentStart') : latestAction,
         occurredAt: new Date(lastAt).toISOString(),
       },
     };

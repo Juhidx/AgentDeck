@@ -266,7 +266,6 @@ async function verifyLiveSources(extension, codexContext) {
   await writeFile(fleetPath, JSON.stringify(job));
   const { storeEvent } = loadedModule(extension, 'dist', 'runtime', 'event-store.js');
   const hook = { provider: 'antigravity', sourceEvent: 'PostToolUse', kind: 'agent.active', occurredAt: time(2000) };
-  await storeEvent({ ...hook, sessionId: parent }, runtime);
   await storeEvent({ ...hook, sessionId: child }, runtime);
   const indexedTitle = 'Review fixture in D:\\Private workspace\\Repo';
   await writeFile(join(codex, 'session_index.jsonl'), JSON.stringify({
@@ -318,6 +317,11 @@ async function verifyLiveSources(extension, codexContext) {
     assert.equal(children[0].parentSessionId, parent);
     assert.equal(children[0].isSubagent, true);
     assert.equal(children[0].displayTitle, undefined);
+    const antigravityParent = live.find(row => row.sessionId === parent);
+    assert.equal(antigravityParent?.source, 'agyfeed');
+    assert.equal(antigravityParent?.displayTitle, 'Review the fixture build');
+    const antigravityTree = liveTree.find(node => node.key === `antigravity:${parent}`);
+    assert.deepEqual(antigravityTree?.children.map(node => node.key), [`antigravity:${child}`]);
     assert.deepEqual(live.find(row => row.sessionId === 'fleet:smoke-build').progress, { step: 1, total: 3 });
     console.log('AgentDeck published reconciled Antigravity subagents and Fleet progress to the Live webview.');
     const codexRow = live.find(row => row.provider === 'codex' && row.sessionId === codexContext.sessionId);
