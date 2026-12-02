@@ -119,6 +119,12 @@ Small changes to the reported deadline update the pending schedule without
 generating another popup for the same reset. Turning off Desktop alerts or
 the quota reset category stops the watcher at its next check.
 
+Refreshing saved Codex or Claude Code accounts schedules their known 5-hour
+and weekly deadlines, including for inactive accounts. Use **Refresh All**
+or `agentdeck quotas <codex|claude> --all-accounts`. Claude Code live reads
+require opt-in. The desktop alert and Alerts history show the saved account
+label when available.
+
 ## Claude Code quotas and context
 
 ```text

@@ -3,7 +3,10 @@ import { AccountQuotaCardSnapshot, ClaudeQuotaSnapshot, CodexQuotaSnapshot, Quot
 import { QuotaCredential } from '../accounts/credentials';
 import { FileAccountVault } from '../accounts/vault';
 import { hash, RuntimeError } from '../files';
+import { agentDeckHome } from '../paths';
 import { QuotaHistory } from '../quota-history';
+import { startQuotaResetWatcher } from '../quota-reset-watcher';
+import { rememberQuotaResetReadings } from '../quota-resets';
 
 export interface SavedQuotaReading {
   snapshot: CodexQuotaSnapshot | ClaudeQuotaSnapshot;
@@ -31,6 +34,7 @@ export class SavedAccountQuotas {
     private readonly reader: SavedQuotaReader,
     private readonly profile: string,
     private readonly history: QuotaHistory,
+    private readonly home = agentDeckHome(),
   ) {}
 
   async collectAll(force: boolean): Promise<AccountQuotaCardSnapshot[]> {
@@ -48,7 +52,9 @@ export class SavedAccountQuotas {
     const { accounts } = await this.vault.list();
     const account = accounts.find(row => row.accountId === accountId);
     if (!account) throw new RuntimeError('No saved account matches that ID.');
-    return this.read(account, force);
+    const card = await this.read(account, force);
+    await this.rememberResets([card]);
+    return card;
   }
 
   async readHistory(accountId: string): Promise<QuotaSample[]> {
@@ -65,10 +71,27 @@ export class SavedAccountQuotas {
     }
     const activeCard = await active;
     if (activeCard) cards.set(activeCard.accountId, activeCard);
-    return accounts.flatMap(account => {
+    const readings = accounts.flatMap(account => {
       const card = cards.get(account.accountId);
       return card ? [card] : [];
     });
+    await this.rememberResets(readings);
+    return readings;
+  }
+
+  private async rememberResets(cards: readonly AccountQuotaCardSnapshot[]): Promise<void> {
+    const available = cards.filter(card => card.source === 'oauth-api' && card.status === 'available' &&
+      card.observedAt !== undefined && card.windows.some(window => window.resetsAt));
+    if (!available.length) return;
+    // Account switching can run while OAuth requests are in flight. Only the still-active account
+    // can claim a matching deadline from the profile's rollout or status line.
+    const activeId = available.some(card => card.isActive)
+      ? (await this.vault.list().catch(() => undefined))?.activeAccountId : undefined;
+    await rememberQuotaResetReadings(available.flatMap(card => card.observedAt ? [{
+      provider: card.provider, observedAt: card.observedAt, windows: card.windows,
+      accountId: card.accountId, accountLabel: card.accountLabel, mirrorsProfile: card.isActive && card.accountId === activeId,
+    }] : []), this.profile, this.home).catch(() => undefined);
+    await startQuotaResetWatcher(this.home).catch(() => undefined);
   }
 
   private async read(account: AccountSummary, force: boolean): Promise<AccountQuotaCardSnapshot> {

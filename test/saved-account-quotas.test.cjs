@@ -1,9 +1,12 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { mkdir, mkdtemp, readdir, readFile, rm, writeFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
+const { setTimeout } = require('node:timers/promises');
+const { readAlerts } = require('../dist/runtime/alerts/store');
+const { readQuotaResets } = require('../dist/runtime/quota-resets');
 
 const cli = join(__dirname, '../dist/runtime/cli.js');
 const hour = 3600_000;
@@ -28,7 +31,7 @@ async function fixture(t) {
       assert.ok(fixtureId);
       const used = { first: 24, second: 66, rotated: 78 }[fixtureId];
       assert.ok(used, 'Expired credentials must never be sent');
-      const futureReset = Date.now() + ${hour};
+      const futureReset = Number(process.env.AGENTDECK_TEST_RESET_AT) || Date.now() + ${hour};
       const { hostname, pathname } = new URL(url);
       appendFileSync(${JSON.stringify(trace)}, JSON.stringify([hostname, pathname, fixtureId]) + '\\n');
       if (process.env.AGENTDECK_TEST_REJECT_USAGE === fixtureId) return new Response(null, { status: 401 });
@@ -121,6 +124,7 @@ test('standalone Claude saved quotas honor opt-in, retain cached usage after rej
   const all = ['quotas', 'claude', '--all-accounts'];
   const disabled = run(all);
   assert.ok(disabled.every(card => card.source === 'cached-inactive' && card.status === 'no-data' && card.hint));
+  assert.deepEqual(await readQuotaResets(home), []);
   await assert.rejects(readFile(trace, 'utf8'), { code: 'ENOENT' });
 
   env.AGENTDECK_CLAUDE_USAGE_LIMITS = '1';
@@ -145,9 +149,58 @@ test('standalone Claude saved quotas honor opt-in, retain cached usage after rej
   assert.equal(cached.observedAt, live[1].observedAt);
   assert.equal(cached.windows[0].usedPercent, 24);
   assert.equal(cached.resetGrants, undefined);
+  const scheduled = await readQuotaResets(home);
+  assert.deepEqual(scheduled.map(row => [row.accountId, row.accountLabel]).sort(), [
+    [first.accountId, first.label], [second.accountId, second.label],
+  ].sort());
   assert.equal((await requests()).length, 3);
   assert.equal(await readFile(file, 'utf8'), secondAuth);
   await assertRedactedUsageFiles(home);
+});
+
+test('the standalone saved quota command delivers both resets for an inactive account after it exits', async t => {
+  const { home, env, run } = await fixture(t);
+  const file = join(env.CODEX_HOME, 'auth.json');
+  const save = async (id, label) => {
+    await writeFile(file, JSON.stringify({ tokens: {
+      account_id: 'provider-workspace-' + id, access_token: 'fixture-access-' + id,
+    } }));
+    return run(['accounts', 'import', 'codex', '--label', label]);
+  };
+  const inactive = await save('first', 'Work work@example.test');
+  const active = await save('second', 'Personal');
+  run(['runtime', 'install']);
+  run(['alerts', 'settings', 'desktopEnabled=true']);
+  const desktop = join(home, 'desktop-fixture.cjs');
+  const delivered = join(home, 'delivered.jsonl');
+  await writeFile(desktop, `
+    const { appendFileSync } = require('node:fs');
+    require('node:child_process').execFile = (_command, _args, _options, callback) => {
+      appendFileSync(process.env.AGENTDECK_TEST_RESET_DELIVERED, process.argv[3] + '\\n');
+      setImmediate(() => callback(null, '', ''));
+    };
+  `);
+  env.NODE_OPTIONS = `--require "${desktop.replaceAll('\\', '/')}"`;
+  env.AGENTDECK_TEST_RESET_DELIVERED = delivered;
+  env.AGENTDECK_TEST_RESET_AT = String(Date.now() + 4000);
+  const cards = run(['quotas', 'codex', '--all-accounts', '--refresh']);
+  assert.deepEqual(cards.map(card => card.isActive), [false, true]);
+  const deadline = Date.now() + 12_000;
+  let history;
+  do {
+    history = (await readAlerts(home)).history;
+    if (history.length === 4 && history.every(row => row.delivery === 'sent') &&
+        !(await stat(join(home, 'quota-reset-watcher.lock')).catch(() => undefined))) break;
+    await setTimeout(60);
+  } while (Date.now() < deadline);
+  assert.deepEqual(history.map(row => [row.event.accountId, row.event.window, row.delivery]).sort(), [
+    [inactive.accountId, 'five-hour', 'sent'], [inactive.accountId, 'weekly', 'sent'],
+    [active.accountId, 'five-hour', 'sent'], [active.accountId, 'weekly', 'sent'],
+  ].sort());
+  assert.ok(history.filter(row => row.event.accountId === inactive.accountId).every(row => row.event.accountLabel === 'Work [email]'));
+  const calls = (await readFile(delivered, 'utf8')).trim().split('\n');
+  assert.deepEqual(calls.sort(), history.map(row => row.id).sort());
+  assert.doesNotMatch(JSON.stringify(history), /work@example|fixture-access|provider-workspace/);
 });
 
 async function assertRedactedUsageFiles(home) {

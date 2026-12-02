@@ -174,7 +174,9 @@
       const { event } = record;
       const item = document.createElement('li');
       const action = event.kind === 'agent.idle' ? 'Possible idle session' : eventName(event);
-      item.append(textElement('strong', `${providerNames[event.provider] ?? event.provider} · ${action}`));
+      const name = providerNames[event.provider] ?? event.provider;
+      const account = event.kind === 'quota.reset' && event.accountLabel ? ` (${event.accountLabel})` : '';
+      item.append(textElement('strong', `${name}${account} · ${action}`));
       const meta = textElement('div', `${outcomeNames[record.delivery] ?? record.delivery} · `, 'muted');
       meta.append(timeElement(event.occurredAt));
       item.append(meta);

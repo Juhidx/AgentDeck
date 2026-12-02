@@ -56,7 +56,6 @@ export class ClaudeQuotaCollector implements SavedQuotaReader {
     const snapshot = claudeUsageSnapshot(active.windows, active.resetGrants ?? [], active.observedAt);
     if (snapshot.status === 'available' && snapshot.windows.length && this.enabled()) {
       await this.recordProfileUsage(snapshot, home, profile);
-      await this.scheduleProfileResets(snapshot, home, profile);
     }
     return snapshot;
   }

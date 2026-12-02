@@ -26,6 +26,7 @@ export interface QuotaResetEvent {
   window: QuotaResetWindow;
   resetsAt: string;
   accountId?: string;
+  accountLabel?: string;
   pool?: AntigravityQuotaPool;
 }
 
@@ -76,7 +77,8 @@ export function alertText(event: AlertEvent): { title: string; body: string } {
   const title = `AgentDeck · ${providerNames[event.provider]}`;
   if (event.kind === 'quota.reset') {
     const window = event.pool ? `${quotaPoolName(event.pool)} ${quotaWindowName(event.window)}` : quotaWindowName(event.window);
-    return { title, body: `${window} usage window reached its scheduled reset.` };
+    const account = event.accountLabel ? ` (${event.accountLabel})` : '';
+    return { title: `${title}${account}`, body: `${window} usage window reached its scheduled reset.` };
   }
   if (event.kind === 'quota.low') {
     const remaining = Math.round((100 - event.usedPercent) * 10) / 10;

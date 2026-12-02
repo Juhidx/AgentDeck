@@ -482,6 +482,15 @@ async function verifySavedQuotas(extension, companion) {
     assert.deepEqual(trace.filter(([provider]) => provider === 'claude').map(request => request.slice(2)),
       Array(2).fill(['https://api.anthropic.com/api/oauth/usage?cedar_ember=1', 'GET']));
     assert.doesNotMatch(JSON.stringify(update), /fixture-editor-saved/);
+    const { readQuotaResets } = loadedModule(extension, 'dist', 'runtime', 'quota-resets.js');
+    const deadlines = await readQuotaResets();
+    for (const account of accounts) {
+      const deadline = deadlines.find(row => row.provider === account.provider && row.accountId === account.accountId);
+      assert.equal(deadline?.window, 'five-hour');
+      assert.equal(deadline?.accountLabel, account.label);
+      assert.equal(!!deadline?.mirrorsProfile, account.active);
+    }
+    console.log('AgentDeck scheduled resets for active and inactive saved Codex and Claude accounts.');
     await claude.update('fetchUsageLimits', false, target);
     const degraded = await vscode.commands.executeCommand('agentDeck.refreshAll');
     for (const account of accounts.filter(account => account.provider === 'claude')) {

@@ -9,7 +9,7 @@ import { installedRuntime, launcherPath } from './install';
 import { lockIsHeld, LockBusyError, withFileLock } from './locks';
 import { agentDeckHome } from './paths';
 import { defaultQuotaAccount } from './quota-scope';
-import { markQuotaResetHandled, readQuotaResets, resetCatchUpMs } from './quota-resets';
+import { handleDueQuotaReset, readQuotaResets, resetCatchUpMs } from './quota-resets';
 
 const scheduleCheckMs = 15_000;
 const retryableWatcherCodes = new Set(['EACCES', 'EAGAIN', 'EBUSY', 'EMFILE', 'ENFILE', 'EPERM']);
@@ -72,18 +72,18 @@ async function resetAlertsEnabled(home: string): Promise<boolean> {
 }
 
 export async function processDueQuotaResets(home = agentDeckHome(), now = Date.now()): Promise<void> {
-  for (const entry of await readQuotaResets(home)) {
-    if (entry.handled || entry.resetsAt > now) continue;
-    if (entry.resetsAt >= now - resetCatchUpMs) {
+  for (const scheduled of await readQuotaResets(home)) {
+    if (scheduled.handled || scheduled.resetsAt > now) continue;
+    await handleDueQuotaReset(scheduled.id, home, now, async entry => {
       const alert = await routeQuotaReset(entry.id, {
         kind: 'quota.reset', provider: entry.provider, window: entry.window,
         resetsAt: new Date(entry.resetsAt).toISOString(), occurredAt: new Date(now).toISOString(),
         ...(entry.accountId !== defaultQuotaAccount && { accountId: entry.accountId }),
+        ...(entry.accountLabel && { accountLabel: entry.accountLabel }),
         ...(entry.pool && { pool: entry.pool }),
       }, home);
       // The alert's claim is atomic. A restarted watcher can resume a queued alert without repeating a sent one.
       if (alert.delivery === 'queued') await queueDesktopAlert(alert.id, home);
-    }
-    await markQuotaResetHandled(entry.id, home);
+    });
   }
 }

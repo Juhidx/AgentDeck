@@ -9,7 +9,7 @@ const { setTimeout } = require('node:timers/promises');
 const { alertText } = require('../dist/shared/alerts');
 const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
 const { EditorFocusLease } = require('../dist/runtime/focus');
-const { readQuotaResets, rememberQuotaResets, resetCatchUpMs } = require('../dist/runtime/quota-resets');
+const { readQuotaResets, rememberQuotaResetReadings, rememberQuotaResets, resetCatchUpMs } = require('../dist/runtime/quota-resets');
 const { processDueQuotaResets, watchQuotaResets } = require('../dist/runtime/quota-reset-watcher');
 
 const cli = resolve(__dirname, '../dist/runtime/cli.js');
@@ -109,6 +109,89 @@ test('saved account schedules in the same provider home each produce their own a
   const history = (await readAlerts(home)).history;
   assert.deepEqual(history.map(entry => entry.event.accountId).sort(), ['acct_one', 'acct_two']);
   assert.notEqual(history[0].id, history[1].id);
+});
+
+test('a verified active account claims a matching profile deadline while same-time saved accounts stay independent', async t => {
+  const { home, env } = await temporaryHomes(t);
+  const now = Date.now();
+  const initial = quotaSnapshot(now, now + 60_000, now + 3_600_000);
+  await rememberQuotaResets(initial, env.CODEX_HOME, home, now);
+  const defaults = await readQuotaResets(home);
+  const active = { ...initial, accountId: 'acct_one', accountLabel: 'Work work@example.test', mirrorsProfile: true };
+  const inactive = { ...initial, accountId: 'acct_two', accountLabel: 'Personal' };
+  await rememberQuotaResetReadings([inactive, active], env.CODEX_HOME, home, now);
+  await rememberQuotaResets(initial, env.CODEX_HOME, home, now);
+  // Both sources still report the same deadlines after switching to the other saved account.
+  await rememberQuotaResetReadings([{ ...active, mirrorsProfile: false }, { ...inactive, mirrorsProfile: true }], env.CODEX_HOME, home, now);
+  await rememberQuotaResets(initial, env.CODEX_HOME, home, now);
+  const scheduled = await readQuotaResets(home);
+  assert.equal(scheduled.length, 4);
+  assert.deepEqual(scheduled.filter(row => row.accountId === active.accountId).map(row => row.id).sort(), defaults.map(row => row.id).sort());
+
+  await processDueQuotaResets(home, now + 60_000);
+  await processDueQuotaResets(home, now + 3_600_000);
+  const { history } = await readAlerts(home);
+  assert.deepEqual(history.map(row => [row.event.accountId, row.event.window]).sort(), [
+    ['acct_one', 'five-hour'], ['acct_one', 'weekly'], ['acct_two', 'five-hour'], ['acct_two', 'weekly'],
+  ]);
+  assert.equal(new Set(history.map(row => row.id)).size, 4);
+  assert.equal(alertText(history.find(row => row.event.accountId === 'acct_one').event).title, 'AgentDeck · Codex (Work [email])');
+  assert.doesNotMatch(JSON.stringify(history) + await readFile(join(home, 'quota-resets.json'), 'utf8'), /work@example/);
+});
+
+test('a recently delivered profile reset keeps its alert ID when a saved account reports a slightly later deadline', async t => {
+  const { home, env } = await temporaryHomes(t);
+  const boundary = Math.floor(Date.now() / 60_000) * 60_000 + 120_000;
+  const now = boundary - 20_000;
+  const original = quotaSnapshot(now, boundary - 1000, boundary + 3_600_000);
+  await rememberQuotaResets(original, env.CODEX_HOME, home, now);
+  await processDueQuotaResets(home, boundary - 900);
+  const [delivered] = (await readAlerts(home)).history;
+  const corrected = quotaSnapshot(boundary - 800, boundary + 1000, boundary + 3_600_000);
+  await rememberQuotaResetReadings([{ ...corrected, accountId: 'acct_active', mirrorsProfile: true }], env.CODEX_HOME, home, boundary - 800);
+  await processDueQuotaResets(home, boundary + 1000);
+  assert.deepEqual((await readAlerts(home)).history.map(row => row.id), [delivered.id]);
+  const reset = (await readQuotaResets(home)).find(row => row.window === 'five-hour');
+  assert.equal(reset.accountId, 'acct_active');
+  assert.equal(reset.id, delivered.id);
+  assert.equal(reset.handled, true);
+});
+
+test('the watcher rechecks a pending profile deadline that a named account replaced', async t => {
+  const { home, env } = await temporaryHomes(t);
+  const now = Date.now();
+  const dueAt = now + 60_000;
+  const initial = quotaSnapshot(now, dueAt, now + 3_600_000);
+  await rememberQuotaResets(initial, env.CODEX_HOME, home, now);
+  const named = { ...initial, accountId: 'acct_active', accountLabel: 'Work' };
+  await rememberQuotaResetReadings([named], env.CODEX_HOME, home, now);
+
+  const schedule = join(home, 'quota-resets.json');
+  let observed = false;
+  t.mock.method(fs, 'readFile', async (path, ...args) => {
+    const result = await readFile(path, ...args);
+    if (path === schedule && !observed) {
+      observed = true;
+      await rememberQuotaResetReadings([{ ...named, mirrorsProfile: true }], env.CODEX_HOME, home, dueAt - 1000);
+    }
+    return result;
+  });
+  await processDueQuotaResets(home, dueAt);
+  assert.equal(observed, true);
+  assert.deepEqual((await readAlerts(home)).history.map(row => row.event.accountId), ['acct_active']);
+});
+
+test('the batched schedule retains both deadlines for more than 50 saved accounts', async t => {
+  const { home, env } = await temporaryHomes(t);
+  const now = Date.now();
+  const reading = quotaSnapshot(now, now + 6000, now + 60_000);
+  const accounts = Array.from({ length: 64 }, (_, number) => ({ ...reading, accountId: `acct_${number}` }));
+  await rememberQuotaResetReadings(accounts, env.CODEX_HOME, home, now);
+  const scheduled = await readQuotaResets(home);
+  assert.equal(scheduled.length, 128);
+  for (const { accountId } of accounts) {
+    assert.deepEqual(scheduled.filter(row => row.accountId === accountId).map(row => row.window).sort(), ['five-hour', 'weekly']);
+  }
 });
 
 test('watcher retries transient reads and releases its lock when the reset category is disabled', async t => {
