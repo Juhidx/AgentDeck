@@ -15,6 +15,7 @@ const savedQuotaProviders = [
 const selectedConversations = new Map();
 const contextSnapshots = new Map();
 const contextTitles = new Map();
+let accountSwitchBusy = false;
 
 function selectTab(selected, focus = false) {
   for (const tab of tabs) {
@@ -113,6 +114,10 @@ function quotaPaceDetails(pace) {
 }
 
 window.addEventListener('message', ({ data: snapshot }) => {
+  if (snapshot?.type === 'accounts:switch-state') {
+    setAccountSwitchBusy(snapshot.busy);
+    return;
+  }
   if (snapshot?.type === 'quota-refresh-failed') {
     refresh.disabled = false;
     refreshFeedback.textContent = 'Quota refresh failed. Try again.';
@@ -156,23 +161,33 @@ window.addEventListener('message', ({ data: snapshot }) => {
 function renderSavedQuotas(cards) {
   for (const { provider, container, heading } of savedQuotaProviders) {
     const accounts = cards.filter(card => card.provider === provider);
-    const previous = new Map([...container.querySelectorAll('details[data-account-id]')].map(panel => [panel.dataset.accountId, panel]));
-    const focused = document.activeElement?.closest('details[data-account-id]');
-    const panels = accounts.map(card => renderSavedQuota(card, previous.get(card.accountId)?.open));
+    const previous = new Map([...container.children].map(panel => [panel.dataset.accountId, panel]));
+    const activeElement = document.activeElement;
+    const focused = activeElement?.closest('.saved-quota-card');
+    const panels = accounts.map(card => renderSavedQuota(card, previous.get(card.accountId)?.querySelector('details').open));
     container.replaceChildren(...panels);
     heading.hidden = accounts.length === 0;
     if (focused && previous.get(focused.dataset.accountId) === focused) {
       const index = accounts.findIndex(card => card.accountId === focused.dataset.accountId);
-      panels[index]?.querySelector('summary')?.focus();
+      const panel = panels[index];
+      const switchButton = activeElement.matches('.saved-quota-switch') && panel?.querySelector('.saved-quota-switch');
+      (switchButton || panel?.querySelector('summary'))?.focus();
     }
+  }
+}
+
+function setAccountSwitchBusy(busy) {
+  accountSwitchBusy = busy;
+  for (const button of document.querySelectorAll('.saved-quota-switch')) {
+    button.setAttribute('aria-disabled', String(busy));
   }
 }
 
 function renderSavedQuota(card, open = card.isActive) {
   const group = document.createElement('div');
   group.className = 'saved-quota-card';
+  group.dataset.accountId = card.accountId;
   const details = document.createElement('details');
-  details.dataset.accountId = card.accountId;
   details.open = open;
   const summary = document.createElement('summary');
   const label = document.createElement('strong');
@@ -221,6 +236,20 @@ function renderSavedQuota(card, open = card.isActive) {
     details.append(hint);
   }
   group.append(details, preview);
+  if (!card.isActive) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'saved-quota-switch';
+    button.textContent = 'Switch';
+    button.setAttribute('aria-label', `Switch to ${card.accountLabel}`);
+    button.setAttribute('aria-disabled', String(accountSwitchBusy));
+    button.addEventListener('click', () => {
+      if (accountSwitchBusy) return;
+      setAccountSwitchBusy(true);
+      vscode.postMessage({ type: 'accounts:action', action: 'switch', provider: card.provider, accountId: card.accountId });
+    });
+    group.append(button);
+  }
   return group;
 }
 

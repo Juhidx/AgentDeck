@@ -142,6 +142,10 @@
         "title": "AgentDeck: Refresh All Providers & Accounts"
       },
       {
+        "command": "agentDeck.switchAccount",
+        "title": "AgentDeck: Switch Provider Account…"
+      },
+      {
         "command": "agentDeck.copilot.signIn",
         "title": "AgentDeck: Connect GitHub for Copilot Usage"
       },

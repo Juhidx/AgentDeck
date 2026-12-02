@@ -70,6 +70,7 @@ Replace ad-hoc string messages and provider sniffing (`dashboard.ts` / `media/da
 | `live:update` | `{ rows: LiveSession[], activeCount: number }` | Updated live session & subagent tree (triggered by `events/.seq` or `~/.fleet` change). |
 | `alerts:update` | `{ snapshot: AlertSnapshot }` | Synced shared alert settings, snooze state, and history. |
 | `accounts:update` | `{ providers: Record<'codex' \| 'claude' \| 'antigravity', ProviderAccountsState> }` | Updated saved accounts, active account, lock expiry, and auto-switch policy. |
+| `accounts:switch-state` | `{ busy: boolean }` | While a manual switch is pending, disable the Switch buttons until it finishes. |
 | `relay:update` | `{ adapters: McpAdapterStatus[], jobs: DurableJobSummary[], advisories: QuotaAdvisory[] }` | MCP health, quota-aware advisories, and durable job state. |
 | `ui:feedback` | `{ scope: string, level: 'info' \| 'warn' \| 'error', message: string }` | Non-blocking inline feedback (always re-enables pending buttons on error). |
 

@@ -489,6 +489,32 @@ async function verifySavedQuotas(extension, companion) {
     }
     assert.equal(trace.length, 4);
     console.log('AgentDeck refreshed independent saved Codex and Claude quota cards, coalesced the active reading, and honored Claude opt-in.');
+
+    for (const [provider, path] of [['codex', codexAuth], ['claude', claudeAuth]]) {
+      const first = accounts.find(account => account.provider === provider && account.label === 'First');
+      const second = accounts.find(account => account.provider === provider && account.label === 'Second');
+      const previous = await readFile(path, 'utf8');
+      const target = { provider, accountId: first.accountId };
+      const switched = await vscode.commands.executeCommand('agentDeck.switchAccount', target);
+      assert.equal(switched.changed, true);
+      assert.equal(switched.account.accountId, first.accountId);
+      assert.equal(switched.account.isActive, true);
+      assert.doesNotMatch(JSON.stringify(switched), /fixture-editor-saved/);
+      assert.match(await readFile(path, 'utf8'), new RegExp(`fixture-editor-saved-${provider}-First`));
+      const backup = join(process.env.AGENTDECK_HOME, 'accounts', provider, 'backups', switched.backupId + '.json');
+      assert.equal(await readFile(backup, 'utf8'), previous);
+      assert.equal(findCard(update.cards, first).isActive, true);
+      assert.equal(findCard(update.cards, second).isActive, false);
+
+      const noChange = await vscode.commands.executeCommand('agentDeck.switchAccount', target);
+      assert.equal(noChange.changed, false);
+      assert.equal(noChange.backupId, undefined);
+      const current = await readFile(path, 'utf8');
+      assert.equal(await vscode.commands.executeCommand('agentDeck.switchAccount', { provider, accountId: '../invalid' }), undefined);
+      assert.equal(await readFile(path, 'utf8'), current);
+    }
+    assert.equal(trace.filter(([provider]) => provider === 'claude').length, 2);
+    console.log('AgentDeck switched saved Codex and Claude accounts through VS Code, kept backups, and refreshed the active cards.');
   } finally {
     await claude.update('fetchUsageLimits', undefined, target);
     await Promise.all([rm(codexAuth, { force: true }), rm(claudeAuth, { force: true })]);

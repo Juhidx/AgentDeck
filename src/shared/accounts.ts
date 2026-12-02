@@ -37,6 +37,15 @@ export interface AccountSwitchResult {
   backupId?: string;
 }
 
+export interface AccountSwitchRequest {
+  provider: 'codex' | 'claude';
+  accountId: string;
+}
+
+export type AccountSwitchMessage =
+  | ({ type: 'accounts:action'; action: 'switch' } & AccountSwitchRequest)
+  | { type: 'accounts:switch-state'; busy: boolean };
+
 export interface AccountBackupSummary {
   backupId: string;
   createdAt: string;

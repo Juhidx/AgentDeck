@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { object } from '../runtime/files';
 import { titleKey } from '../runtime/session-titles';
+import { AccountSwitchMessage } from '../shared/accounts';
 import { AccountQuotaCardSnapshot, QuotaPace, QuotaSample, SavedQuotasUpdate, UsageQuotaSnapshot,
   calculateQuotaPace, quotaSeriesKey } from '../shared/quotas';
 import { ActivityPanel } from './activity';
@@ -13,6 +14,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private view: vscode.WebviewView | undefined;
   private readonly quotas = new Map<UsageQuotaSnapshot['provider'], DashboardQuota>();
   private savedQuotas: SavedQuotasUpdate | undefined;
+  private accountSwitchBusy = false;
   private readonly activity: ActivityPanel;
   private readonly titleSettings = vscode.workspace.onDidChangeConfiguration(event => {
     if (event.affectsConfiguration('agentDeck.live')) this.loadTitleOptions();
@@ -42,6 +44,9 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       if (message === 'title-settings') void vscode.commands.executeCommand('workbench.action.openSettings', 'agentDeck.live');
       const request = object(message);
       if (request?.type === 'quotas:refresh') this.refreshRequested.fire();
+      if (ready && this.view === view && request?.type === 'accounts:action' && request.action === 'switch') {
+        void vscode.commands.executeCommand('agentDeck.switchAccount', request);
+      }
       if (request?.type === 'select-tab' && typeof request.tab === 'string') this.activity.selectTab(request.tab);
       if (request?.type === 'save-alert-settings') void this.activity.saveSettings(request.settings);
     });
@@ -106,6 +111,12 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     if (this.view) void this.view.webview.postMessage({ type: 'quota-refresh-failed' });
   }
 
+  setAccountSwitchBusy(busy: boolean): void {
+    this.accountSwitchBusy = busy;
+    const message: AccountSwitchMessage = { type: 'accounts:switch-state', busy };
+    if (this.view) void this.view.webview.postMessage(message);
+  }
+
   dispose(): void {
     this.titleSettings.dispose();
     this.activity.setVisible(false);
@@ -121,6 +132,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private sendSnapshot(): void {
     if (this.view) for (const snapshot of this.quotas.values()) void this.view.webview.postMessage(snapshot);
     if (this.view && this.savedQuotas) void this.view.webview.postMessage(this.savedQuotas);
+    this.setAccountSwitchBusy(this.accountSwitchBusy);
     this.publishContextTitles();
   }
 

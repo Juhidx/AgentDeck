@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { createAccountVaultRegistry } from '../runtime/accounts/registry';
 import { removeInstalledHooks } from '../runtime/hooks/config';
 import { syncInstalledRuntime } from '../runtime/install';
 import { antigravityHomes } from '../runtime/paths';
@@ -11,6 +12,7 @@ import { CopilotQuotaCollector } from '../runtime/quotas/copilot';
 import { createQuotaCollectorRegistry } from '../runtime/quotas/registry';
 import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult, quotaProviderNames,
   summarizeQuotaWindows } from '../shared/quotas';
+import { AccountSwitcher } from './account-switcher';
 import { readEditorGitHubToken, signInToGitHub } from './copilot-auth';
 import { Dashboard } from './dashboard';
 import { EditorFocusReporter } from './focus';
@@ -55,6 +57,11 @@ export function activate(context: vscode.ExtensionContext): void {
   const onRefreshFailure = () => {
     if (!disposed) dashboard.refreshFailed();
   };
+  const accounts = new AccountSwitcher(createAccountVaultRegistry(undefined, message => {
+    if (!disposed) output.appendLine(message);
+  }), () => scheduler.refreshAfterCurrent(), busy => {
+    if (!disposed) dashboard.setAccountSwitchBusy(busy);
+  });
 
   context.subscriptions.push(
     new EditorFocusReporter(),
@@ -81,6 +88,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('agentDeck.open', () => vscode.commands.executeCommand('agentDeck.dashboard.focus')),
     vscode.commands.registerCommand('agentDeck.refresh', async () => (await scheduler.refresh()).profiles.codex),
     vscode.commands.registerCommand('agentDeck.refreshAll', async () => quotaCards(await scheduler.refresh())),
+    vscode.commands.registerCommand('agentDeck.switchAccount', (target?: unknown) => accounts.run(target)),
     vscode.commands.registerCommand('agentDeck.copilot.signIn', async () => {
       if (!copilotEnabled() || disposed) return;
       try {
