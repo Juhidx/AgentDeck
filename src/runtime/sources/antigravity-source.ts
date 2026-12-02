@@ -1,6 +1,7 @@
 import { constants } from 'node:fs';
 import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import { IncomingMessage, request } from 'node:http';
+import { homedir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import { eventIdentifier } from '../../shared/events';
 import { AntigravityContextSnapshot, AntigravityConversationContext } from '../../shared/quotas';
@@ -365,7 +366,10 @@ export async function readAntigravityStopIdentity(
   if (!prompt) return;
   // Use only canonical files discovered inside provider roots. A path from
   // the callback can disambiguate a conversation shared by the app and IDE.
-  const expectedPath = transcriptPath && isAbsolute(transcriptPath) ? transcriptPath : undefined;
+  const expectedPath = transcriptPath && /^~[/\\]/.test(transcriptPath)
+    ? join(homedir(), transcriptPath.slice(2))
+    : transcriptPath || undefined;
+  if (expectedPath && !isAbsolute(expectedPath)) return;
   const [file] = await listAntigravityTranscripts(roots, new Set([sessionId]), expectedPath);
   if (!file) return;
   for (const line of (await readTranscriptLines(file.path, maxContextBytes, true)).reverse()) {

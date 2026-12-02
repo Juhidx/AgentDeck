@@ -159,8 +159,10 @@ test('the installed Antigravity hooks observe activity and deduplicate callbacks
   assert.deepEqual(await recentEvents(env.AGENTDECK_HOME, 10), events);
 });
 
-test('Antigravity Stop callbacks without a turn ID merge only with transcript evidence', async t => {
-  const { env, home, launcher } = await temporaryHomes(t);
+test('Antigravity Stop commands from both scopes merge ID-less callbacks only with transcript evidence', async t => {
+  const { env, home } = await temporaryHomes(t);
+  env.HOME = env.USERPROFILE = join(home, 'provider home');
+  env.ANTIGRAVITY_HOME = join(env.HOME, '.gemini', 'antigravity');
   success(run(env, 'runtime', 'install'));
   const directory = join(home, 'project');
   await fs.mkdir(directory);
@@ -175,49 +177,54 @@ test('Antigravity Stop callbacks without a turn ID merge only with transcript ev
   await fs.mkdir(logs, { recursive: true });
   const transcript = join(logs, 'transcript.jsonl');
   // An unrelated path from stdin must never be opened, even if it is readable.
-  const external = join(home, 'outside-transcript.jsonl');
+  const external = join(env.HOME, 'outside-transcript.jsonl');
   const privatePrompt = 'A private fixture prompt';
   const input = {
     conversationId: sessionId, hookEventName: 'Stop', executionNum: 0,
-    fullyIdle: true, lastUserInput: privatePrompt, transcriptPath: transcript,
+    fullyIdle: true, lastUserInput: privatePrompt,
+    transcriptPath: `~/.gemini/antigravity/brain/${sessionId}/.system_generated/logs/transcript.jsonl`,
   };
   const start = Date.now() - 10_000;
   const line = (offset, content = privatePrompt) => JSON.stringify({
     type: 'USER_INPUT', created_at: new Date(start + offset).toISOString(),
     content: `${content}\r\n<ADDITIONAL_METADATA>private fixture path</ADDITIONAL_METADATA>`,
   }) + '\n';
-  const send = (event, overrides = {}) => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [launcher, 'hook', 'antigravity', event], {
-      env, stdio: ['pipe', 'pipe', 'pipe'], timeout: 8000, windowsHide: true,
+  const send = (scope, event, overrides = {}) => new Promise((resolve, reject) => {
+    const { command } = scope.agentdeck[event][0];
+    const child = spawn(command, {
+      cwd: directory, env, shell: true, stdio: ['pipe', 'pipe', 'pipe'], timeout: 8000, windowsHide: true,
     });
     let output = '';
+    let errors = '';
     child.stdout.on('data', chunk => { output += chunk; });
+    child.stderr.on('data', chunk => { errors += chunk; });
     child.once('error', reject);
     child.stdin.once('error', reject);
     child.once('close', (code, signal) => {
-      if (code !== 0 || output) reject(new Error(`${event} exited with ${code ?? signal}: ${output}`));
+      if (code !== 0 || output || errors) reject(new Error(`${event} exited with ${code ?? signal}: ${output}${errors}`));
       else resolve();
     });
     child.stdin.end(JSON.stringify({ ...input, hookEventName: event, ...overrides }));
   });
-  const stop = overrides => send('Stop', overrides);
+  const stop = overrides => send(user, 'Stop', overrides);
+  const stopFromBothScopes = () => Promise.all([stop(), send(project, 'Stop')]);
   await fs.writeFile(external, line(0));
   await fs.writeFile(transcript, line(1000));
-  await Promise.all([stop(), stop()]);
+  await stopFromBothScopes();
   // A continuation and a later submission of the same text are independent.
   await stop({ executionNum: 1 });
   await fs.appendFile(transcript, line(2000));
-  await Promise.all([stop(), stop()]);
+  await stopFromBothScopes();
   // An observed new model call also separates two executions when the same
   // prompt was resubmitted and the transcript still contains the prior copy.
-  await send('PreInvocation', { initialNumSteps: 10, invocationNum: 0 });
-  await Promise.all([stop(), stop()]);
+  await send(project, 'PreInvocation', { initialNumSteps: 10, invocationNum: 0 });
+  await stopFromBothScopes();
   // A stale local transcript cannot confirm a callback with a different prompt.
   await stop({ lastUserInput: 'different private prompt' });
   await stop({ lastUserInput: 'different private prompt' });
   // A matching transcript supplied outside the configured roots proves nothing.
-  await stop({ transcriptPath: external });
-  await stop({ transcriptPath: external });
+  await stop({ transcriptPath: '~/outside-transcript.jsonl' });
+  await stop({ transcriptPath: input.transcriptPath.slice(2) });
 
   const events = await recentEvents(env.AGENTDECK_HOME, 20);
   const alerts = success(run(env, 'alerts')).history;

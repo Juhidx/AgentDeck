@@ -387,7 +387,9 @@ Start with one scope per workspace
 while verifying your install. AgentDeck deduplicates callbacks carrying stable
 event identifiers. For `Stop` without a turn ID, it also deduplicates matching
 execution attempts when the latest input in the local transcript confirms the
-callback. Callbacks without that evidence are recorded independently. Prompt
+callback. When the callback specifies an absolute or home-relative transcript
+path, it must match the conversation's transcript inside a configured root.
+Callbacks without that evidence are recorded independently. Prompt
 text and transcript paths stay out of AgentDeck's stored events and alerts.
 When numbered model invocations are available, Live and the completion alert
 timer use invocation zero as the start of the execution.
