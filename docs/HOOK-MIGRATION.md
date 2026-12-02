@@ -320,11 +320,13 @@ at least five minutes. The estimates withdraw for stale readings and start
 over when reported usage drops. History retains older cycle boundaries for
 180 days.
 
-**Low quota** alerts use the same local readings. Codex and Claude Code can
-alert when a 5-hour or weekly window reaches 20% or less remaining, and again
+**Low quota** alerts use local readings and verified quotas for active and
+inactive saved accounts. Codex and Claude Code can alert when a 5-hour or
+weekly window reaches 20% or less remaining, and again
 at 5% or less. When the first reading is already critical, AgentDeck sends
 only the critical alert. Each threshold is recorded once per window and
-account. The **Low quota** toggle shares the desktop, sound, mute, and focus
+account. Saved-account warnings include the masked account label. The
+**Low quota** toggle shares the desktop, sound, mute, and focus
 settings in the Alerts tab. Terminal users can disable this category with
 `agentdeck alerts settings lowQuota=false`.
 

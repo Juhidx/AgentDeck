@@ -74,11 +74,11 @@ export function alertCategory(kind: AgentEvent['kind']): AlertCategory | undefin
 }
 
 export function alertText(event: AlertEvent): { title: string; body: string } {
-  const title = `AgentDeck · ${providerNames[event.provider]}`;
+  const account = 'accountLabel' in event && event.accountLabel ? ` (${event.accountLabel})` : '';
+  const title = `AgentDeck · ${providerNames[event.provider]}${account}`;
   if (event.kind === 'quota.reset') {
     const window = event.pool ? `${quotaPoolName(event.pool)} ${quotaWindowName(event.window)}` : quotaWindowName(event.window);
-    const account = event.accountLabel ? ` (${event.accountLabel})` : '';
-    return { title: `${title}${account}`, body: `${window} usage window reached its scheduled reset.` };
+    return { title, body: `${window} usage window reached its scheduled reset.` };
   }
   if (event.kind === 'quota.low') {
     const remaining = Math.round((100 - event.usedPercent) * 10) / 10;

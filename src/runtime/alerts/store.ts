@@ -13,10 +13,13 @@ const defaults: AlertSettings = {
 };
 
 const historyLimit = 200;
-export const lowQuotaCycleLimit = 2000;
+// Keep two threshold markers per window across both supported file account vaults.
+export const lowQuotaCycleLimit = 12_288;
 
-interface LowQuotaCycle {
+export interface LowQuotaCycle {
   scope: string;
+  profileScope?: string;
+  alertId?: string;
   thresholdLeft: number;
   resetsAt: number;
 }
@@ -53,6 +56,8 @@ async function readStoredAlerts(home: string): Promise<StoredAlerts> {
 function isLowQuotaCycle(value: unknown): value is LowQuotaCycle {
   const entry = object(value);
   return !!entry && typeof entry.scope === 'string' && /^[a-f0-9]{64}$/.test(entry.scope) &&
+    (entry.profileScope === undefined || (typeof entry.profileScope === 'string' && /^[a-f0-9]{64}$/.test(entry.profileScope))) &&
+    (entry.alertId === undefined || typeof entry.alertId === 'string') &&
     typeof entry.thresholdLeft === 'number' && entry.thresholdLeft >= 0 && entry.thresholdLeft <= 100 &&
     typeof entry.resetsAt === 'number' && Number.isFinite(entry.resetsAt);
 }

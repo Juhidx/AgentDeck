@@ -439,12 +439,17 @@ async function verifySavedQuotas(extension, companion) {
       return new Response(null, { status: 401 });
     }
     trace.push([fixture.provider, fixture.percent, url, options.method]);
+    const weeklyUsed = fixture.percent === 17 ? 82 : 12;
     if (fixture.provider === 'codex') {
-      return Response.json({ rate_limit: { primary_window: {
-        used_percent: fixture.percent, limit_window_seconds: 18_000, reset_at: reset / 1000,
-      } } });
+      return Response.json({ rate_limit: {
+        primary_window: { used_percent: fixture.percent, limit_window_seconds: 18_000, reset_at: reset / 1000 },
+        secondary_window: { used_percent: weeklyUsed, limit_window_seconds: 604_800, reset_at: reset / 1000 },
+      } });
     }
-    return Response.json({ five_hour: { utilization: fixture.percent, resets_at: reset } });
+    return Response.json({
+      five_hour: { utilization: fixture.percent, resets_at: reset },
+      seven_day: { utilization: weeklyUsed, resets_at: reset },
+    });
   };
   try {
     for (const [provider, path] of [['codex', codexAuth], ['claude', claudeAuth]]) {
@@ -485,12 +490,16 @@ async function verifySavedQuotas(extension, companion) {
     const { readQuotaResets } = loadedModule(extension, 'dist', 'runtime', 'quota-resets.js');
     const deadlines = await readQuotaResets();
     for (const account of accounts) {
-      const deadline = deadlines.find(row => row.provider === account.provider && row.accountId === account.accountId);
-      assert.equal(deadline?.window, 'five-hour');
+      const deadline = deadlines.find(row => row.provider === account.provider && row.accountId === account.accountId && row.window === 'five-hour');
       assert.equal(deadline?.accountLabel, account.label);
       assert.equal(!!deadline?.mirrorsProfile, account.active);
     }
     console.log('AgentDeck scheduled resets for active and inactive saved Codex and Claude accounts.');
+    const { readAlerts } = loadedModule(extension, 'dist', 'runtime', 'alerts', 'store.js');
+    const warnings = (await readAlerts()).history.filter(row => row.category === 'lowQuota' && row.event.accountId);
+    assert.deepEqual(warnings.map(({ event }) => [event.provider, event.accountId, event.accountLabel, event.window, event.thresholdLeft]).sort(),
+      accounts.filter(account => !account.active).map(account => [account.provider, account.accountId, account.label, 'weekly', 20]).sort());
+    console.log('AgentDeck recorded named weekly low-quota alerts for inactive Codex and Claude accounts.');
     await claude.update('fetchUsageLimits', false, target);
     const degraded = await vscode.commands.executeCommand('agentDeck.refreshAll');
     for (const account of accounts.filter(account => account.provider === 'claude')) {

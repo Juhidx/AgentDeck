@@ -17,6 +17,7 @@ async function fixture(t) {
   const env = {
     ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude'),
     AGENTDECK_CODEX_RESET_GRANTS: '0', AGENTDECK_CLAUDE_USAGE_LIMITS: '0', NODE_OPTIONS: '', AGENTDECK_TEST_REJECT_USAGE: '',
+    AGENTDECK_TEST_LOW_QUOTA: '0', AGENTDECK_TEST_RESET_AT: '',
   };
   await Promise.all([mkdir(env.CODEX_HOME), mkdir(env.CLAUDE_CONFIG_DIR)]);
   const preload = join(home, 'mock-usage.cjs');
@@ -29,8 +30,10 @@ async function fixture(t) {
       assert.equal(options.redirect, 'error');
       const fixtureId = /^Bearer fixture-access-(first|second|rotated|expired)$/.exec(options.headers.Authorization)?.[1];
       assert.ok(fixtureId);
-      const used = { first: 24, second: 66, rotated: 78 }[fixtureId];
-      assert.ok(used, 'Expired credentials must never be sent');
+      const standard = { first: 24, second: 66, rotated: 78 }[fixtureId];
+      assert.ok(standard, 'Expired credentials must never be sent');
+      const low = process.env.AGENTDECK_TEST_LOW_QUOTA === '1';
+      const used = low ? (fixtureId === 'first' ? 96 : 82) : standard;
       const futureReset = Number(process.env.AGENTDECK_TEST_RESET_AT) || Date.now() + ${hour};
       const { hostname, pathname } = new URL(url);
       appendFileSync(${JSON.stringify(trace)}, JSON.stringify([hostname, pathname, fixtureId]) + '\\n');
@@ -44,11 +47,12 @@ async function fixture(t) {
         assert.equal(pathname, '/backend-api/wham/usage');
         return Response.json({ account_id: 'provider-workspace-' + workspace, user_id: 'private-provider-user',
           rate_limit: { primary_window: { used_percent: used, limit_window_seconds: 18_000, reset_at: futureReset / 1000 },
-            secondary_window: { used_percent: 36, limit_window_seconds: 604_800, reset_at: futureReset / 1000 } },
+            secondary_window: { used_percent: low ? 81 : 36, limit_window_seconds: 604_800, reset_at: futureReset / 1000 } },
           token: 'fixture-access-hidden' });
       }
       assert.equal(url, 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1');
       return Response.json({ five_hour: { utilization: used, resets_at: futureReset },
+        ...(low && { seven_day: { utilization: 81, resets_at: futureReset } }),
         cedar_ember: { eligible: true, grants: [{ type: 'session', resets_left: 1, ends_at: futureReset }] },
         token: 'fixture-access-hidden' });
     };
@@ -201,6 +205,39 @@ test('the standalone saved quota command delivers both resets for an inactive ac
   const calls = (await readFile(delivered, 'utf8')).trim().split('\n');
   assert.deepEqual(calls.sort(), history.map(row => row.id).sort());
   assert.doesNotMatch(JSON.stringify(history), /work@example|fixture-access|provider-workspace/);
+});
+
+test('saved quota commands warn for both windows of active and inactive accounts and skip opt-out cache', async t => {
+  const { home, env, run, requests } = await fixture(t);
+  env.AGENTDECK_TEST_LOW_QUOTA = '1';
+  env.AGENTDECK_CLAUDE_USAGE_LIMITS = '1';
+  const expected = [];
+  for (const [provider, path] of [['codex', join(env.CODEX_HOME, 'auth.json')], ['claude', join(env.CLAUDE_CONFIG_DIR, '.credentials.json')]]) {
+    for (const [id, label, threshold] of [['first', 'Work [email]', 5], ['second', 'Personal', 20]]) {
+      const token = 'fixture-access-' + id;
+      const credentials = provider === 'codex' ? { tokens: { account_id: 'provider-workspace-' + id, access_token: token } }
+        : { claudeAiOauth: { accessToken: token } };
+      await writeFile(path, JSON.stringify(credentials));
+      const account = run(['accounts', 'import', provider, '--label', id === 'first' ? 'Work work@example.test' : label]);
+      expected.push([provider, account.accountId, label, 'five-hour', threshold], [provider, account.accountId, label, 'weekly', 20]);
+    }
+    const all = ['quotas', provider, '--all-accounts', '--refresh'];
+    assert.deepEqual(run(all).map(card => card.isActive), [false, true]);
+    run(all);
+  }
+  const { history } = await readAlerts(home);
+  assert.deepEqual(history.map(({ event }) => [event.provider, event.accountId, event.accountLabel, event.window, event.thresholdLeft]).sort(),
+    expected.sort());
+  assert.ok(history.every(row => row.category === 'lowQuota' && row.delivery === 'disabled'));
+  assert.doesNotMatch(JSON.stringify(history), /work@example|fixture-access|provider-workspace/);
+  assert.equal((await requests()).length, 4);
+
+  await writeFile(join(home, 'alerts.json'), JSON.stringify({ history: [], settings: {} }));
+  env.AGENTDECK_CLAUDE_USAGE_LIMITS = '0';
+  const cached = run(['quotas', 'claude', '--all-accounts', '--refresh']);
+  assert.ok(cached.every(card => card.source === 'cached-inactive' && card.status === 'available'));
+  assert.deepEqual((await readAlerts(home)).history, []);
+  assert.equal((await requests()).length, 4);
 });
 
 async function assertRedactedUsageFiles(home) {

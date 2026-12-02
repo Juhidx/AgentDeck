@@ -5,6 +5,7 @@ import { FileAccountVault } from '../accounts/vault';
 import { hash, RuntimeError } from '../files';
 import { agentDeckHome } from '../paths';
 import { QuotaHistory } from '../quota-history';
+import { checkLowQuotaReadings } from '../quota-low';
 import { startQuotaResetWatcher } from '../quota-reset-watcher';
 import { rememberQuotaResetReadings } from '../quota-resets';
 
@@ -53,7 +54,7 @@ export class SavedAccountQuotas {
     const account = accounts.find(row => row.accountId === accountId);
     if (!account) throw new RuntimeError('No saved account matches that ID.');
     const card = await this.read(account, force);
-    await this.rememberResets([card]);
+    await this.recordQuotaAlerts([card]);
     return card;
   }
 
@@ -75,11 +76,11 @@ export class SavedAccountQuotas {
       const card = cards.get(account.accountId);
       return card ? [card] : [];
     });
-    await this.rememberResets(readings);
+    await this.recordQuotaAlerts(readings);
     return readings;
   }
 
-  private async rememberResets(cards: readonly AccountQuotaCardSnapshot[]): Promise<void> {
+  private async recordQuotaAlerts(cards: readonly AccountQuotaCardSnapshot[]): Promise<void> {
     const available = cards.filter(card => card.source === 'oauth-api' && card.status === 'available' &&
       card.observedAt !== undefined && card.windows.some(window => window.resetsAt));
     if (!available.length) return;
@@ -87,10 +88,14 @@ export class SavedAccountQuotas {
     // can claim a matching deadline from the profile's rollout or status line.
     const activeId = available.some(card => card.isActive)
       ? (await this.vault.list().catch(() => undefined))?.activeAccountId : undefined;
-    await rememberQuotaResetReadings(available.flatMap(card => card.observedAt ? [{
+    const readings = available.flatMap(card => card.observedAt ? [{
       provider: card.provider, observedAt: card.observedAt, windows: card.windows,
       accountId: card.accountId, accountLabel: card.accountLabel, mirrorsProfile: card.isActive && card.accountId === activeId,
-    }] : []), this.profile, this.home).catch(() => undefined);
+    }] : []);
+    await Promise.all([
+      rememberQuotaResetReadings(readings, this.profile, this.home).catch(() => undefined),
+      checkLowQuotaReadings(readings, this.profile, this.home).catch(() => undefined),
+    ]);
     await startQuotaResetWatcher(this.home).catch(() => undefined);
   }
 

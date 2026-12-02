@@ -1,13 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import { AntigravityQuotaPool, QuotaResetWindow, QuotaWindow, UsageQuotaSnapshot, isAntigravityQuotaPool,
+import { AntigravityQuotaPool, QuotaResetWindow, UsageQuotaSnapshot, isAntigravityQuotaPool,
   quotaResetBucket, resetWindow, sameQuotaReset } from '../shared/quotas';
-import { accountLabel } from './accounts/index-store';
 import { errorCode, hash, json, object, RuntimeError, writeAtomically } from './files';
 import { LockBusyError, withFileLock } from './locks';
 import { agentDeckHome } from './paths';
-import { defaultQuotaAccount, isQuotaAccountId } from './quota-scope';
+import { defaultQuotaAccount, isQuotaAccountId, quotaAccountLabel, ScopedQuotaReading } from './quota-scope';
 
 export interface ScheduledQuotaReset {
   id: string;
@@ -21,15 +20,6 @@ export interface ScheduledQuotaReset {
   resetsAt: number;
   observedAt: number;
   handled: boolean;
-}
-
-export interface ScopedQuotaResetReading {
-  provider: UsageQuotaSnapshot['provider'];
-  observedAt: string;
-  windows: readonly QuotaWindow[];
-  accountId?: string;
-  accountLabel?: string;
-  mirrorsProfile?: boolean;
 }
 
 export const resetCatchUpMs = 30 * 60 * 1000;
@@ -47,7 +37,7 @@ export async function readQuotaResets(home = agentDeckHome()): Promise<Scheduled
     if (!Array.isArray(state)) throw new RuntimeError('The quota reset schedule has an invalid format.');
     return state.filter(isScheduledReset).slice(0, maxSchedules).map(({ accountLabel, mirrorsProfile, ...entry }) => {
       const accountId = entry.accountId ?? defaultQuotaAccount;
-      const label = accountId !== defaultQuotaAccount ? displayLabel(accountLabel) : undefined;
+      const label = quotaAccountLabel(accountLabel, accountId);
       return {
         ...entry, provider: entry.provider ?? 'codex', accountId, ...(label && { accountLabel: label }),
         ...(accountId !== defaultQuotaAccount && mirrorsProfile === true && { mirrorsProfile: true as const }),
@@ -76,7 +66,7 @@ export async function rememberQuotaResets(snapshot: UsageQuotaSnapshot, provider
   await rememberQuotaResetReadings([{ ...snapshot, accountId }], providerHome, home, now);
 }
 
-export async function rememberQuotaResetReadings(readings: readonly ScopedQuotaResetReading[], providerHome: string,
+export async function rememberQuotaResetReadings(readings: readonly ScopedQuotaReading[], providerHome: string,
   home = agentDeckHome(), now = Date.now()): Promise<void> {
   const profile = hash(providerHome);
   const observations: ScheduledQuotaReset[] = [];
@@ -86,7 +76,7 @@ export async function rememberQuotaResetReadings(readings: readonly ScopedQuotaR
     const observedAt = Date.parse(reading.observedAt);
     if (!Number.isFinite(observedAt) || observedAt > now) continue;
     const scope = accountId === defaultQuotaAccount ? [provider, profile] : [provider, profile, accountId];
-    const label = accountId !== defaultQuotaAccount ? displayLabel(reading.accountLabel) : undefined;
+    const label = quotaAccountLabel(reading.accountLabel, accountId);
     for (const quota of reading.windows) {
       const window = resetWindow(quota.durationMinutes);
       if (!window || !quota.resetsAt) continue;
@@ -157,15 +147,6 @@ function isProfileAlias(entry: ScheduledQuotaReset, named: ScheduledQuotaReset):
 function isMirroredProfileDeadline(entries: ScheduledQuotaReset[], next: ScheduledQuotaReset): boolean {
   return next.accountId === defaultQuotaAccount && entries.some(entry =>
     entry.mirrorsProfile && sameWindow(entry, next) && matchesDeadline(entry, next));
-}
-
-function displayLabel(value: unknown): string | undefined {
-  if (typeof value !== 'string') return;
-  try {
-    return accountLabel(value);
-  } catch {
-    // Keep valid deadlines even if older local data contains an invalid label.
-  }
 }
 
 export async function handleDueQuotaReset(id: string, home: string, now: number,

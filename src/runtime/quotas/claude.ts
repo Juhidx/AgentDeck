@@ -121,7 +121,10 @@ export class ClaudeQuotaCollector implements SavedQuotaReader {
       const retryAt = usageRetryAt(result, now);
       if (result.status !== 200) return { snapshot: noUsage, ...(retryAt && { retryAt }) };
       const reading = normalizeClaudeUsage(result.data, now);
-      if (reading.status === 'available' && reading.windows.length) await this.recordProfileUsage(reading, home, profile);
+      if (reading.status === 'available' && reading.windows.length) {
+        await this.recordProfileUsage(reading, home, profile);
+        await checkLowQuota(reading, profile, home, defaultQuotaAccount, clock()).catch(() => undefined);
+      }
       return { snapshot: reading };
     }, scope);
     if (!enabled() || snapshot.status !== 'available') return noUsage;
@@ -134,7 +137,6 @@ export class ClaudeQuotaCollector implements SavedQuotaReader {
   private async recordProfileUsage(snapshot: ClaudeQuotaSnapshot, home: string, profile: string): Promise<void> {
     const clock = this.options.clock ?? Date.now;
     await new QuotaHistory(home, clock).record(snapshot, profile).catch(() => undefined);
-    await checkLowQuota(snapshot, profile, home, defaultQuotaAccount, clock()).catch(() => undefined);
   }
 
   private async scheduleProfileResets(snapshot: ClaudeQuotaSnapshot, home: string, profile: string): Promise<void> {
