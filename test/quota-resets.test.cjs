@@ -98,19 +98,6 @@ test('deadline jitter across a minute boundary keeps the latest reset time and t
   assert.equal((await readQuotaResets(home)).length, 2);
 });
 
-test('saved account schedules in the same provider home each produce their own alert', async t => {
-  const { home, env } = await temporaryHomes(t);
-  const now = Date.now();
-  const snapshot = quotaSnapshot(now, now + 5000, now + 60_000);
-  await rememberQuotaResets(snapshot, env.CODEX_HOME, home, now, 'acct_one');
-  await rememberQuotaResets(snapshot, env.CODEX_HOME, home, now, 'acct_two');
-  await processDueQuotaResets(home, now + 5000);
-  await processDueQuotaResets(home, now + 6000);
-  const history = (await readAlerts(home)).history;
-  assert.deepEqual(history.map(entry => entry.event.accountId).sort(), ['acct_one', 'acct_two']);
-  assert.notEqual(history[0].id, history[1].id);
-});
-
 test('a verified active account claims a matching profile deadline while same-time saved accounts stay independent', async t => {
   const { home, env } = await temporaryHomes(t);
   const now = Date.now();

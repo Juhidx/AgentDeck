@@ -1,11 +1,11 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readdir, readFile, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
-const { setTimeout } = require('node:timers/promises');
-const { readAlerts } = require('../dist/runtime/alerts/store');
+const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
+const { processDueQuotaResets } = require('../dist/runtime/quota-reset-watcher');
 const { readQuotaResets } = require('../dist/runtime/quota-resets');
 
 const cli = join(__dirname, '../dist/runtime/cli.js');
@@ -17,7 +17,7 @@ async function fixture(t) {
   const env = {
     ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude'),
     AGENTDECK_CODEX_RESET_GRANTS: '0', AGENTDECK_CLAUDE_USAGE_LIMITS: '0', NODE_OPTIONS: '', AGENTDECK_TEST_REJECT_USAGE: '',
-    AGENTDECK_TEST_LOW_QUOTA: '0', AGENTDECK_TEST_RESET_AT: '',
+    AGENTDECK_TEST_LOW_QUOTA: '0',
   };
   await Promise.all([mkdir(env.CODEX_HOME), mkdir(env.CLAUDE_CONFIG_DIR)]);
   const preload = join(home, 'mock-usage.cjs');
@@ -34,7 +34,7 @@ async function fixture(t) {
       assert.ok(standard, 'Expired credentials must never be sent');
       const low = process.env.AGENTDECK_TEST_LOW_QUOTA === '1';
       const used = low ? (fixtureId === 'first' ? 96 : 82) : standard;
-      const futureReset = Number(process.env.AGENTDECK_TEST_RESET_AT) || Date.now() + ${hour};
+      const futureReset = Date.now() + ${hour};
       const { hostname, pathname } = new URL(url);
       appendFileSync(${JSON.stringify(trace)}, JSON.stringify([hostname, pathname, fixtureId]) + '\\n');
       if (process.env.AGENTDECK_TEST_REJECT_USAGE === fixtureId) return new Response(null, { status: 401 });
@@ -162,7 +162,7 @@ test('standalone Claude saved quotas honor opt-in, retain cached usage after rej
   await assertRedactedUsageFiles(home);
 });
 
-test('the standalone saved quota command delivers both resets for an inactive account after it exits', async t => {
+test('the saved quota CLI starts a detached watcher and records both resets for inactive accounts', async t => {
   const { home, env, run } = await fixture(t);
   const file = join(env.CODEX_HOME, 'auth.json');
   const save = async (id, label) => {
@@ -175,35 +175,40 @@ test('the standalone saved quota command delivers both resets for an inactive ac
   const active = await save('second', 'Personal');
   run(['runtime', 'install']);
   run(['alerts', 'settings', 'desktopEnabled=true']);
-  const desktop = join(home, 'desktop-fixture.cjs');
-  const delivered = join(home, 'delivered.jsonl');
-  await writeFile(desktop, `
+  const preload = join(home, 'watcher-fixture.cjs');
+  const launches = join(home, 'watcher-launches.jsonl');
+  await writeFile(preload, `
+    const child = require('node:child_process');
     const { appendFileSync } = require('node:fs');
-    require('node:child_process').execFile = (_command, _args, _options, callback) => {
-      appendFileSync(process.env.AGENTDECK_TEST_RESET_DELIVERED, process.argv[3] + '\\n');
-      setImmediate(() => callback(null, '', ''));
+    const spawn = child.spawn;
+    child.spawn = (node, args, options) => {
+      if (args[1] !== 'watch-quota-resets') return spawn(node, args, options);
+      appendFileSync(process.env.AGENTDECK_TEST_WATCHER_LAUNCHES, JSON.stringify({
+        node, args, detached: options.detached, home: options.env.AGENTDECK_HOME,
+      }) + '\\n');
+      return { once() {}, unref() {} };
     };
   `);
-  env.NODE_OPTIONS = `--require "${desktop.replaceAll('\\', '/')}"`;
-  env.AGENTDECK_TEST_RESET_DELIVERED = delivered;
-  env.AGENTDECK_TEST_RESET_AT = String(Date.now() + 4000);
+  env.NODE_OPTIONS = `--require "${preload.replaceAll('\\', '/')}"`;
+  env.AGENTDECK_TEST_WATCHER_LAUNCHES = launches;
   const cards = run(['quotas', 'codex', '--all-accounts', '--refresh']);
   assert.deepEqual(cards.map(card => card.isActive), [false, true]);
-  const deadline = Date.now() + 12_000;
-  let history;
-  do {
-    history = (await readAlerts(home)).history;
-    if (history.length === 4 && history.every(row => row.delivery === 'sent') &&
-        !(await stat(join(home, 'quota-reset-watcher.lock')).catch(() => undefined))) break;
-    await setTimeout(60);
-  } while (Date.now() < deadline);
+  assert.deepEqual((await readFile(launches, 'utf8')).trim().split('\n').map(line => JSON.parse(line)), [{
+    node: process.execPath, args: [join(home, 'launcher.cjs'), 'watch-quota-resets'], detached: true, home,
+  }]);
+
+  // The installed watcher test covers the actual desktop process. Advance this fixture to its saved deadlines.
+  await updateAlertSettings({ desktopEnabled: false }, home);
+  const due = Math.max(...(await readQuotaResets(home)).map(entry => entry.resetsAt));
+  await processDueQuotaResets(home, due);
+  await processDueQuotaResets(home, due + 100);
+  const { history } = await readAlerts(home);
   assert.deepEqual(history.map(row => [row.event.accountId, row.event.window, row.delivery]).sort(), [
-    [inactive.accountId, 'five-hour', 'sent'], [inactive.accountId, 'weekly', 'sent'],
-    [active.accountId, 'five-hour', 'sent'], [active.accountId, 'weekly', 'sent'],
+    [inactive.accountId, 'five-hour', 'disabled'], [inactive.accountId, 'weekly', 'disabled'],
+    [active.accountId, 'five-hour', 'disabled'], [active.accountId, 'weekly', 'disabled'],
   ].sort());
   assert.ok(history.filter(row => row.event.accountId === inactive.accountId).every(row => row.event.accountLabel === 'Work [email]'));
-  const calls = (await readFile(delivered, 'utf8')).trim().split('\n');
-  assert.deepEqual(calls.sort(), history.map(row => row.id).sort());
+  assert.equal(new Set(history.map(row => row.id)).size, 4);
   assert.doesNotMatch(JSON.stringify(history), /work@example|fixture-access|provider-workspace/);
 });
 

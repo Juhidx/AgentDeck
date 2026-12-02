@@ -132,7 +132,8 @@ test('previews Codex cutover, removes only recognized helpers and reruns idempot
   success(run(env, 'runtime', 'install'));
   assert.match(run(env, 'hooks', 'apply', 'codex').stderr, /legacy hooks/);
   const first = success(run(env, 'hooks', 'apply', 'codex', '--replace-legacy'));
-  const installed = await readJson(config);
+  const installedBytes = await fs.readFile(config, 'utf8');
+  const installed = JSON.parse(installedBytes);
   assert.equal(installed.description, source.description);
   assert.deepEqual(installed.hooks.PreToolUse, source.hooks.PreToolUse);
   assert.deepEqual(installed.hooks.Stop[0], { matcher: 'custom', hooks: [keep] });
@@ -142,9 +143,15 @@ test('previews Codex cutover, removes only recognized helpers and reruns idempot
   assert.equal(installed.hooks.Stop[1].hooks[0].async, undefined);
   assert.equal(installed.hooks.Interrupt[0].hooks[0].timeout, 3);
   assert.equal(installed.hooks.SessionEnd[0].hooks[0].timeout, 3);
-  const second = success(run(env, 'hooks', 'apply', 'codex', '--replace-legacy'));
+  // An unrelated handler added after AgentDeck must not change its saved trust hash on re-apply.
+  installed.hooks.Stop.push({ hooks: [{ type: 'command', command: 'my-custom-stop-handler' }] });
+  const withAddedHandler = JSON.stringify(installed);
+  await fs.writeFile(config, withAddedHandler);
+  const second = success(run(env, 'hooks', 'apply', 'codex'));
   assert.deepEqual(second.changes, []);
   assert.equal(second.backup, undefined);
+  assert.equal(await fs.readFile(config, 'utf8'), withAddedHandler);
+  await fs.writeFile(config, installedBytes);
   success(run(env, 'hooks', 'rollback', 'codex', first.backup));
   assert.equal(await fs.readFile(config, 'utf8'), JSON.stringify(source));
 });
@@ -270,8 +277,7 @@ test('lock publish retry exhaustion reports LockBusyError and removes the staged
   assert.deepEqual((await fs.readdir(home)).sort(), ['claude home', 'codex home']);
 });
 
-test('legacy matching accepts installed Node paths and preserves owned Codex entries in place', async t => {
-  const { env } = await temporaryHomes(t);
+test('legacy matching accepts installed Node paths and rejects appended shell commands', () => {
   const { legacyHookMatcher } = require('../dist/runtime/hooks/legacy');
   const cmd = '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\fixture\\.local\\share\\frenemy\\2.0.0\\snitch\\hooks\\claude-beat.mjs" substart';
   assert.equal(legacyHookMatcher.matchFrenemyBeatCommand(cmd, 'claude-beat', /^substart$/), 'Frenemy');
@@ -283,16 +289,6 @@ test('legacy matching accepts installed Node paths and preserves owned Codex ent
   const direct = windowsShellCommand(args);
   assert.equal(direct, 'C:/nodejs/node.exe C:/agentdeck/launcher.cjs hook kimi Stop');
   assert.ok(matchesWindowsShellArguments(direct, args.slice(1)));
-
-  success(run(env, 'runtime', 'install'));
-  success(run(env, 'hooks', 'apply', 'codex'));
-  const path = join(env.CODEX_HOME, 'hooks.json');
-  const config = await readJson(path);
-  config.hooks.Stop.push({ hooks: [{ type: 'command', command: 'my-custom-stop-handler' }] });
-  const bytes = JSON.stringify(config);
-  await fs.writeFile(path, bytes);
-  assert.deepEqual(success(run(env, 'hooks', 'apply', 'codex')).changes, []);
-  assert.equal(await fs.readFile(path, 'utf8'), bytes);
 });
 
 test('uninstall removes owned user and selected workspace hooks and preserves unrelated config', async t => {
