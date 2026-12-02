@@ -24,6 +24,12 @@ export function antigravityHomes(override = process.env.ANTIGRAVITY_HOME ?? ''):
   return [join(gemini, 'antigravity'), join(gemini, 'antigravity-cli')];
 }
 
+export function antigravityTranscriptHomes(override = process.env.ANTIGRAVITY_HOME ?? ''): string[] {
+  const roots = antigravityHomes(override);
+  if (!override.trim()) roots.push(join(homedir(), '.gemini', 'antigravity-ide'));
+  return roots;
+}
+
 export function agentDeckHome(): string {
   return resolve(process.env.AGENTDECK_HOME || join(homedir(), '.agentdeck'));
 }

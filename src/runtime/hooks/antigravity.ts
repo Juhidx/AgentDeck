@@ -35,7 +35,8 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
     const execution = sequence(payload?.executionNum);
     if (execution === undefined) return event;
     const prompt = typeof payload?.lastUserInput === 'string' ? payload.lastUserInput : undefined;
-    const identity = await this.readStopIdentity(event.sessionId, execution, prompt).catch(() => undefined);
+    const transcript = typeof payload?.transcriptPath === 'string' ? payload.transcriptPath : undefined;
+    const identity = await this.readStopIdentity(event.sessionId, execution, prompt, transcript).catch(() => undefined);
     if (!identity) return event;
     // A newer model invocation can precede a transcript flush when the user
     // resubmits the same prompt. Include the observed invocation when available.

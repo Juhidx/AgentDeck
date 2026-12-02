@@ -1,7 +1,7 @@
 import { AntigravityQuotaSnapshot, AntigravityQuotaWindow, QuotaSample } from '../../shared/quotas';
 import { AntigravityAccountVault } from '../accounts/antigravity';
 import { hash, json } from '../files';
-import { agentDeckHome, antigravityHomes } from '../paths';
+import { agentDeckHome, antigravityHomes, antigravityTranscriptHomes } from '../paths';
 import { QuotaHistory } from '../quota-history';
 import { checkLowQuota } from '../quota-low';
 import { startQuotaResetWatcher } from '../quota-reset-watcher';
@@ -24,6 +24,7 @@ const disabled: AntigravityQuotaSnapshot = { ...unavailable, disabled: true };
 interface AntigravityCollectorOptions {
   home?: string;
   roots?: () => readonly string[];
+  contextRoots?: () => readonly string[];
   source?: AntigravityHubSource;
   cli?: AntigravityCliQuotaSource;
   cliFallback?: () => boolean;
@@ -46,13 +47,14 @@ export class AntigravityQuotaCollector {
   }
 
   async collect(force = false, savedActive?: SavedQuotaRefresh['active']): Promise<AntigravityQuotaSnapshot> {
-    const { roots = antigravityHomes, enabled = () => true } = this.options;
+    const { roots = antigravityHomes, contextRoots, enabled = () => true } = this.options;
     if (!enabled()) return disabled;
     const dataRoots = roots();
+    const transcripts = contextRoots?.() ?? (this.options.roots ? dataRoots : antigravityTranscriptHomes());
     const profile = json(dataRoots);
     const [quota, context] = await Promise.all([
       this.collectProfileQuota(force, dataRoots, profile, enabled, savedActive),
-      readAntigravityContext(dataRoots),
+      readAntigravityContext(transcripts),
     ]);
     const { snapshot, accountId } = quota;
     if (!enabled()) return disabled;

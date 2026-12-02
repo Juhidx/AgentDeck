@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { alertPath, readAlerts, updateAlertSettings } from '../runtime/alerts/store';
 import { eventChangePath } from '../runtime/event-store';
 import { dismissSession, readSessions, SupplementalSessionReader } from '../runtime/live';
-import { agentDeckHome, antigravityHomes } from '../runtime/paths';
+import { agentDeckHome, antigravityTranscriptHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
 import { SessionTitleReader, TitleCandidate, supportsTitle, titleKey } from '../runtime/session-titles';
 import { AntigravitySubagentReader } from '../runtime/sources/antigravity-source';
@@ -40,7 +40,7 @@ export class ActivityPanel {
 
   constructor(
     private readonly send: (message: ActivityMessage) => void,
-    private readonly antigravityRoots = antigravityHomes,
+    private readonly antigravityRoots = antigravityTranscriptHomes,
     private readonly supplemental = new SupplementalSessionReader(new AntigravitySubagentReader(antigravityRoots)),
   ) {
     this.titleReader = new SessionTitleReader(true, antigravityRoots);

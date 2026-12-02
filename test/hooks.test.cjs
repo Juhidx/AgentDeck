@@ -160,7 +160,7 @@ test('Antigravity Stop callbacks without a turn ID merge only with transcript ev
   const privatePrompt = 'A private fixture prompt';
   const input = {
     conversationId: sessionId, hookEventName: 'Stop', executionNum: 0,
-    fullyIdle: true, lastUserInput: privatePrompt, transcriptPath: external,
+    fullyIdle: true, lastUserInput: privatePrompt, transcriptPath: transcript,
   };
   const start = Date.now() - 10_000;
   const line = (offset, content = privatePrompt) => JSON.stringify({
@@ -197,8 +197,8 @@ test('Antigravity Stop callbacks without a turn ID merge only with transcript ev
   await stop({ lastUserInput: 'different private prompt' });
   await stop({ lastUserInput: 'different private prompt' });
   // A matching transcript supplied outside the configured roots proves nothing.
-  await stop({ conversationId: 'without-local-transcript' });
-  await stop({ conversationId: 'without-local-transcript' });
+  await stop({ transcriptPath: external });
+  await stop({ transcriptPath: external });
 
   const events = await recentEvents(env.AGENTDECK_HOME, 20);
   const alerts = success(run(env, 'alerts')).history;

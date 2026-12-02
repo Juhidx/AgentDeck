@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { eventIdentifier } from '../shared/events';
 import { LiveSession } from '../shared/sessions';
 import { localDirectory, object } from './files';
-import { antigravityHomes, claudeHome, codexHome } from './paths';
+import { antigravityTranscriptHomes, claudeHome, codexHome } from './paths';
 import { listAntigravityTranscripts, readAntigravityTranscriptPrompt } from './sources/antigravity-source';
 import { listCodexRollouts, readCodexThreadNames, rolloutSessionId } from './sources/codex-source';
 
@@ -26,7 +26,7 @@ export class SessionTitleReader {
   private readonly transcripts = new Map<string, { path: string; mtime: number; title: string | undefined }>();
   private readonly missingRetryAt = new Map<string, number>();
 
-  constructor(private readonly maskEmails: boolean, private readonly antigravityRoots = antigravityHomes) {}
+  constructor(private readonly maskEmails: boolean, private readonly antigravityRoots = antigravityTranscriptHomes) {}
 
   async read(rows: readonly TitleCandidate[]): Promise<Map<string, string>> {
     const candidates = rows.filter(supportsTitle);

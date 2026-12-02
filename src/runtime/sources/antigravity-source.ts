@@ -1,12 +1,12 @@
 import { constants } from 'node:fs';
 import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import { IncomingMessage, request } from 'node:http';
-import { join } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import { eventIdentifier } from '../../shared/events';
 import { AntigravityContextSnapshot, AntigravityConversationContext } from '../../shared/quotas';
 import { LiveSession, LiveWorkerOrigin } from '../../shared/sessions';
 import { errorCode, hash, object } from '../files';
-import { antigravityHomes } from '../paths';
+import { antigravityTranscriptHomes } from '../paths';
 import { activityRetentionMs } from '../stored-event';
 
 const maxHubBytes = 16 * 1024;
@@ -132,7 +132,7 @@ const spawnResultWindowMs = 120_000;
 export class AntigravitySubagentReader {
   private cache = new Map<string, CachedTranscriptActivity>();
 
-  constructor(private readonly roots = antigravityHomes, private readonly clock = Date.now) {}
+  constructor(private readonly roots = antigravityTranscriptHomes, private readonly clock = Date.now) {}
 
   async read(): Promise<LiveSession[]> {
     const cutoff = this.clock() - activityRetentionMs;
@@ -167,7 +167,9 @@ export class AntigravitySubagentReader {
   }
 }
 
-export async function listAntigravityTranscripts(roots: readonly string[], wanted?: ReadonlySet<string>): Promise<TranscriptFile[]> {
+export async function listAntigravityTranscripts(
+  roots: readonly string[], wanted?: ReadonlySet<string>, expectedPath?: string,
+): Promise<TranscriptFile[]> {
   const files = new Map<string, TranscriptFile>();
   for (const root of roots) {
     try {
@@ -178,6 +180,7 @@ export async function listAntigravityTranscripts(roots: readonly string[], wante
         const group = await Promise.all(ids.slice(offset, offset + 8).map(id => transcriptFile(brain, id)));
         for (const file of group) {
           if (!file) continue;
+          if (expectedPath && relative(expectedPath, file.path) !== '') continue;
           const previous = files.get(file.sessionId);
           if (!previous || file.modifiedAt > previous.modifiedAt) files.set(file.sessionId, file);
         }
@@ -342,10 +345,15 @@ export async function readAntigravityStopIdentity(
   sessionId: string,
   execution: number,
   lastUserInput: string | undefined,
+  transcriptPath?: string,
+  roots: readonly string[] = antigravityTranscriptHomes(),
 ): Promise<string | undefined> {
   const prompt = lastUserInput && transcriptPrompt(lastUserInput);
   if (!prompt) return;
-  const [file] = await listAntigravityTranscripts(antigravityHomes(), new Set([sessionId]));
+  // Use only canonical files discovered inside provider roots. A path from
+  // the callback can disambiguate a conversation shared by the app and IDE.
+  const expectedPath = transcriptPath && isAbsolute(transcriptPath) ? transcriptPath : undefined;
+  const [file] = await listAntigravityTranscripts(roots, new Set([sessionId]), expectedPath);
   if (!file) return;
   for (const line of (await readTranscriptLines(file.path, maxContextBytes, true)).reverse()) {
     if (!line.includes('"USER_INPUT"')) continue;
