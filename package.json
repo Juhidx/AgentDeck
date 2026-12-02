@@ -146,6 +146,10 @@
         "title": "AgentDeck: Switch Provider Account…"
       },
       {
+        "command": "agentDeck.showDiagnostics",
+        "title": "AgentDeck: Show Diagnostics"
+      },
+      {
         "command": "agentDeck.copilot.signIn",
         "title": "AgentDeck: Connect GitHub for Copilot Usage"
       },

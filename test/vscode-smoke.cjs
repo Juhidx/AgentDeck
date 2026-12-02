@@ -27,6 +27,11 @@ async function verifyExtension() {
   assert.ok(extension, 'AgentDeck should be installed in the test host');
   await extension.activate();
   assert.equal(extension.isActive, true);
+  const accountReport = await vscode.commands.executeCommand('agentDeck.showDiagnostics');
+  assert.deepEqual(accountReport.codex, { credentialStore: 'file', accountsManager: 'inactive' });
+  assert.equal(accountReport.antigravity.credentialStore, 'hub-managed');
+  assert.doesNotMatch(JSON.stringify(accountReport), /auth\.json|fixture-|agentdeck home/i);
+  console.log('AgentDeck published redacted account diagnostics in VS Code.');
 
   let companion;
   if (process.env.AGENTDECK_SMOKE_BOOTSTRAP === '1') {

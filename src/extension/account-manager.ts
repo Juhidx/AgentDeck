@@ -353,12 +353,16 @@ function readPanelRequest(input: unknown): AccountPanelRequest | undefined {
 }
 
 export function autoSwitchBlock(provider: FileAccountProvider): string | undefined {
-  if (provider === 'codex' && vscode.extensions.getExtension('wannanbigpig.codex-accounts-manager')?.isActive) {
+  if (provider === 'codex' && codexAccountsManagerActive()) {
     return 'Disable Codex Accounts Manager before using AgentDeck auto-switch or token refresh.';
   }
   if (provider === 'claude' && !claudeUsageEnabled()) {
     return 'Enable Claude Code usage-limit reads before using auto-switch.';
   }
+}
+
+export function codexAccountsManagerActive(): boolean {
+  return vscode.extensions.getExtension('wannanbigpig.codex-accounts-manager')?.isActive === true;
 }
 
 export function claudeUsageEnabled(): boolean {

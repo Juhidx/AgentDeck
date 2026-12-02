@@ -6,6 +6,7 @@ const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { promisify } = require('node:util');
 const { FileAccountVault } = require('../dist/runtime/accounts/vault');
+const { accountDiagnostics } = require('../dist/runtime/accounts/diagnostics');
 const { CodexAccountSignIn } = require('../dist/runtime/accounts/codex-sign-in');
 const { importLegacyCodexAccounts } = require('../dist/runtime/accounts/legacy-codex');
 const { ClaudeCredentialFile, CodexCredentialFile } = require('../dist/runtime/accounts/credentials');
@@ -52,6 +53,43 @@ function fromCli(result) {
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
+
+test('account diagnostics report storage and legacy conflicts without exposing credential or path data', async t => {
+  const { root, home, codex, codexAuth, claudeAuth, run } = await fixture(t);
+  const config = join(codex, 'config.toml');
+  await writeFile(codexAuth, codexCredentials('fixture-private-bearer'));
+  await writeFile(claudeAuth, JSON.stringify({ claudeAiOauth: { accessToken: 'fixture-private-claude' } }));
+  await writeFile(config, 'cli_auth_credentials_store = "keyring"\n');
+  const result = run('diagnostics');
+  const report = fromCli(result);
+  assert.deepEqual(report.codex, { credentialStore: 'unsupported-or-unreadable', accountsManager: 'unchecked' });
+  assert.equal(report.antigravity.credentialStore, 'hub-managed');
+  assert.doesNotMatch(result.stdout + result.stderr, /fixture-private|AgentDeck account vault|provider-user/);
+  await assert.rejects(lstat(home), { code: 'ENOENT' });
+  await writeFile(config, 'cli_auth_credentials_store = "file"\n');
+  assert.equal(fromCli(run('diagnostics')).codex.credentialStore, 'file');
+
+  const mac = await accountDiagnostics({
+    home, userHome: root, platform: 'darwin', claudeProfile: join(root, '.claude'),
+    codexStore: new CodexCredentialFile(() => codex), codexAccountsManagerActive: true,
+  });
+  assert.equal(mac.vaultLocation, 'not-applicable');
+  assert.equal(mac.claude.credentialStore, 'keychain-unsupported');
+  assert.equal(mac.codex.accountsManager, 'active');
+  if (process.platform === 'win32') {
+    const profile = join(root, 'profile');
+    const outside = join(root, 'elsewhere');
+    await Promise.all([mkdir(profile), mkdir(outside)]);
+    const link = join(profile, 'redirected');
+    await symlink(outside, link, 'junction');
+    const win = overrides => accountDiagnostics({ platform: 'win32', windowsProfile: profile,
+      codexStore: new CodexCredentialFile(() => codex), ...overrides });
+    assert.equal((await win({ home: join(link, 'new-vault') })).vaultLocation, 'outside-profile');
+    const inside = join(profile, 'new-vault');
+    assert.equal((await win({ home: inside })).vaultLocation, 'inside-profile');
+    await assert.rejects(lstat(inside), { code: 'ENOENT' });
+  }
+});
 
 test('Codex browser sign-in saves through the CLI without replacing the active login or exposing child output', async t => {
   const { root, accountDir, codexAuth, env, run } = await fixture(t);

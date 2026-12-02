@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { AntigravityAccountVault } from '../runtime/accounts/antigravity';
 import { AutoSwitchCoordinator, publishAutoSwitchAlert } from '../runtime/accounts/auto-switch';
+import { accountDiagnostics } from '../runtime/accounts/diagnostics';
 import { createAccountVaultRegistry } from '../runtime/accounts/registry';
 import { removeInstalledHooks } from '../runtime/hooks/config';
 import { syncInstalledRuntime } from '../runtime/install';
@@ -15,7 +16,7 @@ import { createQuotaCollectorRegistry } from '../runtime/quotas/registry';
 import { AntigravityHubSource } from '../runtime/sources/antigravity-source';
 import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult, quotaProviderNames,
   summarizeQuotaWindows } from '../shared/quotas';
-import { AccountManager, autoSwitchBlock, claudeUsageEnabled } from './account-manager';
+import { AccountManager, autoSwitchBlock, claudeUsageEnabled, codexAccountsManagerActive } from './account-manager';
 import { readEditorGitHubToken, signInToGitHub } from './copilot-auth';
 import { Dashboard } from './dashboard';
 import { EditorFocusReporter } from './focus';
@@ -120,6 +121,27 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('agentDeck.refresh', async () => (await scheduler.refresh()).profiles.codex),
     vscode.commands.registerCommand('agentDeck.refreshAll', async () => quotaCards(await scheduler.refresh())),
     vscode.commands.registerCommand('agentDeck.switchAccount', (target?: unknown) => accounts.switchAccount(target)),
+    vscode.commands.registerCommand('agentDeck.showDiagnostics', async () => {
+      const report = await accountDiagnostics({ codexAccountsManagerActive: codexAccountsManagerActive() });
+      if (disposed) return report;
+      output.appendLine('AgentDeck account diagnostics');
+      output.appendLine(`Windows vault location: ${report.vaultLocation}`);
+      output.appendLine(`Codex credential store: ${report.codex.credentialStore}`);
+      output.appendLine(`Codex Accounts Manager: ${report.codex.accountsManager}`);
+      output.appendLine(`Claude Code credential store: ${report.claude.credentialStore}`);
+      output.appendLine(`Antigravity credential store: ${report.antigravity.credentialStore}`);
+      if (report.vaultLocation === 'outside-profile') {
+        output.appendLine('The account vault is outside the Windows user profile. Check its directory permissions.');
+      }
+      if (report.codex.accountsManager === 'active') {
+        output.appendLine('Disable Codex Accounts Manager before using AgentDeck auto-switch or token refresh.');
+      }
+      if (report.claude.credentialStore === 'keychain-unsupported') {
+        output.appendLine('The default macOS Claude Code profile uses Keychain. Account switching requires a file-based profile.');
+      }
+      output.show(true);
+      return report;
+    }),
     vscode.commands.registerCommand('agentDeck.copilot.signIn', async () => {
       if (!copilotEnabled() || disposed) return;
       try {

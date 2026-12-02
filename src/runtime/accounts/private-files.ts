@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
 import { lstat, mkdir, open, realpath } from 'node:fs/promises';
-import { join, win32 } from 'node:path';
+import { basename, dirname, join, win32 } from 'node:path';
 import { errorCode, RuntimeError } from '../files';
 
 export async function accountDirectory(home: string, folders: readonly string[], create = false): Promise<boolean> {
@@ -68,13 +68,36 @@ export function isInsideWindowsProfile(home: string, profile: string): boolean {
 }
 
 export async function warnWindowsVaultLocation(home: string, warn: (message: string) => void): Promise<void> {
-  if (process.platform !== 'win32') return;
-  const profile = process.env.USERPROFILE || process.env.HOME;
-  if (!profile) return;
-  const [vaultPath, profilePath] = await Promise.all([
-    realpath(home).catch(() => home), realpath(profile).catch(() => profile),
-  ]);
-  if (!isInsideWindowsProfile(vaultPath, profilePath)) {
+  if (await windowsVaultLocation(home) === 'outside-profile') {
     warn('The account vault is outside the Windows user profile. Check the directory permissions before storing credentials.');
+  }
+}
+
+export async function windowsVaultLocation(home: string, platform = process.platform,
+  profile = process.env.USERPROFILE || process.env.HOME): Promise<'inside-profile' | 'outside-profile' | 'unknown' | 'not-applicable'> {
+  if (platform !== 'win32') return 'not-applicable';
+  if (!profile) return 'unknown';
+  const [vaultPath, profilePath] = await Promise.all([
+    resolveExistingAncestor(home), realpath(profile).catch(() => undefined),
+  ]);
+  if (!vaultPath || !profilePath) return 'unknown';
+  return isInsideWindowsProfile(vaultPath, profilePath) ? 'inside-profile' : 'outside-profile';
+}
+
+async function resolveExistingAncestor(path: string): Promise<string | undefined> {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    const parent = dirname(path);
+    if (errorCode(error) !== 'ENOENT' || parent === path) return;
+    try {
+      // An existing broken junction or symlink is an unknown destination.
+      await lstat(path);
+      return;
+    } catch (missing) {
+      if (errorCode(missing) !== 'ENOENT') return;
+      const canonicalParent = await resolveExistingAncestor(parent);
+      return canonicalParent && join(canonicalParent, basename(path));
+    }
   }
 }

@@ -11,6 +11,7 @@ async function main(args: string[]): Promise<void> {
       '       agentdeck claude-statusline [config]',
       '       agentdeck alerts settings [key=value ...]',
       '       agentdeck accounts list <codex|claude|antigravity>',
+      '       agentdeck accounts diagnostics',
       '       agentdeck accounts sign-in codex [--label <label>]',
       '       agentdeck accounts import <codex|claude|antigravity> [--label <label>]',
       '       agentdeck accounts import-legacy codex <json-file>',
@@ -133,6 +134,11 @@ async function main(args: string[]): Promise<void> {
 
 async function runAccounts(options: string[]): Promise<boolean> {
   const [action, provider, ...args] = options;
+  if (action === 'diagnostics' && options.length === 1) {
+    const { accountDiagnostics } = require('./accounts/diagnostics') as typeof import('./accounts/diagnostics');
+    print(await accountDiagnostics());
+    return true;
+  }
   if (!provider) return false;
   const { createAccountVaultRegistry } = require('./accounts/registry') as typeof import('./accounts/registry');
   const warn = (message: string) => { process.stderr.write(`Warning: ${message}\n`); };
