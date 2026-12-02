@@ -16,6 +16,7 @@ class AccountPanel {
   #restore = document.getElementById('restore-backup');
   #autoSwitch = document.getElementById('auto-switch');
   #desktopRestartControl = document.getElementById('codex-desktop-restart-control');
+  #tokenRefreshControl = document.getElementById('codex-token-refresh-control');
   #policyFields = document.getElementById('auto-switch-fields');
   #policyFeedback = document.getElementById('auto-switch-feedback');
   #lockButton = document.getElementById('account-lock');
@@ -64,7 +65,8 @@ class AccountPanel {
           enabled: enabled.checked, weeklyRemainingThreshold: weeklyRemainingThreshold.valueAsNumber,
           fiveHourRemainingThreshold: fiveHourRemainingThreshold.value === '' ? null : fiveHourRemainingThreshold.valueAsNumber,
           lockDurationMinutes: lockDurationMinutes.valueAsNumber,
-          ...(this.#provider === 'codex' && { codexDesktopRestart: codexDesktopRestart.value }),
+          ...(this.#provider === 'codex' && { codexDesktopRestart: codexDesktopRestart.value,
+            codexBackgroundTokenRefresh: this.#autoSwitch.elements.codexBackgroundTokenRefresh.checked }),
         },
       });
     });
@@ -134,6 +136,7 @@ class AccountPanel {
     this.#signInAntigravity.hidden = provider !== 'antigravity';
     this.#importLegacy.hidden = provider !== 'codex';
     this.#desktopRestartControl.hidden = provider !== 'codex';
+    this.#tokenRefreshControl.hidden = provider !== 'codex';
     this.#backupControls.hidden = provider === 'antigravity';
     this.#autoSwitch.hidden = provider === 'antigravity';
     this.#policyDirty = false;
@@ -175,6 +178,7 @@ class AccountPanel {
       fiveHourRemainingThreshold.value = policy?.fiveHourRemainingThreshold ?? '';
       lockDurationMinutes.value = policy?.lockDurationMinutes ?? '';
       codexDesktopRestart.value = policy?.codexDesktopRestart ?? 'manual';
+      this.#autoSwitch.elements.codexBackgroundTokenRefresh.checked = policy?.codexBackgroundTokenRefresh === true;
     }
     this.#policyFields.disabled = this.#busy || !policy;
     this.#policyFeedback.textContent = block ?? '';

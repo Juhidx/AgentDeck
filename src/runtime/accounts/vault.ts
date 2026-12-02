@@ -53,6 +53,7 @@ export class FileAccountVault implements AccountVault {
     private readonly home: string,
     private readonly warn: (message: string) => void = () => undefined,
     private readonly clock = Date.now,
+    private readonly allowTokenRefresh = () => true,
   ) {
     this.provider = source.provider;
     this.index = new AccountIndexStore(home, source.provider, warn, clock);
@@ -80,8 +81,12 @@ export class FileAccountVault implements AccountVault {
     if (account.provider !== this.provider || !isSavedAccountId(account.accountId) || account.storageMode !== 'vault-file') return;
     const key = await this.index.identityKey(true);
     const current = account.isActive ? await this.source.capture(this.clock()).catch(() => undefined) : undefined;
-    const credential = current && identityFor(key, current.identity) === account.accountId
-      ? current : await this.readSavedCredential(key, account);
+    const active = current && identityFor(key, current.identity) === account.accountId;
+    let credential = active ? current : await this.readSavedCredential(key, account);
+    if (!account.isActive && credential && this.source.tokenRefresh?.candidate(credential.content, this.clock()) &&
+        this.allowTokenRefresh() && (await this.index.list()).policy.codexBackgroundTokenRefresh) {
+      credential = await this.refreshSavedCredential(account.accountId).catch(() => undefined) ?? credential;
+    }
     if (!credential) return;
     const { accessToken, workspaceId, authState } = credential;
     return { accessToken, authState, ...(workspaceId && { workspaceId }) };
@@ -182,8 +187,8 @@ export class FileAccountVault implements AccountVault {
   async updateAutoSwitchSettings(input: AutoSwitchSettings): Promise<void> {
     const settings = readAutoSwitchSettings(input);
     if (!settings) throw new RuntimeError('Enter valid thresholds and a nonnegative lock duration.');
-    if (settings.codexDesktopRestart !== undefined && this.provider !== 'codex') {
-      throw new RuntimeError('Desktop restart settings are available for Codex.');
+    if (this.provider !== 'codex' && (settings.codexDesktopRestart !== undefined || settings.codexBackgroundTokenRefresh !== undefined)) {
+      throw new RuntimeError('Desktop restart settings and background token refresh are available for Codex.');
     }
     await this.index.withWriteLock(async () => {
       await this.switching.requireSettled();
@@ -340,6 +345,48 @@ export class FileAccountVault implements AccountVault {
     await accountDirectory(this.home, ['accounts', this.provider, 'secrets']);
     const content = await readAccountFile(this.secretPath(account.accountId), credentialFileLimit, true);
     if (content) return this.checkIdentity(key, account, content);
+  }
+
+  private async refreshSavedCredential(accountId: string): Promise<CapturedCredential | undefined> {
+    const source = this.source.tokenRefresh;
+    if (!source) return;
+    return this.index.withWriteLock(async () => {
+      const state = await this.index.loadForWrite();
+      if (!state.policy.codexBackgroundTokenRefresh || !this.allowTokenRefresh() || state.activeAccountId === accountId) return;
+      await this.switching.requireSettled();
+      const account = this.savedAccount(state, accountId);
+      const key = await this.index.identityKey(true);
+      const saved = await this.readSavedCredential(key, account);
+      if (!saved) return;
+      const candidate = source.candidate(saved.content, this.clock());
+      if (!candidate) return saved;
+      const path = await this.source.switchPath();
+      const current = await this.switching.current(path);
+      if (current) {
+        const active = this.source.inspectBackup(current, this.clock());
+        if (active && (identityFor(key, active.identity) === accountId ||
+            source.usesRefreshToken(active.content, candidate.refreshToken))) return;
+      }
+
+      await accountDirectory(this.home, ['accounts', this.provider, 'refresh-attempts'], true);
+      const attemptPath = join(this.index.directory, 'refresh-attempts', accountId);
+      const fingerprint = identityFor(key, candidate.refreshToken);
+      const previous = await readAccountFile(attemptPath, 2048, true);
+      const attempted = previous?.toString('utf8').trim().split('\n') ?? [];
+      if (attempted.includes(fingerprint)) return;
+      // A timeout or crash can happen after the issuer consumes a refresh token.
+      await writeAtomically(attemptPath, [fingerprint, ...attempted.slice(0, 15)].join('\n') + '\n', {
+        beforePublish: async () => {
+          await this.switching.assertCurrent(path, current);
+          if (!this.allowTokenRefresh()) throw new RuntimeError('Codex token refresh was canceled.');
+        },
+      });
+      const refreshed = await source.exchange(candidate, this.clock);
+      if (!refreshed || refreshed.byteLength > credentialFileLimit) return;
+      const verified = this.checkIdentity(key, account, refreshed);
+      await writeAtomically(this.secretPath(accountId), refreshed);
+      return verified;
+    });
   }
 
   private async checkpointOutgoing(state: ProviderAccountsState, key: Buffer, path: string, current: Buffer | undefined): Promise<void> {

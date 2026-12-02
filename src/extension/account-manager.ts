@@ -52,7 +52,7 @@ export class AccountManager implements vscode.Disposable {
       const vault = this.vault(request.provider);
       const name = quotaProviderNames[request.provider];
       if (request.type === 'accounts:patchPolicy') {
-        const blocked = request.settings.enabled && autoSwitchBlock(request.provider);
+        const blocked = (request.settings.enabled || request.settings.codexBackgroundTokenRefresh) && autoSwitchBlock(request.provider);
         if (blocked) throw new RuntimeError(blocked);
         await this.fileVault(request.provider).updateAutoSwitchSettings(request.settings);
         void this.dialogs.showInformationMessage(`Saved ${name} account settings.`);
@@ -332,7 +332,8 @@ function readPanelRequest(input: unknown): AccountPanelRequest | undefined {
   }
   if (value.type === 'accounts:patchPolicy' && provider !== 'antigravity') {
     const settings = readAutoSwitchSettings(value.settings);
-    if (settings && (provider === 'codex' || settings.codexDesktopRestart === undefined)) {
+    if (settings && (provider === 'codex' ||
+        (settings.codexDesktopRestart === undefined && settings.codexBackgroundTokenRefresh === undefined))) {
       return { type: value.type, provider, settings };
     }
   }
@@ -353,7 +354,7 @@ function readPanelRequest(input: unknown): AccountPanelRequest | undefined {
 
 export function autoSwitchBlock(provider: FileAccountProvider): string | undefined {
   if (provider === 'codex' && vscode.extensions.getExtension('wannanbigpig.codex-accounts-manager')?.isActive) {
-    return 'Disable Codex Accounts Manager before using AgentDeck auto-switch.';
+    return 'Disable Codex Accounts Manager before using AgentDeck auto-switch or token refresh.';
   }
   if (provider === 'claude' && !claudeUsageEnabled()) {
     return 'Enable Claude Code usage-limit reads before using auto-switch.';

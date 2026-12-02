@@ -667,6 +667,7 @@ async function verifyAccountPanel(extension, provider, authPath) {
   assert.match(view.webview.html, /id="import-legacy"/);
   assert.match(view.webview.html, /id="sign-in-codex"/);
   assert.match(view.webview.html, /name="codexDesktopRestart"/);
+  assert.match(view.webview.html, /name="codexBackgroundTokenRefresh"/);
   receive('ready');
   const send = async request => {
     receive({ provider, ...request });
@@ -726,7 +727,7 @@ async function verifyAccountPanel(extension, provider, authPath) {
     const second = initial.accounts.find(account => account.label === 'Second');
     const first = initial.accounts.find(account => account.label === 'First');
     const settings = { enabled: true, weeklyRemainingThreshold: 5, fiveHourRemainingThreshold: 60, lockDurationMinutes: 30,
-      ...(provider === 'codex' && { codexDesktopRestart: 'auto' }),
+      ...(provider === 'codex' && { codexDesktopRestart: 'auto', codexBackgroundTokenRefresh: true }),
     };
     const policy = settings => send({ type: 'accounts:patchPolicy', settings });
     const activeId = cards => cards.find(card => card.provider === provider && card.isActive)?.accountId;
@@ -743,6 +744,7 @@ async function verifyAccountPanel(extension, provider, authPath) {
     const locked = await read();
     assert.equal(locked.policy.enabled, true);
     assert.equal(locked.policy.codexDesktopRestart, settings.codexDesktopRestart);
+    assert.equal(locked.policy.codexBackgroundTokenRefresh, settings.codexBackgroundTokenRefresh);
     assert.ok(Date.parse(locked.lockUntil) > Date.now());
     assert.equal(activeId(await vscode.commands.executeCommand('agentDeck.refreshAll')), second.accountId);
     const { readAlerts } = loadedModule(extension, 'dist', 'runtime', 'alerts', 'store.js');

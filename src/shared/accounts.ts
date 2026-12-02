@@ -23,6 +23,7 @@ export interface AutoSwitchSettings {
   fiveHourRemainingThreshold: number | null;
   lockDurationMinutes: number;
   codexDesktopRestart?: DesktopRestartMode;
+  codexBackgroundTokenRefresh?: boolean;
 }
 
 export interface AccountSummary {

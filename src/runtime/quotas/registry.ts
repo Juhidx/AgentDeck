@@ -83,18 +83,20 @@ interface RegistryOptions {
   claude?: ClaudeQuotaCollector;
   codex?: CodexQuotaCollector;
   onFailure?: (provider: QuotaProvider) => void;
+  allowCodexTokenRefresh?: () => boolean;
 }
 
 export function createQuotaCollectorRegistry({
   copilot = new CopilotQuotaCollector(), antigravity = new AntigravityQuotaCollector(),
-  claude = new ClaudeQuotaCollector(), codex = new CodexQuotaCollector(), onFailure,
+  claude = new ClaudeQuotaCollector(), codex = new CodexQuotaCollector(), onFailure, allowCodexTokenRefresh,
 }: RegistryOptions = {}): QuotaCollectorRegistry {
   const home = agentDeckHome();
   const history = new QuotaHistory(home);
   return new QuotaCollectorRegistry({
     codex: {
       collect: (force, active) => codex.collect(force, active), readHistory: () => history.read('codex', codexHome()),
-      saved: new SavedAccountQuotas(new FileAccountVault(new CodexCredentialFile(), home), codex, codexHome(), history, home),
+      saved: new SavedAccountQuotas(new FileAccountVault(new CodexCredentialFile(), home, undefined, undefined, allowCodexTokenRefresh),
+        codex, codexHome(), history, home),
     },
     claude: {
       collect: (force, active) => claude.collect(force, active), readHistory: () => history.read('claude', claudeHome()),

@@ -189,6 +189,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 - **Auto-Switch Policy** card (opt-in, OFF by default): master toggle, weekly threshold %, 5-hour threshold %, lock duration (minutes), and Codex desktop app restart selector (`Off` / `Manual` / `Auto`).
 - For Codex and Claude Code, the drawer saves quota thresholds and lock duration and can lock or unlock automatic switching. Auto-switch runs during VS Code quota refresh and records successful changes in Alerts history. The **Automatic account switches** category uses the shared desktop, mute, sound, and editor-focus settings.
 - **Codex desktop restart** applies after a switch or backup restore. **Off** skips restart handling. **Manual** offers to restart the detected desktop app or reload VS Code if the Codex extension is active. **Auto** requests a graceful quit and reopens the official desktop app on Windows or macOS after it exits. Desktop app restart targets the default Codex profile.
+- **Refresh inactive Codex tokens** is off by default. Enable it when AgentDeck manages those saved sign-ins. Quota refresh can renew a native Codex sign-in within five minutes of expiry or after expiry when its file records the official OAuth issuer and client.
 
 ### 5.4 Tab 2: `Live` (see [tab-live-and-alerts.jpg](./mockups/tab-live-and-alerts.jpg), left)
 - **Provider Filter Chips**: `All`, `Codex`, `Claude`, `AG`, `Copilot`, `Cursor`, `Kimi` (all 6 providers).

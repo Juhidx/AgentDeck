@@ -5,6 +5,7 @@ import { claudeHome, codexHome } from '../paths';
 import { useClaudeKeychain } from '../quotas/claude-transport';
 import { validBearer } from '../quotas/provider-usage';
 import { codexTokenClaims } from '../sources/codex-auth';
+import { CodexTokenRefresh } from '../sources/codex-refresh';
 import { accountPlan } from './index-store';
 import { readAccountFile } from './private-files';
 
@@ -26,6 +27,7 @@ export type QuotaCredential = Pick<CapturedCredential, 'accessToken' | 'workspac
 export interface CredentialFileSource {
   readonly provider: 'codex' | 'claude';
   readonly name: string;
+  readonly tokenRefresh?: CodexTokenRefresh;
   activePath(): string;
   switchPath(): Promise<string>;
   capture(now: number): Promise<CapturedCredential>;
@@ -58,7 +60,7 @@ export class CodexCredentialFile extends ProviderCredentialFile {
   readonly provider = 'codex';
   readonly name = 'Codex';
 
-  constructor(private readonly profile = codexHome) { super(); }
+  constructor(private readonly profile = codexHome, readonly tokenRefresh = new CodexTokenRefresh()) { super(); }
 
   activePath(): string {
     return join(this.profile(), 'auth.json');

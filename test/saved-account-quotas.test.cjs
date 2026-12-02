@@ -26,9 +26,26 @@ async function fixture(t) {
     const assert = require('node:assert/strict');
     const { appendFileSync } = require('node:fs');
     globalThis.fetch = async (url, options) => {
-      assert.equal(options.method, 'GET');
       assert.equal(options.redirect, 'error');
-      const fixtureId = /^Bearer fixture-access-(first|second|rotated|expired)$/.exec(options.headers.Authorization)?.[1];
+      if (url === 'https://auth.openai.com/oauth/token') {
+        assert.equal(options.method, 'POST');
+        assert.equal(options.headers['Content-Type'], 'application/json');
+        const body = JSON.parse(options.body);
+        assert.equal(body.grant_type, 'refresh_token');
+        assert.equal(body.client_id, 'app_EMoamEEZ73f0CkXaXp7hrann');
+        const account = /^fixture-refresh-(first|expired|wrong)$/.exec(body.refresh_token)?.[1];
+        assert.ok(account);
+        appendFileSync(${JSON.stringify(trace)}, JSON.stringify(['auth.openai.com', '/oauth/token', account]) + '\\n');
+        if (account === 'expired') throw new Error('fixture ambiguous refresh outcome');
+        const auth = { chatgpt_account_id: 'provider-workspace-first', chatgpt_user_id: 'private-provider-user' };
+        const jwt = claims => 'fixture.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.signature';
+        return Response.json({ access_token: jwt({ exp: Math.floor(Date.now() / 1000) + 3600, 'https://api.openai.com/auth': auth }),
+          id_token: jwt({ 'https://api.openai.com/auth': auth }), refresh_token: 'fixture-refresh-replacement' });
+      }
+      assert.equal(options.method, 'GET');
+      const bearer = options.headers.Authorization;
+      const fixtureId = /^Bearer fixture-access-(first|second|rotated|expired)$/.exec(bearer)?.[1] ??
+        (bearer.startsWith('Bearer fixture.') && options.headers['ChatGPT-Account-Id'] === 'provider-workspace-first' ? 'first' : undefined);
       assert.ok(fixtureId);
       const standard = { first: 24, second: 66, rotated: 78 }[fixtureId];
       assert.ok(standard, 'Expired credentials must never be sent');
@@ -108,6 +125,47 @@ test('standalone Codex quotas refresh saved accounts separately and verify crede
   const history = await readdir(historyFolder);
   assert.ok(history.some(name => name.endsWith(`${first.accountId}.jsonl`)));
   assert.ok(history.some(name => name.endsWith(`${second.accountId}.jsonl`)));
+  await assertRedactedUsageFiles(home);
+});
+
+test('Codex quota refresh rotates opted-in inactive native sign-ins once and preserves the active file', async t => {
+  const { home, env, run, trace, requests } = await fixture(t);
+  const { CodexCredentialFile } = require('../dist/runtime/accounts/credentials');
+  const { FileAccountVault } = require('../dist/runtime/accounts/vault');
+  const vault = new FileAccountVault(new CodexCredentialFile(() => env.CODEX_HOME), home);
+  const file = join(env.CODEX_HOME, 'auth.json');
+  const jwt = claims => 'fixture.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.signature';
+  const auth = id => JSON.stringify({ auth_mode: 'chatgpt', tokens: {
+    account_id: 'provider-workspace-' + id, access_token: jwt({ exp: Math.floor(Date.now() / 1000) - 60 }),
+    id_token: jwt({ 'https://api.openai.com/auth': { chatgpt_account_id: 'provider-workspace-' + id,
+      chatgpt_user_id: 'private-provider-user' } }),
+    refresh_token: 'fixture-refresh-' + id,
+    oauth_provenance: { issuer: 'https://auth.openai.com', client_id: 'app_EMoamEEZ73f0CkXaXp7hrann' },
+  } });
+  const save = async (id, bytes = auth(id)) => {
+    await writeFile(file, bytes);
+    return run(['accounts', 'import', 'codex'], 0);
+  };
+  const first = await save('first');
+  const failed = await save('expired');
+  const mismatched = await save('wrong');
+  const active = auth('second');
+  await save('second', active);
+  const refresh = () => run(['quotas', 'codex', '--all-accounts', '--refresh']);
+  assert.ok(refresh().every(card => card.status === 'auth-required'));
+  await assert.rejects(readFile(trace, 'utf8'), { code: 'ENOENT' });
+  await vault.updateAutoSwitchSettings({ enabled: false, weeklyRemainingThreshold: 5, fiveHourRemainingThreshold: null,
+    lockDurationMinutes: 30, codexBackgroundTokenRefresh: true });
+  const expected = ['available', 'auth-required', 'auth-required', 'auth-required'];
+  assert.deepEqual(refresh().map(card => card.status), expected);
+  assert.deepEqual(refresh().map(card => card.status), expected);
+  const calls = await requests();
+  assert.deepEqual(calls.filter(([host]) => host === 'auth.openai.com').map(row => row[2]).sort(), ['expired', 'first', 'wrong']);
+  const saved = id => join(home, 'accounts', 'codex', 'secrets', id + '.json');
+  assert.equal(JSON.parse(await readFile(saved(first.accountId), 'utf8')).tokens.refresh_token, 'fixture-refresh-replacement');
+  assert.equal(JSON.parse(await readFile(saved(failed.accountId), 'utf8')).tokens.refresh_token, 'fixture-refresh-expired');
+  assert.equal(JSON.parse(await readFile(saved(mismatched.accountId), 'utf8')).tokens.refresh_token, 'fixture-refresh-wrong');
+  assert.equal(await readFile(file, 'utf8'), active);
   await assertRedactedUsageFiles(home);
 });
 

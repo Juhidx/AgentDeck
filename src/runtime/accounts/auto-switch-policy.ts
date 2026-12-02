@@ -10,12 +10,15 @@ export function readAutoSwitchSettings(value: unknown): AutoSwitchSettings | und
   const settings = object(value);
   if (!settings) return;
   const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes, codexDesktopRestart } = settings;
+  const { codexBackgroundTokenRefresh } = settings;
   if (typeof enabled !== 'boolean' || !percentage(weeklyRemainingThreshold) ||
       (fiveHourRemainingThreshold !== null && !percentage(fiveHourRemainingThreshold)) ||
       typeof lockDurationMinutes !== 'number' || !Number.isSafeInteger(lockDurationMinutes) || lockDurationMinutes < 0 ||
-      (codexDesktopRestart !== undefined && !isDesktopRestartMode(codexDesktopRestart))) return;
+      (codexDesktopRestart !== undefined && !isDesktopRestartMode(codexDesktopRestart)) ||
+      (codexBackgroundTokenRefresh !== undefined && typeof codexBackgroundTokenRefresh !== 'boolean')) return;
   return { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes,
-    ...(codexDesktopRestart && { codexDesktopRestart }) };
+    ...(codexDesktopRestart && { codexDesktopRestart }),
+    ...(codexBackgroundTokenRefresh !== undefined && { codexBackgroundTokenRefresh }) };
 }
 
 export function chooseAutoSwitchAccount(cards: readonly AccountQuotaCardSnapshot[], activeId: string,

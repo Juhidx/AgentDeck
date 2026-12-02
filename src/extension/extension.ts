@@ -48,6 +48,7 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   const registry = createQuotaCollectorRegistry({
     copilot, antigravity,
+    allowCodexTokenRefresh: () => !disposed && !accounts.isBusy() && !autoSwitchBlock('codex'),
     codex: new CodexQuotaCollector({ enabled: () => vscode.workspace.getConfiguration('agentDeck.codex').get('fetchResetGrants', false) }),
     claude: new ClaudeQuotaCollector({ enabled: claudeUsageEnabled }),
     onFailure: provider => {
