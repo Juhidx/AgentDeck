@@ -158,7 +158,7 @@ function jobRow(snapshot: FleetSnapshot, id: string, cutoff: number): LiveSessio
   const occurredAt = snapshot.finishedAt ?? heartbeatAt ?? startedAt;
   if (!startedAt || !occurredAt || (status !== 'active' && Date.parse(occurredAt) < cutoff)) return;
   const row: LiveSession = {
-    provider, sessionId: `fleet:${id}`, startedAt, status,
+    provider, sessionId: `fleet:${id}`, startedAt, turnStartedAt: startedAt, status,
     source: provider === 'shell' ? 'shell' : 'fleet',
     last: { kind, occurredAt, sourceEvent },
   };

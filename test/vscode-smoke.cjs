@@ -258,9 +258,11 @@ async function verifyLiveSources(extension) {
   const jobs = join(fleet, 'jobs');
   await mkdir(jobs, { recursive: true });
   const seconds = Math.floor(started / 1000);
-  await writeFile(join(jobs, 'smoke-build.json'), JSON.stringify({
+  const fleetPath = join(jobs, 'smoke-build.json');
+  const job = {
     id: 'smoke-build', agent: 'shell', state: 'running', started: seconds, beat: seconds + 2, step: 1, total: 3,
-  }));
+  };
+  await writeFile(fleetPath, JSON.stringify(job));
   const { storeEvent } = loadedModule(extension, 'dist', 'runtime', 'event-store.js');
   const hook = { provider: 'antigravity', sourceEvent: 'PostToolUse', kind: 'agent.active', occurredAt: time(2000) };
   await storeEvent({ ...hook, sessionId: parent }, runtime);
@@ -270,8 +272,10 @@ async function verifyLiveSources(extension) {
   const setVisible = ActivityPanel.prototype.setVisible;
   const wrapped = new WeakSet();
   let live;
+  let panel;
   ActivityPanel.prototype.setVisible = function (visible) {
     if (visible && !wrapped.has(this)) {
+      panel = this;
       wrapped.add(this);
       const send = this.send;
       this.send = message => {
@@ -292,6 +296,16 @@ async function verifyLiveSources(extension) {
     assert.equal(children[0].displayTitle, undefined);
     assert.deepEqual(live.find(row => row.sessionId === 'fleet:smoke-build').progress, { step: 1, total: 3 });
     console.log('AgentDeck published reconciled Antigravity subagents and Fleet progress to the Live webview.');
+
+    await writeFile(fleetPath, JSON.stringify({ ...job, state: 'done', step: 3, beat: seconds + 3 }));
+    const finished = () => live.find(row => row.sessionId === 'fleet:smoke-build' && row.status === 'finished');
+    for (let attempt = 0; attempt < 40 && !finished(); attempt++) await setTimeout(150);
+    const row = finished();
+    assert.ok(row);
+    await panel.dismissRow({ provider: row.provider, sessionId: row.sessionId, lastOccurredAt: row.last.occurredAt });
+    for (let attempt = 0; attempt < 40 && finished(); attempt++) await setTimeout(150);
+    assert.ok(!live.some(row => row.sessionId === 'fleet:smoke-build'));
+    console.log('AgentDeck removed a dismissed Fleet row from the Live webview payload.');
   } finally {
     ActivityPanel.prototype.setVisible = setVisible;
   }

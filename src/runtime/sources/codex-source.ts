@@ -99,7 +99,7 @@ async function readSubagentRollout(path: string, cutoff: number): Promise<LiveSe
       const startedAt = timestamp(meta?.timestamp) ?? timestamp(header.timestamp);
       if (!sessionId || !parentSessionId || sessionId === parentSessionId || !startedAt) return;
       const row: LiveSession = {
-        provider: 'codex', source: 'rollout', sessionId, parentSessionId, startedAt, status: 'active',
+        provider: 'codex', source: 'rollout', sessionId, parentSessionId, startedAt, turnStartedAt: startedAt, status: 'active',
         last: { kind: 'session.started', sourceEvent: 'SubagentStart', occurredAt: startedAt },
       };
       // The first meta record belongs to the child. Copied records from the
@@ -115,6 +115,7 @@ async function readSubagentRollout(path: string, cutoff: number): Promise<LiveSe
         switch (event?.type) {
           case 'task_started': case 'turn_started':
             row.status = 'active';
+            row.turnStartedAt = occurredAt;
             row.last = { kind: 'agent.active', sourceEvent: 'TurnStarted', occurredAt };
             break;
           case 'task_complete': case 'turn_complete':

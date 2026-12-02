@@ -1,5 +1,6 @@
 (() => {
   const liveList = document.getElementById('live-sessions');
+  const liveFeedback = document.getElementById('live-feedback');
   const liveFilter = document.getElementById('live-filter');
   const liveCount = document.getElementById('live-count');
   const cursorActivity = document.getElementById('cursor-activity');
@@ -128,7 +129,8 @@
 
     const timeline = document.createElement('dl');
     timeline.append(textElement('dt', 'Last action'), eventDetail(row.last));
-    if (row.previous) timeline.append(textElement('dt', 'Before that'), eventDetail(row.previous));
+    const trail = row.trail ?? (row.previous ? [row.previous] : []);
+    if (trail.length) timeline.append(textElement('dt', 'Before that'), ...trail.map(eventDetail));
     if (row.progress) {
       const { step, total } = row.progress;
       timeline.append(textElement('dt', 'Progress'), textElement('dd', total ? `${step} of ${total}` : `Step ${step}`));
@@ -140,8 +142,19 @@
     }
     const started = document.createElement('dd');
     started.append(timeElement(row.startedAt));
-    timeline.append(textElement('dt', 'First seen'), started);
+    timeline.append(textElement('dt', 'Started'), started);
+    if (row.projectLabel) timeline.append(textElement('dt', 'Project'), textElement('dd', row.projectLabel));
     details.append(timeline);
+    if (row.dismissibleAt <= Date.now()) {
+      const remove = textElement('button', 'Remove this row');
+      remove.type = 'button';
+      remove.addEventListener('click', () => {
+        liveFeedback.hidden = true;
+        vscode.postMessage({ type: 'live:dismissSession', provider: row.provider, sessionId: row.sessionId,
+          lastOccurredAt: row.last.occurredAt });
+      });
+      details.append(remove);
+    }
     return details;
   }
 
@@ -252,6 +265,9 @@
       renderLive();
       showProviderActivity(cursorActivity, 'cursor');
       showProviderActivity(kimiActivity, 'kimi');
+    } else if (data?.type === 'live-dismiss-error') {
+      liveFeedback.textContent = 'Could not remove the session row.';
+      liveFeedback.hidden = false;
     } else if (data?.type === 'clear-titles') {
       sessions = sessions.map(({ displayTitle, ...row }) => row);
       renderLive();

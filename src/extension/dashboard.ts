@@ -52,6 +52,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       }
       if (request?.type === 'select-tab' && typeof request.tab === 'string') this.activity.selectTab(request.tab);
       if (request?.type === 'save-alert-settings') void this.activity.saveSettings(request.settings);
+      if (ready && this.view === view && request?.type === 'live:dismissSession') void this.activity.dismissRow(request);
     });
     const visibility = view.onDidChangeVisibility(() => {
       if (this.view === view && ready) {
@@ -279,6 +280,7 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
         <button type="button" data-provider="shell" aria-pressed="false">Shell</button>
       </div>
       <div id="live-sessions">Reading local events…</div>
+      <p id="live-feedback" class="muted" role="status" hidden></p>
     </section>
     <section id="alerts" role="tabpanel" aria-labelledby="tab-alerts" hidden>
       <h2>Notifications</h2>

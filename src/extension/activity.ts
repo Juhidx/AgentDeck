@@ -2,17 +2,18 @@ import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { alertPath, readAlerts, updateAlertSettings } from '../runtime/alerts/store';
 import { eventChangePath } from '../runtime/event-store';
-import { readSessions, SupplementalSessionReader } from '../runtime/live';
+import { dismissSession, readSessions, SupplementalSessionReader } from '../runtime/live';
 import { agentDeckHome, antigravityHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
 import { SessionTitleReader, TitleCandidate, supportsTitle, titleKey } from '../runtime/session-titles';
 import { AntigravitySubagentReader } from '../runtime/sources/antigravity-source';
 import { AlertSettings, AlertSnapshot } from '../shared/alerts';
-import { LiveSession } from '../shared/sessions';
+import { dismissibleAt, LiveSession } from '../shared/sessions';
 
-type ActivityMessage = { type: 'live'; rows: LiveSession[] } | { type: 'alerts'; snapshot: AlertSnapshot } |
+type LiveRow = LiveSession & { dismissibleAt: number };
+type ActivityMessage = { type: 'live'; rows: LiveRow[] } | { type: 'alerts'; snapshot: AlertSnapshot } |
   { type: 'alert-settings-saved'; settings: AlertSettings } |
-  { type: 'live-error' | 'alerts-error' | 'alert-settings-error' | 'clear-titles' };
+  { type: 'live-error' | 'live-dismiss-error' | 'alerts-error' | 'alert-settings-error' | 'clear-titles' };
 
 export class ActivityPanel {
   private readonly home = agentDeckHome();
@@ -25,6 +26,7 @@ export class ActivityPanel {
   private alertStamp: string | undefined;
   private nextSupplementalRead = 0;
   private supplementalRows: LiveSession[] = [];
+  private liveRows = new Map<string, LiveRow>();
   private titlesEnabled = true;
   private maskTitleEmails = true;
   private titleReader: SessionTitleReader;
@@ -101,6 +103,20 @@ export class ActivityPanel {
     }
   }
 
+  async dismissRow(request: Record<string, unknown>): Promise<void> {
+    const { provider, sessionId, lastOccurredAt } = request;
+    if (!this.watching || !this.showingLive || typeof provider !== 'string' || typeof sessionId !== 'string') return;
+    const row = this.liveRows.get(`${provider}:${sessionId}`);
+    if (!row || row.provider !== provider || row.sessionId !== sessionId ||
+        row.last.occurredAt !== lastOccurredAt || row.dismissibleAt > Date.now()) return;
+    try {
+      await dismissSession(row, this.home);
+      await this.poll();
+    } catch {
+      if (this.watching) this.send({ type: 'live-dismiss-error' });
+    }
+  }
+
   private async poll(): Promise<void> {
     if (!this.watching || this.reading) return;
     this.reading = true;
@@ -129,10 +145,13 @@ export class ActivityPanel {
       if (generation !== this.titleGeneration || liveTab !== this.showingLive) return;
       if (!this.watching) return;
       this.eventStamp = next;
-      this.send({ type: 'live', rows: showTitles && this.showingLive ? rows.map(row => {
-        const displayTitle = this.titles.get(titleKey(row));
-        return displayTitle ? { ...row, displayTitle } : row;
-      }) : rows });
+      const liveRows = rows.map(row => {
+        const displayTitle = showTitles ? this.titles.get(titleKey(row)) : undefined;
+        const liveRow = { ...row, dismissibleAt: dismissibleAt(row) };
+        return displayTitle ? { ...liveRow, displayTitle } : liveRow;
+      });
+      this.liveRows = new Map(liveRows.map(row => [titleKey(row), row]));
+      this.send({ type: 'live', rows: liveRows });
     } catch {
       if (this.watching) this.send({ type: 'live-error' });
     }

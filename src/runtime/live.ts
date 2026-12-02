@@ -1,7 +1,7 @@
 import { LiveSession, sessionRows } from '../shared/sessions';
-import { recentEvents } from './event-store';
+import { publishActivityChange, recentEvents } from './event-store';
 import { agentDeckHome } from './paths';
-import { readStoredSessions } from './session-store';
+import { clearSessionDismissal, readStoredSessions, storeSessionDismissal } from './session-store';
 import { AntigravitySubagentReader } from './sources/antigravity-source';
 import { CodexSubagentReader } from './sources/codex-source';
 import { FleetJobReader } from './sources/fleet';
@@ -10,8 +10,8 @@ export async function readSessions(home = agentDeckHome(), supplementalRows?: re
   const [stored, recent, supplemental] = await Promise.all([
     readStoredSessions(home), recentEvents(home, 300), supplementalRows ?? new SupplementalSessionReader().read(),
   ]);
-  const projected = new Set(stored.map(event => `${event.provider}:${event.sessionId}`));
-  const native = sessionRows([...stored, ...recent.filter(event => !projected.has(`${event.provider}:${event.sessionId}`))]);
+  const projected = new Set(stored.events.map(sessionKey));
+  const native = sessionRows([...stored.events, ...recent.filter(event => !projected.has(sessionKey(event)))]);
   const rows = new Map(supplemental.map(row => [sessionKey(row), row]));
   for (const hook of native) {
     const key = sessionKey(hook);
@@ -21,12 +21,35 @@ export async function readSessions(home = agentDeckHome(), supplementalRows?: re
       continue;
     }
     const row = log.last.occurredAt > hook.last.occurredAt ? { ...log } : { ...hook };
+    const latestTurn = [log.turnStartedAt, hook.turnStartedAt].filter(time => time !== undefined).sort().at(-1);
+    if (latestTurn) row.turnStartedAt = latestTurn;
+    if (row.last === log.last) {
+      row.previous = hook.last;
+      row.trail = [hook.last, ...(hook.trail ?? [])].slice(0, 5);
+    }
     const parent = hook.parentSessionId ?? log.parentSessionId;
     if (parent) row.parentSessionId = parent;
     if (hook.isSubagent || log.isSubagent) row.isSubagent = true;
     rows.set(key, row);
   }
-  return [...rows.values()].sort((a, b) => b.last.occurredAt.localeCompare(a.last.occurredAt));
+  const visible: LiveSession[] = [];
+  const clearing: Promise<void>[] = [];
+  for (const row of rows.values()) {
+    const dismissal = stored.dismissalFor(row);
+    if (dismissal) {
+      // Tools, late completion callbacks, and heartbeat updates cannot revive a row.
+      if (!row.turnStartedAt || row.turnStartedAt <= dismissal.through) continue;
+      clearing.push(clearSessionDismissal(row, dismissal, home).catch(() => undefined));
+    }
+    visible.push(row);
+  }
+  await Promise.all(clearing);
+  return visible.sort((a, b) => b.last.occurredAt.localeCompare(a.last.occurredAt));
+}
+
+export async function dismissSession(row: LiveSession, home: string): Promise<void> {
+  await storeSessionDismissal(row, home);
+  await publishActivityChange(home);
 }
 
 export class SupplementalSessionReader {
@@ -43,6 +66,6 @@ export class SupplementalSessionReader {
   }
 }
 
-function sessionKey(row: LiveSession): string {
+function sessionKey(row: Pick<LiveSession, 'provider' | 'sessionId'>): string {
   return `${row.provider}:${row.sessionId}`;
 }

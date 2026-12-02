@@ -90,7 +90,7 @@ Replace ad-hoc string messages and provider sniffing (`dashboard.ts` / `media/da
 | `ui:openAnalytics` | `{ provider?: Provider, accountId?: string, tab?: AnalyticsViewTab }` | Open or reveal the singleton Main Editor `"AgentDeck: Usage Analytics"` `WebviewPanel` pre-selected to the requested provider, account, and view. *(Only addition to sidebar RPC; `ExtensionToWebview` stays unchanged.)* |
 | `ui:copySummary` | `{}` | Copy formatted plain-text quota summary to clipboard. |
 | `ui:showDiagnostics` | `{}` | Open AgentDeck Diagnostics report (Output channel / markdown preview). |
-| `live:dismissSession` | `{ provider: Provider, sessionId: string }` | Dismiss a finished/stale row (`Remove this row`). |
+| `live:dismissSession` | `{ provider: Provider \| 'shell', sessionId: string, lastOccurredAt: string }` | Dismiss a ready or finished row, or an active or waiting row with no activity for 24 hours. The last action timestamp identifies the displayed row. |
 | `alerts:patchSettings` | `{ patch: Partial<AlertSettings> }` | Instant auto-save of a single toggled setting (optimistic UI with revert on error — no separate "Save" submit button). |
 | `alerts:toggleSnooze` | `{ minutes?: number }` | Toggle quick snooze / mute from header bell or pinned bottom strip. |
 | `accounts:read` | `{ provider, requestId }` | Read drawer metadata on open, provider change, or completion of an account action. |

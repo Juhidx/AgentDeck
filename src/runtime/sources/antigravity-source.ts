@@ -221,6 +221,7 @@ async function readTranscriptActivity(file: TranscriptFile): Promise<TranscriptA
   let spawnAt: number | undefined;
   let status: LiveSession['status'] = 'active';
   let lastAt = start;
+  let turnStartedAt = start;
   for (const line of [...head, ...tail]) {
     if (!/"(?:USER_INPUT|PLANNER_RESPONSE|GENERIC)"/.test(line)) continue;
     const record = parseTranscriptLine(line);
@@ -235,6 +236,7 @@ async function readTranscriptActivity(file: TranscriptFile): Promise<TranscriptA
       }
     } else if (record?.type === 'USER_INPUT') {
       spawnAt = undefined;
+      if (turnStartedAt === undefined || time > turnStartedAt) turnStartedAt = time;
       if (lastAt === undefined || time >= lastAt) {
         status = 'active';
         lastAt = time;
@@ -250,11 +252,12 @@ async function readTranscriptActivity(file: TranscriptFile): Promise<TranscriptA
       spawnAt = undefined;
     }
   }
-  if (subagent && start !== undefined && lastAt !== undefined) {
+  if (subagent && start !== undefined && lastAt !== undefined && turnStartedAt !== undefined) {
     const finished = status === 'finished';
     activity.row = {
       provider: 'antigravity', source: 'agyfeed', sessionId: file.sessionId, isSubagent: true, status,
       startedAt: new Date(start).toISOString(),
+      turnStartedAt: new Date(turnStartedAt).toISOString(),
       last: {
         kind: finished ? 'agent.finished' : 'agent.active',
         sourceEvent: finished ? 'SubagentStop' : 'SubagentStart',

@@ -40,9 +40,15 @@ export async function storeEvent(event: AgentEvent, home = agentDeckHome()): Pro
     return;
   }
   await storeSessionEvent(event, home);
-  // Readers compare opaque tokens, so concurrent publishers need no shared counter or lock.
-  await writeAtomically(eventChangePath(home), `${Date.now()}-${randomUUID()}`, { tempDir });
+  await publishActivityChange(home, tempDir);
   await maintainEvents(paths).catch(() => undefined);
+}
+
+export async function publishActivityChange(home: string, tempDir?: string): Promise<void> {
+  const path = eventChangePath(home);
+  if (!tempDir) await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  // Readers compare opaque tokens, so concurrent publishers need no shared counter or lock.
+  await writeAtomically(path, `${Date.now()}-${randomUUID()}`, tempDir ? { tempDir } : {});
 }
 
 export async function recentEvents(home = agentDeckHome(), limit = 50): Promise<AgentEvent[]> {

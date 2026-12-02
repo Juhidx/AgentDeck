@@ -172,6 +172,53 @@ test('dashboard activity refreshes on new events and persists only changed alert
   assert.notEqual(secondToken, firstToken);
 });
 
+test('Live dismisses a completed row until a new turn and preserves the hook timeline', async t => {
+  const { home, env } = await tempHome(t);
+  const previous = process.env.AGENTDECK_HOME;
+  process.env.AGENTDECK_HOME = home;
+  const messages = [];
+  const panel = new ActivityPanel(message => messages.push(message), () => [env.ANTIGRAVITY_HOME], { read: async () => [] });
+  t.after(() => {
+    panel.setVisible(false);
+    if (previous === undefined) delete process.env.AGENTDECK_HOME;
+    else process.env.AGENTDECK_HOME = previous;
+  });
+  const { readSessionEvents } = require('../dist/runtime/session-store');
+  const base = { provider: 'codex', sessionId: 'dismissed-chat' };
+  const start = Date.now() - 10_000;
+  const send = (offset, kind, sourceEvent, turnId) => storeEvent({
+    ...base, kind, sourceEvent, turnId, occurredAt: new Date(start + offset).toISOString(),
+  }, home);
+  await send(0, 'agent.active', 'UserPromptSubmit', 'first-turn');
+  for (let index = 1; index <= 6; index++) {
+    await storeEvent({ ...base, kind: 'agent.active', sourceEvent: 'PostToolUse', turnId: 'first-turn',
+      toolCallId: `tool-${index}`, occurredAt: new Date(start + index).toISOString() }, home);
+  }
+  await send(1000, 'agent.finished', 'Stop', 'first-turn');
+
+  panel.selectTab('live');
+  panel.setVisible(true);
+  const latest = () => messages.findLast(message => message.type === 'live');
+  const row = (await eventually(() => latest()?.rows[0]));
+  assert.equal(row.status, 'finished');
+  assert.equal(row.trail.length, 5);
+  const request = { ...base, lastOccurredAt: row.last.occurredAt };
+  await panel.dismissRow({ ...request, lastOccurredAt: 'stale-row' });
+  assert.equal(runCli(env, 'sessions').length, 1);
+  const originalEvents = await readSessionEvents(base, home);
+  await panel.dismissRow(request);
+  await eventually(() => latest()?.rows.length === 0);
+  assert.deepEqual(await readSessionEvents(base, home), originalEvents);
+
+  await send(2000, 'agent.finished', 'Stop');
+  assert.deepEqual(runCli(env, 'sessions'), []);
+  await send(3000, 'agent.active', 'UserPromptSubmit', 'second-turn');
+  const reopened = await eventually(() => latest()?.rows.find(row => row.status === 'active'));
+  assert.equal(reopened.sessionId, base.sessionId);
+  await panel.dismissRow(request);
+  assert.equal(runCli(env, 'sessions').length, 1);
+});
+
 test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook event', async t => {
   const { home, env } = await tempHome(t);
   const original = Object.fromEntries(['AGENTDECK_HOME', 'CODEX_HOME', 'FLEET_DIR', 'ANTIGRAVITY_HOME'].map(key => [key, process.env[key]]));
@@ -218,6 +265,14 @@ test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook 
   await eventually(() => messages.find(message => message.type === 'live' && message.rows[0]?.status === 'finished'));
   await assert.rejects(stat(tokenPath), { code: 'ENOENT' });
   assert.equal(await readFile(path, 'utf8'), finished);
+  const completed = messages.findLast(message => message.type === 'live').rows[0];
+  await panel.dismissRow({ provider: completed.provider, sessionId: completed.sessionId,
+    lastOccurredAt: completed.last.occurredAt });
+  assert.ok(!runCli(env, 'sessions').some(row => row.sessionId === 'fleet:build'));
+  assert.equal(await readFile(path, 'utf8'), finished);
+  await writeFile(path, JSON.stringify({ ...build, started: started + 22, beat: started + 23 }));
+  await eventually(() => messages.findLast(message => message.type === 'live').rows
+    .some(row => row.sessionId === 'fleet:build' && row.status === 'active'));
 });
 
 test('Live follows durable Fleet pointers to in-workspace job metadata and ignores unsafe pointers', async t => {

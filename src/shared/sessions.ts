@@ -14,9 +14,15 @@ export interface LiveSession {
   heartbeatAt?: string;
   status: SessionStatus;
   startedAt: string;
+  turnStartedAt?: string;
   last: Pick<AgentEvent, 'kind' | 'sourceEvent' | 'occurredAt'>;
   previous?: LiveSession['last'];
   trail?: LiveSession['last'][];
+}
+
+export function dismissibleAt(row: LiveSession): number {
+  const last = Date.parse(row.last.occurredAt);
+  return row.status === 'active' || row.status === 'waiting' ? last + 24 * 60 * 60 * 1000 : last;
 }
 
 interface Timeline {
@@ -35,11 +41,16 @@ export function sessionRows(events: AgentEvent[]): LiveSession[] {
     if (timeline && shouldIgnore(timeline, event)) continue;
 
     const nextStatus = statusFor(event, timeline?.row.status);
+    const newTurn = kind === 'session.started' || (isPromptEvent(event) &&
+      (event.turnId ? event.turnId !== timeline?.currentTurn :
+        sourceEvent !== 'PreInvocation' || !timeline || timeline.row.status === 'ready' || terminal(timeline.row.status)));
+    const turnStartedAt = newTurn ? occurredAt : timeline?.row.turnStartedAt;
     const row: LiveSession = {
       provider: event.provider, sessionId: event.sessionId, status: nextStatus,
       startedAt: kind === 'session.started' ? occurredAt : timeline?.row.startedAt ?? occurredAt,
       last: { kind, sourceEvent, occurredAt },
     };
+    if (turnStartedAt) row.turnStartedAt = turnStartedAt;
     const parent = event.parentSessionId ?? timeline?.row.parentSessionId;
     if (parent) row.parentSessionId = parent;
     if (timeline) {
