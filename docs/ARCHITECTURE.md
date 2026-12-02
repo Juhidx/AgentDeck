@@ -154,14 +154,14 @@ Statuses reflect the verified codebase state on `main`: `[DONE]` (implemented & 
 | `input.ts`, `command-line.ts` | `[DONE]` | Bounded stdin read timeout (`1500ms` default; `1000ms` for 3s-capped hooks) and native Windows quoting where safe (reserving PowerShell `-EncodedCommand` strictly where mixed-shell quoting requires it). |
 | `launcher.ts` & `install.ts` | `[EXTEND]` | Stable `launcher.cjs`, hashed immutable releases, 7d pruning, downgrade guard, standalone-Node VSIX auto-bootstrap, bundled legal notices (`LICENSE`, `THIRD-PARTY-NOTICES.md`, `smol-toml/LICENSE`), and `agentdeck uninstall`. Extend `launcher.ts` fallback for Antigravity hooks & MCP routes in Milestones D–E. |
 | `event-store.ts` | `[DONE]` | Stages temp files in `~/.agentdeck/.tmp/`, publishes lock-free unique change token (`${Date.now()}-${randomUUID()}`) to `events/.seq`, and handles multi-turn subagent dedupe without suppressing 2nd+ turns. |
-| `live.ts` + `session-store.ts` | `[EXTEND]` | Per-session files (`~/.agentdeck/sessions/{sha256(provider:sessionId)}.json`, zero global lock contention, immune to >300-event eviction). Extend in Milestone D to reconcile `~/.fleet/jobs/`, Codex forked rollouts (`ordinal: 0`), Antigravity `AgyFeed`, `projectLabel` basename, `contextPercent`, `accountLabel`, and `dismissedAt`. |
+| `live.ts` + `session-store.ts` | `[EXTEND]` | Per-session files (`~/.agentdeck/sessions/{sha256(provider:sessionId)}.json`, zero global lock contention, immune to >300-event eviction). Extend in Milestone D to reconcile `~/.fleet/jobs/`, Codex forked rollouts (`ordinal: 0`), Antigravity `AgyFeed`, unified parent→child & multi-agent worker trees (`parentProvider`, `parentSessionId`, `parentJobId`, `relayJobId` dedupe + detached survivor promotion), `projectLabel` basename, `contextPercent`, `accountLabel`, and `dismissedAt`. |
 | `session-titles.ts` | `[EXTEND]` | Keeps an in-memory `sessionId → { transcriptPath, mtimeMs, title }` cache, strips XML wrappers, and redacts secrets and emails. Reads Codex `response_item`/`event_msg` and Antigravity `USER_INPUT` for conversation context. Milestone D adds Live correlation and `$CODEX_HOME/session_index.jsonl` support. |
 | `hooks/*` | `[EXTEND]` | OOP reference subsystem (`HookProviderAdapter` → `JsonHookAdapter` → `GroupedJsonHookAdapter` + `CursorHookAdapter` + `KimiHookAdapter`, `HookProviderRegistry`, `HookMigrationService`, `HookDispatcher`) with token-based legacy matching and array-order preservation. Remaining: add `AntigravityHookAdapter extends JsonHookAdapter` (`hooks/antigravity.ts`, owned `"agentdeck"` namespace, `--replace-legacy` cleaning `"snitch"`/`Notifier` while preserving `PreInvocation`) and Copilot best-effort MCP `notify`. |
 | `quotas/*` + `quota-cache.ts`, `quota-scope.ts`, `quota-history.ts`, `claude-statusline.ts` | `[EXTEND]` | The typed collector registry and shared cache scope readings by provider, profile and account. The default cache uses `{provider}-{profileHash}.json` and named accounts use `{provider}-{profileHash}-{accountId}.json`. The Codex source inventories rollouts, skips empty day folders, reads up to ten contexts, and supports opt-in reset grants. Claude merges passive `statusLine` with opt-in read-only OAuth usage and grants, including a `curl` transport retry and default-profile macOS Keychain lookup. The standalone saved-account commands read verified Codex and opt-in Claude OAuth accounts through separate cache namespaces and keep account-scoped history. Claude exposes the last saved quota observation with an opt-in hint when remote reads are disabled. Antigravity verifies quota ownership for concurrent signed-in hubs and retains each account's last verified reading. The profile keeps up to ten transcript contexts and offers an opt-in CLI fallback for unscoped reads. Copilot resolves VS Code GitHub sign-in, `gh` and local auth. Quota history keeps cycle boundaries for 180 days and drives `calculateQuotaPace`. |
 | `quota-resets.ts`, `quota-reset-watcher.ts` | `[EXTEND]` | Scoped by `(provider, profileHash, accountId)`, 60s jitter dedupe bucket, settings re-check inside loop (exits when disabled), transient I/O retry, and non-blocking desktop delivery spawn. Verified Codex and Claude saved-account readings schedule active and inactive deadlines with masked labels. A verified active account takes ownership of a matching profile deadline and preserves its existing alert ID if delivery has started. |
 | `alerts/{store,router,desktop}.ts` & `focus.ts` | `[EXTEND]` | Detached `deliver-alert` strictly via `installedRuntime(home).node` + `launcherPath(home)` (never Electron `process.execPath`), `PATH`-resolved `notify-send`, `-2000ms` NTFS clock-skew tolerance + `utimes` lease. Extend for `lowQuota`, `autoSwitch`, `relayJob`, and `snoozedUntil`. |
 | `accounts/*` | `[EXTEND]` | The vault registry provides versioned indexes, atomic imports, manual switching, backup, and restore for file-based Codex and Claude profiles. Switch and restore share a validated replacement and recovery path. The ten-backup store supports listing and preserves a selected backup through failed restores. VS Code and the CLI import credential-bearing Shared JSON from Codex Accounts Manager and Codex sign-in backups. Codex browser onboarding runs the installed CLI's OAuth PKCE flow in a temporary file-based profile and adds the result through the same vault without switching. The quota collectors reuse vault identity checks before reading a saved account. VS Code refreshes and displays separate quota cards and evaluates opt-in automatic switching against fresh, account-specific readings. The vault rechecks the local identity, persists the lock with the credential replacement, and preserves it on recovery. Successful automatic switches use the shared alert router and desktop settings. Codex switch and restore entry points also apply the saved desktop restart mode for the default Codex profile. Antigravity uses a redacted index and a live hub identity check for guided sign-in and switching. Opt-in Codex token renewal applies to eligible inactive vault credentials during quota collection. Diagnostics report unsupported switching for the default Claude macOS Keychain profile. |
-| `relay/*` | `[NEW]` | OOP `RelayProviderAdapter` & `ProcessSupervisor` subsystem: unified Frenemy 5-CLI stdio MCP servers (`codex`, `claude`, `agy`, `copilot` piped stdin + best-effort `notify` tool, `kimi` upgraded to durable parity), per-call `model`/`reasoning_effort`, `timeout_seconds = 0` + 24h silence + non-breakaway Windows Job Object supervisor cached ONCE under `~/.agentdeck/bin/` (compiled on-demand via built-in .NET `csc.exe`) / POSIX PGID, isolated write workspaces (`staged → running → quiescing → verified_stopped → applied/abandoned/recovered/drift_blocked/scope_rejected`), `~/.fleet/jobs/` discovery pointers, and MCP config migration (`agentdeck mcp ...`). |
+| `relay/*` | `[NEW]` | OOP `RelayProviderAdapter` & `ProcessSupervisor` subsystem: unified Frenemy 5-CLI stdio MCP servers (`codex`, `claude`, `agy`, `copilot` piped stdin + best-effort `notify` tool, `kimi` upgraded to durable parity), per-call `model`/`reasoning_effort`, `timeout_seconds = 0` + 24h silence + non-breakaway Windows Job Object supervisor cached ONCE under `~/.agentdeck/bin/` (compiled on-demand via built-in .NET `csc.exe`) / POSIX PGID, isolated write workspaces (`staged → running → quiescing → verified_stopped → applied/abandoned/recovered/drift_blocked/scope_rejected`), `~/.fleet/jobs/` discovery pointers with parent lineage (`parentProvider`, `parentSessionId`, `parentJobId`) + child env propagation (`AGENTDECK_PARENT_*`, `AGENTDECK_RELAY_JOB_ID`), and MCP config migration (`agentdeck mcp ...`). |
 | `analytics/*` | `[NEW]` | OOP Deep Usage Analytics engine (`collector.ts`, `claude.ts`, `codex.ts`, `antigravity.ts`, `copilot.ts`, `hook-activity.ts`, `registry.ts`, `pricing.ts`, `insights.ts`, `exporter.ts`, `advice.ts`, `milestones.ts`, `worker.ts`, `worker-client.ts`, `coordinator.ts`). Stores unified timezone-agnostic UTC-hour indices under `~/.agentdeck/analytics/{provider}-{homeHash}.index.json`; runs `node:worker_threads` offloads (`__dirname`-relative); enforces provider-native token semantics (Claude 4-bucket + 5m/1h TTL; Codex `input` includes cached; Antigravity `input` is fresh-only), 4-mode pricing + manual LiteLLM cache, deterministic insights, optional WeakMap-sealed BYOK advice, non-summing Compare, preview-first SVG/Markdown/CSV/JSON exports, decoupled vector-only milestones, and value-free local data controls. |
 
 ### 3.1 Canonical Shared Domain Contracts (`src/shared/`)
@@ -231,6 +231,28 @@ export interface ProviderAccountsState {
   accounts: AccountSummary[];
 }
 
+// src/shared/live.ts — Unified parent -> child & multi-agent worker tree
+export type LiveWorkerOrigin = 'subagent' | 'relay' | 'swarm';
+
+export interface LiveWorkerLineage {
+  origin: LiveWorkerOrigin;           // Native subagent, MCP Relay delegation, or swarm/workflow worker
+  parentProvider: Provider;
+  parentSessionId: string;
+  parentJobId?: string;               // For chained delegation (Parent -> Child -> Grandchild)
+  relayJobId?: string;                // Merges ~/.fleet/jobs pointer + child hook events into 1 node
+  viaLabel?: string;                  // Breadcrumb when flattened beyond inline depth 2 (e.g. "via AG")
+  detachedFromParent?: boolean;       // True when promoted to top-level after parent ended/dismissed
+}
+
+export interface LiveWorkerSummary {
+  runningCount: number;
+  waitingCount: number;
+  completedCount: number;
+  failedCount: number;
+  activeProviders: Provider[];        // Distinct providers currently running/waiting under this parent
+  latestAction?: string;              // Compact preview for collapsed parent card strip
+}
+
 // src/shared/relay.ts — Durable no-kill jobs & isolated write workspaces
 export type QuiescenceState = 'active' | 'quiescing' | 'verified_stopped' | 'orphaned' | 'unknown';
 export type WorkspaceLifecycleState =
@@ -243,6 +265,9 @@ export interface DurableJobSummary {
   provider: 'codex' | 'claude' | 'antigravity' | 'copilot' | 'kimi';
   route: string;                      // e.g. "agy -> codex work"
   workdirLabel: string;               // Workspace basename for display
+  parentProvider?: Provider;          // Stamped from invoking driver session / inherited env
+  parentSessionId?: string;           // Links cross-provider Relay worker under parent Live card
+  parentJobId?: string;               // Preserves lineage across nested multi-agent delegation
   model?: string;
   reasoningEffort?: string;
   timeoutSeconds: number;             // 0 = unlimited (default)

@@ -137,7 +137,10 @@ stateDiagram-v2
 1. **Multi-Turn Subagent Rule:** `event-store.ts` and `alerts/router.ts` ONLY treat `parentSessionId` as a strong deduplication key without `turnId` for lifecycle-once events (`SubagentStart`, `SubagentStop`). Multi-turn subagents emitting `UserPromptSubmit` / `Stop` without `turnId` must NOT be suppressed.
 2. **Per-Session Storage (Zero Global Lock Contention):** Store one compact file per session (`~/.agentdeck/sessions/{sha256(provider:sessionId)}.json`) holding `last` (1 latest action) + `trail` (up to 5 prior actions = 6 total, never duplicating `last`), `turnStartedAt` (for `minimumDurationSeconds`), `projectLabel` (basename only), `contextPercent`, `accountLabel`, and `dismissedAt`. Sibling sessions never lock against each other and 300+ tool calls on session A can never evict active/24h-silent session B; inactive sessions prune after 7 days.
 3. **Lock-Free Change Notification:** After publishing an event file (staged in `~/.agentdeck/.tmp/`), write a unique token `${Date.now()}-${randomUUID()}` atomically to `events/.seq`. `ActivityPanel` watches `.seq` (no read-modify-write, no lock, no NTFS 15.6ms `mtime` race).
-4. **Source Reconciliation:** Merge hook events and log readers (`AgyFeed`, Codex forked rollouts, `~/.fleet`) by `(provider, sessionId)`: Antigravity subagents (`SYSTEM_MESSAGE` / non-`USER_EXPLICIT`) stay owned by the unified Antigravity reader; Codex forked rollouts preserve their `ordinal: 0` subagent `session_meta` instead of letting the parent's `ordinal: 1` `session_meta` overwrite `meta.id`. Dismissing a row (`Remove this row`) sets `dismissedAt` on the session projection without deleting underlying provider logs; a subsequent new turn clears `dismissedAt`.
+4. **Source Reconciliation:** Merge hook events and log readers (`AgyFeed`, Codex forked rollouts, `~/.fleet`) by `(provider, sessionId)` and `relayJobId`: Antigravity subagents (`SYSTEM_MESSAGE` / non-`USER_EXPLICIT`) stay owned by the unified Antigravity reader; Codex forked rollouts preserve their `ordinal: 0` subagent `session_meta` instead of letting the parent's `ordinal: 1` `session_meta` overwrite `meta.id`. Dismissing a row (`Remove this row`) sets `dismissedAt` on the session projection without deleting underlying provider logs; a subsequent new turn clears `dismissedAt`.
+5. **Unified Parent → Child & Multi-Agent Worker Tree:** Both same-provider subagents (`SubagentStart`, Codex forked rollouts, `AgyFeed` / `/swarm` / `run_workflow`) and cross-provider AgentDeck MCP Relay delegations (`Codex → Antigravity`, `Antigravity → Claude`, parallel fan-out) resolve into one `children[]` tree under their verified parent card:
+   - **Deterministic Lineage (Zero Fragile Guessing):** AgentDeck Relay stamps `parentProvider`, `parentSessionId`, and `parentJobId` on `~/.fleet/jobs/{jobId}.json` and injects `AGENTDECK_PARENT_PROVIDER`, `AGENTDECK_PARENT_SESSION_ID`, `AGENTDECK_PARENT_JOB_ID`, and `AGENTDECK_RELAY_JOB_ID` into the spawned child process environment. Child hooks carry `relayJobId` back into `EventStore`, merging the `~/.fleet` job and child hook session into **one single nested child node** (never duplicate rows). Independent peer sessions without verified parent lineage (e.g., two agents started separately by the user in different terminals on the same workspace) remain top-level sibling cards.
+   - **Depth Cap & Detached Survivor Promotion:** Render up to 2 levels inline (`Parent → Child → Grandchild`) and flatten deeper descendants under their depth-2 ancestor with a `via <provider>` breadcrumb. If a parent session ends or is dismissed while any durable no-kill child worker is still running/waiting, automatically promote the still-active child to a top-level card marked `Detached from <Parent>` so no active background worker becomes invisible.
 
 ---
 
@@ -256,12 +259,12 @@ sequenceDiagram
   DRV->>MCP: ask_{agent}_write_start(prompt, workdir, allowed_files, model?, reasoning_effort?, timeout_seconds=0)
   MCP->>DJ: Validate paths + idempotency_key + check quota advisory (>=80% warn) + stage isolated workspace
   DJ->>RUN: Spawn detached runner (timeout_seconds=0 => unlimited, maxSilenceS=86400)
-  DJ->>FL: Write ~/.fleet/jobs discovery pointer { jobId, workdir, durableRunDir }
+  DJ->>FL: Write ~/.fleet/jobs discovery pointer { jobId, workdir, durableRunDir, parentProvider?, parentSessionId?, parentJobId? }
   DJ-->>MCP: Return { job_id, workspace_job_id, status: running } immediately
   MCP-->>DRV: Immediate return (survives MCP timeout, relay restart, VS Code close)
 
   RUN->>SUP: Launch target CLI atomically inside non-breakaway Job Object or POSIX PGID
-  SUP->>WRK: Execute with piped stdin (Copilot), isolated cwd, model & effort flags
+  SUP->>WRK: Execute with piped stdin (Copilot), isolated cwd, model/effort flags, and AGENTDECK_PARENT_* + AGENTDECK_RELAY_JOB_ID env
   loop While worker runs (even silent for hours)
     RUN->>FL: Update heartbeat + persist stdout.log, stderr.log, runner.log
     Note over RUN,WRK: timeout_seconds=0 => NEVER kill on silence or elapsed time
@@ -289,7 +292,7 @@ sequenceDiagram
 ### Non-Negotiable Delegation & MCP Migration Guarantees
 1. **Default Unlimited Runtime:** `timeout_seconds` defaults to **`0`** (no watchdog kill) with `maxSilenceS = 86400` (24h) across all 5 adapters — including **Kimi** (upgraded from Frenemy 2.0.0's sync-only 570s cap).
 2. **Honest Windows Containment (Zero `node-gyp`):** Carry over Frenemy 2.0.0's C# non-breakaway Windows Job Object supervisor (`KILL_ON_JOB_CLOSE`), compiled on-demand via built-in .NET `csc.exe` and cached **once per user** under `~/.agentdeck/bin/windows-job-supervisor-{hash}.exe` (NOT inside each project repo), while keeping per-run state in `{project}/.worker-state/durable-jobs/runs/{id}/`.
-3. **Cross-Workspace Discovery:** Every durable job writes a lightweight pointer `{ jobId, workdir, durableRunDir }` in `~/.fleet/jobs/` so the `Relay` tab discovers all running and recent durable jobs regardless of which folder VS Code has open.
+3. **Cross-Workspace Discovery & Parent-Child Lineage:** Every durable job writes a lightweight pointer `{ jobId, workdir, durableRunDir, parentProvider?, parentSessionId?, parentJobId? }` in `~/.fleet/jobs/` and propagates `AGENTDECK_PARENT_PROVIDER`, `AGENTDECK_PARENT_SESSION_ID`, `AGENTDECK_PARENT_JOB_ID`, and `AGENTDECK_RELAY_JOB_ID` to the child environment so the `Relay` tab discovers jobs across workspaces and the `Live` tab nests cross-provider & multi-agent children cleanly under their parent without duplicating child hook rows.
 4. **MCP Migration Safety:** `agentdeck mcp plan|apply|remove|rollback <agent> [--replace-legacy]` migrates legacy Frenemy MCP registrations to `launcher.cjs mcp <agent>` using the same dry-run diff, base64 backup, concurrent-edit hash check, and unrelated-server preservation guarantees as `agentdeck hooks`.
 5. **Sync Backstops & Quota Advisory:** Preserve `agy`'s high sync backstop (`tool_timeout_sec = 3600`) and startup-retry/lock serialization. Surface non-blocking `QuotaAdvisory` warnings when a target adapter's active account is `>=80%` weekly used.
 
