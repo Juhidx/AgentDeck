@@ -44,9 +44,10 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!disposed) output.appendLine(`${quotaProviderNames[provider]} quota refresh failed.`);
     },
   });
-  const vaults = createAccountVaultRegistry(undefined, message => {
+  const warnAccountVault = (message: string) => {
     if (!disposed) output.appendLine(message);
-  });
+  };
+  const vaults = createAccountVaultRegistry(undefined, warnAccountVault);
   const runtimeSync = syncInstalledRuntime();
   const autoSwitch = new AutoSwitchCoordinator(vaults, provider => !disposed && !accounts.isBusy() && !autoSwitchBlock(provider),
     provider => { if (!disposed) output.appendLine(`${quotaProviderNames[provider]} automatic account switch could not finish.`); });
@@ -79,7 +80,7 @@ export function activate(context: vscode.ExtensionContext): void {
   };
   const accounts: AccountManager = new AccountManager(vaults, () => scheduler.refreshAfterCurrent(), message => {
     if (!disposed) dashboard.publishAccountMessage(message);
-  });
+  }, undefined, warnAccountVault);
 
   context.subscriptions.push(
     new EditorFocusReporter(),
@@ -88,6 +89,7 @@ export function activate(context: vscode.ExtensionContext): void {
       disposed = true;
       scheduler.dispose();
     }),
+    accounts,
     vscode.window.onDidChangeWindowState(state => scheduler.setFocus(state.focused)),
     vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration('agentDeck.refresh')) scheduler.configure(refreshSettings());

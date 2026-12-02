@@ -1,11 +1,12 @@
 const assert = require('node:assert/strict');
 const { execFile, spawnSync } = require('node:child_process');
-const { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } = require('node:fs/promises');
+const { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { promisify } = require('node:util');
 const { FileAccountVault } = require('../dist/runtime/accounts/vault');
+const { CodexAccountSignIn } = require('../dist/runtime/accounts/codex-sign-in');
 const { importLegacyCodexAccounts } = require('../dist/runtime/accounts/legacy-codex');
 const { ClaudeCredentialFile, CodexCredentialFile } = require('../dist/runtime/accounts/credentials');
 const { isInsideWindowsProfile } = require('../dist/runtime/accounts/private-files');
@@ -51,6 +52,114 @@ function fromCli(result) {
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
+
+test('Codex browser sign-in saves through the CLI without replacing the active login or exposing child output', async t => {
+  const { root, accountDir, codexAuth, env, run } = await fixture(t);
+  const current = codexCredentials('fixture-active-token', 'current-user');
+  await writeFile(codexAuth, current);
+  const active = fromCli(run('import', 'codex'));
+  const binary = join(root, process.platform === 'win32' ? 'codex.exe' : 'codex');
+  const launcher = join(root, 'stub-codex-launch.cjs');
+  const browser = join(root, 'stub-browser-sign-in.cjs');
+  const content = codexCredentials('fixture-browser-access-token', 'browser-user');
+  await writeFile(binary, '', { mode: 0o700 });
+  await writeFile(launcher, `
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs');
+    const cp = require('node:child_process');
+    const spawn = cp.spawn;
+    cp.spawn = (executable, args, options) => {
+      assert.equal(executable.toLowerCase(), fs.realpathSync(process.env.AGENTDECK_FIXTURE_CODEX_BINARY).toLowerCase());
+      assert.deepEqual(args, ['login']);
+      assert.equal(options.stdio, 'ignore');
+      return spawn(process.execPath, [${JSON.stringify(browser)}], options);
+    };
+  `);
+  await writeFile(browser, `
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs');
+    assert.equal(process.cwd(), process.env.CODEX_HOME);
+    assert.match(process.cwd(), /[\\\\/]\\.codex-login-[a-z\\d]+$/i);
+    assert.equal(process.env.OPENAI_API_KEY, undefined);
+    assert.equal(process.env.CODEX_ACCESS_TOKEN, undefined);
+    assert.equal(process.env.NODE_OPTIONS, undefined);
+    assert.match(fs.readFileSync('config.toml', 'utf8'), /cli_auth_credentials_store = "file"/);
+    assert.equal(fs.existsSync('auth.json'), false);
+    process.stderr.write('fixture-provider-diagnostic-token');
+    fs.writeFileSync('auth.json', ${JSON.stringify(content)}, { mode: 0o600 });
+    process.exitCode = Number(process.env.AGENTDECK_FIXTURE_LOGIN_FAILURE || 0);
+  `);
+  const signIn = (fail = false, executable = binary) => spawnSync(process.execPath, [cli, 'accounts', 'sign-in', 'codex', '--label', 'Browser account'], {
+    env: { ...env, PATH: root, NODE_OPTIONS: `--require "${launcher.replaceAll('\\', '/')}"`,
+      OPENAI_API_KEY: 'fixture-inherited-api-key', CODEX_ACCESS_TOKEN: 'fixture-inherited-token',
+      AGENTDECK_FIXTURE_CODEX_BINARY: executable,
+      ...(fail && { AGENTDECK_FIXTURE_LOGIN_FAILURE: '1' }),
+    },
+    encoding: 'utf8', timeout: 8000,
+  });
+  const failed = signIn(true);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /sign-in did not finish/);
+  assert.doesNotMatch(failed.stderr, /fixture-provider-diagnostic-token/);
+  assert.deepEqual(fromCli(run('list', 'codex')).accounts.map(account => account.accountId), [active.accountId]);
+
+  const added = signIn();
+  const result = fromCli(added);
+  assert.equal(result.status, 'saved');
+  assert.equal(result.account.label, 'Browser account');
+  assert.equal(result.account.isActive, false);
+  let duplicate;
+  if (process.platform === 'win32' && ['x64', 'arm64'].includes(process.arch)) {
+    const npm = join(root, 'node_modules', '@openai');
+    const packageRoot = join(npm, `codex-win32-${process.arch}`);
+    const target = `${process.arch === 'x64' ? 'x86_64' : 'aarch64'}-pc-windows-msvc`;
+    const native = join(packageRoot, 'vendor', target, 'bin', 'codex.exe');
+    await mkdir(dirname(native), { recursive: true });
+    await writeFile(join(packageRoot, 'package.json'), '{}');
+    await mkdir(join(npm, 'codex', 'bin'), { recursive: true });
+    await writeFile(join(npm, 'codex', 'bin', 'codex.js'), '');
+    await rename(binary, native);
+    duplicate = signIn(false, native);
+  } else {
+    duplicate = signIn();
+  }
+  assert.deepEqual(fromCli(duplicate), { status: 'already-saved' });
+  const directory = accountDir('codex');
+  assert.equal(await readFile(join(directory, 'secrets', result.account.accountId + '.json'), 'utf8'), content);
+  assert.equal(await readFile(codexAuth, 'utf8'), current);
+  assert.equal(fromCli(run('list', 'codex')).activeAccountId, active.accountId);
+  const index = await readFile(join(directory, 'index.json'), 'utf8');
+  assert.doesNotMatch(added.stdout + added.stderr + index, /fixture-.*token|browser-user/);
+  assert.deepEqual((await readdir(directory)).filter(name => name.includes('login')), []);
+});
+
+test('cancelling Codex browser onboarding discards credentials and releases the cross-process login lock', async t => {
+  const { home, codex, accountDir } = await fixture(t);
+  const vault = new FileAccountVault(new CodexCredentialFile(() => codex), home);
+  const cancellation = new AbortController();
+  let markStarted;
+  const started = new Promise(resolve => { markStarted = resolve; });
+  const service = new CodexAccountSignIn(vault, home, {
+    async run(profile, signal) {
+      await writeFile(join(profile, 'auth.json'), codexCredentials(), { mode: 0o600 });
+      return new Promise(resolve => {
+        signal.addEventListener('abort', () => resolve(false), { once: true });
+        markStarted();
+      });
+    },
+  });
+  t.after(() => cancellation.abort());
+  const pending = service.add(undefined, cancellation.signal);
+  await Promise.race([started, pending]);
+  try {
+    await assert.rejects(service.add(), /Another AgentDeck window or command is signing in/);
+  } finally {
+    cancellation.abort();
+  }
+  assert.equal(await pending, undefined);
+  assert.deepEqual((await vault.list()).accounts, []);
+  assert.deepEqual(await readdir(accountDir('codex')), []);
+});
 
 test('legacy Codex import keeps the active sign-in and skips existing and invalid export entries', async t => {
   const { root, codexAuth, run, accountDir } = await fixture(t);

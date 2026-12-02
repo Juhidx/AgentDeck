@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { readAutoSwitchSettings } from '../runtime/accounts/auto-switch-policy';
 import { isAccountBackupId } from '../runtime/accounts/backup-store';
+import { CodexAccountSignIn } from '../runtime/accounts/codex-sign-in';
 import { accountLabel, isSavedAccountId } from '../runtime/accounts/index-store';
 import { importLegacyCodexAccounts } from '../runtime/accounts/legacy-codex';
 import { AccountVaultRegistry } from '../runtime/accounts/registry';
@@ -11,17 +12,23 @@ import { AccountPanelMessage, AccountPanelRequest, AccountSwitchRequest, Account
 import { quotaProviderNames } from '../shared/quotas';
 
 type AccountDialogs = Pick<typeof vscode.window, 'showInputBox' | 'showOpenDialog' | 'showQuickPick' | 'showInformationMessage' |
-  'showWarningMessage' | 'showErrorMessage'>;
+  'showWarningMessage' | 'showErrorMessage' | 'withProgress'>;
 
-export class AccountManager {
+export class AccountManager implements vscode.Disposable {
   private busy = false;
+  private readonly lifetime = new AbortController();
 
   constructor(
     private readonly vaults: AccountVaultRegistry,
     private readonly refreshQuotas: () => Promise<void>,
     private readonly publish: (message: AccountPanelMessage) => void,
     private readonly dialogs: AccountDialogs = vscode.window,
+    private readonly warn: (message: string) => void = () => undefined,
   ) {}
+
+  dispose(): void {
+    this.lifetime.abort();
+  }
 
   isBusy(): boolean {
     return this.busy;
@@ -49,6 +56,9 @@ export class AccountManager {
         return;
       }
       switch (request.action) {
+        case 'signIn':
+          await this.signInToCodex();
+          break;
         case 'importCurrent': {
           const label = await this.dialogs.showInputBox({
             title: `Import Current ${name} Account`,
@@ -109,19 +119,51 @@ export class AccountManager {
   }
 
   private async perform<T>(failure: string, operation: () => Promise<T>): Promise<T | undefined> {
-    if (this.busy) return;
+    if (this.busy || this.lifetime.signal.aborted) return;
     this.busy = true;
     this.publish({ type: 'accounts:busy', busy: true });
     try {
       return await operation();
     } catch (error) {
       const details = error instanceof RuntimeError ? ` ${error.message}` : '';
-      void this.dialogs.showErrorMessage(`AgentDeck could not ${failure}.${details}`);
+      if (!this.lifetime.signal.aborted) void this.dialogs.showErrorMessage(`AgentDeck could not ${failure}.${details}`);
       return undefined;
     } finally {
       this.busy = false;
       this.publish({ type: 'accounts:busy', busy: false });
     }
+  }
+
+  private async signInToCodex(): Promise<void> {
+    const label = await this.dialogs.showInputBox({
+      title: 'Add Codex Account',
+      prompt: 'Enter an optional label, then sign in to ChatGPT in your browser.',
+      validateInput: validateAccountLabel,
+    });
+    if (label === undefined || this.lifetime.signal.aborted) return;
+    const result = await this.dialogs.withProgress({
+      location: vscode.ProgressLocation.Notification, title: 'Complete Codex sign-in in your browser', cancellable: true,
+    }, async (_progress, cancellation) => {
+      const controller = new AbortController();
+      const cancel = () => { controller.abort(); };
+      this.lifetime.signal.addEventListener('abort', cancel, { once: true });
+      const listener = cancellation.onCancellationRequested(cancel);
+      if (cancellation.isCancellationRequested || this.lifetime.signal.aborted) cancel();
+      try {
+        return await new CodexAccountSignIn(this.vault('codex'), undefined, undefined, this.warn)
+          .add(label.trim() || undefined, controller.signal);
+      } finally {
+        listener.dispose();
+        this.lifetime.signal.removeEventListener('abort', cancel);
+      }
+    });
+    if (!result || this.lifetime.signal.aborted) return;
+    if (result.status === 'already-saved') {
+      void this.dialogs.showInformationMessage('This Codex account is already saved.');
+      return;
+    }
+    void this.dialogs.showInformationMessage(`Saved Codex account “${result.account.label}”.`);
+    await this.refreshAfterChange();
   }
 
   private async readDetails(provider: FileAccountProvider, requestId: string): Promise<void> {
@@ -218,7 +260,7 @@ function readPanelRequest(input: unknown): AccountPanelRequest | undefined {
   const { action } = value;
   if (action === 'switch' && isSavedAccountId(value.accountId)) return { type: value.type, action, provider, accountId: value.accountId };
   if (action === 'restore' && isAccountBackupId(value.backupId)) return { type: value.type, action, provider, backupId: value.backupId };
-  if (action === 'importLegacy' && provider === 'codex') return { type: value.type, action, provider };
+  if ((action === 'signIn' || action === 'importLegacy') && provider === 'codex') return { type: value.type, action, provider };
   if (action === 'importCurrent' || action === 'backup' || action === 'lock' || action === 'unlock') {
     return { type: value.type, action, provider };
   }

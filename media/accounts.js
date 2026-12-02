@@ -5,6 +5,7 @@ class AccountPanel {
   #backButton = document.getElementById('back-to-quotas');
   #providerButtons = [...document.querySelectorAll('#account-providers button')];
   #accountList = document.getElementById('managed-accounts');
+  #signIn = document.getElementById('sign-in-codex');
   #importLegacy = document.getElementById('import-legacy');
   #detailsFeedback = document.getElementById('account-details-feedback');
   #refresh = document.getElementById('accounts-refresh');
@@ -36,6 +37,7 @@ class AccountPanel {
     }
     this.#refresh.addEventListener('click', refreshQuotas);
     this.#backups.addEventListener('change', () => { this.#restore.disabled = !this.#backups.value; });
+    this.wireAction(this.#signIn, () => this.#provider === 'codex' && ({ action: 'signIn', provider: 'codex' }));
     this.wireAction(document.getElementById('import-current'), () => ({ action: 'importCurrent', provider: this.#provider }));
     this.wireAction(this.#importLegacy, () => this.#provider === 'codex' && ({ action: 'importLegacy', provider: 'codex' }));
     this.wireAction(document.getElementById('backup-current'), () => ({ action: 'backup', provider: this.#provider }));
@@ -122,6 +124,7 @@ class AccountPanel {
   #selectProvider(provider) {
     if (provider === this.#provider) return;
     this.#provider = provider;
+    this.#signIn.hidden = provider !== 'codex';
     this.#importLegacy.hidden = provider !== 'codex';
     this.#policyDirty = false;
     for (const button of this.#providerButtons) {

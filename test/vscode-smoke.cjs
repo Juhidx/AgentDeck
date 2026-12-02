@@ -566,6 +566,16 @@ async function verifyAccountPanel(extension, provider, authPath) {
       assert.match(options.validateInput('x'.repeat(81)), /80 characters/);
       return label;
     },
+    withProgress: async (options, task) => {
+      assert.equal(options.location, vscode.ProgressLocation.Notification);
+      assert.equal(options.cancellable, true);
+      const cancellation = new vscode.CancellationTokenSource();
+      try {
+        return await task({ report() {} }, cancellation.token);
+      } finally {
+        cancellation.dispose();
+      }
+    },
     showOpenDialog: async options => {
       assert.equal(options.canSelectMany, false);
       assert.deepEqual(options.filters, { JSON: ['json'] });
@@ -597,6 +607,7 @@ async function verifyAccountPanel(extension, provider, authPath) {
   dashboard.resolveWebviewView(view);
   assert.match(view.webview.html, /accounts\.js/);
   assert.match(view.webview.html, /id="import-legacy"/);
+  assert.match(view.webview.html, /id="sign-in-codex"/);
   receive('ready');
   const send = async request => {
     receive({ provider, ...request });
@@ -709,8 +720,42 @@ async function verifyAccountPanel(extension, provider, authPath) {
       assert.deepEqual(errors, []);
       assert.doesNotMatch(JSON.stringify(updates) + JSON.stringify(notices), /fixture-legacy-access-token|legacy-fixture-user|reader@example/);
       console.log('AgentDeck imported a selected Codex Shared JSON through the Accounts drawer without switching sign-ins.');
+      const { CodexBrowserLogin } = loadedModule(extension, 'dist', 'runtime', 'sources', 'codex-login.js');
+      const runBrowser = CodexBrowserLogin.prototype.run;
+      const browserAccess = 'fixture-browser-smoke-access-token';
+      const browserUser = Buffer.from(JSON.stringify({ sub: 'browser-smoke-user' })).toString('base64url');
+      let loginRuns = 0;
+      CodexBrowserLogin.prototype.run = async (profile, signal) => {
+        assert.equal(signal.aborted, false);
+        assert.notEqual(profile, process.env.CODEX_HOME);
+        loginRuns++;
+        await writeFile(join(profile, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt', tokens: {
+          access_token: browserAccess, id_token: `fixture.${browserUser}.signature`,
+        } }), { mode: 0o600 });
+        return true;
+      };
+      try {
+        label = undefined;
+        await action('signIn');
+        assert.equal(loginRuns, 0);
+        label = 'Browser sign-in';
+        const beforeRefresh = refreshes;
+        await action('signIn');
+        assert.equal(loginRuns, 1);
+        assert.equal(refreshes, beforeRefresh + 1);
+        const saved = (await read()).accounts.find(row => row.label === label);
+        assert.equal(saved?.isActive, false);
+        assert.equal(await readFile(authPath, 'utf8'), original);
+        assert.match(notices.at(-1), /Saved Codex account/);
+        assert.doesNotMatch(JSON.stringify(updates) + JSON.stringify(notices), /fixture-browser-smoke-access-token|browser-smoke-user/);
+        assert.deepEqual(errors, []);
+      } finally {
+        CodexBrowserLogin.prototype.run = runBrowser;
+      }
+      console.log('AgentDeck saved a Codex browser sign-in through the Accounts drawer without activating it.');
     }
   } finally {
+    manager.dispose();
     actions.dispose();
     disposeView();
     dashboard.dispose();

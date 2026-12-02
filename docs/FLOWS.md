@@ -193,7 +193,7 @@ AgentDeck supports multi-account lifecycle management for **Codex**, **Claude Co
 flowchart TD
   subgraph ONBOARD["Onboarding & Vault Maintenance (Accounts Drawer / CLI)"]
     OB1["Action: Add OAuth / Guided Sign-In / Import Current / Import Legacy CAM / Backup & Restore"] --> OB2{"Provider"}
-    OB2 -- "Codex" --> OB_CX["Local OAuth PKCE flow OR import ~/.codex/auth.json OR import Codex Accounts Manager backup -> save secrets/{accountId}.json (0600) + redacted index.json"]
+    OB2 -- "Codex" --> OB_CX["Installed Codex CLI OAuth PKCE in a temporary profile OR import ~/.codex/auth.json OR import Codex Accounts Manager backup -> save secrets/{accountId}.json (0600) + redacted index.json"]
     OB2 -- "Claude Code" --> OB_CC["Import current ~/.claude/.credentials.json (or macOS Keychain snapshot) -> save secrets/{accountId}.json (0600) + redacted index.json"]
     OB2 -- "Antigravity" --> OB_AG["Guided Sign-In in Antigravity -> rescan agy hub -> record account + snapshot in accounts/antigravity/index.json (no local secret file)"]
   end

@@ -218,6 +218,7 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
           <button type="button" data-provider="claude" aria-pressed="false">Claude Code</button>
         </div>
         <div class="account-toolbar">
+          <button id="sign-in-codex" class="account-control" type="button">Add via OAuth…</button>
           <button id="import-current" class="account-control" type="button">Import Current</button>
           <button id="import-legacy" class="account-control" type="button">Import Codex JSON…</button>
           <button id="accounts-refresh" class="account-control" type="button">Refresh All</button>

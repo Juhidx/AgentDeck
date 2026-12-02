@@ -9,6 +9,7 @@ async function main(args: string[]): Promise<void> {
       '       agentdeck claude-statusline [config]',
       '       agentdeck alerts settings [key=value ...]',
       '       agentdeck accounts list <codex|claude|antigravity>',
+      '       agentdeck accounts sign-in codex [--label <label>]',
       '       agentdeck accounts import <codex|claude> [--label <label>]',
       '       agentdeck accounts import-legacy codex <json-file>',
       '       agentdeck accounts switch <codex|claude> <account-id>',
@@ -131,7 +132,27 @@ async function runAccounts(options: string[]): Promise<boolean> {
   const [action, provider, ...args] = options;
   if (!provider) return false;
   const { createAccountVaultRegistry } = require('./accounts/registry') as typeof import('./accounts/registry');
-  const registry = createAccountVaultRegistry(undefined, message => process.stderr.write(`Warning: ${message}\n`));
+  const warn = (message: string) => { process.stderr.write(`Warning: ${message}\n`); };
+  const registry = createAccountVaultRegistry(undefined, warn);
+  const label = args[0] === '--label' && args.length === 2 && !args[1]?.startsWith('--') ? args[1] : undefined;
+  const acceptsLabel = args.length === 0 || !!label;
+  if (action === 'sign-in' && provider === 'codex' && acceptsLabel) {
+    const vault = registry.fileVault(provider);
+    if (!vault) return false;
+    const { CodexAccountSignIn } = require('./accounts/codex-sign-in') as typeof import('./accounts/codex-sign-in');
+    const cancellation = new AbortController();
+    const interrupt = () => { process.exitCode = 130; cancellation.abort(); };
+    const terminate = () => { process.exitCode = 143; cancellation.abort(); };
+    process.on('SIGINT', interrupt).on('SIGTERM', terminate);
+    try {
+      process.stderr.write('Complete Codex sign-in in your browser.\n');
+      const result = await new CodexAccountSignIn(vault, undefined, undefined, warn).add(label, cancellation.signal);
+      if (result) print(result);
+    } finally {
+      process.off('SIGINT', interrupt).off('SIGTERM', terminate);
+    }
+    return true;
+  }
   if (action === 'import-legacy' && provider === 'codex' && args.length === 1 && args[0]) {
     const vault = registry.fileVault(provider);
     if (!vault) return false;
@@ -142,8 +163,8 @@ async function runAccounts(options: string[]): Promise<boolean> {
   const vault = registry.find(provider);
   if (!vault) return false;
   if (action === 'list' && args.length === 0) print(await vault.list());
-  else if (action === 'import' && (args.length === 0 || (args.length === 2 && args[0] === '--label' && args[1] && !args[1].startsWith('--')))) {
-    print(await vault.importCurrent(args[1]));
+  else if (action === 'import' && acceptsLabel) {
+    print(await vault.importCurrent(label));
   } else if (action === 'switch' && args.length === 1 && args[0]) {
     print(await vault.switchTo(args[0]));
   } else if (action === 'backup' && (args.length === 0 || (args.length === 1 && args[0] === '--list'))) {

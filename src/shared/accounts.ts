@@ -61,7 +61,7 @@ export type AccountPanelRequest =
   | { type: 'accounts:read'; provider: FileAccountProvider; requestId: string }
   | ({ type: 'accounts:action'; action: 'switch' } & AccountSwitchRequest)
   | { type: 'accounts:action'; action: 'importCurrent' | 'backup'; provider: FileAccountProvider }
-  | { type: 'accounts:action'; action: 'importLegacy'; provider: 'codex' }
+  | { type: 'accounts:action'; action: 'signIn' | 'importLegacy'; provider: 'codex' }
   | { type: 'accounts:action'; action: 'restore'; provider: FileAccountProvider; backupId: string }
   | { type: 'accounts:action'; action: 'lock' | 'unlock'; provider: FileAccountProvider }
   | { type: 'accounts:patchPolicy'; provider: FileAccountProvider; settings: AutoSwitchSettings };
