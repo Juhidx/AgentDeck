@@ -73,6 +73,7 @@ export class FleetJobReader {
         const row = jobRow(snapshot, id, cutoff);
         if (!row) return;
         row.relayJobId = id;
+        row.origin = 'relay';
         const parentJobId = relayJobIdentifier(record.parentJobId);
         if (parentJobId && parentJobId !== id) row.parentJobId = parentJobId;
         const parentSessionId = eventIdentifier(record.parentSessionId);
@@ -178,12 +179,16 @@ function jobRow(snapshot: FleetSnapshot, id: string, cutoff: number): LiveSessio
     row.sessionId = nativeId;
     row.source = 'agyfeed';
     row.isSubagent = true;
+    row.origin = 'subagent';
   }
   if (nativeId && provider === 'codex' &&
       (snapshot.feedSource === 'codex-subagent-events' || snapshot.feedSource === 'codex-ide-events')) {
     row.sessionId = nativeId;
     row.source = 'rollout';
-    if (snapshot.feedSource === 'codex-subagent-events') row.isSubagent = true;
+    if (snapshot.feedSource === 'codex-subagent-events') {
+      row.isSubagent = true;
+      row.origin = 'subagent';
+    }
   }
   if (heartbeatAt) row.heartbeatAt = heartbeatAt;
   const projectLabel = projectName(snapshot.workdir);

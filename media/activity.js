@@ -16,6 +16,7 @@
     antigravity: 'Antigravity', copilot: 'Copilot', shell: 'Shell',
   };
   const providerMonograms = { codex: 'CX', claude: 'CC', cursor: 'CU', kimi: 'KM', antigravity: 'AG', copilot: 'CP', shell: 'SH' };
+  const workerOrigins = { relay: 'MCP Relay', subagent: 'Subagent', swarm: 'Swarm' };
   const statusNames = {
     ready: 'Ready', active: 'Active', waiting: 'Needs input', finished: 'Finished',
     failed: 'Failed', interrupted: 'Interrupted', ended: 'Ended',
@@ -176,7 +177,7 @@
     const summary = document.createElement('summary');
     const provider = providerNames[row.provider] ?? row.provider;
     const isJob = row.source === 'fleet' || row.source === 'shell';
-    const label = row.relayJobId || isJob ? `${provider} job` :
+    const label = row.relayJobId || isJob ? `${provider} job` : row.origin === 'swarm' ? `${provider} worker` :
       row.parentSessionId || row.isSubagent ? `${provider} subagent` : provider;
     if (nested) summary.append(providerPill(row.provider));
     summary.append(textElement('strong', label));
@@ -191,7 +192,8 @@
     status.dataset.status = row.status;
     summary.append(status);
     if (nested) {
-      const origin = row.relayJobId ? 'MCP Relay' : row.parentSessionId || row.isSubagent ? 'Subagent' : undefined;
+      const origin = workerOrigins[row.origin] ?? (row.relayJobId ? workerOrigins.relay :
+        row.parentSessionId || row.isSubagent ? workerOrigins.subagent : undefined);
       if (origin) summary.append(textElement('span', origin, 'worker-tag'));
       if (viaProvider) summary.append(textElement('span', `via ${providerNames[viaProvider] ?? viaProvider}`, 'worker-tag'));
       const end = terminalStatuses.has(row.status) ? Date.parse(row.last.occurredAt) : Date.now();

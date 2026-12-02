@@ -34,6 +34,8 @@ export async function readSessions(home = agentDeckHome(), supplementalRows?: re
     if (hook.accountLabel) row.accountLabel = hook.accountLabel;
     if (hook.relayJobId) row.relayJobId = hook.relayJobId;
     if (hook.isSubagent || log.isSubagent) row.isSubagent = true;
+    const origin = log.origin ?? hook.origin;
+    if (origin) row.origin = origin;
     rows.set(key, row);
   }
   reconcileRelayJobs(rows);
@@ -89,7 +91,7 @@ function reconcileRelayJobs(rows: Map<string, LiveSession>): void {
     const [worker, duplicate] = claims.get(id)?.filter(row => row.provider === job.provider) ?? [];
     if (!worker || duplicate) continue;
     const status = job.status === 'active' && worker.status === 'waiting' ? 'waiting' : job.status;
-    const row = { ...job, ...worker, startedAt: job.startedAt, status, turnStartedAt: job.startedAt };
+    const row: LiveSession = { ...job, ...worker, origin: 'relay', startedAt: job.startedAt, status, turnStartedAt: job.startedAt };
     // Fleet owns the process lifecycle. Keep the provider's latest action
     // while it runs, and show the job outcome after the process exits.
     if (terminalJob(job)) {

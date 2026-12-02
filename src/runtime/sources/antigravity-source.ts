@@ -4,7 +4,7 @@ import { IncomingMessage, request } from 'node:http';
 import { join } from 'node:path';
 import { eventIdentifier } from '../../shared/events';
 import { AntigravityContextSnapshot, AntigravityConversationContext } from '../../shared/quotas';
-import { LiveSession } from '../../shared/sessions';
+import { LiveSession, LiveWorkerOrigin } from '../../shared/sessions';
 import { errorCode, hash, object } from '../files';
 import { antigravityHomes } from '../paths';
 import { activityRetentionMs } from '../stored-event';
@@ -119,9 +119,11 @@ interface TranscriptFile {
   size: number;
 }
 
+type NativeWorkerOrigin = Extract<LiveWorkerOrigin, 'subagent' | 'swarm'>;
+
 interface TranscriptActivity {
   row?: LiveSession;
-  spawned: Set<string>;
+  spawned: Map<string, NativeWorkerOrigin>;
 }
 
 type CachedTranscriptActivity = Pick<TranscriptFile, 'modifiedAt' | 'size'> & { activity: TranscriptActivity };
@@ -137,7 +139,7 @@ export class AntigravitySubagentReader {
     const files = (await listAntigravityTranscripts(this.roots())).filter(file => file.modifiedAt >= cutoff).slice(0, 64);
     const nextCache = new Map<string, CachedTranscriptActivity>();
     const children = new Map<string, LiveSession>();
-    const parents = new Map<string, string | undefined>();
+    const parents = new Map<string, { parentSessionId: string; origin: NativeWorkerOrigin } | undefined>();
     for (let index = 0; index < files.length; index += 8) {
       const batch = await Promise.all(files.slice(index, index + 8).map(async file => {
         const cached = this.cache.get(file.path);
@@ -149,17 +151,18 @@ export class AntigravitySubagentReader {
         if (!activity) continue;
         nextCache.set(file.path, { modifiedAt: file.modifiedAt, size: file.size, activity });
         if (activity.row) children.set(file.sessionId.toLowerCase(), activity.row);
-        for (const child of activity.spawned) {
+        for (const [child, origin] of activity.spawned) {
           // Competing claims are ambiguous. Keep the subagent visible without a parent.
           const previous = parents.get(child);
-          parents.set(child, !parents.has(child) || previous === file.sessionId ? file.sessionId : undefined);
+          if (!parents.has(child)) parents.set(child, { parentSessionId: file.sessionId, origin });
+          else if (previous?.parentSessionId !== file.sessionId) parents.set(child, undefined);
         }
       }
     }
     this.cache = nextCache;
     return [...children].map(([id, row]) => {
-      const parentSessionId = parents.get(id);
-      return parentSessionId ? { ...row, parentSessionId } : row;
+      const lineage = parents.get(id);
+      return lineage ? { ...row, ...lineage } : row;
     });
   }
 }
@@ -214,11 +217,10 @@ async function readTranscriptActivity(file: TranscriptFile): Promise<TranscriptA
   const input = head.filter(line => line.includes('"USER_INPUT"')).map(parseTranscriptLine)
     .find(record => record?.type === 'USER_INPUT');
   const start = recordTime(input);
-  const source = input?.source;
-  const subagent = typeof source === 'string' && source.length > 0 && source !== 'USER_EXPLICIT';
+  const subagent = isNonUserInput(input);
   const tail = file.size > maxTitleBytes ? await readTranscriptLines(file.path, maxContextBytes, true) : [];
-  const activity: TranscriptActivity = { spawned: new Set() };
-  let spawnAt: number | undefined;
+  const activity: TranscriptActivity = { spawned: new Map() };
+  let spawn: { at: number; origin: NativeWorkerOrigin } | undefined;
   let status: LiveSession['status'] = 'active';
   let lastAt = start;
   let turnStartedAt = start;
@@ -229,33 +231,34 @@ async function readTranscriptActivity(file: TranscriptFile): Promise<TranscriptA
     if (time === undefined) continue;
     if (record?.type === 'PLANNER_RESPONSE') {
       const calls = Array.isArray(record.tool_calls) ? record.tool_calls : [];
-      spawnAt = calls.length === 1 && spawnsSubagent(calls[0]) ? time : undefined;
+      const origin = calls.length === 1 ? spawnedWorkerOrigin(calls[0]) : undefined;
+      spawn = origin ? { at: time, origin } : undefined;
       if (lastAt === undefined || time >= lastAt) {
         status = calls.length > 0 ? 'active' : 'finished';
         lastAt = time;
       }
     } else if (record?.type === 'USER_INPUT') {
-      spawnAt = undefined;
+      spawn = undefined;
       if (turnStartedAt === undefined || time > turnStartedAt) turnStartedAt = time;
       if (lastAt === undefined || time >= lastAt) {
         status = 'active';
         lastAt = time;
       }
-    } else if (record?.type === 'GENERIC' && spawnAt !== undefined) {
-      if (time >= spawnAt && time - spawnAt <= spawnResultWindowMs && typeof record.content === 'string') {
+    } else if (record?.type === 'GENERIC' && spawn) {
+      if (time >= spawn.at && time - spawn.at <= spawnResultWindowMs && typeof record.content === 'string') {
         const ids = new Set(record.content.toLowerCase().match(/\b[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}\b/g));
         ids.delete(file.sessionId.toLowerCase());
         const [child] = ids;
-        if (ids.size === 1 && child) activity.spawned.add(child);
+        if (ids.size === 1 && child) activity.spawned.set(child, spawn.origin);
       }
       // Only the first result after a spawn can establish the link.
-      spawnAt = undefined;
+      spawn = undefined;
     }
   }
   if (subagent && start !== undefined && lastAt !== undefined && turnStartedAt !== undefined) {
     const finished = status === 'finished';
     activity.row = {
-      provider: 'antigravity', source: 'agyfeed', sessionId: file.sessionId, isSubagent: true, status,
+      provider: 'antigravity', source: 'agyfeed', sessionId: file.sessionId, isSubagent: true, origin: 'subagent', status,
       startedAt: new Date(start).toISOString(),
       turnStartedAt: new Date(turnStartedAt).toISOString(),
       last: {
@@ -268,9 +271,15 @@ async function readTranscriptActivity(file: TranscriptFile): Promise<TranscriptA
   return activity;
 }
 
-function spawnsSubagent(value: unknown): boolean {
+function spawnedWorkerOrigin(value: unknown): NativeWorkerOrigin | undefined {
   const call = object(value);
-  return call?.name === 'invoke_subagent' || (call?.name === 'swarm' && object(call.args)?.action === 'add');
+  if (call?.name === 'invoke_subagent') return 'subagent';
+  if (call?.name === 'swarm' && object(call.args)?.action === 'add') return 'swarm';
+}
+
+function isNonUserInput(record: Record<string, unknown> | undefined): boolean {
+  const source = record?.source;
+  return typeof source === 'string' && source.length > 0 && source !== 'USER_EXPLICIT';
 }
 
 function recordTime(record: Record<string, unknown> | undefined): number | undefined {
@@ -321,7 +330,9 @@ export async function readAntigravityTranscriptPrompt(path: string): Promise<str
   for (const line of await readTranscriptLines(path, maxTitleBytes, false)) {
     if (!line.includes('"USER_INPUT"')) continue;
     const data = parseTranscriptLine(line);
-    if (data?.type !== 'USER_INPUT' || typeof data.content !== 'string') continue;
+    if (data?.type !== 'USER_INPUT') continue;
+    if (isNonUserInput(data)) return;
+    if (typeof data.content !== 'string') continue;
     const content = transcriptPrompt(data.content);
     if (content) return content;
   }

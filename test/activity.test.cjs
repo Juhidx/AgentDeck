@@ -482,7 +482,7 @@ test('Antigravity transcript subagents reconcile with hooks and existing Snitch 
   await Promise.all([
     writeTranscript(parent, [
       userInput('USER_EXPLICIT', 0),
-      { type: 'PLANNER_RESPONSE', created_at: time(1000), tool_calls: [{ name: 'invoke_subagent' }] },
+      { type: 'PLANNER_RESPONSE', created_at: time(1000), tool_calls: [{ name: 'swarm', args: { action: 'add' } }] },
       { type: 'GENERIC', created_at: time(1100), content: `Spawned ${child}` },
       { type: 'GENERIC', created_at: time(1300), content: unrelated },
     ]),
@@ -498,11 +498,18 @@ test('Antigravity transcript subagents reconcile with hooks and existing Snitch 
   await storeEvent({ ...common, sessionId: parent, occurredAt: time(1500) }, home);
   await storeEvent({ ...common, sessionId: child, occurredAt: time(2000) }, home);
   await storeEvent({ ...common, sessionId: standalone, occurredAt: time(2200) }, home);
+  const { SessionTitleReader } = require('../dist/runtime/session-titles');
+  const titles = await new SessionTitleReader(true, () => [env.ANTIGRAVITY_HOME]).read(
+    [parent, child, standalone].map(sessionId => ({ provider: 'antigravity', sessionId })),
+  );
+  assert.deepEqual([...titles], [[`antigravity:${parent}`, 'private fixture prompt']]);
   const result = runCli(env, 'sessions');
   assert.deepEqual(result.map(row => [row.sessionId, row.parentSessionId, row.status, row.isSubagent]), [
     [child, parent, 'finished', true], [standalone, undefined, 'active', true], [parent, undefined, 'active', undefined],
   ]);
   assert.equal(result[0].source, 'agyfeed');
+  assert.equal(result[0].origin, 'swarm');
+  assert.equal(result[1].origin, 'subagent');
   assert.doesNotMatch(JSON.stringify(result), /private fixture/);
   assert.equal(await readFile(join(jobs, `${snitchId}.json`), 'utf8'), snitch);
 });

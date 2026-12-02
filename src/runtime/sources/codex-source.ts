@@ -128,7 +128,8 @@ async function readSubagentRollout(path: string, cutoff: number): Promise<LiveSe
       const startedAt = timestamp(meta?.timestamp) ?? timestamp(header.timestamp);
       if (!sessionId || !parentSessionId || sessionId === parentSessionId || !startedAt) return;
       const row: LiveSession = {
-        provider: 'codex', source: 'rollout', sessionId, parentSessionId, startedAt, turnStartedAt: startedAt, status: 'active',
+        provider: 'codex', source: 'rollout', sessionId, parentSessionId, origin: 'subagent',
+        startedAt, turnStartedAt: startedAt, status: 'active',
         last: { kind: 'session.started', sourceEvent: 'SubagentStart', occurredAt: startedAt },
       };
       const projectLabel = workspaceLabel(meta?.cwd);

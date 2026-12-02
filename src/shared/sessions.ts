@@ -1,6 +1,7 @@
 import { AgentEvent, Provider, isPromptEvent } from './events';
 
 export type SessionStatus = 'ready' | 'active' | 'waiting' | 'finished' | 'failed' | 'interrupted' | 'ended';
+export type LiveWorkerOrigin = 'subagent' | 'relay' | 'swarm';
 
 export interface LiveSession {
   provider: Provider | 'shell';
@@ -11,6 +12,7 @@ export interface LiveSession {
   relayJobId?: string;
   detachedFromParent?: true;
   isSubagent?: true;
+  origin?: LiveWorkerOrigin;
   displayTitle?: string;
   projectLabel?: string;
   accountLabel?: string;
@@ -62,7 +64,10 @@ export function sessionRows(events: AgentEvent[]): LiveSession[] {
     const accountLabel = event.accountLabel ?? timeline?.row.accountLabel;
     if (accountLabel) row.accountLabel = accountLabel;
     const parent = event.parentSessionId ?? timeline?.row.parentSessionId;
-    if (parent) row.parentSessionId = parent;
+    if (parent) {
+      row.parentSessionId = parent;
+      row.origin = 'subagent';
+    }
     const relayJobId = event.relayJobId ?? timeline?.row.relayJobId;
     if (relayJobId) row.relayJobId = relayJobId;
     if (timeline) {
