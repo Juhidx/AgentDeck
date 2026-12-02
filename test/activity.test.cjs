@@ -652,6 +652,11 @@ test('Live correlates titles, projects, and context by session and keeps sensiti
   assert.equal(lastLive().rows.find(row => row.provider === 'claude').contextPercent, undefined);
   panel.updateContext({ provider: 'codex', status: 'unavailable' });
   await eventually(() => lastLive()?.rows.every(row => row.contextPercent === undefined));
+  panel.updateContext({ provider: 'claude', status: 'available', context: context('claude-title', 37) });
+  await eventually(() => lastLive()?.rows.some(row => row.provider === 'claude' && row.contextPercent === 37));
+  assert.equal(lastLive().rows.find(row => row.provider === 'codex').contextPercent, undefined);
+  panel.updateContext({ provider: 'claude', status: 'available', context: { usedPercent: 81, capacityTokens: 100 } });
+  await eventually(() => lastLive()?.rows.every(row => row.contextPercent === undefined));
 
   const index = join(env.CODEX_HOME, 'session_index.jsonl');
   await writeFile(index, [

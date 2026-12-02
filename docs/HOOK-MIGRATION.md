@@ -411,7 +411,9 @@ generation IDs. Subagent stops can be paired with starts when Cursor supplies
 a matching ID. When Cursor reports only a subagent transcript path, AgentDeck
 uses an opaque ID for the stop entry. Completion and failure alerts feed the
 shared history and desktop policy. The Cursor row in Quotas shows local
-activity because this hook feed carries session events. [Cursor hook reference](https://cursor.com/docs/hooks).
+activity because this hook feed carries session events. Live shows a masked
+initial when the Cursor hook supplies a signed-in email. Only that mask is
+stored in the session projection. [Cursor hook reference](https://cursor.com/docs/hooks).
 
 ## Kimi Code hooks
 

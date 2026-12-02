@@ -13,6 +13,7 @@ export interface LiveSession {
   isSubagent?: true;
   displayTitle?: string;
   projectLabel?: string;
+  accountLabel?: string;
   contextPercent?: number;
   source?: 'hook' | 'rollout' | 'agyfeed' | 'fleet' | 'shell';
   progress?: { step: number; total?: number };
@@ -58,6 +59,8 @@ export function sessionRows(events: AgentEvent[]): LiveSession[] {
     if (turnStartedAt) row.turnStartedAt = turnStartedAt;
     const projectLabel = event.projectLabel ?? timeline?.row.projectLabel;
     if (projectLabel) row.projectLabel = projectLabel;
+    const accountLabel = event.accountLabel ?? timeline?.row.accountLabel;
+    if (accountLabel) row.accountLabel = accountLabel;
     const parent = event.parentSessionId ?? timeline?.row.parentSessionId;
     if (parent) row.parentSessionId = parent;
     const relayJobId = event.relayJobId ?? timeline?.row.relayJobId;

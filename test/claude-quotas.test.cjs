@@ -63,6 +63,7 @@ test('generated status line opens the stable launcher, captures readings and pre
   assert.equal(statusLine.type, 'command');
   const reset = Math.floor(Date.now() / 1000) + 300;
   const payload = JSON.stringify({
+    session_id: 'statusline-session',
     rate_limits: { five_hour: { used_percentage: 65, resets_at: reset }, seven_day: { used_percentage: 89, resets_at: reset } },
     context_window: { used_percentage: 37, context_window_size: 200_000 },
     cwd: 'fixture private directory', transcript_path: 'fixture private transcript',
@@ -80,7 +81,7 @@ test('generated status line opens the stable launcher, captures readings and pre
 
   const snapshot = cliJson(env, 'quotas', 'claude');
   assert.equal(snapshot.windows.length, 2);
-  assert.deepEqual(snapshot.context, { usedPercent: 37, capacityTokens: 200_000 });
+  assert.deepEqual(snapshot.context, { usedPercent: 37, capacityTokens: 200_000, sessionId: 'statusline-session' });
   assert.doesNotMatch(JSON.stringify(snapshot), /fixture private/);
   const schedules = await readQuotaResets(env.AGENTDECK_HOME);
   assert.deepEqual(schedules.map(entry => [entry.provider, entry.window]), [['claude', 'five-hour'], ['claude', 'weekly']]);

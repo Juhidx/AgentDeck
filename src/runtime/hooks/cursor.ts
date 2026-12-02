@@ -78,6 +78,11 @@ export class CursorHookAdapter extends JsonHookAdapter {
     const roots = payload.workspace_roots;
     const projectLabel = workspaceLabel(Array.isArray(roots) && roots.length === 1 ? roots[0] : payload.cwd);
     if (projectLabel) event.projectLabel = projectLabel;
+    const email = payload.user_email;
+    if (typeof email === 'string' && email.length <= 254 &&
+        /^[a-z\d][a-z\d._%+-]{0,63}@[a-z\d][a-z\d.-]*\.[a-z\d]{2,63}$/i.test(email)) {
+      event.accountLabel = `${email.charAt(0).toLowerCase()}…@…`;
+    }
     const generation = eventIdentifier(payload.generation_id);
     const toolCallId = eventIdentifier(payload.tool_use_id) ?? eventIdentifier(payload.tool_call_id);
     if (generation) event.turnId = generation;

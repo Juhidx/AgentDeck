@@ -109,10 +109,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     const message = { ...snapshot, pace };
     this.quotas.set(snapshot.provider, message);
     if (this.view) void this.view.webview.postMessage(message);
-    if (snapshot.provider === 'codex' || snapshot.provider === 'antigravity') {
-      this.activity.updateContext(snapshot);
-      this.publishContextTitles(snapshot.provider);
-    }
+    if (snapshot.provider !== 'copilot') this.activity.updateContext(snapshot);
+    if (snapshot.provider === 'codex' || snapshot.provider === 'antigravity') this.publishContextTitles(snapshot.provider);
   }
 
   refreshFailed(): void {

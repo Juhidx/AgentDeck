@@ -21,5 +21,8 @@ export function parseStoredEvent(raw: unknown): AgentEvent | undefined {
   const relayJobId = relayJobIdentifier(value.relayJobId);
   if (relayJobId) event.relayJobId = relayJobId;
   if (validProjectLabel(value.projectLabel)) event.projectLabel = value.projectLabel;
+  if (event.provider === 'cursor' && typeof value.accountLabel === 'string' && /^[a-z\d]…@…$/.test(value.accountLabel)) {
+    event.accountLabel = value.accountLabel;
+  }
   return event;
 }

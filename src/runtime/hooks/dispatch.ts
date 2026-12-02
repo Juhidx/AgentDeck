@@ -46,7 +46,7 @@ export class HookDispatcher {
       if (relayJobId && !event.parentSessionId) event.relayJobId = relayJobId;
       await this.store(event);
       if (!alertCategory(event.kind)) return;
-      const { projectLabel: _projectLabel, relayJobId: _relayJobId, ...activity } = event;
+      const { projectLabel: _projectLabel, accountLabel: _accountLabel, relayJobId: _relayJobId, ...activity } = event;
       await this.notify(activity);
     } catch {
       // Observation failures must leave the normal provider flow usable.

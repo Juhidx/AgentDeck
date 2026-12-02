@@ -31,6 +31,7 @@ export async function readSessions(home = agentDeckHome(), supplementalRows?: re
     if (parent) row.parentSessionId = parent;
     const projectLabel = hook.projectLabel ?? log.projectLabel;
     if (projectLabel) row.projectLabel = projectLabel;
+    if (hook.accountLabel) row.accountLabel = hook.accountLabel;
     if (hook.relayJobId) row.relayJobId = hook.relayJobId;
     if (hook.isSubagent || log.isSubagent) row.isSubagent = true;
     rows.set(key, row);

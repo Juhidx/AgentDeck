@@ -209,6 +209,11 @@
       context.title = 'Context window used';
       summary.append(context);
     }
+    if (row.accountLabel) {
+      const account = textElement('span', row.accountLabel, 'badge');
+      account.title = `Account ${row.accountLabel}`;
+      summary.append(account);
+    }
     const shortId = textElement('code', (isJob ? row.sessionId.slice(6) : row.sessionId).slice(0, 12), 'session-id');
     shortId.title = row.sessionId;
     summary.append(shortId);

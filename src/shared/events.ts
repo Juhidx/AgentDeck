@@ -22,6 +22,7 @@ export interface AgentEvent {
   parentSessionId?: string;
   relayJobId?: string;
   projectLabel?: string;
+  accountLabel?: string;
 }
 
 export function eventIdentifier(value: unknown): string | undefined {

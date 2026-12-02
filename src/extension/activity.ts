@@ -8,7 +8,7 @@ import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
 import { SessionTitleReader, TitleCandidate, supportsTitle, titleKey } from '../runtime/session-titles';
 import { AntigravitySubagentReader } from '../runtime/sources/antigravity-source';
 import { AlertSettings, AlertSnapshot } from '../shared/alerts';
-import { AntigravityQuotaSnapshot, CodexQuotaSnapshot } from '../shared/quotas';
+import { AntigravityQuotaSnapshot, ClaudeQuotaSnapshot, CodexQuotaSnapshot } from '../shared/quotas';
 import { LiveTreeNode, liveWorkerTree } from '../shared/live-tree';
 import { dismissibleAt, LiveSession } from '../shared/sessions';
 
@@ -93,11 +93,12 @@ export class ActivityPanel {
     if (generation === this.titleGeneration) return matches;
   }
 
-  updateContext(snapshot: AntigravityQuotaSnapshot | CodexQuotaSnapshot): void {
-    const readings = snapshot.status === 'available' ? snapshot.context?.conversations ?? [] : [];
+  updateContext(snapshot: AntigravityQuotaSnapshot | ClaudeQuotaSnapshot | CodexQuotaSnapshot): void {
+    const context = snapshot.status === 'available' ? snapshot.context : undefined;
+    const readings = context ? 'conversations' in context ? context.conversations : [context] : [];
     const next = new Map<string, number>();
     for (const reading of readings) {
-      if (reading.usedPercent !== null) next.set(reading.sessionId, reading.usedPercent);
+      if (reading.sessionId && reading.usedPercent !== null) next.set(reading.sessionId, reading.usedPercent);
     }
     const previous = this.contexts.get(snapshot.provider);
     if (previous?.size === next.size && [...next].every(([id, value]) => previous.get(id) === value)) return;
