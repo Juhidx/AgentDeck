@@ -15,7 +15,7 @@ const savedQuotaProviders = [
 const selectedConversations = new Map();
 const contextSnapshots = new Map();
 const contextTitles = new Map();
-let accountSwitchBusy = false;
+const accountPanel = new AccountPanel(vscode, requestQuotaRefresh);
 
 function selectTab(selected, focus = false) {
   for (const tab of tabs) {
@@ -114,12 +114,13 @@ function quotaPaceDetails(pace) {
 }
 
 window.addEventListener('message', ({ data: snapshot }) => {
-  if (snapshot?.type === 'accounts:switch-state') {
-    setAccountSwitchBusy(snapshot.busy);
+  if (snapshot?.type === 'accounts:busy' || snapshot?.type === 'accounts:details') {
+    accountPanel.handle(snapshot);
     return;
   }
   if (snapshot?.type === 'quota-refresh-failed') {
     refresh.disabled = false;
+    accountPanel.refreshFinished(true);
     refreshFeedback.textContent = 'Quota refresh failed. Try again.';
     refreshFeedback.hidden = false;
     return;
@@ -127,6 +128,7 @@ window.addEventListener('message', ({ data: snapshot }) => {
   if (snapshot?.type === 'quotas:update') {
     renderSavedQuotas(snapshot.cards);
     refresh.disabled = false;
+    accountPanel.refreshFinished();
     refreshFeedback.hidden = true;
     return;
   }
@@ -173,13 +175,6 @@ function renderSavedQuotas(cards) {
       const switchButton = activeElement.matches('.saved-quota-switch') && panel?.querySelector('.saved-quota-switch');
       (switchButton || panel?.querySelector('summary'))?.focus();
     }
-  }
-}
-
-function setAccountSwitchBusy(busy) {
-  accountSwitchBusy = busy;
-  for (const button of document.querySelectorAll('.saved-quota-switch')) {
-    button.setAttribute('aria-disabled', String(busy));
   }
 }
 
@@ -242,12 +237,7 @@ function renderSavedQuota(card, open = card.isActive) {
     button.className = 'saved-quota-switch';
     button.textContent = 'Switch';
     button.setAttribute('aria-label', `Switch to ${card.accountLabel}`);
-    button.setAttribute('aria-disabled', String(accountSwitchBusy));
-    button.addEventListener('click', () => {
-      if (accountSwitchBusy) return;
-      setAccountSwitchBusy(true);
-      vscode.postMessage({ type: 'accounts:action', action: 'switch', provider: card.provider, accountId: card.accountId });
-    });
+    accountPanel.wireAction(button, () => ({ action: 'switch', provider: card.provider, accountId: card.accountId }));
     group.append(button);
   }
   return group;
@@ -420,10 +410,14 @@ function renderContext(context, provider) {
   return group;
 }
 
-refresh.addEventListener('click', () => {
+function requestQuotaRefresh() {
+  if (refresh.disabled) return;
   refresh.disabled = true;
+  accountPanel.refreshStarted();
   vscode.postMessage({ type: 'quotas:refresh' });
-});
+}
+
+refresh.addEventListener('click', requestQuotaRefresh);
 
 selectTab(tabs.find(tab => tab.id === vscode.getState()?.selectedTab) ?? tabs[0]);
 vscode.postMessage('ready');

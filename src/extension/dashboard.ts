@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { object } from '../runtime/files';
 import { titleKey } from '../runtime/session-titles';
-import { AccountSwitchMessage } from '../shared/accounts';
+import { AccountPanelMessage } from '../shared/accounts';
 import { AccountQuotaCardSnapshot, QuotaPace, QuotaSample, SavedQuotasUpdate, UsageQuotaSnapshot,
   calculateQuotaPace, quotaSeriesKey } from '../shared/quotas';
 import { ActivityPanel } from './activity';
@@ -11,10 +11,12 @@ type DashboardQuota = UsageQuotaSnapshot & { pace?: Partial<Record<string, Quota
 export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable {
   private readonly refreshRequested = new vscode.EventEmitter<void>();
   readonly onRefresh = this.refreshRequested.event;
+  private readonly accountActionRequested = new vscode.EventEmitter<unknown>();
+  readonly onAccountAction = this.accountActionRequested.event;
   private view: vscode.WebviewView | undefined;
   private readonly quotas = new Map<UsageQuotaSnapshot['provider'], DashboardQuota>();
   private savedQuotas: SavedQuotasUpdate | undefined;
-  private accountSwitchBusy = false;
+  private accountActionBusy = false;
   private readonly activity: ActivityPanel;
   private readonly titleSettings = vscode.workspace.onDidChangeConfiguration(event => {
     if (event.affectsConfiguration('agentDeck.live')) this.loadTitleOptions();
@@ -44,8 +46,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       if (message === 'title-settings') void vscode.commands.executeCommand('workbench.action.openSettings', 'agentDeck.live');
       const request = object(message);
       if (request?.type === 'quotas:refresh') this.refreshRequested.fire();
-      if (ready && this.view === view && request?.type === 'accounts:action' && request.action === 'switch') {
-        void vscode.commands.executeCommand('agentDeck.switchAccount', request);
+      if (ready && this.view === view && (request?.type === 'accounts:action' || request?.type === 'accounts:read')) {
+        this.accountActionRequested.fire(request);
       }
       if (request?.type === 'select-tab' && typeof request.tab === 'string') this.activity.selectTab(request.tab);
       if (request?.type === 'save-alert-settings') void this.activity.saveSettings(request.settings);
@@ -67,9 +69,10 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     });
 
     const script = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'dashboard.js'));
+    const accounts = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'accounts.js'));
     const activity = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'activity.js'));
     const style = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'dashboard.css'));
-    view.webview.html = dashboardHtml(view.webview.cspSource, script.toString(), activity.toString(), style.toString());
+    view.webview.html = dashboardHtml(view.webview.cspSource, script.toString(), accounts.toString(), activity.toString(), style.toString());
   }
 
   updateSavedAccounts(readings: { card: AccountQuotaCardSnapshot; history: QuotaSample[] }[]): void {
@@ -111,9 +114,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     if (this.view) void this.view.webview.postMessage({ type: 'quota-refresh-failed' });
   }
 
-  setAccountSwitchBusy(busy: boolean): void {
-    this.accountSwitchBusy = busy;
-    const message: AccountSwitchMessage = { type: 'accounts:switch-state', busy };
+  publishAccountMessage(message: AccountPanelMessage): void {
+    if (message.type === 'accounts:busy') this.accountActionBusy = message.busy;
     if (this.view) void this.view.webview.postMessage(message);
   }
 
@@ -121,6 +123,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     this.titleSettings.dispose();
     this.activity.setVisible(false);
     this.refreshRequested.dispose();
+    this.accountActionRequested.dispose();
   }
 
   private loadTitleOptions(): void {
@@ -132,7 +135,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private sendSnapshot(): void {
     if (this.view) for (const snapshot of this.quotas.values()) void this.view.webview.postMessage(snapshot);
     if (this.view && this.savedQuotas) void this.view.webview.postMessage(this.savedQuotas);
-    this.setAccountSwitchBusy(this.accountSwitchBusy);
+    this.publishAccountMessage({ type: 'accounts:busy', busy: this.accountActionBusy });
     this.publishContextTitles();
   }
 
@@ -158,7 +161,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   }
 }
 
-function dashboardHtml(source: string, script: string, activity: string, style: string): string {
+function dashboardHtml(source: string, script: string, accounts: string, activity: string, style: string): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -166,6 +169,7 @@ function dashboardHtml(source: string, script: string, activity: string, style: 
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${source}; style-src ${source};">
   <link rel="stylesheet" href="${style}">
+  <script src="${accounts}" defer></script>
   <script src="${script}" defer></script>
   <script src="${activity}" defer></script>
   <title>AgentDeck</title>
@@ -179,28 +183,55 @@ function dashboardHtml(source: string, script: string, activity: string, style: 
   </nav>
   <main>
     <section id="quotas" role="tabpanel" aria-labelledby="tab-quotas">
-      <header><h2>Quota usage</h2><button id="refresh" type="button">Refresh All</button></header>
-      <p id="refresh-feedback" class="muted" role="status" hidden></p>
-      <h3>Codex</h3>
-      <div id="codex-saved-quotas" class="saved-quotas"></div>
-      <h4 id="codex-profile-heading" hidden>Local profile</h4>
-      <div id="quota-reading" role="status">Reading local session logs…</div>
-      <h3>Claude Code</h3>
-      <div id="claude-saved-quotas" class="saved-quotas"></div>
-      <h4 id="claude-profile-heading" hidden>Local profile</h4>
-      <div id="claude-quota-reading" role="status">Reading local status line data…</div>
-      <section id="copilot-quota" aria-labelledby="copilot-heading" hidden>
-        <h3 id="copilot-heading">GitHub Copilot</h3>
-        <div id="copilot-quota-reading" role="status"></div>
+      <div id="quota-overview">
+        <header><h2>Quota usage</h2><div class="account-toolbar">
+          <button id="refresh" type="button">Refresh All</button>
+          <button id="open-accounts" class="account-control" type="button" aria-controls="accounts-panel" aria-expanded="false">Accounts</button>
+        </div></header>
+        <p id="refresh-feedback" class="muted" role="status" hidden></p>
+        <h3>Codex</h3>
+        <div id="codex-saved-quotas" class="saved-quotas"></div>
+        <h4 id="codex-profile-heading" hidden>Local profile</h4>
+        <div id="quota-reading" role="status">Reading local session logs…</div>
+        <h3>Claude Code</h3>
+        <div id="claude-saved-quotas" class="saved-quotas"></div>
+        <h4 id="claude-profile-heading" hidden>Local profile</h4>
+        <div id="claude-quota-reading" role="status">Reading local status line data…</div>
+        <section id="copilot-quota" aria-labelledby="copilot-heading" hidden>
+          <h3 id="copilot-heading">GitHub Copilot</h3>
+          <div id="copilot-quota-reading" role="status"></div>
+        </section>
+        <section id="antigravity-quota" aria-labelledby="antigravity-heading" hidden>
+          <h3 id="antigravity-heading">Antigravity</h3>
+          <div id="antigravity-quota-reading" role="status"></div>
+        </section>
+        <h3>Cursor</h3>
+        <p id="cursor-activity" class="muted">Waiting for Cursor hook activity.</p>
+        <h3>Kimi Code</h3>
+        <p id="kimi-activity" class="muted">Waiting for Kimi Code hook activity.</p>
+      </div>
+      <section id="accounts-panel" aria-labelledby="accounts-heading" hidden>
+        <header><h2 id="accounts-heading">Accounts</h2><button id="back-to-quotas" class="account-control" type="button">Back to Quotas</button></header>
+        <div id="account-providers" class="filters" role="group" aria-label="Account provider">
+          <button type="button" data-provider="codex" aria-pressed="true">Codex</button>
+          <button type="button" data-provider="claude" aria-pressed="false">Claude Code</button>
+        </div>
+        <div class="account-toolbar">
+          <button id="import-current" class="account-control" type="button">Import Current</button>
+          <button id="accounts-refresh" class="account-control" type="button">Refresh All</button>
+        </div>
+        <p id="accounts-refresh-feedback" class="muted" role="status"></p>
+        <h3 id="saved-accounts-heading">Saved accounts</h3>
+        <ul id="managed-accounts" class="session-list" aria-labelledby="saved-accounts-heading"></ul>
+        <p id="account-details-feedback" class="muted" role="status"></p>
+        <h3>Backups</h3>
+        <button id="backup-current" class="account-control" type="button">Back Up Current</button>
+        <div class="account-restore">
+          <label for="account-backups">Saved backup</label>
+          <select id="account-backups" disabled><option value="">No backups</option></select>
+          <button id="restore-backup" class="account-control" type="button" disabled>Restore</button>
+        </div>
       </section>
-      <section id="antigravity-quota" aria-labelledby="antigravity-heading" hidden>
-        <h3 id="antigravity-heading">Antigravity</h3>
-        <div id="antigravity-quota-reading" role="status"></div>
-      </section>
-      <h3>Cursor</h3>
-      <p id="cursor-activity" class="muted">Waiting for Cursor hook activity.</p>
-      <h3>Kimi Code</h3>
-      <p id="kimi-activity" class="muted">Waiting for Kimi Code hook activity.</p>
     </section>
     <section id="live" role="tabpanel" aria-labelledby="tab-live" hidden>
       <header><h2>Sessions</h2><button type="button" id="title-settings">Chat title settings</button></header>

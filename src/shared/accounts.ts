@@ -1,5 +1,7 @@
 export type MultiAccountProvider = 'codex' | 'claude' | 'antigravity';
 export type DesktopRestartMode = 'off' | 'manual' | 'auto';
+export const fileAccountProviders = ['codex', 'claude'] as const;
+export type FileAccountProvider = typeof fileAccountProviders[number];
 
 export interface AutoSwitchPolicy {
   enabled: boolean;
@@ -38,13 +40,26 @@ export interface AccountSwitchResult {
 }
 
 export interface AccountSwitchRequest {
-  provider: 'codex' | 'claude';
+  provider: FileAccountProvider;
   accountId: string;
 }
 
-export type AccountSwitchMessage =
+export type AccountPanelRequest =
+  | { type: 'accounts:read'; provider: FileAccountProvider; requestId: string }
   | ({ type: 'accounts:action'; action: 'switch' } & AccountSwitchRequest)
-  | { type: 'accounts:switch-state'; busy: boolean };
+  | { type: 'accounts:action'; action: 'importCurrent' | 'backup'; provider: FileAccountProvider }
+  | { type: 'accounts:action'; action: 'restore'; provider: FileAccountProvider; backupId: string };
+
+export type AccountPanelUpdate = {
+  type: 'accounts:details';
+  provider: FileAccountProvider;
+  requestId: string;
+} & (
+  | { status: 'available'; accounts: AccountSummary[]; backups: AccountBackupSummary[] }
+  | { status: 'unavailable' }
+);
+
+export type AccountPanelMessage = AccountPanelUpdate | { type: 'accounts:busy'; busy: boolean };
 
 export interface AccountBackupSummary {
   backupId: string;

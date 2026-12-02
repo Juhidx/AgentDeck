@@ -1,0 +1,188 @@
+import * as vscode from 'vscode';
+import { isAccountBackupId } from '../runtime/accounts/backup-store';
+import { accountLabel, isSavedAccountId } from '../runtime/accounts/index-store';
+import { AccountVaultRegistry } from '../runtime/accounts/registry';
+import { AccountVault } from '../runtime/accounts/vault';
+import { object, RuntimeError } from '../runtime/files';
+import { AccountPanelMessage, AccountPanelRequest, AccountSwitchRequest, AccountSwitchResult,
+  FileAccountProvider, fileAccountProviders } from '../shared/accounts';
+import { quotaProviderNames } from '../shared/quotas';
+
+type AccountDialogs = Pick<typeof vscode.window, 'showInputBox' | 'showQuickPick' | 'showInformationMessage' |
+  'showWarningMessage' | 'showErrorMessage'>;
+
+export class AccountManager {
+  private busy = false;
+
+  constructor(
+    private readonly vaults: AccountVaultRegistry,
+    private readonly refreshQuotas: () => Promise<void>,
+    private readonly publish: (message: AccountPanelMessage) => void,
+    private readonly dialogs: AccountDialogs = vscode.window,
+  ) {}
+
+  async handle(input: unknown): Promise<void> {
+    const request = readPanelRequest(input);
+    if (!request) return;
+    if (request.type === 'accounts:read') {
+      await this.readDetails(request.provider, request.requestId);
+      return;
+    }
+    if (request.action === 'switch') {
+      await this.switchAccount(request);
+      return;
+    }
+    await this.perform('complete the account action', async () => {
+      const vault = this.vault(request.provider);
+      const name = quotaProviderNames[request.provider];
+      switch (request.action) {
+        case 'importCurrent': {
+          const label = await this.dialogs.showInputBox({
+            title: `Import Current ${name} Account`,
+            prompt: 'Enter a label for this account or leave it empty to use the default.',
+            validateInput: validateAccountLabel,
+          });
+          if (label === undefined) return;
+          const account = await vault.importCurrent(label.trim() || undefined);
+          void this.dialogs.showInformationMessage(`Saved ${name} account “${account.label}”.`);
+          await this.refreshAfterChange();
+          break;
+        }
+        case 'backup':
+          await vault.backupCurrent();
+          void this.dialogs.showInformationMessage(`Backed up the current ${name} sign-in.`);
+          break;
+        case 'restore':
+          await this.restore(vault, name, request.backupId);
+          break;
+      }
+    });
+  }
+
+  switchAccount(input?: unknown): Promise<AccountSwitchResult | undefined> {
+    return this.perform('switch accounts', async () => {
+      const target = input === undefined ? await this.chooseAccount() : readSwitchRequest(input);
+      if (!target) return;
+      const { provider, accountId } = target;
+      const result = await this.vault(provider).switchTo(accountId);
+      const label = `${quotaProviderNames[provider]} · ${result.account.label}`;
+      void this.dialogs.showInformationMessage(result.changed ? `Switched to ${label}.` : `${label} is already active.`);
+      await this.refreshAfterChange();
+      return result;
+    });
+  }
+
+  private async perform<T>(failure: string, operation: () => Promise<T>): Promise<T | undefined> {
+    if (this.busy) return;
+    this.busy = true;
+    this.publish({ type: 'accounts:busy', busy: true });
+    try {
+      return await operation();
+    } catch (error) {
+      const details = error instanceof RuntimeError ? ` ${error.message}` : '';
+      void this.dialogs.showErrorMessage(`AgentDeck could not ${failure}.${details}`);
+      return undefined;
+    } finally {
+      this.busy = false;
+      this.publish({ type: 'accounts:busy', busy: false });
+    }
+  }
+
+  private async readDetails(provider: FileAccountProvider, requestId: string): Promise<void> {
+    const identified = { type: 'accounts:details' as const, provider, requestId };
+    try {
+      const vault = this.vault(provider);
+      const [state, backups] = await Promise.all([vault.list(), vault.listBackups()]);
+      this.publish({ ...identified, status: 'available', accounts: state.accounts, backups });
+    } catch {
+      this.publish({ ...identified, status: 'unavailable' });
+    }
+  }
+
+  private async restore(vault: AccountVault, name: string, backupId: string): Promise<void> {
+    const backup = (await vault.listBackups()).find(candidate => candidate.backupId === backupId);
+    if (!backup) throw new RuntimeError('That backup is no longer available.');
+    const choice = 'Restore';
+    const time = new Date(backup.createdAt).toLocaleString();
+    const confirmed = await this.dialogs.showWarningMessage(
+      `Restore the ${name} sign-in from ${time} (${backup.backupId.slice(-6)})?`,
+      { modal: true, detail: 'AgentDeck will back up the current sign-in before replacing it.' },
+      choice,
+    );
+    if (confirmed !== choice) return;
+    const result = await vault.restoreBackup(backupId);
+    void this.dialogs.showInformationMessage(result.changed ? `Restored the ${name} sign-in.` : `This ${name} sign-in is already active.`);
+    await this.refreshAfterChange();
+  }
+
+  private async refreshAfterChange(): Promise<void> {
+    try {
+      await this.refreshQuotas();
+    } catch {
+      void this.dialogs.showWarningMessage('AgentDeck could not refresh the quota cards. Use Refresh All to try again.');
+    }
+  }
+
+  private vault(provider: FileAccountProvider): AccountVault {
+    const vault = this.vaults.find(provider);
+    if (!vault) throw new RuntimeError('That provider does not support managing saved accounts.');
+    return vault;
+  }
+
+  private async chooseAccount(): Promise<AccountSwitchRequest | undefined> {
+    const readings = await Promise.allSettled(fileAccountProviders.map(async provider => {
+      const state = await this.vaults.find(provider)?.list();
+      return (state?.accounts ?? []).filter(account => !account.isActive).map(account => ({
+        label: account.label,
+        description: quotaProviderNames[provider],
+        target: { provider, accountId: account.accountId },
+      }));
+    }));
+    const choices = readings.flatMap(reading => reading.status === 'fulfilled' ? reading.value : []);
+    const incomplete = readings.some(reading => reading.status === 'rejected');
+    if (!choices.length) {
+      if (incomplete) throw new RuntimeError('The saved account list could not be read.');
+      void this.dialogs.showInformationMessage('No alternate Codex or Claude Code account is saved.');
+      return;
+    }
+    if (incomplete) void this.dialogs.showWarningMessage('AgentDeck could only read part of the saved account list.');
+    return (await this.dialogs.showQuickPick(choices, {
+      title: 'Switch Provider Account',
+      placeHolder: 'Choose a saved Codex or Claude Code account',
+      matchOnDescription: true,
+    }))?.target;
+  }
+}
+
+function readSwitchRequest(input: unknown): AccountSwitchRequest {
+  const value = object(input);
+  const provider = fileAccountProviders.find(candidate => candidate === value?.provider);
+  if (!provider || !isSavedAccountId(value?.accountId)) {
+    throw new RuntimeError('Select a saved Codex or Claude Code account.');
+  }
+  return { provider, accountId: value.accountId };
+}
+
+function readPanelRequest(input: unknown): AccountPanelRequest | undefined {
+  const value = object(input);
+  const provider = fileAccountProviders.find(candidate => candidate === value?.provider);
+  if (!value || !provider) return;
+  if (value.type === 'accounts:read' && typeof value.requestId === 'string' && /^[a-f\d-]{36}$/.test(value.requestId)) {
+    return { type: value.type, provider, requestId: value.requestId };
+  }
+  if (value.type !== 'accounts:action') return;
+  const { action } = value;
+  if (action === 'switch' && isSavedAccountId(value.accountId)) return { type: value.type, action, provider, accountId: value.accountId };
+  if (action === 'restore' && isAccountBackupId(value.backupId)) return { type: value.type, action, provider, backupId: value.backupId };
+  if (action === 'importCurrent' || action === 'backup') return { type: value.type, action, provider };
+}
+
+function validateAccountLabel(label: string): string | undefined {
+  if (!label.trim()) return;
+  try {
+    accountLabel(label);
+  } catch (error) {
+    if (error instanceof RuntimeError) return error.message;
+    throw error;
+  }
+}

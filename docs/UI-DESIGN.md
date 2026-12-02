@@ -70,7 +70,8 @@ Replace ad-hoc string messages and provider sniffing (`dashboard.ts` / `media/da
 | `live:update` | `{ rows: LiveSession[], activeCount: number }` | Updated live session & subagent tree (triggered by `events/.seq` or `~/.fleet` change). |
 | `alerts:update` | `{ snapshot: AlertSnapshot }` | Synced shared alert settings, snooze state, and history. |
 | `accounts:update` | `{ providers: Record<'codex' \| 'claude' \| 'antigravity', ProviderAccountsState> }` | Updated saved accounts, active account, lock expiry, and auto-switch policy. |
-| `accounts:switch-state` | `{ busy: boolean }` | While a manual switch is pending, disable the Switch buttons until it finishes. |
+| `accounts:busy` | `{ busy: boolean }` | Disable account actions while a switch, import, backup, or restore is pending. |
+| `accounts:details` | `{ provider, requestId, status: 'available', accounts: AccountSummary[], backups: AccountBackupSummary[] } \| { provider, requestId, status: 'unavailable' }` | Return local saved-account and backup metadata for the selected provider. |
 | `relay:update` | `{ adapters: McpAdapterStatus[], jobs: DurableJobSummary[], advisories: QuotaAdvisory[] }` | MCP health, quota-aware advisories, and durable job state. |
 | `ui:feedback` | `{ scope: string, level: 'info' \| 'warn' \| 'error', message: string }` | Non-blocking inline feedback (always re-enables pending buttons on error). |
 
@@ -91,7 +92,8 @@ Replace ad-hoc string messages and provider sniffing (`dashboard.ts` / `media/da
 | `live:dismissSession` | `{ provider: Provider, sessionId: string }` | Dismiss a finished/stale row (`Remove this row`). |
 | `alerts:patchSettings` | `{ patch: Partial<AlertSettings> }` | Instant auto-save of a single toggled setting (optimistic UI with revert on error — no separate "Save" submit button). |
 | `alerts:toggleSnooze` | `{ minutes?: number }` | Toggle quick snooze / mute from header bell or pinned bottom strip. |
-| `accounts:action` | `{ action: 'switch' \| 'addOAuth' \| 'importCurrent' \| 'importLegacy' \| 'refreshAll' \| 'lock' \| 'unlock' \| 'remove' \| 'backup' \| 'restore', provider, accountId?, lockMinutes? }` | Execute multi-account operation in runtime. |
+| `accounts:read` | `{ provider, requestId }` | Read drawer metadata on open, provider change, or completion of an account action. |
+| `accounts:action` | `{ action: 'switch' \| 'addOAuth' \| 'importCurrent' \| 'importLegacy' \| 'refreshAll' \| 'lock' \| 'unlock' \| 'remove' \| 'backup' \| 'restore', provider, accountId?, lockMinutes?, backupId? }` | Execute multi-account operation in runtime. |
 | `accounts:patchPolicy` | `{ provider, patch: Partial<AutoSwitchPolicy> }` | Update opt-in auto-switch thresholds, lock duration, or Codex desktop restart mode. |
 | `relay:action` | `{ action: 'viewLogs' \| 'cancel' \| 'reviewDiff' \| 'apply' \| 'abandon', jobId, workingDirectory? }` | Control or inspect a durable relay job. |
 
@@ -178,6 +180,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 - Opened from the `Accounts` action in the `Quotas` header (`← Back to Quotas`) for account lifecycle management — **never required just to see saved accounts' live quotas**, because every saved account already renders as its own independent card in the `Quotas` tab.
 - Sub-tabs: `Codex (N)`, `Claude Code (N)`, `Antigravity (N)`.
 - Toolbar: `+ Add via OAuth`, `Import Current`, `Refresh All`, `Backup / Restore`.
+- The Codex and Claude Code drawer currently supports importing the local sign-in, switching saved accounts, refreshing quotas, and backing up or restoring by timestamp and backup ID. VS Code confirms a restore before changing the local sign-in.
 - Saved account cards show status dot, label, plan pill, `5-hour` & `Weekly` mini bars, available reset grant count, `Active` badge + `Lock 30m` button on active card, and primary `Switch Active` button on inactive cards.
 - **Auto-Switch Policy** card (opt-in, OFF by default): master toggle, weekly threshold %, 5-hour threshold %, lock duration (minutes), and Codex desktop app restart selector (`Off` / `Manual` / `Auto`).
 

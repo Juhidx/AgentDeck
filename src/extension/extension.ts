@@ -12,7 +12,7 @@ import { CopilotQuotaCollector } from '../runtime/quotas/copilot';
 import { createQuotaCollectorRegistry } from '../runtime/quotas/registry';
 import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult, quotaProviderNames,
   summarizeQuotaWindows } from '../shared/quotas';
-import { AccountSwitcher } from './account-switcher';
+import { AccountManager } from './account-manager';
 import { readEditorGitHubToken, signInToGitHub } from './copilot-auth';
 import { Dashboard } from './dashboard';
 import { EditorFocusReporter } from './focus';
@@ -57,10 +57,10 @@ export function activate(context: vscode.ExtensionContext): void {
   const onRefreshFailure = () => {
     if (!disposed) dashboard.refreshFailed();
   };
-  const accounts = new AccountSwitcher(createAccountVaultRegistry(undefined, message => {
+  const accounts = new AccountManager(createAccountVaultRegistry(undefined, message => {
     if (!disposed) output.appendLine(message);
-  }), () => scheduler.refreshAfterCurrent(), busy => {
-    if (!disposed) dashboard.setAccountSwitchBusy(busy);
+  }), () => scheduler.refreshAfterCurrent(), message => {
+    if (!disposed) dashboard.publishAccountMessage(message);
   });
 
   context.subscriptions.push(
@@ -84,11 +84,12 @@ export function activate(context: vscode.ExtensionContext): void {
     status,
     vscode.window.registerWebviewViewProvider('agentDeck.dashboard', dashboard),
     dashboard.onRefresh(() => void scheduler.refresh().catch(onRefreshFailure)),
+    dashboard.onAccountAction(request => void accounts.handle(request)),
     dashboard,
     vscode.commands.registerCommand('agentDeck.open', () => vscode.commands.executeCommand('agentDeck.dashboard.focus')),
     vscode.commands.registerCommand('agentDeck.refresh', async () => (await scheduler.refresh()).profiles.codex),
     vscode.commands.registerCommand('agentDeck.refreshAll', async () => quotaCards(await scheduler.refresh())),
-    vscode.commands.registerCommand('agentDeck.switchAccount', (target?: unknown) => accounts.run(target)),
+    vscode.commands.registerCommand('agentDeck.switchAccount', (target?: unknown) => accounts.switchAccount(target)),
     vscode.commands.registerCommand('agentDeck.copilot.signIn', async () => {
       if (!copilotEnabled() || disposed) return;
       try {

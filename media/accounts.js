@@ -1,0 +1,154 @@
+class AccountPanel {
+  #panel = document.getElementById('accounts-panel');
+  #overview = document.getElementById('quota-overview');
+  #openButton = document.getElementById('open-accounts');
+  #backButton = document.getElementById('back-to-quotas');
+  #providerButtons = [...document.querySelectorAll('#account-providers button')];
+  #accountList = document.getElementById('managed-accounts');
+  #detailsFeedback = document.getElementById('account-details-feedback');
+  #refresh = document.getElementById('accounts-refresh');
+  #refreshFeedback = document.getElementById('accounts-refresh-feedback');
+  #backups = document.getElementById('account-backups');
+  #restore = document.getElementById('restore-backup');
+  #provider = 'codex';
+  #readId;
+  #busy = false;
+  #vscode;
+
+  constructor(vscode, refreshQuotas) {
+    this.#vscode = vscode;
+    this.#openButton.addEventListener('click', () => this.#setOpen(true));
+    this.#backButton.addEventListener('click', () => this.#setOpen(false));
+    this.#panel.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && event.target !== this.#backups) this.#setOpen(false);
+    });
+    for (const button of this.#providerButtons) {
+      button.addEventListener('click', () => this.#selectProvider(button.dataset.provider));
+    }
+    this.#refresh.addEventListener('click', refreshQuotas);
+    this.#backups.addEventListener('change', () => { this.#restore.disabled = !this.#backups.value; });
+    this.wireAction(document.getElementById('import-current'), () => ({ action: 'importCurrent', provider: this.#provider }));
+    this.wireAction(document.getElementById('backup-current'), () => ({ action: 'backup', provider: this.#provider }));
+    this.wireAction(this.#restore, () => this.#backups.value && {
+      action: 'restore', provider: this.#provider, backupId: this.#backups.value,
+    });
+  }
+
+  wireAction(button, request) {
+    button.dataset.accountAction = '';
+    button.setAttribute('aria-disabled', String(this.#busy));
+    button.addEventListener('click', () => {
+      if (this.#busy || button.disabled) return;
+      const action = request();
+      if (!action) return;
+      this.#setBusy(true);
+      this.#vscode.postMessage({ type: 'accounts:action', ...action });
+    });
+  }
+
+  refreshStarted() {
+    this.#refresh.disabled = true;
+    this.#refreshFeedback.textContent = '';
+  }
+
+  refreshFinished(failed = false) {
+    const refreshed = this.#refresh.disabled;
+    this.#refresh.disabled = false;
+    this.#refreshFeedback.textContent = failed ? 'Quota refresh failed. Try again.' : '';
+    if (refreshed && !this.#panel.hidden) this.#readDetails();
+  }
+
+  handle(message) {
+    if (message.type === 'accounts:busy') {
+      const completed = this.#busy && !message.busy;
+      this.#setBusy(message.busy);
+      if (completed && !this.#panel.hidden) this.#readDetails();
+      return;
+    }
+    if (message.requestId !== this.#readId || message.provider !== this.#provider || this.#panel.hidden) return;
+    if (message.status !== 'available') {
+      this.#detailsFeedback.textContent = 'Could not read saved accounts and backups. Use Refresh All to try again.';
+      this.#showAccounts([]);
+      this.#showBackups([]);
+      return;
+    }
+    this.#showAccounts(message.accounts);
+    this.#showBackups(message.backups);
+    this.#detailsFeedback.textContent = message.accounts.length ? '' : 'No saved accounts for this provider.';
+  }
+
+  #setOpen(open) {
+    this.#panel.hidden = !open;
+    this.#overview.hidden = open;
+    this.#openButton.setAttribute('aria-expanded', String(open));
+    (open ? this.#backButton : this.#openButton).focus();
+    if (open) this.#readDetails();
+  }
+
+  #selectProvider(provider) {
+    if (provider === this.#provider) return;
+    this.#provider = provider;
+    for (const button of this.#providerButtons) {
+      button.setAttribute('aria-pressed', String(button.dataset.provider === provider));
+    }
+    this.#accountList.replaceChildren();
+    this.#showBackups([]);
+    this.#readDetails();
+  }
+
+  #readDetails() {
+    this.#readId = crypto.randomUUID();
+    this.#detailsFeedback.textContent = 'Reading saved accounts and backups…';
+    this.#vscode.postMessage({ type: 'accounts:read', provider: this.#provider, requestId: this.#readId });
+  }
+
+  #setBusy(busy) {
+    this.#busy = busy;
+    for (const button of document.querySelectorAll('[data-account-action]')) {
+      button.setAttribute('aria-disabled', String(busy));
+    }
+  }
+
+  #showAccounts(accounts) {
+    const focused = document.activeElement?.dataset.switchAccount;
+    const rows = accounts.map(account => {
+      const row = document.createElement('li');
+      const label = document.createElement('strong');
+      label.textContent = account.label;
+      row.append(label);
+      if (account.planTier) row.append(` · ${account.planTier}`);
+      if (account.isActive) {
+        const badge = document.createElement('span');
+        badge.className = 'badge';
+        badge.textContent = 'Active';
+        row.append(badge);
+      } else {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'account-control';
+        button.textContent = 'Switch';
+        button.dataset.switchAccount = account.accountId;
+        button.setAttribute('aria-label', `Switch to ${account.label}`);
+        this.wireAction(button, () => ({ action: 'switch', provider: account.provider, accountId: account.accountId }));
+        row.append(button);
+      }
+      return row;
+    });
+    this.#accountList.replaceChildren(...rows);
+    if (!focused) return;
+    const next = [...this.#accountList.querySelectorAll('button')].find(button => button.dataset.switchAccount === focused);
+    (next ?? this.#providerButtons.find(button => button.dataset.provider === this.#provider))?.focus();
+  }
+
+  #showBackups(backups) {
+    const selected = this.#backups.value;
+    const options = backups.map(backup => {
+      const time = new Date(backup.createdAt).toLocaleString();
+      return new Option(`${time} · ${backup.backupId.slice(-6)}`, backup.backupId);
+    });
+    this.#backups.replaceChildren(new Option(backups.length ? 'Choose a backup' : 'No backups', ''), ...options);
+    if (backups.some(backup => backup.backupId === selected)) this.#backups.value = selected;
+    this.#backups.disabled = !backups.length;
+    this.#restore.disabled = !this.#backups.value;
+  }
+}

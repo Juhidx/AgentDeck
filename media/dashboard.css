@@ -51,20 +51,55 @@ h2 {
   margin: 0 0 0.7rem;
 }
 
-#refresh, #save-alerts, #title-settings, .filters button {
+#refresh, #save-alerts, #title-settings, .filters button, .account-control {
   background: var(--vscode-button-secondaryBackground);
   color: var(--vscode-button-secondaryForeground);
   border: 1px solid var(--vscode-button-border, transparent);
   padding: 0.2rem 0.5rem;
 }
 
-#refresh:not(:disabled):hover, #save-alerts:not(:disabled):hover, #title-settings:hover, .filters button:hover {
+#refresh:not(:disabled):hover, #save-alerts:not(:disabled):hover, #title-settings:hover, .filters button:hover,
+.account-control:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--vscode-button-secondaryHoverBackground);
 }
 
-#refresh:disabled, #save-alerts:disabled {
+#refresh:disabled, #save-alerts:disabled, .account-control:disabled, [data-account-action][aria-disabled="true"] {
   opacity: 0.65;
   cursor: default;
+}
+
+.account-toolbar, #accounts-panel header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+#accounts-panel header { margin-bottom: 0.5rem; }
+
+#managed-accounts li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem;
+  padding: 0.35rem 0;
+  overflow-wrap: anywhere;
+}
+
+#managed-accounts button { margin-inline-start: auto; }
+
+.account-restore {
+  display: grid;
+  gap: 0.35rem;
+  justify-items: start;
+  margin-top: 0.7rem;
+}
+
+.account-restore select {
+  max-width: 100%;
+  font: inherit;
+  color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
+  background: var(--vscode-dropdown-background, var(--vscode-input-background));
+  border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border));
 }
 
 .quota {
@@ -105,11 +140,6 @@ h2 {
 
 .saved-quota-switch:hover:not([aria-disabled="true"]) {
   background: var(--vscode-button-secondaryHoverBackground);
-}
-
-.saved-quota-switch[aria-disabled="true"] {
-  opacity: 0.65;
-  cursor: default;
 }
 
 .saved-quota-card > details[open] + .saved-quota-preview { display: none; }

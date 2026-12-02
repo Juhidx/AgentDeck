@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const { mkdir, readFile, rm, writeFile } = require('node:fs/promises');
 const { once } = require('node:events');
 const { createServer } = require('node:http');
@@ -515,11 +516,116 @@ async function verifySavedQuotas(extension, companion) {
     }
     assert.equal(trace.filter(([provider]) => provider === 'claude').length, 2);
     console.log('AgentDeck switched saved Codex and Claude accounts through VS Code, kept backups, and refreshed the active cards.');
+    await verifyAccountPanel(extension, 'codex', codexAuth);
+    await verifyAccountPanel(extension, 'claude', claudeAuth);
   } finally {
     await claude.update('fetchUsageLimits', undefined, target);
     await Promise.all([rm(codexAuth, { force: true }), rm(claudeAuth, { force: true })]);
     global.fetch = fetchFixture;
     Dashboard.prototype.updateSavedAccounts = updateSavedAccounts;
+  }
+}
+
+async function verifyAccountPanel(extension, provider, authPath) {
+  const { AccountManager } = loadedModule(extension, 'dist', 'extension', 'account-manager.js');
+  const { Dashboard } = loadedModule(extension, 'dist', 'extension', 'dashboard.js');
+  const { createAccountVaultRegistry } = loadedModule(extension, 'dist', 'runtime', 'accounts', 'registry.js');
+  const dashboard = new Dashboard(extension.extensionUri, () => []);
+  const updates = [];
+  const errors = [];
+  const confirmations = [];
+  let label;
+  let confirmation;
+  let refreshes = 0;
+  const manager = new AccountManager(createAccountVaultRegistry(), async () => {
+    await vscode.commands.executeCommand('agentDeck.refreshAll');
+    refreshes++;
+  }, message => dashboard.publishAccountMessage(message), {
+    showInputBox: async options => {
+      assert.equal(options.validateInput('Drawer account'), undefined);
+      assert.match(options.validateInput('x'.repeat(81)), /80 characters/);
+      return label;
+    },
+    showWarningMessage: async (message, options) => {
+      confirmations.push(message);
+      assert.equal(options.modal, true);
+      return confirmation;
+    },
+    showInformationMessage: async () => undefined,
+    showErrorMessage: async message => { errors.push(message); },
+  });
+  let receive;
+  let disposeView;
+  let pending;
+  const disposable = { dispose() {} };
+  const view = {
+    webview: {
+      onDidReceiveMessage: listener => { receive = listener; return disposable; },
+      asWebviewUri: uri => uri,
+      postMessage: message => { updates.push(message); return Promise.resolve(true); },
+    },
+    onDidChangeVisibility: () => disposable,
+    onDidDispose: listener => { disposeView = listener; return disposable; },
+    visible: false,
+  };
+  const actions = dashboard.onAccountAction(request => { pending = manager.handle(request); });
+  dashboard.resolveWebviewView(view);
+  assert.match(view.webview.html, /accounts\.js/);
+  receive('ready');
+  const send = async request => {
+    receive({ provider, ...request });
+    await pending;
+  };
+  const action = (action, options) => send({ type: 'accounts:action', action, ...options });
+  const read = async () => {
+    const requestId = randomUUID();
+    await send({ type: 'accounts:read', requestId });
+    const reading = updates.findLast(message => message.type === 'accounts:details' && message.requestId === requestId);
+    assert.equal(reading?.status, 'available');
+    return reading;
+  };
+  try {
+    const original = await readFile(authPath, 'utf8');
+    const initial = await read();
+    await action('backup');
+    const backedUp = await read();
+    const backup = backedUp.backups.find(candidate => !initial.backups.some(row => row.backupId === candidate.backupId));
+    assert.ok(backup);
+    assert.equal(await readFile(authPath, 'utf8'), original);
+
+    const token = 'fixture-drawer-only-credential';
+    const other = JSON.stringify(provider === 'codex' ? { tokens: { access_token: token } } : { claudeAiOauth: { accessToken: token } });
+    await writeFile(authPath, other);
+    await action('importCurrent');
+    assert.equal((await read()).accounts.length, initial.accounts.length);
+    label = 'Drawer account';
+    await action('importCurrent');
+    const imported = (await read()).accounts.find(account => account.label === label);
+    assert.equal(imported?.isActive, true);
+
+    await action('restore', { backupId: backup.backupId });
+    assert.equal(await readFile(authPath, 'utf8'), other);
+    confirmation = 'Restore';
+    await action('restore', { backupId: backup.backupId });
+    assert.equal(await readFile(authPath, 'utf8'), original);
+    const restored = await read();
+    assert.equal(restored.accounts.find(account => account.isActive)?.accountId, initial.accounts.find(account => account.isActive)?.accountId);
+    assert.ok(restored.backups.some(row => row.backupId === backup.backupId));
+    const recovery = restored.backups.find(row => !backedUp.backups.some(candidate => candidate.backupId === row.backupId));
+    assert.ok(recovery);
+    const recoveryPath = join(process.env.AGENTDECK_HOME, 'accounts', provider, 'backups', recovery.backupId + '.json');
+    assert.equal(await readFile(recoveryPath, 'utf8'), other);
+    assert.equal(refreshes, 2);
+    assert.equal(confirmations.length, 2);
+    assert.ok(confirmations.every(message => message.includes(backup.backupId.slice(-6))));
+    assert.equal(updates.findLast(message => message.type === 'accounts:busy').busy, false);
+    assert.deepEqual(errors, []);
+    assert.doesNotMatch(JSON.stringify(updates), /fixture-drawer-only-credential|fixture-editor-saved/);
+    console.log(`AgentDeck Accounts drawer imported, backed up, and restored a ${provider} sign-in through its webview handler.`);
+  } finally {
+    actions.dispose();
+    disposeView();
+    dashboard.dispose();
   }
 }
 
