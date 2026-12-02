@@ -4,7 +4,10 @@ import { IncomingMessage, request } from 'node:http';
 import { join } from 'node:path';
 import { eventIdentifier } from '../../shared/events';
 import { AntigravityContextSnapshot, AntigravityConversationContext } from '../../shared/quotas';
+import { LiveSession } from '../../shared/sessions';
 import { errorCode, object } from '../files';
+import { antigravityHomes } from '../paths';
+import { activityRetentionMs } from '../stored-event';
 
 const maxHubBytes = 16 * 1024;
 const maxHubFiles = 64;
@@ -113,6 +116,52 @@ interface TranscriptFile {
   sessionId: string;
   path: string;
   modifiedAt: number;
+  size: number;
+}
+
+interface TranscriptActivity {
+  row?: LiveSession;
+  spawned: Set<string>;
+}
+
+type CachedTranscriptActivity = Pick<TranscriptFile, 'modifiedAt' | 'size'> & { activity: TranscriptActivity };
+const spawnResultWindowMs = 120_000;
+
+export class AntigravitySubagentReader {
+  private cache = new Map<string, CachedTranscriptActivity>();
+
+  constructor(private readonly roots = antigravityHomes, private readonly clock = Date.now) {}
+
+  async read(): Promise<LiveSession[]> {
+    const cutoff = this.clock() - activityRetentionMs;
+    const files = (await listAntigravityTranscripts(this.roots())).filter(file => file.modifiedAt >= cutoff).slice(0, 64);
+    const nextCache = new Map<string, CachedTranscriptActivity>();
+    const children = new Map<string, LiveSession>();
+    const parents = new Map<string, string | undefined>();
+    for (let index = 0; index < files.length; index += 8) {
+      const batch = await Promise.all(files.slice(index, index + 8).map(async file => {
+        const cached = this.cache.get(file.path);
+        const activity = cached?.modifiedAt === file.modifiedAt && cached.size === file.size
+          ? cached.activity : await readTranscriptActivity(file).catch(() => undefined);
+        return { file, activity };
+      }));
+      for (const { file, activity } of batch) {
+        if (!activity) continue;
+        nextCache.set(file.path, { modifiedAt: file.modifiedAt, size: file.size, activity });
+        if (activity.row) children.set(file.sessionId.toLowerCase(), activity.row);
+        for (const child of activity.spawned) {
+          // Competing claims are ambiguous. Keep the subagent visible without a parent.
+          const previous = parents.get(child);
+          parents.set(child, !parents.has(child) || previous === file.sessionId ? file.sessionId : undefined);
+        }
+      }
+    }
+    this.cache = nextCache;
+    return [...children].map(([id, row]) => {
+      const parentSessionId = parents.get(id);
+      return parentSessionId ? { ...row, parentSessionId } : row;
+    });
+  }
 }
 
 export async function listAntigravityTranscripts(roots: readonly string[], wanted?: ReadonlySet<string>): Promise<TranscriptFile[]> {
@@ -154,10 +203,76 @@ async function transcriptFile(brain: string, sessionId: string): Promise<Transcr
     const resolved = await realpath(path);
     if (path !== resolved) return;
     const info = await lstat(path);
-    if (info.isFile() && info.size > 0) return { sessionId, path, modifiedAt: info.mtimeMs };
+    if (info.isFile() && info.size > 0) return { sessionId, path, modifiedAt: info.mtimeMs, size: info.size };
   } catch {
     // The conversation may lack a transcript or be removed during discovery.
   }
+}
+
+async function readTranscriptActivity(file: TranscriptFile): Promise<TranscriptActivity> {
+  const head = await readTranscriptLines(file.path, maxTitleBytes, false);
+  const input = head.filter(line => line.includes('"USER_INPUT"')).map(parseTranscriptLine)
+    .find(record => record?.type === 'USER_INPUT');
+  const start = recordTime(input);
+  const source = input?.source;
+  const subagent = typeof source === 'string' && source.length > 0 && source !== 'USER_EXPLICIT';
+  const tail = file.size > maxTitleBytes ? await readTranscriptLines(file.path, maxContextBytes, true) : [];
+  const activity: TranscriptActivity = { spawned: new Set() };
+  let spawnAt: number | undefined;
+  let status: LiveSession['status'] = 'active';
+  let lastAt = start;
+  for (const line of [...head, ...tail]) {
+    if (!/"(?:USER_INPUT|PLANNER_RESPONSE|GENERIC)"/.test(line)) continue;
+    const record = parseTranscriptLine(line);
+    const time = recordTime(record);
+    if (time === undefined) continue;
+    if (record?.type === 'PLANNER_RESPONSE') {
+      const calls = Array.isArray(record.tool_calls) ? record.tool_calls : [];
+      spawnAt = calls.length === 1 && spawnsSubagent(calls[0]) ? time : undefined;
+      if (lastAt === undefined || time >= lastAt) {
+        status = calls.length > 0 ? 'active' : 'finished';
+        lastAt = time;
+      }
+    } else if (record?.type === 'USER_INPUT') {
+      spawnAt = undefined;
+      if (lastAt === undefined || time >= lastAt) {
+        status = 'active';
+        lastAt = time;
+      }
+    } else if (record?.type === 'GENERIC' && spawnAt !== undefined) {
+      if (time >= spawnAt && time - spawnAt <= spawnResultWindowMs && typeof record.content === 'string') {
+        const ids = new Set(record.content.toLowerCase().match(/\b[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}\b/g));
+        ids.delete(file.sessionId.toLowerCase());
+        const [child] = ids;
+        if (ids.size === 1 && child) activity.spawned.add(child);
+      }
+      // Only the first result after a spawn can establish the link.
+      spawnAt = undefined;
+    }
+  }
+  if (subagent && start !== undefined && lastAt !== undefined) {
+    const finished = status === 'finished';
+    activity.row = {
+      provider: 'antigravity', source: 'agyfeed', sessionId: file.sessionId, isSubagent: true, status,
+      startedAt: new Date(start).toISOString(),
+      last: {
+        kind: finished ? 'agent.finished' : 'agent.active',
+        sourceEvent: finished ? 'SubagentStop' : 'SubagentStart',
+        occurredAt: new Date(lastAt).toISOString(),
+      },
+    };
+  }
+  return activity;
+}
+
+function spawnsSubagent(value: unknown): boolean {
+  const call = object(value);
+  return call?.name === 'invoke_subagent' || (call?.name === 'swarm' && object(call.args)?.action === 'add');
+}
+
+function recordTime(record: Record<string, unknown> | undefined): number | undefined {
+  const time = typeof record?.created_at === 'string' ? Date.parse(record.created_at) : NaN;
+  if (Number.isFinite(time)) return time;
 }
 
 export async function readAntigravityContext(roots: readonly string[]): Promise<AntigravityContextSnapshot | undefined> {

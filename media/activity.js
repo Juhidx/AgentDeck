@@ -110,7 +110,7 @@
     const summary = document.createElement('summary');
     const provider = providerNames[row.provider] ?? row.provider;
     const isJob = row.source === 'fleet' || row.source === 'shell';
-    const label = row.parentSessionId ? `${provider} subagent` : isJob ? `${provider} job` : provider;
+    const label = row.parentSessionId || row.isSubagent ? `${provider} subagent` : isJob ? `${provider} job` : provider;
     summary.append(textElement('strong', label));
     const name = row.displayTitle || row.projectLabel;
     if (name) {

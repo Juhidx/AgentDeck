@@ -6,6 +6,7 @@ export interface LiveSession {
   provider: Provider | 'shell';
   sessionId: string;
   parentSessionId?: string;
+  isSubagent?: true;
   displayTitle?: string;
   projectLabel?: string;
   source?: 'hook' | 'rollout' | 'agyfeed' | 'fleet' | 'shell';

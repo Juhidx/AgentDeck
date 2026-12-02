@@ -21,6 +21,7 @@ async function tempHome(t) {
   return { home, env: {
     ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'),
     CLAUDE_CONFIG_DIR: join(home, 'claude'), FLEET_DIR: join(home, 'fleet'),
+    ANTIGRAVITY_HOME: join(home, 'antigravity'),
   } };
 }
 
@@ -173,7 +174,7 @@ test('dashboard activity refreshes on new events and persists only changed alert
 
 test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook event', async t => {
   const { home, env } = await tempHome(t);
-  const original = Object.fromEntries(['AGENTDECK_HOME', 'CODEX_HOME', 'FLEET_DIR'].map(key => [key, process.env[key]]));
+  const original = Object.fromEntries(['AGENTDECK_HOME', 'CODEX_HOME', 'FLEET_DIR', 'ANTIGRAVITY_HOME'].map(key => [key, process.env[key]]));
   for (const key of Object.keys(original)) process.env[key] = env[key];
   const messages = [];
   const panel = new ActivityPanel(message => messages.push(message));
@@ -309,6 +310,54 @@ test('Codex fork metadata preserves child identity and reconciles a correspondin
   assert.doesNotMatch(JSON.stringify(completed), /private/);
 });
 
+test('Antigravity transcript subagents reconcile with hooks and existing Snitch feed rows', async t => {
+  const { home, env } = await tempHome(t);
+  const makeId = digit => `${digit.repeat(8)}-0000-0000-0000-000000000000`;
+  const parent = makeId('a');
+  const child = makeId('b');
+  const unrelated = makeId('c');
+  const standalone = makeId('d');
+  const now = Date.now() - 10_000;
+  const time = offset => new Date(now + offset).toISOString();
+  const userInput = (source, offset) => ({ type: 'USER_INPUT', created_at: time(offset), source, content: 'private fixture prompt' });
+  async function writeTranscript(id, records) {
+    const logs = join(env.ANTIGRAVITY_HOME, 'brain', id, '.system_generated', 'logs');
+    await mkdir(logs, { recursive: true });
+    await writeFile(join(logs, 'transcript.jsonl'), records.map(record => JSON.stringify(record)).join('\n') + '\n');
+  }
+  const jobs = join(env.FLEET_DIR, 'jobs');
+  await mkdir(jobs, { recursive: true });
+  const snitchId = 'agy-sub-00000000';
+  const snitch = JSON.stringify({ id: snitchId, agent: 'agy', source: 'agy-subagent-events', session_id: child,
+    started: Math.floor(now / 1000), beat: Math.floor((now + 10_000) / 1000), state: 'running' });
+  await Promise.all([
+    writeTranscript(parent, [
+      userInput('USER_EXPLICIT', 0),
+      { type: 'PLANNER_RESPONSE', created_at: time(1000), tool_calls: [{ name: 'invoke_subagent' }] },
+      { type: 'GENERIC', created_at: time(1100), content: `Spawned ${child}` },
+      { type: 'GENERIC', created_at: time(1300), content: unrelated },
+    ]),
+    writeTranscript(child, [
+      userInput('SYSTEM_MESSAGE', 1200),
+      { type: 'PLANNER_RESPONSE', created_at: time(3000), tool_calls: [], content: 'private fixture response' },
+    ]),
+    writeTranscript(unrelated, [userInput('USER_EXPLICIT', 1500)]),
+    writeTranscript(standalone, [userInput('SYSTEM_MESSAGE', 1400)]),
+    writeFile(join(jobs, `${snitchId}.json`), snitch),
+  ]);
+  const common = { provider: 'antigravity', sourceEvent: 'PostToolUse', kind: 'agent.active' };
+  await storeEvent({ ...common, sessionId: parent, occurredAt: time(1500) }, home);
+  await storeEvent({ ...common, sessionId: child, occurredAt: time(2000) }, home);
+  await storeEvent({ ...common, sessionId: standalone, occurredAt: time(2200) }, home);
+  const result = runCli(env, 'sessions');
+  assert.deepEqual(result.map(row => [row.sessionId, row.parentSessionId, row.status, row.isSubagent]), [
+    [child, parent, 'finished', true], [standalone, undefined, 'active', true], [parent, undefined, 'active', undefined],
+  ]);
+  assert.equal(result[0].source, 'agyfeed');
+  assert.doesNotMatch(JSON.stringify(result), /private fixture/);
+  assert.equal(await readFile(join(jobs, `${snitchId}.json`), 'utf8'), snitch);
+});
+
 test('stores and alerts on separate subagent turns without a turn ID, while deduplicating lifecycle events', async t => {
   const { home } = await tempHome(t);
   const base = { provider: 'claude', sessionId: 'child', parentSessionId: 'parent' };
@@ -388,7 +437,8 @@ test('busy tool activity preserves another session and its turn duration', async
 
 test('Live titles default on, use the first provider prompt, mask emails and support opting out', async t => {
   const { home, env } = await tempHome(t);
-  const original = Object.fromEntries(['AGENTDECK_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR'].map(key => [key, process.env[key]]));
+  const original = Object.fromEntries(['AGENTDECK_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'ANTIGRAVITY_HOME', 'FLEET_DIR']
+    .map(key => [key, process.env[key]]));
   for (const key of Object.keys(original)) process.env[key] = env[key];
   const messages = [];
   const panel = new ActivityPanel(message => messages.push(message));

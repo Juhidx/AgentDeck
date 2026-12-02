@@ -11,7 +11,7 @@ const cli = resolve(__dirname, '../dist/runtime/cli.js');
 async function temporaryHomes(t) {
   const root = await mkdtemp(join(tmpdir(), "AgentDeck's Kimi Code test "));
   const env = { ...process.env, AGENTDECK_HOME: join(root, 'runtime'), KIMI_CODE_HOME: join(root, 'Kimi home'),
-    FLEET_DIR: join(root, 'fleet'), CODEX_HOME: join(root, 'codex') };
+    FLEET_DIR: join(root, 'fleet'), CODEX_HOME: join(root, 'codex'), ANTIGRAVITY_HOME: join(root, 'antigravity') };
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(env.KIMI_CODE_HOME);
   return { env, config: join(env.KIMI_CODE_HOME, 'config.toml'), launcher: join(env.AGENTDECK_HOME, 'launcher.cjs') };

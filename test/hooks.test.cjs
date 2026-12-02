@@ -20,6 +20,7 @@ async function temporaryHomes(t) {
     CODEX_HOME: join(home, 'codex home'),
     CLAUDE_CONFIG_DIR: join(home, 'claude home'),
     ANTIGRAVITY_CONFIG_DIR: join(home, 'antigravity config'),
+    ANTIGRAVITY_HOME: join(home, 'antigravity'),
     FLEET_DIR: join(home, 'fleet'),
   };
   await Promise.all([env.CODEX_HOME, env.CLAUDE_CONFIG_DIR].map(path => fs.mkdir(path)));

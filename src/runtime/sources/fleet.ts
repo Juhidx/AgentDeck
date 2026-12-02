@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
-import { AgentEvent } from '../../shared/events';
+import { AgentEvent, eventIdentifier } from '../../shared/events';
 import { LiveSession, SessionStatus } from '../../shared/sessions';
 import { localDirectory, object } from '../files';
 import { fleetDir } from '../paths';
@@ -37,6 +37,8 @@ interface FleetSnapshot {
   workdir: unknown;
   step: unknown;
   total: unknown;
+  feedSource?: unknown;
+  nativeSessionId?: unknown;
 }
 
 /** Reads published Fleet snapshots and durable job metadata. */
@@ -75,6 +77,7 @@ export class FleetJobReader {
       agent: record.agent, state: record.state, workdir: record.cwd,
       startedAt: fleetTime(record.started), heartbeatAt: fleetTime(record.beat),
       step: record.step, total: record.total,
+      feedSource: record.source, nativeSessionId: record.session_id,
     }, id, cutoff);
   }
 }
@@ -159,6 +162,18 @@ function jobRow(snapshot: FleetSnapshot, id: string, cutoff: number): LiveSessio
     source: provider === 'shell' ? 'shell' : 'fleet',
     last: { kind, occurredAt, sourceEvent },
   };
+  const nativeId = eventIdentifier(snapshot.nativeSessionId);
+  if (nativeId && provider === 'antigravity' && snapshot.feedSource === 'agy-subagent-events') {
+    row.sessionId = nativeId;
+    row.source = 'agyfeed';
+    row.isSubagent = true;
+  }
+  if (nativeId && provider === 'codex' &&
+      (snapshot.feedSource === 'codex-subagent-events' || snapshot.feedSource === 'codex-ide-events')) {
+    row.sessionId = nativeId;
+    row.source = 'rollout';
+    if (snapshot.feedSource === 'codex-subagent-events') row.isSubagent = true;
+  }
   if (heartbeatAt) row.heartbeatAt = heartbeatAt;
   const projectLabel = projectName(snapshot.workdir);
   if (projectLabel) row.projectLabel = projectLabel;

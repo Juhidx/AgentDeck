@@ -2,10 +2,11 @@ import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { alertPath, readAlerts, updateAlertSettings } from '../runtime/alerts/store';
 import { eventChangePath } from '../runtime/event-store';
-import { readSessions, readSupplementalSessions } from '../runtime/live';
+import { readSessions, SupplementalSessionReader } from '../runtime/live';
 import { agentDeckHome, antigravityHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
 import { SessionTitleReader, TitleCandidate, supportsTitle, titleKey } from '../runtime/session-titles';
+import { AntigravitySubagentReader } from '../runtime/sources/antigravity-source';
 import { AlertSettings, AlertSnapshot } from '../shared/alerts';
 import { LiveSession } from '../shared/sessions';
 
@@ -34,7 +35,7 @@ export class ActivityPanel {
   constructor(
     private readonly send: (message: ActivityMessage) => void,
     private readonly antigravityRoots = antigravityHomes,
-    private readonly readSupplemental = readSupplementalSessions,
+    private readonly supplemental = new SupplementalSessionReader(new AntigravitySubagentReader(antigravityRoots)),
   ) {
     this.titleReader = new SessionTitleReader(true, antigravityRoots);
   }
@@ -139,7 +140,7 @@ export class ActivityPanel {
 
   private async updateSupplemental(): Promise<void> {
     if (Date.now() < this.nextSupplementalRead) return;
-    const rows = await this.readSupplemental();
+    const rows = await this.supplemental.read();
     this.nextSupplementalRead = Date.now() + 3000;
     if (JSON.stringify(this.supplementalRows) === JSON.stringify(rows)) return;
     this.supplementalRows = rows;

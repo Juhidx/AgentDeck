@@ -120,7 +120,12 @@ async function verifyExtension() {
     };
     restoreActivity = () => { ActivityPanel.prototype.setVisible = setVisible; };
   }
-  await vscode.commands.executeCommand('agentDeck.open');
+  if (process.env.AGENTDECK_SMOKE_LIVE_SOURCES === '1') {
+    await verifyLiveSources(extension);
+    activityPanel?.selectTab('alerts');
+  } else {
+    await vscode.commands.executeCommand('agentDeck.open');
+  }
   console.log('AgentDeck extension activation, quota refresh, and dashboard command passed.');
 
   if (process.env.AGENTDECK_SMOKE_CODEX_TITLES === '1') {
@@ -227,6 +232,68 @@ async function verifyExtension() {
       await setTimeout(200);
     }
     assert.fail('VS Code did not synchronize the installed runtime');
+  }
+}
+
+async function verifyLiveSources(extension) {
+  const { ANTIGRAVITY_HOME: antigravity, FLEET_DIR: fleet, AGENTDECK_HOME: runtime } = process.env;
+  assert.ok(antigravity && fleet && runtime, 'Use dedicated Antigravity, Fleet, and AgentDeck fixture roots');
+  const parent = '11111111-0000-0000-0000-000000000001';
+  const child = '22222222-0000-0000-0000-000000000002';
+  const started = Date.now() - 10_000;
+  const time = offset => new Date(started + offset).toISOString();
+  const transcript = async (id, rows) => {
+    const logs = join(antigravity, 'brain', id, '.system_generated', 'logs');
+    await mkdir(logs, { recursive: true });
+    await writeFile(join(logs, 'transcript.jsonl'), rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  };
+  await Promise.all([
+    transcript(parent, [
+      { type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Review the fixture build', created_at: time(0) },
+      { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent' }], created_at: time(1000) },
+      { type: 'GENERIC', content: `Subagent ${child}`, created_at: time(1200) },
+    ]),
+    transcript(child, [{ type: 'USER_INPUT', source: 'SYSTEM_MESSAGE', content: 'Private fixture instructions', created_at: time(1300) }]),
+  ]);
+  const jobs = join(fleet, 'jobs');
+  await mkdir(jobs, { recursive: true });
+  const seconds = Math.floor(started / 1000);
+  await writeFile(join(jobs, 'smoke-build.json'), JSON.stringify({
+    id: 'smoke-build', agent: 'shell', state: 'running', started: seconds, beat: seconds + 2, step: 1, total: 3,
+  }));
+  const { storeEvent } = loadedModule(extension, 'dist', 'runtime', 'event-store.js');
+  const hook = { provider: 'antigravity', sourceEvent: 'PostToolUse', kind: 'agent.active', occurredAt: time(2000) };
+  await storeEvent({ ...hook, sessionId: parent }, runtime);
+  await storeEvent({ ...hook, sessionId: child }, runtime);
+
+  const { ActivityPanel } = loadedModule(extension, 'dist', 'extension', 'activity.js');
+  const setVisible = ActivityPanel.prototype.setVisible;
+  const wrapped = new WeakSet();
+  let live;
+  ActivityPanel.prototype.setVisible = function (visible) {
+    if (visible && !wrapped.has(this)) {
+      wrapped.add(this);
+      const send = this.send;
+      this.send = message => {
+        if (message.type === 'live') live = message.rows;
+        send(message);
+      };
+    }
+    setVisible.call(this, visible);
+    if (visible) this.selectTab('live');
+  };
+  try {
+    await vscode.commands.executeCommand('agentDeck.open');
+    for (let attempt = 0; attempt < 40 && !live?.some(row => row.sessionId === 'fleet:smoke-build'); attempt++) await setTimeout(150);
+    const children = live?.filter(row => row.sessionId === child) ?? [];
+    assert.equal(children.length, 1);
+    assert.equal(children[0].parentSessionId, parent);
+    assert.equal(children[0].isSubagent, true);
+    assert.equal(children[0].displayTitle, undefined);
+    assert.deepEqual(live.find(row => row.sessionId === 'fleet:smoke-build').progress, { step: 1, total: 3 });
+    console.log('AgentDeck published reconciled Antigravity subagents and Fleet progress to the Live webview.');
+  } finally {
+    ActivityPanel.prototype.setVisible = setVisible;
   }
 }
 
