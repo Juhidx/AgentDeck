@@ -12,6 +12,7 @@ Reference layout mockups live in `docs/mockups/`:
 
 - **Quotas Tab & Unified Status Bar:** [tab-quotas.jpg](./mockups/tab-quotas.jpg)
 - **Live Tab & Alerts Tab:** [tab-live-and-alerts.jpg](./mockups/tab-live-and-alerts.jpg)
+- **Live Tab — Parent → Child & Multi-Agent Worker Tree (Collapsed & Expanded):** [live-multi-agent-collapsed.jpg](./mockups/live-multi-agent-collapsed.jpg) · [live-multi-agent-expanded.jpg](./mockups/live-multi-agent-expanded.jpg)
 - **Relay Tab & Multi-Account Manager Drawer:** [tab-relay-and-accounts.jpg](./mockups/tab-relay-and-accounts.jpg)
 - **Simple Sidebar → Main Editor Deep Usage Explorer (Today / 30 Days / Drill-Down):** [analytics-overview.jpg](./mockups/analytics-overview.jpg)
 - **Deep Usage Explorer — Projects 30/90d Matrix, Content Attribution, Insights & Opt-In BYOK Advice:** [analytics-projects-and-insights.jpg](./mockups/analytics-projects-and-insights.jpg)
@@ -47,7 +48,7 @@ flowchart TD
   T_Q --> ACCT_DRW["Multi-Account Manager Drawer (Add/Import, Refresh All, Switch, Lock, Auto-Switch, Backup/Restore)"]
 
   T_L --> L_FILT["Provider Filter Chips: All, Codex, Claude, AG, Copilot, Cursor, Kimi"]
-  T_L --> L_CARDS["Live Session Cards (Chat Title + Ctx % + Account Badge + Nested Subagents + Expandable Trail + Remove)"]
+  T_L --> L_CARDS["Live Session Cards (Chat Title + Ctx % + Account Badge + Collapsed Worker Strip + Expanded Trail & Nested Multi-Agent Workers + Remove)"]
 
   T_A --> A_CTRL["Quick Controls Card (Instant toggles: Desktop, Mute, Sound, Focus Suppress, Min Duration, 7 Category Chips)"]
   T_A --> A_HIST["Filterable Alert History (Category + Provider filters, delivery outcome, timestamp)"]
@@ -191,13 +192,18 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 - **Codex desktop restart** applies after a switch or backup restore. **Off** skips restart handling. **Manual** offers to restart the detected desktop app or reload VS Code if the Codex extension is active. **Auto** requests a graceful quit and reopens the official desktop app on Windows or macOS after it exits. Desktop app restart targets the default Codex profile.
 - **Refresh inactive Codex tokens** is off by default. Enable it when AgentDeck manages those saved sign-ins. Quota refresh can renew a native Codex sign-in within five minutes of expiry or after expiry when its file records the official OAuth issuer and client.
 
-### 5.4 Tab 2: `Live` (see [tab-live-and-alerts.jpg](./mockups/tab-live-and-alerts.jpg), left)
-- **Provider Filter Chips**: `All`, `Codex`, `Claude`, `AG`, `Copilot`, `Cursor`, `Kimi` (all 6 providers).
-- **Session Card**:
+### 5.4 Tab 2: `Live` (see [tab-live-and-alerts.jpg](./mockups/tab-live-and-alerts.jpg), [live-multi-agent-collapsed.jpg](./mockups/live-multi-agent-collapsed.jpg), and [live-multi-agent-expanded.jpg](./mockups/live-multi-agent-expanded.jpg))
+- **Provider Filter Chips**: `All`, `Codex`, `Claude`, `AG`, `Copilot`, `Cursor`, `Kimi` (all 6 providers). Filtering by a provider matches both top-level cards AND parent cards that currently host a matching nested child worker.
+- **Session Card (Collapsed & Expanded)**:
   - Provider monogram badge, bold **real chat title** (`showChatTitles` default `true`, masked per `maskChatTitleEmails`, falls back cleanly to `projectLabel` or short session ID if disabled/unavailable), compact correlation pills (`Ctx 14%`, masked account label), right-aligned live status/age (`4s ago` green, `Needs input` amber, `Finished` muted green, `Failed` red).
   - Active/waiting cards use the subtle amber border highlight.
-  - **Nested Subagents**: Indented list directly under parent card showing subagent role/name, status dot, and duration (`Lorentz · parser — Running · 12s`, `Bohr · tests — Subagent done · 5s`).
-  - **Expandable Detail Drawer**: `LAST ACTION` (`last`), `BEFORE THAT` (`trail` — up to 5 prior timestamped actions = 6 total including `last`), `STARTED`, `PROJECT` (`projectLabel` basename), and `Remove this row` dismissal button.
+  - **Collapsed Parent Worker Preview Strip** (shown only when the card has `>=1` nested child workers; simple standalone cards omit it completely): Compact 1-line footer strip inside the collapsed card with branch glyph `↳`, live worker counts (`2 running · 3 done` or `3 subagents running`), mini child provider pills (`[AG]`, `[CC]`, `[AG ×3]`), and truncated latest active child action so delegated/swarm progress is visible at a glance without expanding.
+  - **Expandable Detail Drawer**: `LAST ACTION` (`last`), `BEFORE THAT` (`trail` — up to 5 prior timestamped actions = 6 total including `last`), `STARTED`, `PROJECT` (`projectLabel` basename), nested **`WORKERS`** box (when `children.length > 0`), and `Remove this row` dismissal button.
+  - **Nested Parent → Child & Multi-Agent `WORKERS` Box (inside the expanded parent card)**:
+    - Unifies **same-provider subagents** (Claude `SubagentStart`, Codex forked rollouts, Antigravity `AgyFeed` / `invoke_subagent`), **cross-provider AgentDeck MCP Relay delegations** (e.g., `Codex` calling `Antigravity` + `Claude Code`), and **swarms / parallel workflows** (coordinator → N workers) into one inset container with a thin left connector rail (`│`) and collapsible summary header (`WORKERS · 2 running · 3 done`).
+    - **Smart Ordering & Folding:** Pin `running` and `waiting` workers to the top with live status dot, provider pill, origin tag (`MCP Relay` / `Subagent` / `Swarm`), latest action, elapsed timer, and quick `Logs` / `Cancel` actions for durable Relay workers. Render finished workers as compact 1-line rows (`[CX] Codex Subagent · Done · 42s · Verified lock tests`) and fold older completed workers beyond 3 behind `"Show N more completed ▾"`.
+    - **Depth Cap & Independent Peers:** Render up to 2 levels inline (`Parent → Child → Grandchild`); deeper descendants flatten under their depth-2 ancestor with a compact `via <provider>` breadcrumb. Independent agents started separately on the same workspace (no verified parent link) remain top-level sibling cards — never falsely nested.
+    - **Detached Survivor Promotion:** If a parent card ends or is dismissed via `Remove this row` while a durable no-kill child worker is still active, promote the surviving child to a top-level card with a subtle `Detached from <Parent>` pill so no running worker ever disappears from view.
 
 ### 5.5 Tab 3: `Alerts` (see [tab-live-and-alerts.jpg](./mockups/tab-live-and-alerts.jpg), right)
 - **Quick Controls Card**: Instant-save switches (optimistic update to `~/.agentdeck/alerts.json`, reverting with inline feedback on error — no manual "Save" submit button):
