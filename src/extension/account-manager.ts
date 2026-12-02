@@ -8,7 +8,7 @@ import { AccountVaultRegistry } from '../runtime/accounts/registry';
 import { AccountVault } from '../runtime/accounts/vault';
 import { object, RuntimeError } from '../runtime/files';
 import { AccountPanelMessage, AccountPanelRequest, AccountSwitchRequest, AccountSwitchResult,
-  FileAccountProvider, fileAccountProviders } from '../shared/accounts';
+  FileAccountProvider, MultiAccountProvider, multiAccountProviders } from '../shared/accounts';
 import { quotaProviderNames } from '../shared/quotas';
 
 type AccountDialogs = Pick<typeof vscode.window, 'showInputBox' | 'showOpenDialog' | 'showQuickPick' | 'showInformationMessage' |
@@ -51,13 +51,16 @@ export class AccountManager implements vscode.Disposable {
       if (request.type === 'accounts:patchPolicy') {
         const blocked = request.settings.enabled && autoSwitchBlock(request.provider);
         if (blocked) throw new RuntimeError(blocked);
-        await vault.updateAutoSwitchSettings(request.settings);
+        await this.fileVault(request.provider).updateAutoSwitchSettings(request.settings);
         void this.dialogs.showInformationMessage(`Saved ${name} auto-switch settings.`);
         return;
       }
       switch (request.action) {
         case 'signIn':
           await this.signInToCodex();
+          break;
+        case 'signInAntigravity':
+          await this.signInToAntigravity(vault);
           break;
         case 'importCurrent': {
           const label = await this.dialogs.showInputBox({
@@ -85,7 +88,7 @@ export class AccountManager implements vscode.Disposable {
           }) ?? [];
           if (!file) return;
           if (file.scheme !== 'file') throw new RuntimeError('Select a Codex JSON file on this computer.');
-          const { accounts, skippedDuplicates, skippedInvalid } = await importLegacyCodexAccounts(file.fsPath, vault);
+          const { accounts, skippedDuplicates, skippedInvalid } = await importLegacyCodexAccounts(file.fsPath, this.fileVault('codex'));
           const count = accounts.length;
           const summary = `Imported ${count} Codex ${count === 1 ? 'account' : 'accounts'}.` +
             (skippedDuplicates ? ` Skipped ${skippedDuplicates} already saved.` : '') +
@@ -99,7 +102,7 @@ export class AccountManager implements vscode.Disposable {
           break;
         case 'lock':
         case 'unlock':
-          await vault.setAutoSwitchLock(request.action === 'lock');
+          await this.fileVault(request.provider).setAutoSwitchLock(request.action === 'lock');
           break;
       }
     });
@@ -110,7 +113,9 @@ export class AccountManager implements vscode.Disposable {
       const target = input === undefined ? await this.chooseAccount() : readSwitchRequest(input);
       if (!target) return;
       const { provider, accountId } = target;
-      const result = await this.vault(provider).switchTo(accountId);
+      const vault = this.vault(provider);
+      if (provider === 'antigravity') return this.switchAntigravity(vault, accountId);
+      const result = await vault.switchTo(accountId);
       const label = `${quotaProviderNames[provider]} · ${result.account.label}`;
       void this.dialogs.showInformationMessage(result.changed ? `Switched to ${label}.` : `${label} is already active.`);
       await this.refreshAfterChange();
@@ -150,7 +155,7 @@ export class AccountManager implements vscode.Disposable {
       const listener = cancellation.onCancellationRequested(cancel);
       if (cancellation.isCancellationRequested || this.lifetime.signal.aborted) cancel();
       try {
-        return await new CodexAccountSignIn(this.vault('codex'), undefined, undefined, this.warn)
+        return await new CodexAccountSignIn(this.fileVault('codex'), undefined, undefined, this.warn)
           .add(label.trim() || undefined, controller.signal);
       } finally {
         listener.dispose();
@@ -166,12 +171,43 @@ export class AccountManager implements vscode.Disposable {
     await this.refreshAfterChange();
   }
 
-  private async readDetails(provider: FileAccountProvider, requestId: string): Promise<void> {
+  private async signInToAntigravity(vault: AccountVault): Promise<void> {
+    const before = await vault.list();
+    if (!(await this.guideAntigravitySignIn('Sign in with another Antigravity account',
+      'Use the account menu in Antigravity to sign in. Keep Antigravity open and return here to verify the sign-in.'))) return;
+    const account = await vault.importCurrent();
+    await this.refreshAfterChange();
+    if (account.accountId === before.activeAccountId) throw new RuntimeError('Antigravity is still signed in to the previous account.');
+    void this.dialogs.showInformationMessage(`Saved Antigravity account “${account.label}”.`);
+  }
+
+  private async switchAntigravity(vault: AccountVault, accountId: string): Promise<AccountSwitchResult | undefined> {
+    const target = (await vault.list()).accounts.find(account => account.accountId === accountId);
+    if (!target) throw new RuntimeError('No saved Antigravity account matches that ID.');
+    if (target.isActive) {
+      void this.dialogs.showInformationMessage(`Antigravity · ${target.label} is already active.`);
+      return { account: target, changed: false };
+    }
+    if (!(await this.guideAntigravitySignIn(`Switch to Antigravity account “${target.label}”`,
+      'Select the matching Google account in Antigravity. Keep Antigravity open and return here to verify the switch.'))) return;
+    await this.refreshAfterChange();
+    const { account } = await vault.switchTo(accountId);
+    void this.dialogs.showInformationMessage(`Switched to Antigravity · ${account.label}.`);
+    return { account, changed: true };
+  }
+
+  private async guideAntigravitySignIn(message: string, detail: string): Promise<boolean> {
+    const confirm = 'Check Sign-in';
+    const answer = await this.dialogs.showInformationMessage(message, { modal: true, detail }, confirm);
+    return answer === confirm && !this.lifetime.signal.aborted;
+  }
+
+  private async readDetails(provider: MultiAccountProvider, requestId: string): Promise<void> {
     const identified = { type: 'accounts:details' as const, provider, requestId };
     try {
       const vault = this.vault(provider);
       const [state, backups] = await Promise.all([vault.list(), vault.listBackups()]);
-      const block = autoSwitchBlock(provider);
+      const block = provider === 'antigravity' ? undefined : autoSwitchBlock(provider);
       this.publish({
         ...identified, status: 'available', accounts: state.accounts, backups, policy: state.policy,
         ...(state.lockUntil && { lockUntil: state.lockUntil }), ...(block && { autoSwitchBlock: block }),
@@ -205,14 +241,20 @@ export class AccountManager implements vscode.Disposable {
     }
   }
 
-  private vault(provider: FileAccountProvider) {
-    const vault = this.vaults.fileVault(provider);
+  private vault(provider: MultiAccountProvider): AccountVault {
+    const vault = this.vaults.find(provider);
     if (!vault) throw new RuntimeError('That provider does not support managing saved accounts.');
     return vault;
   }
 
+  private fileVault(provider: FileAccountProvider) {
+    const vault = this.vaults.fileVault(provider);
+    if (!vault) throw new RuntimeError('That provider does not support managing credential files.');
+    return vault;
+  }
+
   private async chooseAccount(): Promise<AccountSwitchRequest | undefined> {
-    const readings = await Promise.allSettled(fileAccountProviders.map(async provider => {
+    const readings = await Promise.allSettled(multiAccountProviders.map(async provider => {
       const state = await this.vaults.find(provider)?.list();
       return (state?.accounts ?? []).filter(account => !account.isActive).map(account => ({
         label: account.label,
@@ -224,13 +266,13 @@ export class AccountManager implements vscode.Disposable {
     const incomplete = readings.some(reading => reading.status === 'rejected');
     if (!choices.length) {
       if (incomplete) throw new RuntimeError('The saved account list could not be read.');
-      void this.dialogs.showInformationMessage('No alternate Codex or Claude Code account is saved.');
+      void this.dialogs.showInformationMessage('No alternate account is saved.');
       return;
     }
     if (incomplete) void this.dialogs.showWarningMessage('AgentDeck could only read part of the saved account list.');
     return (await this.dialogs.showQuickPick(choices, {
       title: 'Switch Provider Account',
-      placeHolder: 'Choose a saved Codex or Claude Code account',
+      placeHolder: 'Choose a saved account',
       matchOnDescription: true,
     }))?.target;
   }
@@ -238,30 +280,35 @@ export class AccountManager implements vscode.Disposable {
 
 function readSwitchRequest(input: unknown): AccountSwitchRequest {
   const value = object(input);
-  const provider = fileAccountProviders.find(candidate => candidate === value?.provider);
+  const provider = multiAccountProviders.find(candidate => candidate === value?.provider);
   if (!provider || !isSavedAccountId(value?.accountId)) {
-    throw new RuntimeError('Select a saved Codex or Claude Code account.');
+    throw new RuntimeError('Select a saved provider account.');
   }
   return { provider, accountId: value.accountId };
 }
 
 function readPanelRequest(input: unknown): AccountPanelRequest | undefined {
   const value = object(input);
-  const provider = fileAccountProviders.find(candidate => candidate === value?.provider);
+  const provider = multiAccountProviders.find(candidate => candidate === value?.provider);
   if (!value || !provider) return;
   if (value.type === 'accounts:read' && typeof value.requestId === 'string' && /^[a-f\d-]{36}$/.test(value.requestId)) {
     return { type: value.type, provider, requestId: value.requestId };
   }
-  if (value.type === 'accounts:patchPolicy') {
+  if (value.type === 'accounts:patchPolicy' && provider !== 'antigravity') {
     const settings = readAutoSwitchSettings(value.settings);
     if (settings) return { type: value.type, provider, settings };
   }
   if (value.type !== 'accounts:action') return;
   const { action } = value;
   if (action === 'switch' && isSavedAccountId(value.accountId)) return { type: value.type, action, provider, accountId: value.accountId };
+  if (action === 'importCurrent') return { type: value.type, action, provider };
+  if (provider === 'antigravity') {
+    if (action === 'signInAntigravity') return { type: value.type, action, provider };
+    return;
+  }
   if (action === 'restore' && isAccountBackupId(value.backupId)) return { type: value.type, action, provider, backupId: value.backupId };
   if ((action === 'signIn' || action === 'importLegacy') && provider === 'codex') return { type: value.type, action, provider };
-  if (action === 'importCurrent' || action === 'backup' || action === 'lock' || action === 'unlock') {
+  if (action === 'backup' || action === 'lock' || action === 'unlock') {
     return { type: value.type, action, provider };
   }
 }

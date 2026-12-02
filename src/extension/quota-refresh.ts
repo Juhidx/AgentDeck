@@ -30,7 +30,7 @@ export class QuotaRefreshScheduler {
       const now = this.timers.now();
       let next = Infinity;
       let expired = false;
-      const liveAccounts = result.accounts.filter(card => card.source === 'oauth-api');
+      const liveAccounts = result.accounts.filter(card => card.source !== 'cached-inactive');
       for (const snapshot of [...Object.values(result.profiles), ...liveAccounts]) {
         if (snapshot.status !== 'available') continue;
         for (const window of snapshot.windows) {

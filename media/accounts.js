@@ -6,11 +6,13 @@ class AccountPanel {
   #providerButtons = [...document.querySelectorAll('#account-providers button')];
   #accountList = document.getElementById('managed-accounts');
   #signIn = document.getElementById('sign-in-codex');
+  #signInAntigravity = document.getElementById('sign-in-antigravity');
   #importLegacy = document.getElementById('import-legacy');
   #detailsFeedback = document.getElementById('account-details-feedback');
   #refresh = document.getElementById('accounts-refresh');
   #refreshFeedback = document.getElementById('accounts-refresh-feedback');
   #backups = document.getElementById('account-backups');
+  #backupControls = document.getElementById('account-backup-controls');
   #restore = document.getElementById('restore-backup');
   #autoSwitch = document.getElementById('auto-switch');
   #policyFields = document.getElementById('auto-switch-fields');
@@ -38,6 +40,8 @@ class AccountPanel {
     this.#refresh.addEventListener('click', refreshQuotas);
     this.#backups.addEventListener('change', () => { this.#restore.disabled = !this.#backups.value; });
     this.wireAction(this.#signIn, () => this.#provider === 'codex' && ({ action: 'signIn', provider: 'codex' }));
+    this.wireAction(this.#signInAntigravity, () => this.#provider === 'antigravity' &&
+      ({ action: 'signInAntigravity', provider: 'antigravity' }));
     this.wireAction(document.getElementById('import-current'), () => ({ action: 'importCurrent', provider: this.#provider }));
     this.wireAction(this.#importLegacy, () => this.#provider === 'codex' && ({ action: 'importLegacy', provider: 'codex' }));
     this.wireAction(document.getElementById('backup-current'), () => ({ action: 'backup', provider: this.#provider }));
@@ -101,7 +105,7 @@ class AccountPanel {
     }
     if (message.requestId !== this.#readId || message.provider !== this.#provider || this.#panel.hidden) return;
     if (message.status !== 'available') {
-      this.#detailsFeedback.textContent = 'Could not read saved accounts and backups. Use Refresh All to try again.';
+      this.#detailsFeedback.textContent = 'Could not read saved accounts. Use Refresh All to try again.';
       this.#showAccounts([]);
       this.#showBackups([]);
       this.#showPolicy();
@@ -125,7 +129,10 @@ class AccountPanel {
     if (provider === this.#provider) return;
     this.#provider = provider;
     this.#signIn.hidden = provider !== 'codex';
+    this.#signInAntigravity.hidden = provider !== 'antigravity';
     this.#importLegacy.hidden = provider !== 'codex';
+    this.#backupControls.hidden = provider === 'antigravity';
+    this.#autoSwitch.hidden = provider === 'antigravity';
     this.#policyDirty = false;
     for (const button of this.#providerButtons) {
       button.setAttribute('aria-pressed', String(button.dataset.provider === provider));
@@ -138,7 +145,7 @@ class AccountPanel {
 
   #readDetails() {
     this.#readId = crypto.randomUUID();
-    this.#detailsFeedback.textContent = 'Reading saved accounts and backups…';
+    this.#detailsFeedback.textContent = 'Reading saved accounts…';
     this.#vscode.postMessage({ type: 'accounts:read', provider: this.#provider, requestId: this.#readId });
   }
 

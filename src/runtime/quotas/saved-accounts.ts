@@ -1,4 +1,4 @@
-import { AccountSummary } from '../../shared/accounts';
+import { AccountSummary, FileAccountProvider } from '../../shared/accounts';
 import { AccountQuotaCardSnapshot, ClaudeQuotaSnapshot, CodexQuotaSnapshot, QuotaSample } from '../../shared/quotas';
 import { QuotaCredential } from '../accounts/credentials';
 import { FileAccountVault } from '../accounts/vault';
@@ -18,7 +18,7 @@ export interface SavedQuotaReading {
 export type ReadQuotaCredential = () => Promise<QuotaCredential | undefined>;
 
 export interface SavedQuotaReader {
-  readonly provider: AccountQuotaCardSnapshot['provider'];
+  readonly provider: FileAccountProvider;
   readSaved(accountId: string, credential: ReadQuotaCredential, force: boolean): Promise<SavedQuotaReading>;
 }
 
@@ -27,9 +27,16 @@ export interface SavedQuotaRefresh {
   accounts: Promise<AccountQuotaCardSnapshot[]>;
 }
 
+export interface SavedAccountQuotaCollector {
+  refreshSet(force: boolean): Promise<SavedQuotaRefresh>;
+  collectAll(force: boolean): Promise<AccountQuotaCardSnapshot[]>;
+  collect(accountId: string, force: boolean): Promise<AccountQuotaCardSnapshot>;
+  readHistory(accountId: string): Promise<QuotaSample[]>;
+}
+
 const collectionConcurrency = 4;
 
-export class SavedAccountQuotas {
+export class SavedAccountQuotas implements SavedAccountQuotaCollector {
   constructor(
     private readonly vault: Pick<FileAccountVault, 'list' | 'readQuotaCredential'>,
     private readonly reader: SavedQuotaReader,

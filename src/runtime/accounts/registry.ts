@@ -1,7 +1,8 @@
 import { FileAccountProvider } from '../../shared/accounts';
 import { agentDeckHome } from '../paths';
+import { AntigravityAccountVault } from './antigravity';
 import { ClaudeCredentialFile, CodexCredentialFile } from './credentials';
-import { AccountVault, AntigravityAccountVault, FileAccountVault } from './vault';
+import { AccountVault, FileAccountVault } from './vault';
 
 export class AccountVaultRegistry {
   private readonly vaults = new Map<string, AccountVault>();
@@ -20,10 +21,11 @@ export class AccountVaultRegistry {
   }
 }
 
-export function createAccountVaultRegistry(home = agentDeckHome(), warn?: (message: string) => void): AccountVaultRegistry {
+export function createAccountVaultRegistry(home = agentDeckHome(), warn?: (message: string) => void,
+  antigravity = new AntigravityAccountVault(home, warn)): AccountVaultRegistry {
   return new AccountVaultRegistry([
     new FileAccountVault(new CodexCredentialFile(), home, warn),
     new FileAccountVault(new ClaudeCredentialFile(), home, warn),
-    new AntigravityAccountVault(home, warn),
+    antigravity,
   ]);
 }

@@ -1,7 +1,8 @@
-export type MultiAccountProvider = 'codex' | 'claude' | 'antigravity';
 export type DesktopRestartMode = 'off' | 'manual' | 'auto';
 export const fileAccountProviders = ['codex', 'claude'] as const;
 export type FileAccountProvider = typeof fileAccountProviders[number];
+export const multiAccountProviders = [...fileAccountProviders, 'antigravity'] as const;
+export type MultiAccountProvider = typeof multiAccountProviders[number];
 
 export interface AutoSwitchPolicy {
   enabled: boolean;
@@ -53,22 +54,24 @@ export interface LegacyCodexImportResult {
 }
 
 export interface AccountSwitchRequest {
-  provider: FileAccountProvider;
+  provider: MultiAccountProvider;
   accountId: string;
 }
 
 export type AccountPanelRequest =
-  | { type: 'accounts:read'; provider: FileAccountProvider; requestId: string }
+  | { type: 'accounts:read'; provider: MultiAccountProvider; requestId: string }
   | ({ type: 'accounts:action'; action: 'switch' } & AccountSwitchRequest)
-  | { type: 'accounts:action'; action: 'importCurrent' | 'backup'; provider: FileAccountProvider }
+  | { type: 'accounts:action'; action: 'importCurrent'; provider: MultiAccountProvider }
+  | { type: 'accounts:action'; action: 'backup'; provider: FileAccountProvider }
   | { type: 'accounts:action'; action: 'signIn' | 'importLegacy'; provider: 'codex' }
+  | { type: 'accounts:action'; action: 'signInAntigravity'; provider: 'antigravity' }
   | { type: 'accounts:action'; action: 'restore'; provider: FileAccountProvider; backupId: string }
   | { type: 'accounts:action'; action: 'lock' | 'unlock'; provider: FileAccountProvider }
   | { type: 'accounts:patchPolicy'; provider: FileAccountProvider; settings: AutoSwitchSettings };
 
 export type AccountPanelUpdate = {
   type: 'accounts:details';
-  provider: FileAccountProvider;
+  provider: MultiAccountProvider;
   requestId: string;
 } & (
   | { status: 'available'; accounts: AccountSummary[]; backups: AccountBackupSummary[];

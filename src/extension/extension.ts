@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { AntigravityAccountVault } from '../runtime/accounts/antigravity';
 import { AutoSwitchCoordinator, publishAutoSwitchAlert } from '../runtime/accounts/auto-switch';
 import { createAccountVaultRegistry } from '../runtime/accounts/registry';
 import { removeInstalledHooks } from '../runtime/hooks/config';
@@ -11,6 +12,7 @@ import { CodexQuotaCollector } from '../runtime/quotas/codex-grants';
 import { CopilotAuth, readGhToken, readLocalCopilotToken } from '../runtime/quotas/copilot-auth';
 import { CopilotQuotaCollector } from '../runtime/quotas/copilot';
 import { createQuotaCollectorRegistry } from '../runtime/quotas/registry';
+import { AntigravityHubSource } from '../runtime/sources/antigravity-source';
 import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult, quotaProviderNames,
   summarizeQuotaWindows } from '../shared/quotas';
 import { AccountManager, autoSwitchBlock, claudeUsageEnabled } from './account-manager';
@@ -29,12 +31,20 @@ export function activate(context: vscode.ExtensionContext): void {
   status.show();
 
   let disposed = false;
+  const warnAccountVault = (message: string) => {
+    if (!disposed) output.appendLine(message);
+  };
   const copilotAuth = new CopilotAuth([readEditorGitHubToken, readGhToken, readLocalCopilotToken]);
   const copilot = new CopilotQuotaCollector({ auth: copilotAuth, enabled: copilotEnabled });
+  const antigravityEnabled = () => vscode.workspace.getConfiguration('agentDeck.antigravity').get('enable', true);
+  const antigravitySource = new AntigravityHubSource();
+  const antigravityVault = new AntigravityAccountVault(undefined, warnAccountVault, antigravityDataRoots, antigravitySource, antigravityEnabled);
   const antigravity = new AntigravityQuotaCollector({
-    enabled: () => vscode.workspace.getConfiguration('agentDeck.antigravity').get('enable', true),
+    enabled: antigravityEnabled,
     cliFallback: () => vscode.workspace.getConfiguration('agentDeck.antigravity').get('cliFallback', false),
     roots: antigravityDataRoots,
+    source: antigravitySource,
+    vault: antigravityVault,
   });
   const registry = createQuotaCollectorRegistry({
     copilot, antigravity,
@@ -44,10 +54,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!disposed) output.appendLine(`${quotaProviderNames[provider]} quota refresh failed.`);
     },
   });
-  const warnAccountVault = (message: string) => {
-    if (!disposed) output.appendLine(message);
-  };
-  const vaults = createAccountVaultRegistry(undefined, warnAccountVault);
+  const vaults = createAccountVaultRegistry(undefined, warnAccountVault, antigravityVault);
   const runtimeSync = syncInstalledRuntime();
   const autoSwitch = new AutoSwitchCoordinator(vaults, provider => !disposed && !accounts.isBusy() && !autoSwitchBlock(provider),
     provider => { if (!disposed) output.appendLine(`${quotaProviderNames[provider]} automatic account switch could not finish.`); });
@@ -178,7 +185,7 @@ function updateStatus(status: vscode.StatusBarItem, result: QuotaRefreshResult):
   for (const snapshot of Object.values(result.profiles)) {
     const name = quotaProviderNames[snapshot.provider];
     const active = result.accounts.find(card => card.provider === snapshot.provider && card.isActive &&
-      card.status === 'available' && card.source === 'oauth-api' && card.windows.length > 0);
+      card.status === 'available' && card.source !== 'cached-inactive' && card.windows.length > 0);
     const windows = active?.windows ?? (snapshot.status === 'available' ? snapshot.windows : []);
     if (windows.length) {
       const summary = summarizeQuotaWindows(windows);

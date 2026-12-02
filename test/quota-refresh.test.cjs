@@ -69,7 +69,7 @@ test('a live saved account reset triggers refresh and backoff while cached-only 
       profiles: { ...emptyProfiles, codex: quota('codex', reset + 3600_000), copilot: quota('copilot', reset + 3600_000) },
       accounts: [
         { ...quota('claude', reset - 60_000), source: 'cached-inactive' },
-        { ...quota('codex', calls.length < 4 ? reset : reset + 3600_000), source: 'oauth-api' },
+        { ...quota('antigravity', calls.length < 4 ? reset : reset + 3600_000), source: 'local-hub' },
       ],
     };
   }, settings, true, clock);

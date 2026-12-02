@@ -256,3 +256,133 @@ test('CLI queries only the advertised loopback hub and caches normalized reading
   await rm(hub);
   assert.deepEqual(JSON.parse((await collect()).stdout), unavailable);
 });
+
+test('Antigravity CLI tracks concurrent accounts, keeps their last verified quotas, and never saves hub credentials', async t => {
+  const root = await temporaryFixture(t);
+  const provider = join(root, 'provider home');
+  const home = join(root, 'agentdeck');
+  const reset = new Date(Date.now() + 60 * 60_000).toISOString();
+  const env = { ...process.env, ANTIGRAVITY_HOME: provider, AGENTDECK_HOME: home, AGENTDECK_ANTIGRAVITY_CLI: '0' };
+  const cliJson = async (...args) => JSON.parse((await run(process.execPath, [cli, ...args], { env, timeout: 10_000 })).stdout);
+
+  const personal = await accountHub(t, provider, 'personal@example.test', 0.75, reset);
+  const work = await accountHub(t, provider, 'work@example.test', 0.15, reset);
+  const timestamp = Date.now();
+  await Promise.all([utimes(personal.path, new Date(timestamp), new Date(timestamp)),
+    utimes(work.path, new Date(timestamp - 2000), new Date(timestamp - 2000))]);
+  const saved = await cliJson('accounts', 'import', 'antigravity', '--label', 'Personal');
+  assert.equal(saved.storageMode, 'hub-managed');
+  assert.equal(saved.isActive, true);
+  const cards = await cliJson('quotas', 'antigravity', '--all-accounts', '--refresh');
+  assert.deepEqual(cards.map(card => [card.accountLabel, card.isActive, card.source, card.windows[0]?.usedPercent]), [
+    ['Personal', true, 'local-hub', 25], ['Antigravity account 2', false, 'local-hub', 85],
+  ]);
+  assert.equal(saved.accountId, cards[0].accountId);
+  assert.equal(cards[0].planTier, 'Pro');
+  assert.deepEqual(await cliJson('quotas', 'antigravity', '--account', cards[1].accountId), cards[1]);
+  assert.equal(work.reads(), 1);
+  assert.equal(personal.reads(), 1);
+
+  await rm(personal.path);
+  const after = await cliJson('quotas', 'antigravity', '--all-accounts');
+  assert.equal(after[0].isActive, false);
+  assert.equal(after[0].source, 'cached-inactive');
+  assert.deepEqual(after[0].windows, cards[0].windows);
+  assert.equal(after[0].observedAt, cards[0].observedAt);
+  assert.equal(after[1].isActive, true);
+  assert.equal((await cliJson('accounts', 'list', 'antigravity')).activeAccountId, cards[1].accountId);
+  const confirmed = await cliJson('accounts', 'switch', 'antigravity', cards[1].accountId);
+  assert.equal(confirmed.changed, false);
+  await assert.rejects(run(process.execPath, [cli, 'accounts', 'switch', 'antigravity', cards[0].accountId], { env }),
+    error => /Sign in to that account in Antigravity/.test(error.stderr));
+
+  const vault = join(home, 'accounts', 'antigravity');
+  assert.deepEqual((await readdir(vault)).sort(), ['identity.key', 'index.json']);
+  const quotaCache = (await readdir(join(home, 'quotas'))).filter(name => name.endsWith('.json'));
+  const values = await Promise.all(quotaCache.map(name => readFile(join(home, 'quotas', name), 'utf8')));
+  const alerts = await readAlerts(home);
+  const resets = await readQuotaResets(home);
+  assert.equal(resets.some(row => row.accountId === cards[0].accountId), true);
+  assert.equal(alerts.history.some(row => row.event.kind === 'quota.low' && row.event.accountId === cards[1].accountId), true);
+  assert.doesNotMatch(JSON.stringify({ cards, after, alerts, resets, values }) + await readFile(join(vault, 'index.json'), 'utf8'),
+    /personal@example|work@example|private-hub-token/);
+});
+
+test('named Antigravity quotas reject stale summaries and an identity change during the read', async t => {
+  const root = await temporaryFixture(t);
+  const provider = join(root, 'provider');
+  const home = join(root, 'agentdeck');
+  let time = Date.now();
+  const reset = new Date(time + 60 * 60_000).toISOString();
+  const hub = await accountHub(t, provider, 'first@example.test', 0.8, reset);
+  const collector = new AntigravityQuotaCollector({ home, roots: () => [provider], clock: () => time });
+  const [first] = await collector.saved.collectAll(true);
+  assert.equal(first.windows[0].usedPercent, 20);
+  assert.equal(first.source, 'local-hub');
+
+  hub.signIn('second@example.test', 0.4);
+  const stale = await collector.saved.collectAll(true);
+  assert.equal(stale[0].source, 'cached-inactive');
+  assert.equal(stale[1].isActive, true);
+  assert.equal(stale[1].status, 'unavailable');
+  assert.deepEqual(stale[1].windows, []);
+
+  hub.setQuota(0.4, 'second@example.test');
+  time += 16_000;
+  hub.changeDuringQuota('third@example.test', 0.5);
+  const duringSwitch = await collector.saved.collectAll(true);
+  assert.equal(duringSwitch[1].status, 'unavailable');
+  assert.deepEqual(await collector.saved.readHistory(stale[1].accountId), []);
+
+  hub.setQuota(0.5, 'third@example.test');
+  const recovered = await collector.saved.collectAll(true);
+  assert.deepEqual(recovered.map(card => [card.accountId === first.accountId, card.isActive, card.windows[0]?.usedPercent]), [
+    [true, false, 20], [false, false, undefined], [false, true, 50],
+  ]);
+});
+
+async function accountHub(t, provider, initialEmail, initialRemaining, reset) {
+  let email = initialEmail;
+  let remaining = initialRemaining;
+  let summary = { remaining: initialRemaining };
+  let change;
+  let requests = 0;
+  const token = 'private-hub-token-' + initialEmail.split('@')[0];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    if (req.method !== 'POST' || req.headers['x-codeium-csrf-token'] !== token) {
+      res.writeHead(401).end();
+      return;
+    }
+    if (req.url.endsWith('/GetUserStatus')) {
+      res.end(JSON.stringify({ userStatus: { email, userTier: { name: 'Pro' }, cascadeModelConfigData: {
+        clientModelConfigs: [{ label: 'Gemini Pro', quotaInfo: { remainingFraction: remaining, resetTime: reset } }],
+      } } }));
+      return;
+    }
+    if (!req.url.endsWith('/RetrieveUserQuotaSummary') || JSON.parse(Buffer.concat(chunks).toString()).forceRefresh !== true) {
+      res.writeHead(400).end();
+      return;
+    }
+    requests++;
+    res.end(JSON.stringify({ response: { ...(summary.email && { email: summary.email }), groups: [{
+      displayName: 'Gemini', buckets: [{ window: '5h', remainingFraction: summary.remaining, resetTime: reset }],
+    }] } }));
+    change?.();
+    change = undefined;
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const path = await publishHub(provider, server.address().port, { token });
+  function signIn(nextEmail, nextRemaining) {
+    email = nextEmail;
+    remaining = nextRemaining;
+  }
+  return {
+    path, reads: () => requests, signIn,
+    setQuota: (nextRemaining, owner) => { summary = { remaining: nextRemaining, email: owner }; },
+    changeDuringQuota: (nextEmail, nextRemaining) => { change = () => signIn(nextEmail, nextRemaining); },
+  };
+}

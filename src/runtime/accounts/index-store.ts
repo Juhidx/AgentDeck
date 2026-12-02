@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from 'node:crypto';
 import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
@@ -7,6 +8,7 @@ import { LockBusyError, withFileLock } from '../locks';
 import { accountDirectory, readAccountFile } from './private-files';
 
 const indexLimit = 512 * 1024;
+const keySize = 32;
 const quarantineLimit = 3;
 export const maxSavedAccounts = 1024;
 const quarantineName = /^index\.json\.corrupt-(\d{1,15})$/;
@@ -58,6 +60,21 @@ export class AccountIndexStore {
     const data = json(state);
     if (Buffer.byteLength(data) > indexLimit) throw new RuntimeError('The account index exceeds the supported size.');
     await writeAtomically(this.path, data);
+  }
+
+  async readIdentityKey(): Promise<Buffer | undefined> {
+    const key = await readAccountFile(join(this.directory, 'identity.key'), keySize, true);
+    return key?.length === keySize ? key : undefined;
+  }
+
+  async identityKey(hasAccounts: boolean): Promise<Buffer> {
+    const path = join(this.directory, 'identity.key');
+    const key = await readAccountFile(path, keySize, true);
+    if (key?.length === keySize) return key;
+    if (key || hasAccounts) throw new RuntimeError('The account vault identity key is missing or damaged.');
+    const created = randomBytes(keySize);
+    await writeAtomically(path, created, { createOnly: true });
+    return created;
   }
 
   async withWriteLock<T>(write: () => Promise<T>): Promise<T> {
@@ -182,6 +199,10 @@ function parseState(value: Record<string, unknown> | undefined, provider: MultiA
 
 export function isSavedAccountId(value: unknown): value is string {
   return typeof value === 'string' && /^acct_[a-z\d_-]{1,90}$/.test(value);
+}
+
+export function identityFor(key: Buffer, identity: string): string {
+  return `acct_${createHmac('sha256', key).update(identity).digest('hex').slice(0, 32)}`;
 }
 
 function parseAccount(input: unknown, provider: MultiAccountProvider): AccountSummary | undefined {

@@ -1,4 +1,3 @@
-import { createHmac, randomBytes } from 'node:crypto';
 import { unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
@@ -10,11 +9,10 @@ import { hash, RuntimeError, writeAtomically } from '../files';
 import { chooseAutoSwitchAccount, readAutoSwitchSettings } from './auto-switch-policy';
 import { CredentialBackupStore } from './backup-store';
 import { CapturedCredential, CredentialFileSource, QuotaCredential, credentialFileLimit } from './credentials';
-import { AccountIndexStore, accountLabel, isSavedAccountId, maxSavedAccounts } from './index-store';
+import { AccountIndexStore, accountLabel, identityFor, isSavedAccountId, maxSavedAccounts } from './index-store';
 import { accountDirectory, readAccountFile, warnWindowsVaultLocation } from './private-files';
 import { CredentialSwitch } from './switch';
 
-const keySize = 32;
 const maxDateMs = 8.64e15;
 
 interface SwitchDestination {
@@ -65,8 +63,8 @@ export class FileAccountVault implements AccountVault {
   async list(): Promise<ProviderAccountsState> {
     const state = await this.index.list();
     if (!state.accounts.length) return state;
-    const key = await readAccountFile(join(this.index.directory, 'identity.key'), keySize, true);
-    const current = key?.length === keySize ? await this.source.capture(this.clock()).catch(() => undefined) : undefined;
+    const key = await this.index.readIdentityKey();
+    const current = key ? await this.source.capture(this.clock()).catch(() => undefined) : undefined;
     const accountId = key && current ? identityFor(key, current.identity) : undefined;
     const active = state.accounts.find(account => account.accountId === accountId);
     return {
@@ -80,7 +78,7 @@ export class FileAccountVault implements AccountVault {
 
   async readQuotaCredential(account: AccountSummary): Promise<QuotaCredential | undefined> {
     if (account.provider !== this.provider || !isSavedAccountId(account.accountId) || account.storageMode !== 'vault-file') return;
-    const key = await this.identityKey(true);
+    const key = await this.index.identityKey(true);
     const current = account.isActive ? await this.source.capture(this.clock()).catch(() => undefined) : undefined;
     const credential = current && identityFor(key, current.identity) === account.accountId
       ? current : await this.readSavedCredential(key, account);
@@ -96,7 +94,7 @@ export class FileAccountVault implements AccountVault {
       await this.switching.requireSettled();
       const credential = await this.source.capture(this.clock());
       await warnWindowsVaultLocation(this.home, this.warn);
-      const key = await this.identityKey(state.accounts.length > 0);
+      const key = await this.index.identityKey(state.accounts.length > 0);
       const accountId = identityFor(key, credential.identity);
       const existing = state.accounts.find(account => account.accountId === accountId);
       if (!existing && state.accounts.length >= maxSavedAccounts) throw new RuntimeError('The account vault is full.');
@@ -122,7 +120,7 @@ export class FileAccountVault implements AccountVault {
       const state = await this.index.loadForWrite();
       await this.switching.requireSettled();
       const now = this.clock();
-      const key = await this.identityKey(state.accounts.length > 0);
+      const key = await this.index.identityKey(state.accounts.length > 0);
       const current = await this.source.capture(now).catch(() => undefined);
       const currentId = current ? identityFor(key, current.identity) : undefined;
       const known = new Set(state.accounts.map(account => account.accountId));
@@ -162,7 +160,7 @@ export class FileAccountVault implements AccountVault {
       let state = await this.index.loadForWrite();
       const selected = this.savedAccount(state, accountId);
       const path = await this.source.switchPath();
-      const key = await this.identityKey(true);
+      const key = await this.index.identityKey(true);
       const credential = await this.readSavedCredential(key, selected);
       if (!credential) throw new RuntimeError('The selected account has no saved credential.');
       state = await this.recover(path, state, key);
@@ -222,7 +220,7 @@ export class FileAccountVault implements AccountVault {
       if (!targetId) return;
       await this.switching.requireSettled();
       const current = await this.switching.current(path);
-      const key = await this.identityKey(true);
+      const key = await this.index.identityKey(true);
       const active = this.savedAccount(state, observedActive.accountId);
       if (!current || this.identifyCurrentTarget(key, active, current)?.authState !== 'ok') return;
       const target = this.savedAccount(state, targetId);
@@ -275,7 +273,7 @@ export class FileAccountVault implements AccountVault {
       const credential = this.source.inspectBackup(target, this.clock());
       const path = await this.source.switchPath();
       let state = await this.index.loadForWrite();
-      const key = state.accounts.length ? await this.identityKey(true) : undefined;
+      const key = state.accounts.length ? await this.index.identityKey(true) : undefined;
       state = await this.recover(path, state, key);
       const identity = credential && key ? identityFor(key, credential.identity) : undefined;
       const saved = state.accounts.find(row => row.accountId === identity);
@@ -343,16 +341,6 @@ export class FileAccountVault implements AccountVault {
     }
   }
 
-  private async identityKey(hasAccounts: boolean): Promise<Buffer> {
-    const path = join(this.index.directory, 'identity.key');
-    const key = await readAccountFile(path, keySize, true);
-    if (key?.length === keySize) return key;
-    if (key || hasAccounts) throw new RuntimeError('The account vault identity key is missing or damaged.');
-    const created = randomBytes(keySize);
-    await writeAtomically(path, created, { createOnly: true });
-    return created;
-  }
-
   private async publish(credentials: readonly { accountId: string; content: Buffer }[], state: ProviderAccountsState): Promise<void> {
     await accountDirectory(this.home, ['accounts', this.provider, 'secrets'], true);
     const changed: { path: string; previous: Buffer | undefined }[] = [];
@@ -377,39 +365,6 @@ export class FileAccountVault implements AccountVault {
 
   private secretPath(accountId: string): string {
     return join(this.index.directory, 'secrets', `${accountId}.json`);
-  }
-}
-
-export class AntigravityAccountVault implements AccountVault {
-  readonly provider = 'antigravity';
-  private readonly index: AccountIndexStore;
-
-  constructor(home: string, warn?: (message: string) => void) {
-    this.index = new AccountIndexStore(home, this.provider, warn);
-  }
-
-  list(): Promise<ProviderAccountsState> {
-    return this.index.list();
-  }
-
-  async importCurrent(): Promise<AccountSummary> {
-    throw new RuntimeError('Antigravity accounts are managed by its local hub. Use Antigravity to sign in.');
-  }
-
-  async switchTo(): Promise<AccountSwitchResult> {
-    throw new RuntimeError('Antigravity accounts are managed by its local hub. Use Antigravity to switch accounts.');
-  }
-
-  async listBackups(): Promise<AccountBackupSummary[]> {
-    return [];
-  }
-
-  async backupCurrent(): Promise<AccountBackupSummary> {
-    throw new RuntimeError('Antigravity credentials are managed by its local hub.');
-  }
-
-  async restoreBackup(): Promise<AccountRestoreResult> {
-    throw new RuntimeError('Antigravity credentials are managed by its local hub.');
   }
 }
 
@@ -438,8 +393,4 @@ function lockDeadline(minutes: number, now: number): string | undefined {
 
 function activeSummary(saved: AccountSummary, credential: CapturedCredential): AccountSummary {
   return { ...saved, isActive: true, authState: credential.authState, ...(credential.planTier && { planTier: credential.planTier }) };
-}
-
-function identityFor(key: Buffer, identity: string): string {
-  return `acct_${createHmac('sha256', key).update(identity).digest('hex').slice(0, 32)}`;
 }

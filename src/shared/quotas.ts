@@ -103,14 +103,14 @@ export type QuotaSnapshots = { [P in QuotaProvider]: QuotaProviderSnapshot<P> };
 
 export interface AccountQuotaCardSnapshot {
   schemaVersion: 1;
-  provider: 'codex' | 'claude';
+  provider: 'codex' | 'claude' | 'antigravity';
   accountId: string;
   accountLabel: string;
   isActive: boolean;
   planTier?: string;
   profileHash: string;
-  status: (CodexQuotaSnapshot | ClaudeQuotaSnapshot)['status'];
-  source: 'oauth-api' | 'cached-inactive';
+  status: (CodexQuotaSnapshot | ClaudeQuotaSnapshot | AntigravityQuotaSnapshot)['status'];
+  source: 'oauth-api' | 'local-hub' | 'cached-inactive';
   windows: QuotaWindow[];
   observedAt?: string;
   resetGrants?: UsageResetGrant[];

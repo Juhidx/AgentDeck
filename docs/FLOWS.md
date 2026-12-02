@@ -195,7 +195,7 @@ flowchart TD
     OB1["Action: Add OAuth / Guided Sign-In / Import Current / Import Legacy CAM / Backup & Restore"] --> OB2{"Provider"}
     OB2 -- "Codex" --> OB_CX["Installed Codex CLI OAuth PKCE in a temporary profile OR import ~/.codex/auth.json OR import Codex Accounts Manager backup -> save secrets/{accountId}.json (0600) + redacted index.json"]
     OB2 -- "Claude Code" --> OB_CC["Import current ~/.claude/.credentials.json (or macOS Keychain snapshot) -> save secrets/{accountId}.json (0600) + redacted index.json"]
-    OB2 -- "Antigravity" --> OB_AG["Guided Sign-In in Antigravity -> rescan agy hub -> record account + snapshot in accounts/antigravity/index.json (no local secret file)"]
+    OB2 -- "Antigravity" --> OB_AG["Sign in through Antigravity -> verify the newest hub account -> save redacted account metadata and verified quota snapshot"]
   end
 
   subgraph SWITCH["Manual Switch & Opt-In Auto-Switch"]
@@ -207,7 +207,7 @@ flowchart TD
     RANK --> TARGET
 
     TARGET --> PROV{"Provider swap model"}
-    PROV -- "Antigravity (hub-managed)" --> AG_SW["Launch guided Antigravity account sign-in -> rescan agy hub -> update accounts/antigravity/index.json -> emit autoSwitch + refresh UI"]
+    PROV -- "Antigravity (hub-managed)" --> AG_SW["Guide the user through Antigravity sign-in -> verify the selected account on the newest hub -> refresh cards"]
     PROV -- "Codex / Claude (credential-swapped)" --> LOCK["Acquire accounts/{provider}/write.lock"]
     LOCK --> SNAP["Backup active credential to backups/{YYYYMMDDTHHMMSSZ}-{shortId}.json (keep newest 10)"]
     SNAP --> VERIFY["Verify target secret parses cleanly (Codex-only: optional background token refresh if enabled; Claude stays strictly read-only)"]
@@ -228,7 +228,7 @@ flowchart TD
 Auto-switch for Codex and Claude evaluates named-account OAuth readings at most five minutes old during VS Code quota refresh. It ignores expired windows, requires a saved alternate to meet the configured thresholds where readings are available, and verifies the active identity under the account vault write lock. The vault applies the configured lock duration after a switch, import, or restore while auto-switch is enabled.
 
 1. **Claude Credential Storage Across OSes:** On Windows/Linux (and custom `CLAUDE_CONFIG_DIR`), swap `.credentials.json` atomically; on macOS, detect Keychain-managed credentials (`Claude Code-credentials`) and use a macOS Keychain adapter or report an explicit unsupported diagnostic rather than silently writing an unused file.
-2. **Antigravity Hub-Managed Accounts:** Antigravity accounts are authenticated by Antigravity itself (`agy` hub) rather than raw copied secret files; `accounts/antigravity/index.json` tracks known accounts, custom labels, ordering, active identity, and last observed snapshots.
+2. **Antigravity Hub-Managed Accounts:** Antigravity handles authentication. AgentDeck derives opaque IDs from local hub identities, stores redacted account metadata in the index, and keeps each verified quota snapshot in the account's quota cache. A disconnected account keeps its last verified reading. The newest hub determines the active account.
 3. **Legacy Extension Safety:** Detect `wannanbigpig.codex-accounts-manager` via `vscode.extensions.getExtension(...)` and warn before enabling auto-switch so two extensions never race on `~/.codex/auth.json`. Support one-click non-destructive import from active credentials AND from `Codex Accounts Manager` backups/shared JSON.
 4. **Zero Token Leakage:** `AutoSwitchEvent`, `alerts.json`, `events/`, `quotas/`, and Diagnostics record only `accountId`, masked `accountLabel`, plan tier, and timestamp — never access or refresh tokens. On Windows, Diagnostics warns if `AGENTDECK_HOME` resolves outside `%USERPROFILE%`.
 

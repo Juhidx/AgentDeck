@@ -4,15 +4,16 @@ async function main(args: string[]): Promise<void> {
   if (!command || command === '--help' || command === '-h') {
     process.stdout.write([
       'Usage: agentdeck quotas [codex|claude|copilot|antigravity] [--refresh]',
-      '       agentdeck quotas <codex|claude> <--account <id>|--all-accounts> [--refresh]',
+      '       agentdeck quotas <codex|claude|antigravity> <--account <id>|--all-accounts> [--refresh]',
       '       agentdeck events | sessions | alerts | --version',
       '       agentdeck claude-statusline [config]',
       '       agentdeck alerts settings [key=value ...]',
       '       agentdeck accounts list <codex|claude|antigravity>',
       '       agentdeck accounts sign-in codex [--label <label>]',
-      '       agentdeck accounts import <codex|claude> [--label <label>]',
+      '       agentdeck accounts import <codex|claude|antigravity> [--label <label>]',
       '       agentdeck accounts import-legacy codex <json-file>',
       '       agentdeck accounts switch <codex|claude> <account-id>',
+      '       agentdeck accounts switch antigravity <account-id> (verify after sign-in)',
       '       agentdeck accounts backup <codex|claude> [--list]',
       '       agentdeck accounts restore <codex|claude> <backup-id>',
       '       agentdeck runtime <install|status>',

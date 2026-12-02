@@ -8,12 +8,12 @@ import { AntigravityQuotaCollector } from './antigravity';
 import { ClaudeQuotaCollector } from './claude';
 import { CodexQuotaCollector } from './codex-grants';
 import { CopilotQuotaCollector } from './copilot';
-import { SavedAccountQuotas, SavedQuotaRefresh } from './saved-accounts';
+import { SavedAccountQuotaCollector, SavedAccountQuotas, SavedQuotaRefresh } from './saved-accounts';
 
 interface QuotaCollector<P extends QuotaProvider> {
   collect(force: boolean, savedActive?: SavedQuotaRefresh['active']): Promise<QuotaProviderSnapshot<P>>;
   readHistory?(snapshot: QuotaProviderSnapshot<P>): Promise<QuotaSample[]>;
-  saved?: SavedAccountQuotas;
+  saved?: SavedAccountQuotaCollector;
 }
 
 type QuotaCollectors = { [P in QuotaProvider]: QuotaCollector<P> };
@@ -60,7 +60,7 @@ export class QuotaCollectorRegistry {
     return Object.fromEntries(pairs) as QuotaSnapshots;
   }
 
-  savedAccounts(provider: QuotaProvider): SavedAccountQuotas | undefined {
+  savedAccounts(provider: QuotaProvider): SavedAccountQuotaCollector | undefined {
     return this.collectors[provider].saved;
   }
 

@@ -327,9 +327,14 @@ async function verifyAntigravity(extension, initial) {
     { displayName: 'Gemini Models', buckets: [{ window: '5h', remainingFraction: 0.6 }] },
     { displayName: 'Claude and GPT models', buckets: [{ window: 'weekly', remainingFraction: 0.2 }] },
   ];
+  let email;
   const server = createServer((request, response) => {
     request.resume();
-    response.end(JSON.stringify({ response: { groups } }));
+    if (request.url.endsWith('/GetUserStatus')) {
+      response.end(JSON.stringify(email ? { userStatus: { email } } : {}));
+    } else {
+      response.end(JSON.stringify({ response: { groups, ...(email && { email }) } }));
+    }
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -360,6 +365,56 @@ async function verifyAntigravity(extension, initial) {
     assert.doesNotMatch(JSON.stringify(antigravity), /reader@example/);
     assert.deepEqual(reading, antigravity);
     console.log('AgentDeck published both quota pools from a local Antigravity fixture hub.');
+
+    email = 'first-antigravity@example.test';
+    const refresh = async () => (await vscode.commands.executeCommand('agentDeck.refreshAll'))
+      .filter(card => card.provider === 'antigravity');
+    let cards = await refresh();
+    if (!cards.some(card => card.source === 'local-hub')) cards = await refresh();
+    const [first] = cards;
+    assert.equal(cards.length, 1);
+    assert.equal(first.source, 'local-hub');
+    assert.equal(first.isActive, true);
+    assert.equal(reading.context.active.usedPercent, 50);
+
+    const { AccountManager } = loadedModule(extension, 'dist', 'extension', 'account-manager.js');
+    const { createAccountVaultRegistry } = loadedModule(extension, 'dist', 'runtime', 'accounts', 'registry.js');
+    const details = [];
+    const errors = [];
+    let chosenEmail = 'second-antigravity@example.test';
+    let prompts = 0;
+    const manager = new AccountManager(createAccountVaultRegistry(), refresh, message => details.push(message), {
+      showInformationMessage: async (_message, options, action) => {
+        if (!options?.modal) return;
+        assert.equal(action, 'Check Sign-in');
+        email = chosenEmail;
+        prompts++;
+        return action;
+      },
+      showErrorMessage: async message => { errors.push(message); },
+      showWarningMessage: async message => { errors.push(message); },
+    });
+    try {
+      await manager.handle({ type: 'accounts:action', action: 'signInAntigravity', provider: 'antigravity' });
+      await manager.handle({ type: 'accounts:read', provider: 'antigravity', requestId: randomUUID() });
+      assert.equal(details.at(-1).accounts.length, 2);
+      assert.deepEqual(details.at(-1).backups, []);
+      assert.equal((await refresh()).find(card => card.accountId === first.accountId)?.source, 'cached-inactive');
+
+      const target = { provider: 'antigravity', accountId: first.accountId };
+      assert.equal(await manager.switchAccount(target), undefined);
+      assert.match(errors.pop(), /Sign in to that account in Antigravity/);
+      chosenEmail = 'first-antigravity@example.test';
+      const switched = await manager.switchAccount(target);
+      assert.equal(switched.changed, true);
+      assert.equal(switched.account.accountId, first.accountId);
+      assert.equal(prompts, 3);
+      assert.deepEqual(errors, []);
+      assert.doesNotMatch(JSON.stringify(details) + JSON.stringify(await refresh()), /antigravity@example|smoke-token/);
+      console.log('AgentDeck guided and verified Antigravity sign-in and switching through the Accounts drawer.');
+    } finally {
+      manager.dispose();
+    }
   } finally {
     Dashboard.prototype.update = update;
     await rm(hub, { force: true });

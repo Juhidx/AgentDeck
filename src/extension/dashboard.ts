@@ -204,6 +204,8 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
         </section>
         <section id="antigravity-quota" aria-labelledby="antigravity-heading" hidden>
           <h3 id="antigravity-heading">Antigravity</h3>
+          <div id="antigravity-saved-quotas" class="saved-quotas"></div>
+          <h4 id="antigravity-profile-heading" hidden>Local profile</h4>
           <div id="antigravity-quota-reading" role="status"></div>
         </section>
         <h3>Cursor</h3>
@@ -216,9 +218,11 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
         <div id="account-providers" class="filters" role="group" aria-label="Account provider">
           <button type="button" data-provider="codex" aria-pressed="true">Codex</button>
           <button type="button" data-provider="claude" aria-pressed="false">Claude Code</button>
+          <button type="button" data-provider="antigravity" aria-pressed="false">Antigravity</button>
         </div>
         <div class="account-toolbar">
           <button id="sign-in-codex" class="account-control" type="button">Add via OAuth…</button>
+          <button id="sign-in-antigravity" class="account-control" type="button" hidden>Sign In With Another Account…</button>
           <button id="import-current" class="account-control" type="button">Import Current</button>
           <button id="import-legacy" class="account-control" type="button">Import Codex JSON…</button>
           <button id="accounts-refresh" class="account-control" type="button">Refresh All</button>
@@ -241,12 +245,14 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
           <p id="account-lock-status" class="muted" role="status"></p>
           <p id="auto-switch-feedback" class="muted" role="status"></p>
         </form>
-        <h3>Backups</h3>
-        <button id="backup-current" class="account-control" type="button">Back Up Current</button>
-        <div class="account-restore">
-          <label for="account-backups">Saved backup</label>
-          <select id="account-backups" disabled><option value="">No backups</option></select>
-          <button id="restore-backup" class="account-control" type="button" disabled>Restore</button>
+        <div id="account-backup-controls">
+          <h3>Backups</h3>
+          <button id="backup-current" class="account-control" type="button">Back Up Current</button>
+          <div class="account-restore">
+            <label for="account-backups">Saved backup</label>
+            <select id="account-backups" disabled><option value="">No backups</option></select>
+            <button id="restore-backup" class="account-control" type="button" disabled>Restore</button>
+          </div>
         </div>
       </section>
     </section>

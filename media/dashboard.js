@@ -6,12 +6,17 @@ const copilotQuota = document.getElementById('copilot-quota');
 const copilotReading = document.getElementById('copilot-quota-reading');
 const antigravityQuota = document.getElementById('antigravity-quota');
 const antigravityReading = document.getElementById('antigravity-quota-reading');
+const antigravityProfileHeading = document.getElementById('antigravity-profile-heading');
 const refresh = document.getElementById('refresh');
 const refreshFeedback = document.getElementById('refresh-feedback');
 const savedQuotaProviders = [
   { provider: 'codex', container: document.getElementById('codex-saved-quotas'), heading: document.getElementById('codex-profile-heading') },
   { provider: 'claude', container: document.getElementById('claude-saved-quotas'), heading: document.getElementById('claude-profile-heading') },
+  { provider: 'antigravity', container: document.getElementById('antigravity-saved-quotas'), heading: antigravityProfileHeading },
 ];
+const antigravityPools = { gemini: 'Gemini', 'claude-gpt': 'Claude and GPT' };
+let antigravityAccountCount = 0;
+let antigravityHasActiveAccount = false;
 const selectedConversations = new Map();
 const contextSnapshots = new Map();
 const contextTitles = new Map();
@@ -175,6 +180,12 @@ function renderSavedQuotas(cards) {
       const switchButton = activeElement.matches('.saved-quota-switch') && panel?.querySelector('.saved-quota-switch');
       (switchButton || panel?.querySelector('summary'))?.focus();
     }
+    if (provider === 'antigravity') {
+      antigravityAccountCount = accounts.length;
+      antigravityHasActiveAccount = accounts.some(card => card.isActive);
+      const profile = contextSnapshots.get(provider);
+      if (profile) renderAntigravityQuota(profile);
+    }
   }
 }
 
@@ -202,9 +213,11 @@ function renderSavedQuota(card, open = card.isActive) {
   const noData = { 'auth-required': 'Sign-in required.', unreadable: 'Could not read quota data.', unavailable: 'Quota service unavailable.' };
   if (card.windows.length) {
     for (const quota of card.windows) {
-      const pace = card.pace?.[quota.kind];
-      details.append(renderWindow(quota, pace));
-      preview.append(renderWindow(quota, pace, undefined, undefined, false));
+      const pool = antigravityPools[quota.pool];
+      const pace = card.pace?.[pool ? `${quota.pool}:${quota.kind}` : quota.kind];
+      const name = pool ? `${pool} · ${describeDuration(quota)}` : undefined;
+      details.append(renderWindow(quota, pace, name));
+      preview.append(renderWindow(quota, pace, name, undefined, false));
     }
   } else {
     const message = noData[card.status] ?? 'No quota reading.';
@@ -279,13 +292,21 @@ function renderCopilotQuota(snapshot) {
 
 function renderAntigravityQuota(snapshot) {
   antigravityQuota.hidden = snapshot.disabled === true;
+  antigravityReading.hidden = antigravityHasActiveAccount && !snapshot.context;
+  antigravityProfileHeading.hidden = !antigravityAccountCount || antigravityReading.hidden;
+  if (antigravityQuota.hidden || antigravityReading.hidden) return;
   if (snapshot.status !== 'available') {
     antigravityReading.textContent = 'Quota usage is unavailable from the local Antigravity hub.';
     return;
   }
   const restoreFocus = antigravityReading.contains(document.activeElement) && document.activeElement?.matches('.conversation-context select');
+  if (antigravityHasActiveAccount && snapshot.context) {
+    antigravityReading.replaceChildren(renderConversationContext(snapshot.context, 'antigravity', 'Antigravity'));
+    if (restoreFocus) antigravityReading.querySelector('.conversation-context select')?.focus();
+    return;
+  }
   const groups = [];
-  for (const [pool, label] of [['gemini', 'Gemini'], ['claude-gpt', 'Claude and GPT']]) {
+  for (const [pool, label] of Object.entries(antigravityPools)) {
     const windows = snapshot.windows.filter(window => window.pool === pool);
     if (!windows.length) continue;
     const heading = document.createElement('h4');

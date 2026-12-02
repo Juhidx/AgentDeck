@@ -395,7 +395,7 @@ test('a damaged index is quarantined with bounded copies and cannot be overwritt
 test('provider validation and vault path isolation reject unsafe imports', async t => {
   const { root, home, codexAuth, run } = await fixture(t);
   assert.deepEqual(fromCli(run('list', 'antigravity')).accounts, []);
-  assert.match(run('import', 'antigravity').stderr, /managed by its local hub/);
+  assert.match(run('import', 'antigravity').stderr, /Sign in to Antigravity and keep its local hub running/);
   await assert.rejects(lstat(home), { code: 'ENOENT' });
   await writeFile(codexAuth, JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'fixture-private-key' }));
   const rejected = run('import', 'codex');
