@@ -292,6 +292,7 @@ async function verifyLiveSources(extension, codexContext) {
   const setVisible = ActivityPanel.prototype.setVisible;
   const wrapped = new WeakSet();
   let live;
+  let liveTree;
   let panel;
   ActivityPanel.prototype.setVisible = function (visible) {
     if (visible && !wrapped.has(this)) {
@@ -299,7 +300,10 @@ async function verifyLiveSources(extension, codexContext) {
       wrapped.add(this);
       const send = this.send;
       this.send = message => {
-        if (message.type === 'live') live = message.rows;
+        if (message.type === 'live') {
+          live = message.rows;
+          liveTree = message.tree;
+        }
         send(message);
       };
     }
@@ -326,6 +330,8 @@ async function verifyLiveSources(extension, codexContext) {
       ['antigravity', 'smoke-relay-worker', 'codex', codexContext.sessionId],
     ]);
     assert.ok(!live.some(row => row.sessionId === `fleet:${relayId}`));
+    const codexTree = liveTree.find(node => node.key === `codex:${codexContext.sessionId}`);
+    assert.deepEqual(codexTree?.children.map(node => node.key), ['antigravity:smoke-relay-worker']);
     console.log('AgentDeck published one reconciled Relay worker under its cross-provider parent.');
 
     await writeFile(fleetPath, JSON.stringify({ ...job, state: 'done', step: 3, beat: seconds + 3 }));

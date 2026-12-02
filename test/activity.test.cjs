@@ -7,6 +7,7 @@ const { join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout } = require('node:timers/promises');
 const { sessionRows } = require('../dist/shared/sessions');
+const { liveWorkerTree } = require('../dist/shared/live-tree');
 const { readAlerts } = require('../dist/runtime/alerts/store');
 const { claimAlert, routeAgentEvent } = require('../dist/runtime/alerts/router');
 const { EditorFocusLease, hasFocusedEditor } = require('../dist/runtime/focus');
@@ -60,6 +61,29 @@ async function eventually(probe) {
   }
   assert.fail('Expected activity did not arrive');
 }
+
+test('Live worker tree caps nesting and represents peers, detached workers and cyclic lineage once', () => {
+  const rows = [
+    { provider: 'codex', sessionId: 'driver' },
+    { provider: 'antigravity', sessionId: 'first', parentProvider: 'codex', parentSessionId: 'driver' },
+    { provider: 'claude', sessionId: 'second', parentProvider: 'antigravity', parentSessionId: 'first' },
+    { provider: 'kimi', sessionId: 'third', parentProvider: 'claude', parentSessionId: 'second' },
+    { provider: 'kimi', sessionId: 'fourth', parentSessionId: 'third' },
+    { provider: 'copilot', sessionId: 'peer', projectLabel: 'Shared workspace' },
+    { provider: 'cursor', sessionId: 'detached', parentProvider: 'codex', parentSessionId: 'driver', detachedFromParent: true },
+    { provider: 'claude', sessionId: 'a', parentSessionId: 'b' },
+    { provider: 'claude', sessionId: 'b', parentSessionId: 'a' },
+    { provider: 'codex', sessionId: 'self', parentSessionId: 'self' },
+  ];
+  const tree = liveWorkerTree(rows);
+  assert.deepEqual(tree.map(node => node.key), ['codex:driver', 'copilot:peer', 'cursor:detached', 'codex:self', 'claude:a']);
+  const driver = tree[0];
+  assert.deepEqual(driver.children.map(node => node.key), ['antigravity:first']);
+  assert.deepEqual(driver.children[0].children.map(({ key, viaProvider, children }) => [key, viaProvider, children.length]), [
+    ['claude:second', undefined, 0], ['kimi:third', 'claude', 0], ['kimi:fourth', 'kimi', 0],
+  ]);
+  assert.deepEqual(tree.at(-1), { key: 'claude:a', children: [{ key: 'claude:b', children: [] }] });
+});
 
 test('live projection separates providers and keeps late events from reopening a turn', () => {
   const event = (second, kind, fields) => ({

@@ -255,7 +255,63 @@ progress {
 .session-status[data-status="failed"] { color: var(--vscode-errorForeground); }
 .session-card dt { color: var(--vscode-descriptionForeground); }
 .session-card dd { margin: 0.15rem 0 0.55rem; }
-.subagents { padding-left: 0.75rem; }
+.worker-preview, .worker-rail {
+  border: 1px solid var(--vscode-panel-border);
+  border-radius: 0.35rem;
+  background: var(--vscode-input-background);
+}
+.worker-preview {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.45rem;
+  padding: 0.3rem 0.4rem;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.session-card[open] > summary .worker-preview { display: none; }
+.worker-provider, .worker-tag {
+  display: inline-block;
+  border-radius: 0.25rem;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+  padding: 0 0.25rem;
+  font-size: 0.9em;
+}
+.worker-group { margin: 0.6rem 0; }
+.worker-group > summary { color: var(--vscode-descriptionForeground); font-weight: 600; }
+.worker-rail {
+  margin-top: 0.3rem;
+  padding: 0.25rem 0.4rem;
+  border-inline-start: 2px solid var(--vscode-focusBorder, var(--vscode-panel-border));
+}
+.worker-card { padding: 0.3rem 0; }
+.worker-card > summary > .worker-provider { margin-inline-end: 0.3rem; }
+.worker-card > summary > :is(.worker-tag, .worker-elapsed, .worker-action) { margin-inline-start: 0.35rem; }
+.worker-card > summary > .session-id { display: none; }
+.worker-card > summary > .session-title { display: inline; padding: 0; margin-inline-start: 0.35rem; }
+.worker-card > summary > .session-status[data-status="active"] { color: var(--vscode-testing-iconPassed, var(--vscode-foreground)); }
+.worker-card > summary > .session-status:is([data-status="active"], [data-status="waiting"])::before {
+  content: "● ";
+  font-size: 0.8em;
+}
+.worker-card > summary, .worker-action { color: var(--vscode-descriptionForeground); }
+.worker-card:not(:is([data-status="active"], [data-status="waiting"], [data-status="ready"])) > summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.worker-card:is([data-status="active"], [data-status="waiting"], [data-status="ready"]) > summary > .worker-action {
+  display: block;
+  margin: 0.2rem 0 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.worker-card > summary strong { color: var(--vscode-foreground); }
+.worker-preview > .worker-action { overflow: hidden; text-overflow: ellipsis; }
+.worker-preview > :is(strong, .worker-provider) { flex-shrink: 0; }
+.completed-workers > summary { margin: 0.35rem 0; color: var(--vscode-textLink-foreground); }
 
 #alert-settings {
   display: grid;

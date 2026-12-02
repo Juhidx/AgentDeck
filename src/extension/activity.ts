@@ -9,10 +9,11 @@ import { SessionTitleReader, TitleCandidate, supportsTitle, titleKey } from '../
 import { AntigravitySubagentReader } from '../runtime/sources/antigravity-source';
 import { AlertSettings, AlertSnapshot } from '../shared/alerts';
 import { AntigravityQuotaSnapshot, CodexQuotaSnapshot } from '../shared/quotas';
+import { LiveTreeNode, liveWorkerTree } from '../shared/live-tree';
 import { dismissibleAt, LiveSession } from '../shared/sessions';
 
 type LiveRow = LiveSession & { dismissibleAt: number };
-type ActivityMessage = { type: 'live'; rows: LiveRow[] } | { type: 'alerts'; snapshot: AlertSnapshot } |
+type ActivityMessage = { type: 'live'; rows: LiveRow[]; tree: LiveTreeNode[] } | { type: 'alerts'; snapshot: AlertSnapshot } |
   { type: 'alert-settings-saved'; settings: AlertSettings } |
   { type: 'live-error' | 'live-dismiss-error' | 'alerts-error' | 'alert-settings-error' | 'clear-titles' };
 
@@ -168,7 +169,7 @@ export class ActivityPanel {
         return displayTitle ? { ...liveRow, displayTitle } : liveRow;
       });
       this.liveRows = new Map(liveRows.map(row => [titleKey(row), row]));
-      this.send({ type: 'live', rows: liveRows });
+      this.send({ type: 'live', rows: liveRows, tree: liveWorkerTree(liveRows) });
     } catch {
       if (this.watching) this.send({ type: 'live-error' });
     }
