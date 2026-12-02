@@ -175,19 +175,19 @@ test('Antigravity Stop commands from both scopes merge ID-less callbacks only wi
   const sessionId = 'agy-no-turn-id';
   const logs = join(env.ANTIGRAVITY_HOME, 'brain', sessionId, '.system_generated', 'logs');
   await fs.mkdir(logs, { recursive: true });
-  const transcript = join(logs, 'transcript.jsonl');
+  const transcript = join(logs, 'transcript_full.jsonl');
   // An unrelated path from stdin must never be opened, even if it is readable.
   const external = join(env.HOME, 'outside-transcript.jsonl');
   const privatePrompt = 'A private fixture prompt';
   const input = {
     conversationId: sessionId, hookEventName: 'Stop', executionNum: 0,
     fullyIdle: true, lastUserInput: privatePrompt,
-    transcriptPath: `~/.gemini/antigravity/brain/${sessionId}/.system_generated/logs/transcript.jsonl`,
+    transcriptPath: `~/.gemini/antigravity/brain/${sessionId}/.system_generated/logs/transcript_full.jsonl`,
   };
   const start = Date.now() - 10_000;
   const line = (offset, content = privatePrompt) => JSON.stringify({
     type: 'USER_INPUT', created_at: new Date(start + offset).toISOString(),
-    content: `${content}\r\n<ADDITIONAL_METADATA>private fixture path</ADDITIONAL_METADATA>`,
+    content: `<USER_REQUEST>\r\n${content}\r\n</USER_REQUEST>\r\n<ADDITIONAL_METADATA>private fixture path</ADDITIONAL_METADATA>`,
   }) + '\n';
   const send = (scope, event, overrides = {}) => new Promise((resolve, reject) => {
     const { command } = scope.agentdeck[event][0];
@@ -209,6 +209,7 @@ test('Antigravity Stop commands from both scopes merge ID-less callbacks only wi
   const stop = overrides => send(user, 'Stop', overrides);
   const stopFromBothScopes = () => Promise.all([stop(), send(project, 'Stop')]);
   await fs.writeFile(external, line(0));
+  await fs.writeFile(join(logs, 'transcript.jsonl'), line(1000, 'Different compact transcript input'));
   await fs.writeFile(transcript, line(1000));
   await stopFromBothScopes();
   // A continuation and a later submission of the same text are independent.

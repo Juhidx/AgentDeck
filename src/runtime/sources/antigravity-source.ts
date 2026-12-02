@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import { IncomingMessage, request } from 'node:http';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative } from 'node:path';
+import { basename, isAbsolute, join, relative } from 'node:path';
 import { eventIdentifier } from '../../shared/events';
 import { AntigravityContextSnapshot, AntigravityConversationContext } from '../../shared/quotas';
 import { LiveSession, LiveWorkerOrigin } from '../../shared/sessions';
@@ -179,13 +179,16 @@ export async function listAntigravityTranscripts(
   roots: readonly string[], wanted?: ReadonlySet<string>, expectedPath?: string,
 ): Promise<TranscriptFile[]> {
   const files = new Map<string, TranscriptFile>();
+  const filename = expectedPath && basename(expectedPath) === 'transcript_full.jsonl'
+    ? 'transcript_full.jsonl'
+    : 'transcript.jsonl';
   for (const root of roots) {
     try {
       const brain = join(await realpath(root), 'brain');
       if (!(await lstat(brain)).isDirectory()) continue;
       const ids = wanted ? [...wanted] : await transcriptDirectories(brain);
       for (let offset = 0; offset < ids.length; offset += 8) {
-        const group = await Promise.all(ids.slice(offset, offset + 8).map(id => transcriptFile(brain, id)));
+        const group = await Promise.all(ids.slice(offset, offset + 8).map(id => transcriptFile(brain, id, filename)));
         for (const file of group) {
           if (!file) continue;
           if (expectedPath && relative(expectedPath, file.path) !== '') continue;
@@ -210,10 +213,12 @@ async function transcriptDirectories(brain: string): Promise<string[]> {
   return ids;
 }
 
-async function transcriptFile(brain: string, sessionId: string): Promise<TranscriptFile | undefined> {
+async function transcriptFile(
+  brain: string, sessionId: string, filename: 'transcript.jsonl' | 'transcript_full.jsonl',
+): Promise<TranscriptFile | undefined> {
   if (!eventIdentifier(sessionId) || !/^[a-z\d][a-z\d_.-]*$/i.test(sessionId)) return;
   try {
-    const path = join(brain, sessionId, '.system_generated', 'logs', 'transcript.jsonl');
+    const path = join(brain, sessionId, '.system_generated', 'logs', filename);
     const resolved = await realpath(path);
     if (path !== resolved) return;
     const info = await lstat(path);
@@ -384,7 +389,9 @@ export async function readAntigravityStopIdentity(
 }
 
 function transcriptPrompt(content: string): string {
-  return content.replace(/<ADDITIONAL_METADATA>[\s\S]*$/i, '').replace(/\r\n/g, '\n').trim();
+  const prompt = content.replace(/<ADDITIONAL_METADATA>[\s\S]*$/i, '').replace(/\r\n/g, '\n').trim();
+  // AGY wraps USER_INPUT in transcripts, but sends the bare request in Stop.
+  return /^<USER_REQUEST>\n([\s\S]*)\n<\/USER_REQUEST>$/i.exec(prompt)?.[1]?.trim() ?? prompt;
 }
 
 async function readTranscriptLines(path: string, maximumBytes: number, tail: boolean): Promise<string[]> {
