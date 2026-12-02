@@ -1,4 +1,4 @@
-import { AgentEvent, eventIdentifier } from '../shared/events';
+import { AgentEvent, eventIdentifier, relayJobIdentifier } from '../shared/events';
 import { object } from './files';
 import { validProjectLabel } from './project-label';
 
@@ -18,6 +18,8 @@ export function parseStoredEvent(raw: unknown): AgentEvent | undefined {
   if (dedupeId) event.dedupeId = dedupeId;
   if (typeof value.toolCallId === 'string') event.toolCallId = value.toolCallId;
   if (typeof value.parentSessionId === 'string') event.parentSessionId = value.parentSessionId;
+  const relayJobId = relayJobIdentifier(value.relayJobId);
+  if (relayJobId) event.relayJobId = relayJobId;
   if (validProjectLabel(value.projectLabel)) event.projectLabel = value.projectLabel;
   return event;
 }

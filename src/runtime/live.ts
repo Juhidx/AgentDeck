@@ -31,27 +31,90 @@ export async function readSessions(home = agentDeckHome(), supplementalRows?: re
     if (parent) row.parentSessionId = parent;
     const projectLabel = hook.projectLabel ?? log.projectLabel;
     if (projectLabel) row.projectLabel = projectLabel;
+    if (hook.relayJobId) row.relayJobId = hook.relayJobId;
     if (hook.isSubagent || log.isSubagent) row.isSubagent = true;
     rows.set(key, row);
   }
-  const visible: LiveSession[] = [];
+  reconcileRelayJobs(rows);
+  const hidden = new Set<string>();
   const clearing: Promise<void>[] = [];
-  for (const row of rows.values()) {
-    const dismissal = stored.dismissalFor(row);
+  for (const [key, row] of rows) {
+    const identity = dismissalIdentity(row);
+    const dismissal = stored.dismissalFor(identity);
     if (dismissal) {
       // Tools, late completion callbacks, and heartbeat updates cannot revive a row.
-      if (!row.turnStartedAt || row.turnStartedAt <= dismissal.through) continue;
-      clearing.push(clearSessionDismissal(row, dismissal, home).catch(() => undefined));
+      if (!row.turnStartedAt || row.turnStartedAt <= dismissal.through) hidden.add(key);
+      else clearing.push(clearSessionDismissal(identity, dismissal, home).catch(() => undefined));
     }
-    visible.push(row);
   }
   await Promise.all(clearing);
+  const visible = [...rows].flatMap(([key, row]) => {
+    if (hidden.has(key)) return [];
+    if (!row.parentSessionId || (row.status !== 'active' && row.status !== 'waiting')) return [row];
+    const parentKey = sessionKey({ provider: row.parentProvider ?? row.provider, sessionId: row.parentSessionId });
+    const parent = rows.get(parentKey);
+    return hidden.has(parentKey) || parent?.status === 'ended' || (parent?.relayJobId && terminalJob(parent))
+      ? [{ ...row, detachedFromParent: true as const }]
+      : [row];
+  });
   return visible.sort((a, b) => b.last.occurredAt.localeCompare(a.last.occurredAt));
 }
 
 export async function dismissSession(row: LiveSession, home: string): Promise<void> {
-  await storeSessionDismissal(row, home);
+  await storeSessionDismissal({ ...row, ...dismissalIdentity(row) }, home);
   await publishActivityChange(home);
+}
+
+function reconcileRelayJobs(rows: Map<string, LiveSession>): void {
+  const jobs = new Map<string, LiveSession>();
+  const claims = new Map<string, LiveSession[]>();
+  for (const [key, row] of rows) {
+    const { relayJobId, ...session } = row;
+    if (!relayJobId) continue;
+    if (row.source === 'fleet' || row.source === 'shell') {
+      jobs.set(relayJobId, row);
+      continue;
+    }
+    // A worker's native subagents can inherit the same environment variable.
+    // Only an unambiguous non-subagent claim can replace a Fleet row.
+    if (!row.parentSessionId && !row.isSubagent) {
+      const candidates = claims.get(relayJobId) ?? [];
+      candidates.push(session);
+      claims.set(relayJobId, candidates);
+    }
+    rows.set(key, session);
+  }
+  for (const [id, job] of jobs) {
+    const [worker, duplicate] = claims.get(id)?.filter(row => row.provider === job.provider) ?? [];
+    if (!worker || duplicate) continue;
+    const status = job.status === 'active' && worker.status === 'waiting' ? 'waiting' : job.status;
+    const row = { ...job, ...worker, startedAt: job.startedAt, status, turnStartedAt: job.startedAt };
+    // Fleet owns the process lifecycle. Keep the provider's latest action
+    // while it runs, and show the job outcome after the process exits.
+    if (terminalJob(job)) {
+      row.last = job.last;
+      row.trail = [worker.last, ...(worker.trail ?? [])].slice(0, 5);
+      row.previous = worker.last;
+    }
+    if (!worker.source) delete row.source;
+    rows.delete(sessionKey(job));
+    rows.set(sessionKey(worker), row);
+    jobs.set(id, row);
+  }
+  for (const [id, row] of jobs) {
+    const parent = row.parentJobId && jobs.get(row.parentJobId);
+    if (parent && parent.provider !== 'shell' && parent.relayJobId !== id) {
+      rows.set(sessionKey(row), { ...row, parentProvider: parent.provider, parentSessionId: parent.sessionId });
+    }
+  }
+}
+
+function terminalJob(row: LiveSession): boolean {
+  return row.status === 'finished' || row.status === 'failed' || row.status === 'interrupted' || row.status === 'ended';
+}
+
+function dismissalIdentity(row: LiveSession): Pick<LiveSession, 'provider' | 'sessionId'> {
+  return row.relayJobId ? { provider: row.provider, sessionId: `fleet:${row.relayJobId}` } : row;
 }
 
 export class SupplementalSessionReader {

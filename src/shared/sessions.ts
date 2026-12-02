@@ -6,6 +6,10 @@ export interface LiveSession {
   provider: Provider | 'shell';
   sessionId: string;
   parentSessionId?: string;
+  parentProvider?: Provider;
+  parentJobId?: string;
+  relayJobId?: string;
+  detachedFromParent?: true;
   isSubagent?: true;
   displayTitle?: string;
   projectLabel?: string;
@@ -56,6 +60,8 @@ export function sessionRows(events: AgentEvent[]): LiveSession[] {
     if (projectLabel) row.projectLabel = projectLabel;
     const parent = event.parentSessionId ?? timeline?.row.parentSessionId;
     if (parent) row.parentSessionId = parent;
+    const relayJobId = event.relayJobId ?? timeline?.row.relayJobId;
+    if (relayJobId) row.relayJobId = relayJobId;
     if (timeline) {
       row.previous = timeline.row.last;
       row.trail = [timeline.row.last, ...(timeline.row.trail ?? [])].slice(0, 5);

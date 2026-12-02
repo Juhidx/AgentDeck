@@ -57,14 +57,26 @@
 
   function renderLive() {
     const opened = new Set([...liveList.querySelectorAll('details[open]')].map(item => item.dataset.session));
-    const rows = sessions.filter(row => selectedProvider === 'all' || row.provider === selectedProvider);
     const keyFor = (provider, id) => `${provider}:${id}`;
-    const keys = new Set(rows.map(row => keyFor(row.provider, row.sessionId)));
+    const keyOf = row => keyFor(row.provider, row.sessionId);
+    const parentKeyOf = row => row.parentSessionId && !row.detachedFromParent
+      ? keyFor(row.parentProvider ?? row.provider, row.parentSessionId) : undefined;
+    const allRows = new Map(sessions.map(row => [keyOf(row), row]));
+    const keys = new Set();
+    for (const row of sessions) {
+      if (selectedProvider !== 'all' && row.provider !== selectedProvider) continue;
+      let cursor = row;
+      while (cursor && !keys.has(keyOf(cursor))) {
+        keys.add(keyOf(cursor));
+        cursor = allRows.get(parentKeyOf(cursor));
+      }
+    }
+    const rows = sessions.filter(row => keys.has(keyOf(row)));
     const children = new Map();
     const roots = [];
     for (const row of rows) {
-      const parentKey = keyFor(row.provider, row.parentSessionId);
-      if (row.parentSessionId && keys.has(parentKey)) {
+      const parentKey = parentKeyOf(row);
+      if (parentKey && keys.has(parentKey)) {
         const entries = children.get(parentKey) ?? [];
         entries.push(row);
         children.set(parentKey, entries);
@@ -111,7 +123,8 @@
     const summary = document.createElement('summary');
     const provider = providerNames[row.provider] ?? row.provider;
     const isJob = row.source === 'fleet' || row.source === 'shell';
-    const label = row.parentSessionId || row.isSubagent ? `${provider} subagent` : isJob ? `${provider} job` : provider;
+    const label = row.relayJobId || isJob ? `${provider} job` :
+      row.parentSessionId || row.isSubagent ? `${provider} subagent` : provider;
     summary.append(textElement('strong', label));
     const name = row.displayTitle || row.projectLabel;
     if (name) {
@@ -122,6 +135,10 @@
     const status = textElement('span', statusNames[row.status] ?? row.status, 'session-status');
     status.dataset.status = row.status;
     summary.append(status);
+    if (row.detachedFromParent) {
+      const parent = providerNames[row.parentProvider ?? row.provider];
+      summary.append(textElement('span', `Detached from ${parent}`, 'session-status'));
+    }
     if (row.contextPercent !== undefined) {
       const context = textElement('span', `Ctx ${Math.round(row.contextPercent)}%`, 'session-status');
       context.title = 'Context window used';

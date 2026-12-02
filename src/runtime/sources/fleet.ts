@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
-import { AgentEvent, eventIdentifier } from '../../shared/events';
+import { AgentEvent, eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
 import { LiveSession, SessionStatus } from '../../shared/sessions';
 import { localDirectory, object } from '../files';
 import { fleetDir } from '../paths';
@@ -10,7 +10,6 @@ import { activityRetentionMs } from '../stored-event';
 const maxMetadataBytes = 64 * 1024;
 const maxRows = 300;
 const jobFile = /^([a-z0-9_-]{1,160})\.json$/i;
-const durableJobId = /^[a-f0-9]{16}$/;
 
 const providers = {
   agy: 'antigravity', antigravity: 'antigravity', claude: 'claude', codex: 'codex',
@@ -68,9 +67,21 @@ export class FleetJobReader {
   private async readRow(path: string, id: string, cutoff: number): Promise<LiveSession | undefined> {
     const record = await readMetadata(path);
     if (!record) return;
-    if (record.jobId === id && durableJobId.test(id)) {
+    if (record.jobId === id && relayJobIdentifier(id)) {
       const snapshot = await readDurableSnapshot(record, id).catch(() => undefined);
-      if (snapshot) return jobRow(snapshot, id, cutoff);
+      if (snapshot) {
+        const row = jobRow(snapshot, id, cutoff);
+        if (!row) return;
+        row.relayJobId = id;
+        const parentJobId = relayJobIdentifier(record.parentJobId);
+        if (parentJobId && parentJobId !== id) row.parentJobId = parentJobId;
+        const parentSessionId = eventIdentifier(record.parentSessionId);
+        if (isProvider(record.parentProvider) && parentSessionId) {
+          row.parentProvider = record.parentProvider;
+          row.parentSessionId = parentSessionId;
+        }
+        return row;
+      }
       // Some producers carry a legacy snapshot on the same row as the pointer.
     }
     if (record.id === id) return jobRow({

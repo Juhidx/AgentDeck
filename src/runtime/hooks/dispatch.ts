@@ -1,5 +1,5 @@
 import { alertCategory } from '../../shared/alerts';
-import { AgentEvent } from '../../shared/events';
+import { AgentEvent, relayJobIdentifier } from '../../shared/events';
 import { storeEvent } from '../event-store';
 import { readStdinJson } from '../input';
 import { HookProvider } from './adapter';
@@ -42,9 +42,11 @@ export class HookDispatcher {
       const normalized = adapter.normalizeEvent(eventName, input);
       if (!normalized) return;
       const event = await adapter.resolveEvent(normalized, input);
+      const relayJobId = relayJobIdentifier(process.env.AGENTDECK_RELAY_JOB_ID);
+      if (relayJobId && !event.parentSessionId) event.relayJobId = relayJobId;
       await this.store(event);
       if (!alertCategory(event.kind)) return;
-      const { projectLabel: _projectLabel, ...activity } = event;
+      const { projectLabel: _projectLabel, relayJobId: _relayJobId, ...activity } = event;
       await this.notify(activity);
     } catch {
       // Observation failures must leave the normal provider flow usable.

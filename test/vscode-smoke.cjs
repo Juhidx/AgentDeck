@@ -276,6 +276,17 @@ async function verifyLiveSources(extension, codexContext) {
     provider: 'codex', sessionId: codexContext.sessionId, sourceEvent: 'UserPromptSubmit', kind: 'agent.active',
     occurredAt: time(1000), projectLabel: 'Repo',
   }, runtime);
+  const relayId = 'c'.repeat(16);
+  const relayWorkspace = join(runtime, 'relay smoke workspace');
+  const durableRunDir = join(relayWorkspace, '.worker-state', 'durable-jobs', 'runs', relayId);
+  await mkdir(durableRunDir, { recursive: true });
+  await writeFile(join(durableRunDir, 'meta.json'), JSON.stringify({
+    id: relayId, agent: 'agy', status: 'running', created_at: started,
+  }));
+  await writeFile(join(jobs, `${relayId}.json`), JSON.stringify({
+    jobId: relayId, workdir: relayWorkspace, durableRunDir, parentProvider: 'codex', parentSessionId: codexContext.sessionId,
+  }));
+  await storeEvent({ ...hook, sessionId: 'smoke-relay-worker', relayJobId: relayId }, runtime);
 
   const { ActivityPanel } = loadedModule(extension, 'dist', 'extension', 'activity.js');
   const setVisible = ActivityPanel.prototype.setVisible;
@@ -310,6 +321,12 @@ async function verifyLiveSources(extension, codexContext) {
     assert.equal(codexRow?.displayTitle, 'Review fixture in [path]');
     assert.equal(codexRow?.projectLabel, 'Repo');
     console.log('AgentDeck published the Codex thread title, project, and context to the Live webview.');
+    const relayRows = live.filter(row => row.relayJobId === relayId);
+    assert.deepEqual(relayRows.map(row => [row.provider, row.sessionId, row.parentProvider, row.parentSessionId]), [
+      ['antigravity', 'smoke-relay-worker', 'codex', codexContext.sessionId],
+    ]);
+    assert.ok(!live.some(row => row.sessionId === `fleet:${relayId}`));
+    console.log('AgentDeck published one reconciled Relay worker under its cross-provider parent.');
 
     await writeFile(fleetPath, JSON.stringify({ ...job, state: 'done', step: 3, beat: seconds + 3 }));
     const finished = () => live.find(row => row.sessionId === 'fleet:smoke-build' && row.status === 'finished');

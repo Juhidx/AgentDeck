@@ -22,6 +22,7 @@ async function tempHome(t) {
     ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'),
     CLAUDE_CONFIG_DIR: join(home, 'claude'), FLEET_DIR: join(home, 'fleet'),
     ANTIGRAVITY_HOME: join(home, 'antigravity'),
+    AGENTDECK_RELAY_JOB_ID: '',
   } };
 }
 
@@ -325,6 +326,75 @@ test('Live follows durable Fleet pointers to in-workspace job metadata and ignor
   assert.equal(completed[0].last.occurredAt, new Date(finished).toISOString());
   assert.equal(await readFile(pointerPath, 'utf8'), pointer());
   assert.equal(await readFile(join(run, 'meta.json'), 'utf8'), finalBytes);
+});
+
+test('Live merges verified Relay jobs with hook sessions and detaches ongoing workers from a dismissed parent', async t => {
+  const { home, env } = await tempHome(t);
+  const { dismissSession } = require('../dist/runtime/live');
+  const jobs = join(env.FLEET_DIR, 'jobs');
+  const project = join(home, 'Relay fixture');
+  const workerId = 'c'.repeat(16);
+  const chainedId = 'd'.repeat(16);
+  const created = Date.now() - 15_000;
+  await mkdir(jobs, { recursive: true });
+
+  async function publish(id, agent, lineage) {
+    const durableRunDir = join(project, '.worker-state', 'durable-jobs', 'runs', id);
+    await mkdir(durableRunDir, { recursive: true });
+    const metadata = { id, agent, created_at: created, runner: { heartbeat_at: created + 1000 }, step: 2, total: 4 };
+    const metadataPath = join(durableRunDir, 'meta.json');
+    await writeFile(metadataPath, JSON.stringify({ ...metadata, status: 'running' }));
+    await writeFile(join(jobs, `${id}.json`), JSON.stringify({ jobId: id, workdir: project, durableRunDir, ...lineage }));
+    return () => writeFile(metadataPath, JSON.stringify({ ...metadata, status: 'completed', finished_at: Date.now() }));
+  }
+
+  const parent = { parentProvider: 'claude', parentSessionId: 'driver' };
+  const finishWorker = await publish(workerId, 'agy', parent);
+  await publish(chainedId, 'kimi', { ...parent, parentJobId: workerId });
+  const driver = { session_id: 'driver' };
+  await hook(cli, env, 'claude', { ...driver, hook_event_name: 'UserPromptSubmit' });
+  const worker = { conversationId: 'agy-worker', hookEventName: 'Stop', fullyIdle: true };
+  const workerHook = spawnSync(process.execPath, [cli, 'hook', 'antigravity', 'Stop'], {
+    env: { ...env, AGENTDECK_RELAY_JOB_ID: workerId }, encoding: 'utf8', input: JSON.stringify(worker), timeout: 8000,
+  });
+  assert.ifError(workerHook.error);
+  assert.equal(workerHook.status, 0, workerHook.stderr);
+  await hook(cli, { ...env, AGENTDECK_RELAY_JOB_ID: workerId }, 'codex', {
+    hook_event_name: 'UserPromptSubmit', session_id: 'independent-codex', cwd: project,
+  });
+
+  const sessions = () => runCli(env, 'sessions');
+  const get = (rows, id) => rows.find(row => row.sessionId === id);
+  const live = sessions();
+  assert.equal(live.length, 4);
+  const merged = get(live, 'agy-worker');
+  assert.equal(merged.relayJobId, workerId);
+  assert.equal(merged.parentProvider, 'claude');
+  assert.equal(merged.parentSessionId, 'driver');
+  assert.equal(merged.status, 'active');
+  assert.equal(merged.last.sourceEvent, 'Stop');
+  assert.deepEqual(merged.progress, { step: 2, total: 4 });
+  assert.equal(get(live, `fleet:${chainedId}`).parentSessionId, 'agy-worker');
+  assert.equal(get(live, `fleet:${chainedId}`).parentProvider, 'antigravity');
+  assert.equal(get(live, 'independent-codex').parentSessionId, undefined);
+  assert.equal(get(live, 'independent-codex').relayJobId, undefined);
+  assert.doesNotMatch(JSON.stringify(await readAlerts(home)), /relayJobId/);
+
+  await hook(cli, env, 'claude', { ...driver, hook_event_name: 'Stop' });
+  await dismissSession(get(sessions(), 'driver'), home);
+  const detached = sessions();
+  assert.equal(get(detached, 'driver'), undefined);
+  assert.equal(get(detached, 'agy-worker').detachedFromParent, true);
+  assert.equal(get(detached, `fleet:${chainedId}`).detachedFromParent, undefined);
+
+  await finishWorker();
+  const complete = get(sessions(), 'agy-worker');
+  assert.equal(complete.status, 'finished');
+  assert.equal(complete.last.sourceEvent, 'FleetDone');
+  assert.equal(get(sessions(), `fleet:${chainedId}`).detachedFromParent, true);
+  await dismissSession(complete, home);
+  const survivor = get(sessions(), `fleet:${chainedId}`);
+  assert.equal(survivor.detachedFromParent, true);
 });
 
 test('Codex fork metadata preserves child identity and reconciles a corresponding hook row', async t => {
