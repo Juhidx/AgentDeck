@@ -127,6 +127,7 @@ function sameAlert(previous: AgentEvent, current: AgentEvent): boolean {
   const previousLifecycle = subagentLifecycleEvent(previous);
   if (currentLifecycle !== previousLifecycle) return false;
   if (currentLifecycle && current.parentSessionId && current.parentSessionId === previous.parentSessionId) return true;
+  if (current.dedupeId && previous.dedupeId) return current.dedupeId === previous.dedupeId;
   if (current.toolCallId && previous.toolCallId) return current.toolCallId === previous.toolCallId;
   if (current.turnId && previous.turnId && current.turnId !== previous.turnId) return false;
   if (current.kind === 'agent.needsInput') {

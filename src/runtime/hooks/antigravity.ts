@@ -5,7 +5,10 @@ import { isDeepStrictEqual } from 'node:util';
 import { AgentEvent, eventIdentifier } from '../../shared/events';
 import { matchesPosixArguments, matchesWindowsShellArguments, posixQuote, windowsShellCommand } from '../command-line';
 import { errorCode, json, object, RuntimeError } from '../files';
+import { agentDeckHome } from '../paths';
 import { workspaceLabel } from '../project-label';
+import { readSessionEvents } from '../session-store';
+import { readAntigravityStopIdentity } from '../sources/antigravity-source';
 import { HookChange, HookConfigUpdate, HookPlanContext, JsonHookAdapter } from './adapter';
 import { legacyHookMatcher, LegacyHookMatcher } from './legacy';
 
@@ -21,8 +24,25 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
   constructor(
     private readonly configDirectory = () => resolve(process.env.ANTIGRAVITY_CONFIG_DIR || join(homedir(), '.gemini', 'config')),
     private readonly legacyMatcher: LegacyHookMatcher = legacyHookMatcher,
+    private readonly readStopIdentity = readAntigravityStopIdentity,
   ) {
     super();
+  }
+
+  override async resolveEvent(event: AgentEvent, input: unknown): Promise<AgentEvent> {
+    if (event.sourceEvent !== 'Stop' || event.turnId) return event;
+    const payload = object(input);
+    const execution = sequence(payload?.executionNum);
+    if (execution === undefined) return event;
+    const prompt = typeof payload?.lastUserInput === 'string' ? payload.lastUserInput : undefined;
+    const identity = await this.readStopIdentity(event.sessionId, execution, prompt).catch(() => undefined);
+    if (!identity) return event;
+    // A newer model invocation can precede a transcript flush when the user
+    // resubmits the same prompt. Include the observed invocation when available.
+    const history = await readSessionEvents(event, agentDeckHome()).catch(() => []);
+    const invocation = history.reverse().find(entry => entry.sourceEvent === 'PreInvocation' &&
+      entry.occurredAt <= event.occurredAt && entry.toolCallId)?.toolCallId;
+    return { ...event, dedupeId: invocation ? `${identity}:${invocation}` : identity };
   }
 
   override configPath(workspace?: string): string {

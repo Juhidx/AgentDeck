@@ -140,6 +140,77 @@ test('the installed Antigravity hooks observe activity and deduplicate callbacks
   assert.doesNotMatch(JSON.stringify(events), /private/);
 });
 
+test('Antigravity Stop callbacks without a turn ID merge only with transcript evidence', async t => {
+  const { env, home, launcher } = await temporaryHomes(t);
+  success(run(env, 'runtime', 'install'));
+  const directory = join(home, 'project');
+  await fs.mkdir(directory);
+  success(run(env, 'hooks', 'apply', 'antigravity'));
+  success(run(env, 'hooks', 'apply', 'antigravity', '--workspace', directory));
+  const user = await readJson(join(env.ANTIGRAVITY_CONFIG_DIR, 'hooks.json'));
+  const project = await readJson(join(directory, '.agents', 'hooks.json'));
+  assert.equal(user.agentdeck.Stop[0].command, project.agentdeck.Stop[0].command);
+
+  const sessionId = 'agy-no-turn-id';
+  const logs = join(env.ANTIGRAVITY_HOME, 'brain', sessionId, '.system_generated', 'logs');
+  await fs.mkdir(logs, { recursive: true });
+  const transcript = join(logs, 'transcript.jsonl');
+  // An unrelated path from stdin must never be opened, even if it is readable.
+  const external = join(home, 'outside-transcript.jsonl');
+  const privatePrompt = 'A private fixture prompt';
+  const input = {
+    conversationId: sessionId, hookEventName: 'Stop', executionNum: 0,
+    fullyIdle: true, lastUserInput: privatePrompt, transcriptPath: external,
+  };
+  const start = Date.now() - 10_000;
+  const line = (offset, content = privatePrompt) => JSON.stringify({
+    type: 'USER_INPUT', created_at: new Date(start + offset).toISOString(),
+    content: `${content}\r\n<ADDITIONAL_METADATA>private fixture path</ADDITIONAL_METADATA>`,
+  }) + '\n';
+  const send = (event, overrides = {}) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [launcher, 'hook', 'antigravity', event], {
+      env, stdio: ['pipe', 'pipe', 'pipe'], timeout: 8000, windowsHide: true,
+    });
+    let output = '';
+    child.stdout.on('data', chunk => { output += chunk; });
+    child.once('error', reject);
+    child.stdin.once('error', reject);
+    child.once('close', (code, signal) => {
+      if (code !== 0 || output) reject(new Error(`${event} exited with ${code ?? signal}: ${output}`));
+      else resolve();
+    });
+    child.stdin.end(JSON.stringify({ ...input, hookEventName: event, ...overrides }));
+  });
+  const stop = overrides => send('Stop', overrides);
+  await fs.writeFile(external, line(0));
+  await fs.writeFile(transcript, line(1000));
+  await Promise.all([stop(), stop()]);
+  // A continuation and a later submission of the same text are independent.
+  await stop({ executionNum: 1 });
+  await fs.appendFile(transcript, line(2000));
+  await Promise.all([stop(), stop()]);
+  // An observed new model call also separates two executions when the same
+  // prompt was resubmitted and the transcript still contains the prior copy.
+  await send('PreInvocation', { initialNumSteps: 10, invocationNum: 0 });
+  await Promise.all([stop(), stop()]);
+  // A stale local transcript cannot confirm a callback with a different prompt.
+  await stop({ lastUserInput: 'different private prompt' });
+  await stop({ lastUserInput: 'different private prompt' });
+  // A matching transcript supplied outside the configured roots proves nothing.
+  await stop({ conversationId: 'without-local-transcript' });
+  await stop({ conversationId: 'without-local-transcript' });
+
+  const events = await recentEvents(env.AGENTDECK_HOME, 20);
+  const alerts = success(run(env, 'alerts')).history;
+  assert.equal(events.length, 9);
+  assert.equal(alerts.length, 8);
+  const identities = events.flatMap(event => event.dedupeId ? [event.dedupeId] : []);
+  assert.equal(identities.length, 4);
+  assert.equal(new Set(identities).size, 4);
+  assert.ok(events.every(event => event.turnId === undefined));
+  assert.doesNotMatch(JSON.stringify([events, alerts]), /private|outside-transcript/);
+});
+
 test('keeps the launcher and registered command usable through a runtime upgrade', async t => {
   const { home, env, launcher } = await temporaryHomes(t);
   const original = success(run(env, 'runtime', 'install'));

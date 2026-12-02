@@ -382,7 +382,10 @@ AgentDeck registers `PreInvocation`, `PostToolUse`, and `Stop` in the
 their launch arguments. It preserves existing `PreInvocation` handlers,
 unrelated commands, and other namespaces. Start with one scope per workspace
 while verifying your install. AgentDeck deduplicates callbacks carrying stable
-event identifiers. Some Antigravity versions send `Stop` without a turn ID.
+event identifiers. For `Stop` without a turn ID, it also deduplicates matching
+execution attempts when the latest input in the local transcript confirms the
+callback. Callbacks without that evidence are recorded independently. Prompt
+text and transcript paths stay out of AgentDeck's stored events and alerts.
 [Google Antigravity hook reference](https://antigravity.google/docs/hooks)
 
 ## Cursor hooks

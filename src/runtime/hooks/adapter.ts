@@ -80,6 +80,10 @@ export abstract class HookProviderAdapter {
 
   abstract normalizeEvent(eventName: string, input: unknown, now?: () => string): AgentEvent | undefined;
 
+  resolveEvent(event: AgentEvent, _input: unknown): AgentEvent | Promise<AgentEvent> {
+    return event;
+  }
+
   abstract planConfig(context: HookPlanContext): HookConfigUpdate;
 
   protected hookArgs(event: string, launcher: string): string[] {

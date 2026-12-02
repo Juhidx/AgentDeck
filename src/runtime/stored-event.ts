@@ -1,4 +1,4 @@
-import { AgentEvent } from '../shared/events';
+import { AgentEvent, eventIdentifier } from '../shared/events';
 import { object } from './files';
 import { validProjectLabel } from './project-label';
 
@@ -14,6 +14,8 @@ export function parseStoredEvent(raw: unknown): AgentEvent | undefined {
     sourceEvent: value.sourceEvent, sessionId: value.sessionId, occurredAt: value.occurredAt,
   };
   if (typeof value.turnId === 'string') event.turnId = value.turnId;
+  const dedupeId = eventIdentifier(value.dedupeId);
+  if (dedupeId) event.dedupeId = dedupeId;
   if (typeof value.toolCallId === 'string') event.toolCallId = value.toolCallId;
   if (typeof value.parentSessionId === 'string') event.parentSessionId = value.parentSessionId;
   if (validProjectLabel(value.projectLabel)) event.projectLabel = value.projectLabel;

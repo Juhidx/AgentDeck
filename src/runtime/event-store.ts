@@ -26,10 +26,10 @@ export async function storeEvent(event: AgentEvent, home = agentDeckHome()): Pro
   const isToolEvent = ['preinvocation', 'posttooluse', 'posttoolusefailure', 'permissionrequest', 'permissionresult']
     .includes(event.sourceEvent.toLowerCase());
   const lifecycleParent = !isToolEvent && subagentLifecycleEvent(event) ? event.parentSessionId : undefined;
-  const hasStrongIdentity = isToolEvent ? !!event.toolCallId : !!event.turnId || !!lifecycleParent;
-  const identity = hasStrongIdentity
+  const identityKey = isToolEvent ? event.toolCallId : event.turnId ?? event.dedupeId;
+  const identity = identityKey || lifecycleParent
     ? hash(json([event.provider, event.sessionId, event.parentSessionId, event.sourceEvent,
-      event.kind, isToolEvent ? event.toolCallId : lifecycleParent ? undefined : event.turnId]))
+      event.kind, lifecycleParent ? undefined : identityKey]))
     : randomUUID();
   const file = join(paths, `${identity}.json`);
   const { projectLabel: _projectLabel, ...activity } = event;

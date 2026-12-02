@@ -38,8 +38,10 @@ export class HookDispatcher {
     if (response !== undefined) this.writeStdout(`${response}\n`);
 
     try {
-      const event = adapter.normalizeEvent(eventName, await this.readInput(adapter.inputTimeoutMs(eventName)));
-      if (!event) return;
+      const input = await this.readInput(adapter.inputTimeoutMs(eventName));
+      const normalized = adapter.normalizeEvent(eventName, input);
+      if (!normalized) return;
+      const event = await adapter.resolveEvent(normalized, input);
       await this.store(event);
       if (!alertCategory(event.kind)) return;
       const { projectLabel: _projectLabel, ...activity } = event;

@@ -8,6 +8,7 @@ export interface AgentEvent {
   sessionId: string;
   sourceEvent: string;
   turnId?: string;
+  dedupeId?: string;
   toolCallId?: string;
   parentSessionId?: string;
   projectLabel?: string;

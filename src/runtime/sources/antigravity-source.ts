@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { eventIdentifier } from '../../shared/events';
 import { AntigravityContextSnapshot, AntigravityConversationContext } from '../../shared/quotas';
 import { LiveSession } from '../../shared/sessions';
-import { errorCode, object } from '../files';
+import { errorCode, hash, object } from '../files';
 import { antigravityHomes } from '../paths';
 import { activityRetentionMs } from '../stored-event';
 
@@ -322,9 +322,33 @@ export async function readAntigravityTranscriptPrompt(path: string): Promise<str
     if (!line.includes('"USER_INPUT"')) continue;
     const data = parseTranscriptLine(line);
     if (data?.type !== 'USER_INPUT' || typeof data.content !== 'string') continue;
-    const content = data.content.replace(/<ADDITIONAL_METADATA>[\s\S]*$/i, '').trim();
+    const content = transcriptPrompt(data.content);
     if (content) return content;
   }
+}
+
+export async function readAntigravityStopIdentity(
+  sessionId: string,
+  execution: number,
+  lastUserInput: string | undefined,
+): Promise<string | undefined> {
+  const prompt = lastUserInput && transcriptPrompt(lastUserInput);
+  if (!prompt) return;
+  const [file] = await listAntigravityTranscripts(antigravityHomes(), new Set([sessionId]));
+  if (!file) return;
+  for (const line of (await readTranscriptLines(file.path, maxContextBytes, true)).reverse()) {
+    if (!line.includes('"USER_INPUT"')) continue;
+    const record = parseTranscriptLine(line);
+    if (record?.type !== 'USER_INPUT') continue;
+    if (recordTime(record) === undefined || typeof record.content !== 'string' || transcriptPrompt(record.content) !== prompt) return;
+    // The timestamp identifies the recorded input. The execution number can
+    // restart with each turn and distinguishes continuations of that input.
+    return `antigravity-stop:${hash(`${record.created_at}:${execution}`)}`;
+  }
+}
+
+function transcriptPrompt(content: string): string {
+  return content.replace(/<ADDITIONAL_METADATA>[\s\S]*$/i, '').replace(/\r\n/g, '\n').trim();
 }
 
 async function readTranscriptLines(path: string, maximumBytes: number, tail: boolean): Promise<string[]> {
