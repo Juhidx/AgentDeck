@@ -18,6 +18,7 @@ export interface CapturedCredential {
   workspaceId?: string;
   authState: Extract<AccountSummary['authState'], 'ok' | 'expired'>;
   planTier?: string;
+  refreshedAt?: number;
 }
 
 export type QuotaCredential = Pick<CapturedCredential, 'accessToken' | 'workspaceId' | 'authState'>;
@@ -109,9 +110,11 @@ export class CodexCredentialFile extends ProviderCredentialFile {
     // Claims are hints for local deduplication. No authentication decision is based on them.
     const identity = workspace && user ? json(['workspace-user', workspace, user]) :
       owner ? json(['login', owner]) : json(['credential', validBearer(tokens?.refresh_token) ? tokens.refresh_token : access]);
+    const refreshedAt = typeof body?.last_refresh === 'string' ? Date.parse(body.last_refresh) : expireAt(accessClaims?.iat, 1000);
     return {
       ...captured(content, identity, access, expireAt(accessClaims?.exp, 1000), accountPlan(accountClaims?.chatgpt_plan_type), now),
       ...(workspace && { workspaceId: workspace }),
+      ...(refreshedAt !== undefined && refreshedAt > 0 && refreshedAt <= now && { refreshedAt }),
     };
   }
 }

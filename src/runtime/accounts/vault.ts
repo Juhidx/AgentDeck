@@ -175,7 +175,7 @@ export class FileAccountVault implements AccountVault {
         return { account, changed: false };
       }
 
-      return this.replaceActive(state, selected, credential, { path, before: current, lockUntil: switchLock(state, this.clock()) });
+      return this.replaceActive(state, key, selected, credential, { path, before: current, lockUntil: switchLock(state, this.clock()) });
     });
   }
 
@@ -234,7 +234,7 @@ export class FileAccountVault implements AccountVault {
       const target = this.savedAccount(state, targetId);
       const credential = await this.readSavedCredential(key, target);
       if (credential?.authState !== 'ok' || !allowed()) return;
-      const result = await this.replaceActive(state, target, credential, {
+      const result = await this.replaceActive(state, key, target, credential, {
         path, before: current, lockUntil: switchLock(state, this.clock()),
         beforePublish: () => {
           if (!allowed() || chooseAutoSwitchAccount(eligible, active.accountId, state.policy, this.clock()) !== targetId) {
@@ -246,9 +246,10 @@ export class FileAccountVault implements AccountVault {
     });
   }
 
-  private async replaceActive(state: ProviderAccountsState, selected: AccountSummary, credential: CapturedCredential,
+  private async replaceActive(state: ProviderAccountsState, key: Buffer, selected: AccountSummary, credential: CapturedCredential,
     destination: SwitchDestination): Promise<AccountSwitchResult> {
     await warnWindowsVaultLocation(this.home, this.warn);
+    await this.checkpointOutgoing(state, key, destination.path, destination.before);
     const account = activeSummary(selected, credential);
     const backupId = await this.switching.swap({
       ...destination, accountId: account.accountId, target: credential.content,
@@ -294,6 +295,7 @@ export class FileAccountVault implements AccountVault {
       }
 
       await warnWindowsVaultLocation(this.home, this.warn);
+      if (key) await this.checkpointOutgoing(state, key, path, current);
       const lockUntil = switchLock(state, this.clock());
       const previousBackupId = await this.switching.swap({
         path, accountId: account?.accountId ?? null, before: current, target, sourceBackupId: backupId, lockUntil,
@@ -338,6 +340,24 @@ export class FileAccountVault implements AccountVault {
     await accountDirectory(this.home, ['accounts', this.provider, 'secrets']);
     const content = await readAccountFile(this.secretPath(account.accountId), credentialFileLimit, true);
     if (content) return this.checkIdentity(key, account, content);
+  }
+
+  private async checkpointOutgoing(state: ProviderAccountsState, key: Buffer, path: string, current: Buffer | undefined): Promise<void> {
+    if (!current) return;
+    let active: CapturedCredential | undefined;
+    try {
+      active = this.source.inspectBackup(current, this.clock());
+    } catch (error) {
+      if (!(error instanceof RuntimeError)) throw error;
+    }
+    if (active?.refreshedAt === undefined) return;
+    const outgoingId = identityFor(key, active.identity);
+    const outgoing = state.accounts.find(account => account.accountId === outgoingId);
+    if (!outgoing) return;
+    const saved = await this.readSavedCredential(key, outgoing);
+    if (!saved || active.refreshedAt <= (saved.refreshedAt ?? -1)) return;
+    // Keep a provider rotation even if the subsequent switch rolls back or is interrupted.
+    await writeAtomically(this.secretPath(outgoingId), current, { beforePublish: () => this.switching.assertCurrent(path, current) });
   }
 
   private identifyCurrentTarget(key: Buffer, account: AccountSummary, current: Buffer | undefined): CapturedCredential | undefined {

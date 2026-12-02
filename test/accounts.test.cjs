@@ -436,8 +436,8 @@ async function twoCodexAccounts(t, clock = Date.now) {
   };
 }
 
-test('CLI switches accounts, keeps an exact backup, and leaves rotated credentials alone on a no-op', async t => {
-  const { first, codexAuth, firstBytes, secondBytes, backups, run } = await twoCodexAccounts(t);
+test('CLI switching and restoration preserve the newest Codex credential independently of exact backups', async t => {
+  const { first, second, codexAuth, firstBytes, secondBytes, backups, accountDir, run } = await twoCodexAccounts(t);
   const result = run('switch', 'codex', first.accountId);
   const switched = fromCli(result);
   assert.deepEqual(switched.account, first);
@@ -448,11 +448,29 @@ test('CLI switches accounts, keeps an exact backup, and leaves rotated credentia
   assert.equal(fromCli(run('list', 'codex')).activeAccountId, first.accountId);
   assert.doesNotMatch(result.stdout + result.stderr, /fixture-(codex|second|provider|workspace)/);
 
-  const rotated = codexCredentials('fixture-new-access-token');
+  const rotated = JSON.stringify({ ...JSON.parse(codexCredentials('fixture-new-access-token')),
+    last_refresh: new Date(Date.now() - 60_000).toISOString(),
+  });
   await writeFile(codexAuth, rotated);
   assert.deepEqual(fromCli(run('switch', 'codex', first.accountId)), { account: first, changed: false });
   assert.equal(await readFile(codexAuth, 'utf8'), rotated);
   assert.equal((await readdir(backups)).length, 1);
+  const switchedAway = fromCli(run('switch', 'codex', second.accountId));
+  const secret = join(accountDir('codex'), 'secrets', first.accountId + '.json');
+  assert.equal(await readFile(secret, 'utf8'), rotated);
+  assert.equal(await readFile(join(backups, switchedAway.backupId + '.json'), 'utf8'), rotated);
+
+  assert.equal(fromCli(run('switch', 'codex', first.accountId)).changed, true);
+  assert.equal(await readFile(codexAuth, 'utf8'), rotated);
+  const newer = JSON.stringify({ ...JSON.parse(codexCredentials('fixture-newer-access-token')), last_refresh: new Date().toISOString() });
+  await writeFile(codexAuth, newer);
+  assert.equal(fromCli(run('restore', 'codex', switchedAway.backupId)).changed, true);
+  assert.equal(await readFile(codexAuth, 'utf8'), rotated);
+  assert.equal(await readFile(secret, 'utf8'), newer);
+
+  assert.equal(fromCli(run('switch', 'codex', second.accountId)).changed, true);
+  assert.equal(fromCli(run('switch', 'codex', first.accountId)).changed, true);
+  assert.equal(await readFile(codexAuth, 'utf8'), newer);
 });
 
 test('Claude switching supports a missing active credential file', async t => {
@@ -494,16 +512,26 @@ test('switch refuses both a corrupt credential and a different account copied in
   }
 });
 
-test('a provider write before the atomic swap preserves the newer sign-in', async t => {
-  const { first, codexAuth, vault, pending, index, second } = await twoCodexAccounts(t);
+test('a concurrent provider write prevents both a stale checkpoint and an atomic swap', async t => {
+  const { first, codexAuth, vault, pending, index, second, secondBytes, accountDir } = await twoCodexAccounts(t);
   const external = codexCredentials('fixture-external-token', 'external-provider-user');
   const write = files.writeAtomically;
+  let triggerPath = codexAuth;
   t.mock.method(files, 'writeAtomically', async (path, data, options) => {
-    if (path === codexAuth) await writeFile(codexAuth, external);
+    if (path === triggerPath) await writeFile(codexAuth, external);
     return write(path, data, options);
   });
   await assert.rejects(vault.switchTo(first.accountId), /sign-in changed during the switch/);
   assert.equal(await readFile(codexAuth, 'utf8'), external);
+  assert.equal(JSON.parse(await readFile(index, 'utf8')).activeAccountId, second.accountId);
+  await assert.rejects(lstat(pending), { code: 'ENOENT' });
+
+  const saved = join(accountDir('codex'), 'secrets', second.accountId + '.json');
+  triggerPath = saved;
+  await writeFile(codexAuth, JSON.stringify({ ...JSON.parse(secondBytes), last_refresh: new Date().toISOString() }));
+  await assert.rejects(vault.switchTo(first.accountId), /sign-in changed during the switch/);
+  assert.equal(await readFile(codexAuth, 'utf8'), external);
+  assert.equal(await readFile(saved, 'utf8'), secondBytes);
   assert.equal(JSON.parse(await readFile(index, 'utf8')).activeAccountId, second.accountId);
   await assert.rejects(lstat(pending), { code: 'ENOENT' });
 });

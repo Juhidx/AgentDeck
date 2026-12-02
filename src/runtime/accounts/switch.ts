@@ -123,7 +123,7 @@ export class CredentialSwitch {
     }
   }
 
-  private async assertCurrent(path: string, expected: Buffer | undefined): Promise<void> {
+  async assertCurrent(path: string, expected: Buffer | undefined): Promise<void> {
     const now = await this.current(path);
     if (expected ? !now?.equals(expected) : now !== undefined) {
       throw new RuntimeError('The provider sign-in changed during the switch. Try again with the current profile.');
