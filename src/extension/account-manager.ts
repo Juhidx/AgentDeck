@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { readAutoSwitchSettings } from '../runtime/accounts/auto-switch-policy';
 import { isAccountBackupId } from '../runtime/accounts/backup-store';
 import { accountLabel, isSavedAccountId } from '../runtime/accounts/index-store';
 import { AccountVaultRegistry } from '../runtime/accounts/registry';
@@ -21,6 +22,10 @@ export class AccountManager {
     private readonly dialogs: AccountDialogs = vscode.window,
   ) {}
 
+  isBusy(): boolean {
+    return this.busy;
+  }
+
   async handle(input: unknown): Promise<void> {
     const request = readPanelRequest(input);
     if (!request) return;
@@ -28,13 +33,20 @@ export class AccountManager {
       await this.readDetails(request.provider, request.requestId);
       return;
     }
-    if (request.action === 'switch') {
+    if (request.type === 'accounts:action' && request.action === 'switch') {
       await this.switchAccount(request);
       return;
     }
     await this.perform('complete the account action', async () => {
       const vault = this.vault(request.provider);
       const name = quotaProviderNames[request.provider];
+      if (request.type === 'accounts:patchPolicy') {
+        const blocked = request.settings.enabled && autoSwitchBlock(request.provider);
+        if (blocked) throw new RuntimeError(blocked);
+        await vault.updateAutoSwitchSettings(request.settings);
+        void this.dialogs.showInformationMessage(`Saved ${name} auto-switch settings.`);
+        return;
+      }
       switch (request.action) {
         case 'importCurrent': {
           const label = await this.dialogs.showInputBox({
@@ -54,6 +66,10 @@ export class AccountManager {
           break;
         case 'restore':
           await this.restore(vault, name, request.backupId);
+          break;
+        case 'lock':
+        case 'unlock':
+          await vault.setAutoSwitchLock(request.action === 'lock');
           break;
       }
     });
@@ -93,7 +109,11 @@ export class AccountManager {
     try {
       const vault = this.vault(provider);
       const [state, backups] = await Promise.all([vault.list(), vault.listBackups()]);
-      this.publish({ ...identified, status: 'available', accounts: state.accounts, backups });
+      const block = autoSwitchBlock(provider);
+      this.publish({
+        ...identified, status: 'available', accounts: state.accounts, backups, policy: state.policy,
+        ...(state.lockUntil && { lockUntil: state.lockUntil }), ...(block && { autoSwitchBlock: block }),
+      });
     } catch {
       this.publish({ ...identified, status: 'unavailable' });
     }
@@ -123,8 +143,8 @@ export class AccountManager {
     }
   }
 
-  private vault(provider: FileAccountProvider): AccountVault {
-    const vault = this.vaults.find(provider);
+  private vault(provider: FileAccountProvider) {
+    const vault = this.vaults.fileVault(provider);
     if (!vault) throw new RuntimeError('That provider does not support managing saved accounts.');
     return vault;
   }
@@ -170,11 +190,30 @@ function readPanelRequest(input: unknown): AccountPanelRequest | undefined {
   if (value.type === 'accounts:read' && typeof value.requestId === 'string' && /^[a-f\d-]{36}$/.test(value.requestId)) {
     return { type: value.type, provider, requestId: value.requestId };
   }
+  if (value.type === 'accounts:patchPolicy') {
+    const settings = readAutoSwitchSettings(value.settings);
+    if (settings) return { type: value.type, provider, settings };
+  }
   if (value.type !== 'accounts:action') return;
   const { action } = value;
   if (action === 'switch' && isSavedAccountId(value.accountId)) return { type: value.type, action, provider, accountId: value.accountId };
   if (action === 'restore' && isAccountBackupId(value.backupId)) return { type: value.type, action, provider, backupId: value.backupId };
-  if (action === 'importCurrent' || action === 'backup') return { type: value.type, action, provider };
+  if (action === 'importCurrent' || action === 'backup' || action === 'lock' || action === 'unlock') {
+    return { type: value.type, action, provider };
+  }
+}
+
+export function autoSwitchBlock(provider: FileAccountProvider): string | undefined {
+  if (provider === 'codex' && vscode.extensions.getExtension('wannanbigpig.codex-accounts-manager')?.isActive) {
+    return 'Disable Codex Accounts Manager before using AgentDeck auto-switch.';
+  }
+  if (provider === 'claude' && !claudeUsageEnabled()) {
+    return 'Enable Claude Code usage-limit reads before using auto-switch.';
+  }
+}
+
+export function claudeUsageEnabled(): boolean {
+  return vscode.workspace.getConfiguration('agentDeck.claudeCode').get('fetchUsageLimits', false);
 }
 
 function validateAccountLabel(label: string): string | undefined {

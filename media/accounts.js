@@ -10,6 +10,14 @@ class AccountPanel {
   #refreshFeedback = document.getElementById('accounts-refresh-feedback');
   #backups = document.getElementById('account-backups');
   #restore = document.getElementById('restore-backup');
+  #autoSwitch = document.getElementById('auto-switch');
+  #policyFields = document.getElementById('auto-switch-fields');
+  #policyFeedback = document.getElementById('auto-switch-feedback');
+  #lockButton = document.getElementById('account-lock');
+  #lockStatus = document.getElementById('account-lock-status');
+  #policy;
+  #policyDirty = false;
+  #lockUntil;
   #provider = 'codex';
   #readId;
   #busy = false;
@@ -32,6 +40,24 @@ class AccountPanel {
     this.wireAction(this.#restore, () => this.#backups.value && {
       action: 'restore', provider: this.#provider, backupId: this.#backups.value,
     });
+    this.wireAction(this.#lockButton, () => ({
+      action: this.#lockUntil > Date.now() ? 'unlock' : 'lock', provider: this.#provider,
+    }));
+    this.#autoSwitch.addEventListener('input', () => { this.#policyDirty = true; });
+    this.#autoSwitch.addEventListener('submit', event => {
+      event.preventDefault();
+      if (this.#busy || !this.#policy || !this.#autoSwitch.reportValidity()) return;
+      const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes } = this.#autoSwitch.elements;
+      this.#policyDirty = false;
+      this.#sendAction({
+        type: 'accounts:patchPolicy', provider: this.#provider,
+        settings: {
+          enabled: enabled.checked, weeklyRemainingThreshold: weeklyRemainingThreshold.valueAsNumber,
+          fiveHourRemainingThreshold: fiveHourRemainingThreshold.value === '' ? null : fiveHourRemainingThreshold.valueAsNumber,
+          lockDurationMinutes: lockDurationMinutes.valueAsNumber,
+        },
+      });
+    });
   }
 
   wireAction(button, request) {
@@ -41,8 +67,7 @@ class AccountPanel {
       if (this.#busy || button.disabled) return;
       const action = request();
       if (!action) return;
-      this.#setBusy(true);
-      this.#vscode.postMessage({ type: 'accounts:action', ...action });
+      this.#sendAction({ type: 'accounts:action', ...action });
     });
   }
 
@@ -55,10 +80,15 @@ class AccountPanel {
     const refreshed = this.#refresh.disabled;
     this.#refresh.disabled = false;
     this.#refreshFeedback.textContent = failed ? 'Quota refresh failed. Try again.' : '';
+    this.#showLock();
     if (refreshed && !this.#panel.hidden) this.#readDetails();
   }
 
   handle(message) {
+    if (message.type === 'accounts:changed') {
+      if (!this.#panel.hidden && message.provider === this.#provider) this.#readDetails();
+      return;
+    }
     if (message.type === 'accounts:busy') {
       const completed = this.#busy && !message.busy;
       this.#setBusy(message.busy);
@@ -70,10 +100,12 @@ class AccountPanel {
       this.#detailsFeedback.textContent = 'Could not read saved accounts and backups. Use Refresh All to try again.';
       this.#showAccounts([]);
       this.#showBackups([]);
+      this.#showPolicy();
       return;
     }
     this.#showAccounts(message.accounts);
     this.#showBackups(message.backups);
+    this.#showPolicy(message.policy, message.lockUntil, message.autoSwitchBlock);
     this.#detailsFeedback.textContent = message.accounts.length ? '' : 'No saved accounts for this provider.';
   }
 
@@ -88,11 +120,13 @@ class AccountPanel {
   #selectProvider(provider) {
     if (provider === this.#provider) return;
     this.#provider = provider;
+    this.#policyDirty = false;
     for (const button of this.#providerButtons) {
       button.setAttribute('aria-pressed', String(button.dataset.provider === provider));
     }
     this.#accountList.replaceChildren();
     this.#showBackups([]);
+    this.#showPolicy();
     this.#readDetails();
   }
 
@@ -104,9 +138,37 @@ class AccountPanel {
 
   #setBusy(busy) {
     this.#busy = busy;
+    this.#policyFields.disabled = busy || !this.#policy;
     for (const button of document.querySelectorAll('[data-account-action]')) {
       button.setAttribute('aria-disabled', String(busy));
     }
+  }
+
+  #sendAction(request) {
+    this.#setBusy(true);
+    this.#vscode.postMessage(request);
+  }
+
+  #showPolicy(policy, lockUntil, block) {
+    this.#policy = policy;
+    this.#lockUntil = Date.parse(lockUntil ?? '');
+    if (!this.#policyDirty) {
+      const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes } = this.#autoSwitch.elements;
+      enabled.checked = policy?.enabled ?? false;
+      weeklyRemainingThreshold.value = policy?.weeklyRemainingThreshold ?? '';
+      fiveHourRemainingThreshold.value = policy?.fiveHourRemainingThreshold ?? '';
+      lockDurationMinutes.value = policy?.lockDurationMinutes ?? '';
+    }
+    this.#policyFields.disabled = this.#busy || !policy;
+    this.#policyFeedback.textContent = block ?? '';
+    this.#showLock();
+  }
+
+  #showLock() {
+    const locked = this.#lockUntil > Date.now();
+    this.#lockButton.textContent = locked ? 'Unlock Auto-Switch' : 'Lock Auto-Switch';
+    this.#lockButton.disabled = !locked && !this.#policy?.lockDurationMinutes;
+    this.#lockStatus.textContent = locked ? `Locked until ${new Date(this.#lockUntil).toLocaleString()}` : '';
   }
 
   #showAccounts(accounts) {

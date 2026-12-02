@@ -225,6 +225,8 @@ flowchart TD
 ```
 
 ### Multi-Account Safety & OS Notes
+Auto-switch for Codex and Claude evaluates named-account OAuth readings at most five minutes old during VS Code quota refresh. It ignores expired windows, requires a saved alternate to meet the configured thresholds where readings are available, and verifies the active identity under the account vault write lock. The vault applies the configured lock duration after a switch, import, or restore while auto-switch is enabled.
+
 1. **Claude Credential Storage Across OSes:** On Windows/Linux (and custom `CLAUDE_CONFIG_DIR`), swap `.credentials.json` atomically; on macOS, detect Keychain-managed credentials (`Claude Code-credentials`) and use a macOS Keychain adapter or report an explicit unsupported diagnostic rather than silently writing an unused file.
 2. **Antigravity Hub-Managed Accounts:** Antigravity accounts are authenticated by Antigravity itself (`agy` hub) rather than raw copied secret files; `accounts/antigravity/index.json` tracks known accounts, custom labels, ordering, active identity, and last observed snapshots.
 3. **Legacy Extension Safety:** Detect `wannanbigpig.codex-accounts-manager` via `vscode.extensions.getExtension(...)` and warn before enabling auto-switch so two extensions never race on `~/.codex/auth.json`. Support one-click non-destructive import from active credentials AND from `Codex Accounts Manager` backups/shared JSON.

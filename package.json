@@ -158,7 +158,7 @@
   "scripts": {
     "build": "node scripts/clean-build.cjs && tsc -p tsconfig.json && node scripts/bundle-runtime.cjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test test/codex.test.cjs test/hooks.test.cjs test/activity.test.cjs test/quota-resets.test.cjs test/claude-quotas.test.cjs test/cursor.test.cjs test/kimi.test.cjs test/quota-history.test.cjs test/quota-low.test.cjs test/quota-refresh.test.cjs test/copilot-quotas.test.cjs test/antigravity-quotas.test.cjs test/usage-grants.test.cjs test/accounts.test.cjs test/saved-account-quotas.test.cjs",
+    "test": "npm run build && node --test test/codex.test.cjs test/hooks.test.cjs test/activity.test.cjs test/quota-resets.test.cjs test/claude-quotas.test.cjs test/cursor.test.cjs test/kimi.test.cjs test/quota-history.test.cjs test/quota-low.test.cjs test/quota-refresh.test.cjs test/copilot-quotas.test.cjs test/antigravity-quotas.test.cjs test/usage-grants.test.cjs test/accounts.test.cjs test/saved-account-quotas.test.cjs test/auto-switch.test.cjs",
     "vscode:prepublish": "npm run build",
     "package:vsix": "vsce package --no-dependencies --out dist/agentdeck.vsix",
     "package:runtime": "npm run build && npm pack --pack-destination dist"

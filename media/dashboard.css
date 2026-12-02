@@ -102,6 +102,26 @@ h2 {
   border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border));
 }
 
+#auto-switch { margin-top: 0.7rem; }
+
+#auto-switch fieldset {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--vscode-panel-border);
+  padding: 0.55rem;
+  justify-items: start;
+}
+
+#auto-switch input[type="number"] {
+  width: 5rem;
+  font: inherit;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, transparent);
+}
+
 .quota {
   padding: 0.6rem 0;
   border-top: 1px solid var(--vscode-sideBarSectionHeader-border, transparent);

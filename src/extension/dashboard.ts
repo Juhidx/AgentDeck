@@ -46,7 +46,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       if (message === 'title-settings') void vscode.commands.executeCommand('workbench.action.openSettings', 'agentDeck.live');
       const request = object(message);
       if (request?.type === 'quotas:refresh') this.refreshRequested.fire();
-      if (ready && this.view === view && (request?.type === 'accounts:action' || request?.type === 'accounts:read')) {
+      if (ready && this.view === view &&
+          (request?.type === 'accounts:action' || request?.type === 'accounts:read' || request?.type === 'accounts:patchPolicy')) {
         this.accountActionRequested.fire(request);
       }
       if (request?.type === 'select-tab' && typeof request.tab === 'string') this.activity.selectTab(request.tab);
@@ -224,6 +225,20 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
         <h3 id="saved-accounts-heading">Saved accounts</h3>
         <ul id="managed-accounts" class="session-list" aria-labelledby="saved-accounts-heading"></ul>
         <p id="account-details-feedback" class="muted" role="status"></p>
+        <form id="auto-switch">
+          <fieldset id="auto-switch-fields" disabled>
+            <legend>Auto-switch</legend>
+            <label><input type="checkbox" name="enabled"> Enable when quota is low</label>
+            <label>Weekly quota left (%) <input type="number" name="weeklyRemainingThreshold" min="0" max="100" step="any" required></label>
+            <label>5-hour quota left (%) <input type="number" name="fiveHourRemainingThreshold" min="0" max="100" step="any" placeholder="Off"></label>
+            <p class="muted">Set a threshold to 0 to ignore that window.</p>
+            <label>Lock duration (minutes) <input type="number" name="lockDurationMinutes" min="0" max="9007199254740991" step="1" required></label>
+            <button type="submit" class="account-control">Save Auto-Switch Settings</button>
+            <button id="account-lock" class="account-control" type="button" disabled>Lock Auto-Switch</button>
+          </fieldset>
+          <p id="account-lock-status" class="muted" role="status"></p>
+          <p id="auto-switch-feedback" class="muted" role="status"></p>
+        </form>
         <h3>Backups</h3>
         <button id="backup-current" class="account-control" type="button">Back Up Current</button>
         <div class="account-restore">

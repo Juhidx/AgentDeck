@@ -622,6 +622,35 @@ async function verifyAccountPanel(extension, provider, authPath) {
     assert.deepEqual(errors, []);
     assert.doesNotMatch(JSON.stringify(updates), /fixture-drawer-only-credential|fixture-editor-saved/);
     console.log(`AgentDeck Accounts drawer imported, backed up, and restored a ${provider} sign-in through its webview handler.`);
+
+    const second = initial.accounts.find(account => account.label === 'Second');
+    const first = initial.accounts.find(account => account.label === 'First');
+    const settings = { enabled: true, weeklyRemainingThreshold: 5, fiveHourRemainingThreshold: 60, lockDurationMinutes: 30 };
+    const policy = settings => send({ type: 'accounts:patchPolicy', settings });
+    const activeId = cards => cards.find(card => card.provider === provider && card.isActive)?.accountId;
+    if (provider === 'claude') {
+      await policy(settings);
+      assert.match(errors.pop(), /Enable Claude Code usage-limit reads/);
+      assert.equal((await read()).policy.enabled, false);
+      await vscode.workspace.getConfiguration('agentDeck.claudeCode').update('fetchUsageLimits', true, vscode.ConfigurationTarget.Global);
+    }
+    const manual = await vscode.commands.executeCommand('agentDeck.switchAccount', { provider, accountId: second.accountId });
+    assert.equal(manual.changed, true);
+    await action('lock');
+    await policy(settings);
+    const locked = await read();
+    assert.equal(locked.policy.enabled, true);
+    assert.ok(Date.parse(locked.lockUntil) > Date.now());
+    assert.equal(activeId(await vscode.commands.executeCommand('agentDeck.refreshAll')), second.accountId);
+
+    await action('unlock');
+    assert.equal(activeId(await vscode.commands.executeCommand('agentDeck.refreshAll')), first.accountId);
+    const autoSwitched = await read();
+    assert.equal(autoSwitched.accounts.find(account => account.isActive)?.accountId, first.accountId);
+    assert.ok(Date.parse(autoSwitched.lockUntil) > Date.now());
+    assert.equal(await readFile(authPath, 'utf8'), original);
+    assert.deepEqual(errors, []);
+    console.log(`AgentDeck applied the ${provider} auto-switch policy during VS Code quota refresh and respected the lock.`);
   } finally {
     actions.dispose();
     disposeView();

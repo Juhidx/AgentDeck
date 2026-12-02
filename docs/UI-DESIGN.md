@@ -71,7 +71,8 @@ Replace ad-hoc string messages and provider sniffing (`dashboard.ts` / `media/da
 | `alerts:update` | `{ snapshot: AlertSnapshot }` | Synced shared alert settings, snooze state, and history. |
 | `accounts:update` | `{ providers: Record<'codex' \| 'claude' \| 'antigravity', ProviderAccountsState> }` | Updated saved accounts, active account, lock expiry, and auto-switch policy. |
 | `accounts:busy` | `{ busy: boolean }` | Disable account actions while a switch, import, backup, or restore is pending. |
-| `accounts:details` | `{ provider, requestId, status: 'available', accounts: AccountSummary[], backups: AccountBackupSummary[] } \| { provider, requestId, status: 'unavailable' }` | Return local saved-account and backup metadata for the selected provider. |
+| `accounts:details` | `{ provider, requestId, status: 'available', accounts, backups, policy, lockUntil?, autoSwitchBlock? } \| { provider, requestId, status: 'unavailable' }` | Return local account, backup, and auto-switch settings for the selected provider. |
+| `accounts:changed` | `{ provider }` | Refresh the drawer after an automatic switch. |
 | `relay:update` | `{ adapters: McpAdapterStatus[], jobs: DurableJobSummary[], advisories: QuotaAdvisory[] }` | MCP health, quota-aware advisories, and durable job state. |
 | `ui:feedback` | `{ scope: string, level: 'info' \| 'warn' \| 'error', message: string }` | Non-blocking inline feedback (always re-enables pending buttons on error). |
 
@@ -94,7 +95,7 @@ Replace ad-hoc string messages and provider sniffing (`dashboard.ts` / `media/da
 | `alerts:toggleSnooze` | `{ minutes?: number }` | Toggle quick snooze / mute from header bell or pinned bottom strip. |
 | `accounts:read` | `{ provider, requestId }` | Read drawer metadata on open, provider change, or completion of an account action. |
 | `accounts:action` | `{ action: 'switch' \| 'addOAuth' \| 'importCurrent' \| 'importLegacy' \| 'refreshAll' \| 'lock' \| 'unlock' \| 'remove' \| 'backup' \| 'restore', provider, accountId?, lockMinutes?, backupId? }` | Execute multi-account operation in runtime. |
-| `accounts:patchPolicy` | `{ provider, patch: Partial<AutoSwitchPolicy> }` | Update opt-in auto-switch thresholds, lock duration, or Codex desktop restart mode. |
+| `accounts:patchPolicy` | `{ provider, settings: AutoSwitchSettings }` | Save auto-switch opt-in, quota thresholds, and lock duration. |
 | `relay:action` | `{ action: 'viewLogs' \| 'cancel' \| 'reviewDiff' \| 'apply' \| 'abandon', jobId, workingDirectory? }` | Control or inspect a durable relay job. |
 
 ---
@@ -183,6 +184,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 - The Codex and Claude Code drawer currently supports importing the local sign-in, switching saved accounts, refreshing quotas, and backing up or restoring by timestamp and backup ID. VS Code confirms a restore before changing the local sign-in.
 - Saved account cards show status dot, label, plan pill, `5-hour` & `Weekly` mini bars, available reset grant count, `Active` badge + `Lock 30m` button on active card, and primary `Switch Active` button on inactive cards.
 - **Auto-Switch Policy** card (opt-in, OFF by default): master toggle, weekly threshold %, 5-hour threshold %, lock duration (minutes), and Codex desktop app restart selector (`Off` / `Manual` / `Auto`).
+- For Codex and Claude Code, the drawer saves quota thresholds and lock duration and can lock or unlock automatic switching. Auto-switch runs during VS Code quota refresh and gives a VS Code notification after a successful change. Codex desktop restart controls and alert-history integration are pending.
 
 ### 5.4 Tab 2: `Live` (see [tab-live-and-alerts.jpg](./mockups/tab-live-and-alerts.jpg), left)
 - **Provider Filter Chips**: `All`, `Codex`, `Claude`, `AG`, `Copilot`, `Cursor`, `Kimi` (all 6 providers).

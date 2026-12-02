@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { AutoSwitchCoordinator } from '../runtime/accounts/auto-switch';
 import { createAccountVaultRegistry } from '../runtime/accounts/registry';
 import { removeInstalledHooks } from '../runtime/hooks/config';
 import { syncInstalledRuntime } from '../runtime/install';
@@ -12,7 +13,7 @@ import { CopilotQuotaCollector } from '../runtime/quotas/copilot';
 import { createQuotaCollectorRegistry } from '../runtime/quotas/registry';
 import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult, quotaProviderNames,
   summarizeQuotaWindows } from '../shared/quotas';
-import { AccountManager } from './account-manager';
+import { AccountManager, autoSwitchBlock, claudeUsageEnabled } from './account-manager';
 import { readEditorGitHubToken, signInToGitHub } from './copilot-auth';
 import { Dashboard } from './dashboard';
 import { EditorFocusReporter } from './focus';
@@ -38,15 +39,29 @@ export function activate(context: vscode.ExtensionContext): void {
   const registry = createQuotaCollectorRegistry({
     copilot, antigravity,
     codex: new CodexQuotaCollector({ enabled: () => vscode.workspace.getConfiguration('agentDeck.codex').get('fetchResetGrants', false) }),
-    claude: new ClaudeQuotaCollector({ enabled: () => vscode.workspace.getConfiguration('agentDeck.claudeCode').get('fetchUsageLimits', false) }),
+    claude: new ClaudeQuotaCollector({ enabled: claudeUsageEnabled }),
     onFailure: provider => {
       if (!disposed) output.appendLine(`${quotaProviderNames[provider]} quota refresh failed.`);
     },
   });
-  const scheduler = new QuotaRefreshScheduler(async force => {
-    const result = await registry.collectWithSavedAccounts(force, (snapshot, history) => {
+  const vaults = createAccountVaultRegistry(undefined, message => {
+    if (!disposed) output.appendLine(message);
+  });
+  const autoSwitch = new AutoSwitchCoordinator(vaults, provider => !disposed && !accounts.isBusy() && !autoSwitchBlock(provider),
+    provider => { if (!disposed) output.appendLine(`${quotaProviderNames[provider]} automatic account switch could not finish.`); });
+  const collectQuotas = (force: boolean) =>
+    registry.collectWithSavedAccounts(force, (snapshot, history) => {
       if (!disposed) dashboard.update(snapshot, history);
     });
+  const scheduler = new QuotaRefreshScheduler(async force => {
+    const observed = await collectQuotas(force);
+    const switched = await autoSwitch.evaluate(observed.accounts);
+    for (const { provider, account } of switched) {
+      if (disposed) break;
+      void vscode.window.showInformationMessage(`AgentDeck automatically switched ${quotaProviderNames[provider]} to “${account.label}”.`);
+      dashboard.publishAccountMessage({ type: 'accounts:changed', provider });
+    }
+    const result = switched.length && !disposed ? await collectQuotas(false) : observed;
     const readings = await Promise.all(result.accounts.map(async card => ({ card, history: await registry.readAccountHistory(card) })));
     if (!disposed) {
       dashboard.updateSavedAccounts(readings);
@@ -57,9 +72,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const onRefreshFailure = () => {
     if (!disposed) dashboard.refreshFailed();
   };
-  const accounts = new AccountManager(createAccountVaultRegistry(undefined, message => {
-    if (!disposed) output.appendLine(message);
-  }), () => scheduler.refreshAfterCurrent(), message => {
+  const accounts: AccountManager = new AccountManager(vaults, () => scheduler.refreshAfterCurrent(), message => {
     if (!disposed) dashboard.publishAccountMessage(message);
   });
 

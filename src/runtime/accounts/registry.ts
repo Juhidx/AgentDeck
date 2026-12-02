@@ -1,3 +1,4 @@
+import { FileAccountProvider } from '../../shared/accounts';
 import { agentDeckHome } from '../paths';
 import { ClaudeCredentialFile, CodexCredentialFile } from './credentials';
 import { AccountVault, AntigravityAccountVault, FileAccountVault } from './vault';
@@ -11,6 +12,11 @@ export class AccountVaultRegistry {
 
   find(provider: string): AccountVault | undefined {
     return this.vaults.get(provider);
+  }
+
+  fileVault(provider: FileAccountProvider): FileAccountVault | undefined {
+    const vault = this.find(provider);
+    return vault instanceof FileAccountVault ? vault : undefined;
   }
 }
 

@@ -1,10 +1,13 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { unlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
-  AccountBackupSummary, AccountRestoreResult, AccountSummary, AccountSwitchResult, MultiAccountProvider, ProviderAccountsState,
+  AccountBackupSummary, AccountRestoreResult, AccountSummary, AccountSwitchResult, AutoSwitchSettings,
+  MultiAccountProvider, ProviderAccountsState,
 } from '../../shared/accounts';
-import { RuntimeError, writeAtomically } from '../files';
+import { AccountQuotaCardSnapshot } from '../../shared/quotas';
+import { hash, RuntimeError, writeAtomically } from '../files';
+import { chooseAutoSwitchAccount, readAutoSwitchSettings } from './auto-switch-policy';
 import { CredentialBackupStore } from './backup-store';
 import { CapturedCredential, CredentialFileSource, QuotaCredential, credentialFileLimit } from './credentials';
 import { AccountIndexStore, accountLabel, isSavedAccountId, maxSavedAccounts } from './index-store';
@@ -12,6 +15,14 @@ import { accountDirectory, readAccountFile, warnWindowsVaultLocation } from './p
 import { CredentialSwitch } from './switch';
 
 const keySize = 32;
+const maxDateMs = 8.64e15;
+
+interface SwitchDestination {
+  path: string;
+  before: Buffer | undefined;
+  lockUntil: string | undefined;
+  beforePublish?: () => void;
+}
 
 export interface AccountVault {
   readonly provider: MultiAccountProvider;
@@ -89,7 +100,8 @@ export class FileAccountVault implements AccountVault {
         ...(credential.planTier && { planTier: credential.planTier }),
         ...(existing?.lastObservedAt && { lastObservedAt: existing.lastObservedAt }),
       };
-      await this.publish(accountId, credential.content, withActiveAccount(state, account));
+      const updated = withActiveAccount(state, account, switchLock(state, this.clock()));
+      await this.publish(accountId, credential.content, updated);
       return account;
     });
   }
@@ -114,13 +126,77 @@ export class FileAccountVault implements AccountVault {
         return { account, changed: false };
       }
 
-      await warnWindowsVaultLocation(this.home, this.warn);
-      const account = activeSummary(selected, credential);
-      const backupId = await this.switching.swap({
-        path, accountId, before: current, target: credential.content, commit: () => this.index.save(withActiveAccount(state, account)),
-      });
-      return { account, changed: true, ...(backupId && { backupId }) };
+      return this.replaceActive(state, selected, credential, { path, before: current, lockUntil: switchLock(state, this.clock()) });
     });
+  }
+
+  async updateAutoSwitchSettings(input: AutoSwitchSettings): Promise<void> {
+    const settings = readAutoSwitchSettings(input);
+    if (!settings) throw new RuntimeError('Enter valid thresholds and a nonnegative lock duration.');
+    await this.index.withWriteLock(async () => {
+      await this.switching.requireSettled();
+      const state = await this.index.loadForWrite();
+      const { fiveHourRemainingThreshold, ...rest } = settings;
+      const policy = { ...state.policy, ...rest };
+      if (fiveHourRemainingThreshold === null) delete policy.fiveHourRemainingThreshold;
+      else policy.fiveHourRemainingThreshold = fiveHourRemainingThreshold;
+      await this.index.save({ ...state, policy });
+    });
+  }
+
+  async setAutoSwitchLock(locked: boolean): Promise<void> {
+    await this.index.withWriteLock(async () => {
+      await this.switching.requireSettled();
+      const state = await this.index.loadForWrite();
+      const lockUntil = locked ? lockDeadline(state.policy.lockDurationMinutes, this.clock()) : undefined;
+      const { lockUntil: previous, ...unlocked } = state;
+      await this.index.save({ ...unlocked, ...(lockUntil && { lockUntil }) });
+    });
+  }
+
+  async switchForQuota(cards: readonly AccountQuotaCardSnapshot[], allowed: () => boolean): Promise<AccountSwitchResult | undefined> {
+    if (cards.length < 2 || !allowed() || !(await this.index.list()).policy.enabled) return;
+    return this.index.withWriteLock(async () => {
+      const state = await this.index.loadForWrite();
+      const now = this.clock();
+      if (!state.policy.enabled || isLocked(state, now) || !allowed()) return;
+      const path = await this.source.switchPath();
+      const profile = hash(dirname(path));
+      const scoped = cards.filter(card => card.provider === this.provider && card.profileHash === profile);
+      const observedActive = scoped.find(card => card.isActive);
+      if (!observedActive) return;
+      const savedIds = new Set(state.accounts.map(account => account.accountId));
+      const eligible = scoped.filter(card => savedIds.has(card.accountId));
+      const targetId = chooseAutoSwitchAccount(eligible, observedActive.accountId, state.policy, now);
+      if (!targetId) return;
+      await this.switching.requireSettled();
+      const current = await this.switching.current(path);
+      const key = await this.identityKey(true);
+      const active = this.savedAccount(state, observedActive.accountId);
+      if (!current || this.identifyCurrentTarget(key, active, current)?.authState !== 'ok') return;
+      const target = this.savedAccount(state, targetId);
+      const credential = await this.readSavedCredential(key, target);
+      if (credential?.authState !== 'ok' || !allowed()) return;
+      return this.replaceActive(state, target, credential, {
+        path, before: current, lockUntil: switchLock(state, this.clock()),
+        beforePublish: () => {
+          if (!allowed() || chooseAutoSwitchAccount(eligible, active.accountId, state.policy, this.clock()) !== targetId) {
+            throw new RuntimeError('The automatic switch was canceled because its conditions changed.');
+          }
+        },
+      });
+    });
+  }
+
+  private async replaceActive(state: ProviderAccountsState, selected: AccountSummary, credential: CapturedCredential,
+    destination: SwitchDestination): Promise<AccountSwitchResult> {
+    await warnWindowsVaultLocation(this.home, this.warn);
+    const account = activeSummary(selected, credential);
+    const backupId = await this.switching.swap({
+      ...destination, accountId: account.accountId, target: credential.content,
+      commit: () => this.index.save(withActiveAccount(state, account, destination.lockUntil)),
+    });
+    return { account, changed: true, ...(backupId && { backupId }) };
   }
 
   listBackups(): Promise<AccountBackupSummary[]> {
@@ -152,24 +228,25 @@ export class FileAccountVault implements AccountVault {
       const identity = credential && key ? identityFor(key, credential.identity) : undefined;
       const saved = state.accounts.find(row => row.accountId === identity);
       const account = saved && credential ? activeSummary(saved, credential) : undefined;
-      const commit = () => this.index.save(withActiveAccount(state, account));
       const current = await this.switching.current(path);
       if (current?.equals(target)) {
         if (state.activeAccountId !== account?.accountId || saved?.authState !== account?.authState ||
-            saved?.planTier !== account?.planTier) await commit();
+            saved?.planTier !== account?.planTier) await this.index.save(withActiveAccount(state, account));
         return { backupId, changed: false, ...(account && { account }) };
       }
 
       await warnWindowsVaultLocation(this.home, this.warn);
+      const lockUntil = switchLock(state, this.clock());
       const previousBackupId = await this.switching.swap({
-        path, accountId: account?.accountId ?? null, before: current, target, commit, sourceBackupId: backupId,
+        path, accountId: account?.accountId ?? null, before: current, target, sourceBackupId: backupId, lockUntil,
+        commit: () => this.index.save(withActiveAccount(state, account, lockUntil)),
       });
       return { backupId, changed: true, ...(previousBackupId && { previousBackupId }), ...(account && { account }) };
     });
   }
 
   private async recover(path: string, state: ProviderAccountsState, key: Buffer | undefined): Promise<ProviderAccountsState> {
-    await this.switching.recover(path, async (id, current) => {
+    await this.switching.recover(path, async (id, current, lockUntil) => {
       let account: AccountSummary | undefined;
       if (id === null) {
         this.source.inspectBackup(current, this.clock());
@@ -178,7 +255,7 @@ export class FileAccountVault implements AccountVault {
         if (!key) throw new RuntimeError('The account vault identity key is missing or damaged.');
         account = activeSummary(saved, this.checkIdentity(key, saved, current));
       }
-      const updated = withActiveAccount(state, account);
+      const updated = withActiveAccount(state, account, lockUntil);
       await this.index.save(updated);
       state = updated;
     });
@@ -279,14 +356,27 @@ export class AntigravityAccountVault implements AccountVault {
   }
 }
 
-function withActiveAccount(state: ProviderAccountsState, account: AccountSummary | undefined): ProviderAccountsState {
-  if (!account) {
-    const { activeAccountId, ...rest } = state;
-    return { ...rest, accounts: state.accounts.map(row => ({ ...row, isActive: false })) };
-  }
-  const accounts = state.accounts.map(row => row.accountId === account.accountId ? account : { ...row, isActive: false });
-  if (!state.accounts.some(row => row.accountId === account.accountId)) accounts.push(account);
-  return { ...state, activeAccountId: account.accountId, accounts };
+function withActiveAccount(state: ProviderAccountsState, account: AccountSummary | undefined,
+  lockUntil = state.lockUntil): ProviderAccountsState {
+  const { activeAccountId, lockUntil: previous, ...rest } = state;
+  const accounts = state.accounts.map(row => account && row.accountId === account.accountId ? account : { ...row, isActive: false });
+  if (account && !state.accounts.some(row => row.accountId === account.accountId)) accounts.push(account);
+  return { ...rest, ...(lockUntil && { lockUntil }), ...(account && { activeAccountId: account.accountId }), accounts };
+}
+
+function isLocked(state: ProviderAccountsState, now: number): boolean {
+  return Date.parse(state.lockUntil ?? '') > now;
+}
+
+function switchLock(state: ProviderAccountsState, now: number): string | undefined {
+  if (!state.policy.enabled) return state.lockUntil;
+  const next = lockDeadline(state.policy.lockDurationMinutes, now);
+  const previous = Date.parse(state.lockUntil ?? '');
+  return previous > now && (!next || previous > Date.parse(next)) ? state.lockUntil : next;
+}
+
+function lockDeadline(minutes: number, now: number): string | undefined {
+  return minutes > 0 ? new Date(Math.min(maxDateMs, now + minutes * 60_000)).toISOString() : undefined;
 }
 
 function activeSummary(saved: AccountSummary, credential: CapturedCredential): AccountSummary {

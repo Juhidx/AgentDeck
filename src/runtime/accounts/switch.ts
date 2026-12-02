@@ -15,6 +15,7 @@ interface PendingSwitch {
   after: string;
   previousBackupId?: string;
   sourceBackupId?: string;
+  lockUntil?: string;
 }
 
 interface CredentialReplacement {
@@ -24,6 +25,8 @@ interface CredentialReplacement {
   target: Buffer;
   commit: () => Promise<void>;
   sourceBackupId?: string;
+  lockUntil?: string | undefined;
+  beforePublish?: () => void;
 }
 
 export class CredentialSwitch {
@@ -42,7 +45,7 @@ export class CredentialSwitch {
   }
 
   // Both operations run under the provider vault's write lock.
-  async recover(path: string, commit: (accountId: string | null, content: Buffer) => Promise<void>): Promise<void> {
+  async recover(path: string, commit: (accountId: string | null, content: Buffer, lockUntil?: string) => Promise<void>): Promise<void> {
     const pending = await this.pending();
     if (!pending) return;
     if (pending.profileHash !== profileHash(path)) {
@@ -53,7 +56,7 @@ export class CredentialSwitch {
     const published = active !== undefined && observed === pending.after;
     if (published) {
       await this.assertCurrent(path, active);
-      await commit(pending.accountId, active);
+      await commit(pending.accountId, active, pending.lockUntil);
     } else if (observed !== pending.before) {
       this.warn('The provider sign-in changed after an interrupted switch. Its backup was kept.');
     }
@@ -65,16 +68,18 @@ export class CredentialSwitch {
     return readAccountFile(path, credentialFileLimit);
   }
 
-  async swap({ path, accountId, before, target, commit, sourceBackupId }: CredentialReplacement): Promise<string | undefined> {
+  async swap({ path, accountId, before, target, commit, sourceBackupId, lockUntil,
+    beforePublish }: CredentialReplacement): Promise<string | undefined> {
     if (!before) await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     const previousBackupId = before ? (await this.backups.create(before)).backupId : undefined;
     const pending: PendingSwitch = {
       schemaVersion: 1, accountId, profileHash: profileHash(path), before: before ? hash(before) : null, after: hash(target),
       ...(previousBackupId && { previousBackupId }), ...(sourceBackupId && { sourceBackupId }),
+      ...(lockUntil && { lockUntil }),
     };
     let completed = false;
     try {
-      await this.replace(path, before, target, pending, commit);
+      await this.replace(path, before, target, pending, commit, beforePublish);
       completed = true;
       return previousBackupId;
     } finally {
@@ -84,10 +89,13 @@ export class CredentialSwitch {
   }
 
   private async replace(path: string, before: Buffer | undefined, target: Buffer, pending: PendingSwitch,
-    commit: () => Promise<void>): Promise<void> {
+    commit: () => Promise<void>, beforePublish?: () => void): Promise<void> {
     await writeAtomically(this.pendingPath, json(pending), { createOnly: true });
     try {
-      await writeAtomically(path, target, { createOnly: !before, beforePublish: () => this.assertCurrent(path, before) });
+      await writeAtomically(path, target, { createOnly: !before, beforePublish: async () => {
+        await this.assertCurrent(path, before);
+        beforePublish?.();
+      } });
     } catch (error) {
       await this.clearPending();
       throw error;
@@ -142,13 +150,15 @@ export class CredentialSwitch {
         (value.accountId !== null && (typeof value.accountId !== 'string' || !/^acct_[a-z\d_-]{1,90}$/.test(value.accountId))) ||
         !digest(value.profileHash) || !digest(value.after) || (value.before !== null && !digest(value.before)) ||
         (value.previousBackupId !== undefined && !isAccountBackupId(value.previousBackupId)) ||
-        (value.sourceBackupId !== undefined && !isAccountBackupId(value.sourceBackupId))) {
+        (value.sourceBackupId !== undefined && !isAccountBackupId(value.sourceBackupId)) ||
+        (value.lockUntil !== undefined && (typeof value.lockUntil !== 'string' || !Number.isFinite(Date.parse(value.lockUntil))))) {
       throw new RuntimeError('The pending account switch record is damaged.');
     }
     return {
       schemaVersion: 1, accountId: value.accountId, profileHash: value.profileHash, before: value.before, after: value.after,
       ...(value.previousBackupId && { previousBackupId: value.previousBackupId }),
       ...(value.sourceBackupId && { sourceBackupId: value.sourceBackupId }),
+      ...(value.lockUntil && { lockUntil: value.lockUntil }),
     };
   }
 
