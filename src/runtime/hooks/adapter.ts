@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { AgentEvent, eventIdentifier } from '../../shared/events';
 import { FileSnapshot, json, object, RuntimeError } from '../files';
+import { workspaceLabel } from '../project-label';
 
 export type GroupedHookProvider = 'codex' | 'claude';
 export type HookProvider = GroupedHookProvider | 'antigravity' | 'cursor' | 'kimi';
@@ -164,6 +165,8 @@ export abstract class GroupedJsonHookAdapter extends JsonHookAdapter {
     };
     const event = this.refineEvent(initial, payload);
     if (!event) return;
+    const projectLabel = workspaceLabel(payload.cwd);
+    if (projectLabel) event.projectLabel = projectLabel;
 
     const turnId = eventIdentifier(payload.turn_id);
     if (turnId) event.turnId = turnId;

@@ -50,7 +50,7 @@
           "type": "boolean",
           "default": true,
           "scope": "application",
-          "description": "Show a short title from the first user message in local Codex and Claude Code transcripts. Titles stay in the Live view."
+          "description": "Show local conversation names for Codex, Claude Code, and Antigravity. Use the Codex thread name when available, with the first user message as a fallback."
         },
         "agentDeck.live.maskChatTitleEmails": {
           "type": "boolean",

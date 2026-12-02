@@ -1,5 +1,6 @@
 import { AgentEvent } from '../shared/events';
 import { object } from './files';
+import { validProjectLabel } from './project-label';
 
 export const activityRetentionMs = 7 * 24 * 60 * 60 * 1000;
 
@@ -15,5 +16,6 @@ export function parseStoredEvent(raw: unknown): AgentEvent | undefined {
   if (typeof value.turnId === 'string') event.turnId = value.turnId;
   if (typeof value.toolCallId === 'string') event.toolCallId = value.toolCallId;
   if (typeof value.parentSessionId === 'string') event.parentSessionId = value.parentSessionId;
+  if (validProjectLabel(value.projectLabel)) event.projectLabel = value.projectLabel;
   return event;
 }

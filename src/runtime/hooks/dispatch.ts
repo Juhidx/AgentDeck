@@ -42,7 +42,8 @@ export class HookDispatcher {
       if (!event) return;
       await this.store(event);
       if (!alertCategory(event.kind)) return;
-      await this.notify(event);
+      const { projectLabel: _projectLabel, ...activity } = event;
+      await this.notify(activity);
     } catch {
       // Observation failures must leave the normal provider flow usable.
     }

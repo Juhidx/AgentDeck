@@ -122,6 +122,11 @@
     const status = textElement('span', statusNames[row.status] ?? row.status, 'session-status');
     status.dataset.status = row.status;
     summary.append(status);
+    if (row.contextPercent !== undefined) {
+      const context = textElement('span', `Ctx ${Math.round(row.contextPercent)}%`, 'session-status');
+      context.title = 'Context window used';
+      summary.append(context);
+    }
     const shortId = textElement('code', (isJob ? row.sessionId.slice(6) : row.sessionId).slice(0, 12), 'session-id');
     shortId.title = row.sessionId;
     summary.append(shortId);

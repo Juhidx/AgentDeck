@@ -10,6 +10,7 @@ export interface AgentEvent {
   turnId?: string;
   toolCallId?: string;
   parentSessionId?: string;
+  projectLabel?: string;
 }
 
 export function eventIdentifier(value: unknown): string | undefined {

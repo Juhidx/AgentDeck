@@ -121,7 +121,7 @@ async function verifyExtension() {
     restoreActivity = () => { ActivityPanel.prototype.setVisible = setVisible; };
   }
   if (process.env.AGENTDECK_SMOKE_LIVE_SOURCES === '1') {
-    await verifyLiveSources(extension);
+    await verifyLiveSources(extension, snapshot.context?.active);
     activityPanel?.selectTab('alerts');
   } else {
     await vscode.commands.executeCommand('agentDeck.open');
@@ -235,9 +235,10 @@ async function verifyExtension() {
   }
 }
 
-async function verifyLiveSources(extension) {
-  const { ANTIGRAVITY_HOME: antigravity, FLEET_DIR: fleet, AGENTDECK_HOME: runtime } = process.env;
-  assert.ok(antigravity && fleet && runtime, 'Use dedicated Antigravity, Fleet, and AgentDeck fixture roots');
+async function verifyLiveSources(extension, codexContext) {
+  const { ANTIGRAVITY_HOME: antigravity, CODEX_HOME: codex, FLEET_DIR: fleet, AGENTDECK_HOME: runtime } = process.env;
+  assert.ok(antigravity && codex && fleet && runtime, 'Use dedicated Antigravity, Codex, Fleet, and AgentDeck fixture roots');
+  assert.ok(codexContext, 'Include a Codex context reading in the rollout fixture');
   const parent = '11111111-0000-0000-0000-000000000001';
   const child = '22222222-0000-0000-0000-000000000002';
   const started = Date.now() - 10_000;
@@ -267,6 +268,14 @@ async function verifyLiveSources(extension) {
   const hook = { provider: 'antigravity', sourceEvent: 'PostToolUse', kind: 'agent.active', occurredAt: time(2000) };
   await storeEvent({ ...hook, sessionId: parent }, runtime);
   await storeEvent({ ...hook, sessionId: child }, runtime);
+  const indexedTitle = 'Review fixture in D:\\Private workspace\\Repo';
+  await writeFile(join(codex, 'session_index.jsonl'), JSON.stringify({
+    id: codexContext.sessionId, thread_name: indexedTitle,
+  }) + '\n', { flag: 'wx' });
+  await storeEvent({
+    provider: 'codex', sessionId: codexContext.sessionId, sourceEvent: 'UserPromptSubmit', kind: 'agent.active',
+    occurredAt: time(1000), projectLabel: 'Repo',
+  }, runtime);
 
   const { ActivityPanel } = loadedModule(extension, 'dist', 'extension', 'activity.js');
   const setVisible = ActivityPanel.prototype.setVisible;
@@ -296,6 +305,11 @@ async function verifyLiveSources(extension) {
     assert.equal(children[0].displayTitle, undefined);
     assert.deepEqual(live.find(row => row.sessionId === 'fleet:smoke-build').progress, { step: 1, total: 3 });
     console.log('AgentDeck published reconciled Antigravity subagents and Fleet progress to the Live webview.');
+    const codexRow = live.find(row => row.provider === 'codex' && row.sessionId === codexContext.sessionId);
+    assert.equal(codexRow?.contextPercent, codexContext.usedPercent);
+    assert.equal(codexRow?.displayTitle, 'Review fixture in [path]');
+    assert.equal(codexRow?.projectLabel, 'Repo');
+    console.log('AgentDeck published the Codex thread title, project, and context to the Live webview.');
 
     await writeFile(fleetPath, JSON.stringify({ ...job, state: 'done', step: 3, beat: seconds + 3 }));
     const finished = () => live.find(row => row.sessionId === 'fleet:smoke-build' && row.status === 'finished');

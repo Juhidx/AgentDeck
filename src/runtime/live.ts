@@ -29,6 +29,8 @@ export async function readSessions(home = agentDeckHome(), supplementalRows?: re
     }
     const parent = hook.parentSessionId ?? log.parentSessionId;
     if (parent) row.parentSessionId = parent;
+    const projectLabel = hook.projectLabel ?? log.projectLabel;
+    if (projectLabel) row.projectLabel = projectLabel;
     if (hook.isSubagent || log.isSubagent) row.isSubagent = true;
     rows.set(key, row);
   }

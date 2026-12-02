@@ -4,6 +4,7 @@ import { AgentEvent, eventIdentifier } from '../../shared/events';
 import { matchesPosixArguments, matchesWindowsShellArguments, posixQuote, windowsShellCommand } from '../command-line';
 import { errorCode, hash, json, object, RuntimeError } from '../files';
 import { cursorHome } from '../paths';
+import { workspaceLabel } from '../project-label';
 import { HookChange, HookConfigUpdate, HookPlanContext, JsonHookAdapter } from './adapter';
 import { legacyHookMatcher, LegacyHookMatcher } from './legacy';
 
@@ -74,6 +75,9 @@ export class CursorHookAdapter extends JsonHookAdapter {
       sessionId,
     };
     if (parent) event.parentSessionId = parent;
+    const roots = payload.workspace_roots;
+    const projectLabel = workspaceLabel(Array.isArray(roots) && roots.length === 1 ? roots[0] : payload.cwd);
+    if (projectLabel) event.projectLabel = projectLabel;
     const generation = eventIdentifier(payload.generation_id);
     const toolCallId = eventIdentifier(payload.tool_use_id) ?? eventIdentifier(payload.tool_call_id);
     if (generation) event.turnId = generation;

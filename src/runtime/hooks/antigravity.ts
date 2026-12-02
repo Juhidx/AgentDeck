@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { AgentEvent, eventIdentifier } from '../../shared/events';
 import { matchesPosixArguments, matchesWindowsShellArguments, posixQuote, windowsShellCommand } from '../command-line';
 import { errorCode, json, object, RuntimeError } from '../files';
+import { workspaceLabel } from '../project-label';
 import { HookChange, HookConfigUpdate, HookPlanContext, JsonHookAdapter } from './adapter';
 import { legacyHookMatcher, LegacyHookMatcher } from './legacy';
 
@@ -66,6 +67,9 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
     }
 
     const event: AgentEvent = { provider: this.provider, kind, sourceEvent: name, occurredAt: now(), sessionId };
+    const roots = payload.workspacePaths;
+    const projectLabel = workspaceLabel(Array.isArray(roots) && roots.length === 1 ? roots[0] : payload.cwd);
+    if (projectLabel) event.projectLabel = projectLabel;
     const turnId = eventIdentifier(payload.turnId);
     if (turnId) event.turnId = turnId;
     if (name === 'PostToolUse') {

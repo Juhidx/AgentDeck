@@ -32,9 +32,10 @@ export async function storeEvent(event: AgentEvent, home = agentDeckHome()): Pro
       event.kind, isToolEvent ? event.toolCallId : lifecycleParent ? undefined : event.turnId]))
     : randomUUID();
   const file = join(paths, `${identity}.json`);
+  const { projectLabel: _projectLabel, ...activity } = event;
   await Promise.all([paths, tempDir].map(directory => mkdir(directory, { recursive: true, mode: 0o700 })));
   try {
-    await writeAtomically(file, json(event), { createOnly: true, tempDir });
+    await writeAtomically(file, json(activity), { createOnly: true, tempDir });
   } catch (error) {
     if (errorCode(error) !== 'EEXIST') throw error;
     return;

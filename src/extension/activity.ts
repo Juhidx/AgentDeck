@@ -8,6 +8,7 @@ import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
 import { SessionTitleReader, TitleCandidate, supportsTitle, titleKey } from '../runtime/session-titles';
 import { AntigravitySubagentReader } from '../runtime/sources/antigravity-source';
 import { AlertSettings, AlertSnapshot } from '../shared/alerts';
+import { AntigravityQuotaSnapshot, CodexQuotaSnapshot } from '../shared/quotas';
 import { dismissibleAt, LiveSession } from '../shared/sessions';
 
 type LiveRow = LiveSession & { dismissibleAt: number };
@@ -31,7 +32,9 @@ export class ActivityPanel {
   private maskTitleEmails = true;
   private titleReader: SessionTitleReader;
   private titleGeneration = 0;
-  private titleRetryAt: number | undefined;
+  private nextTitleRead = 0;
+  private contextVersion = 0;
+  private readonly contexts = new Map<string, Map<string, number>>();
   private readonly titles = new Map<string, string>();
 
   constructor(
@@ -76,7 +79,7 @@ export class ActivityPanel {
     this.titleGeneration++;
     this.titles.clear();
     this.titleReader = new SessionTitleReader(this.maskTitleEmails, this.antigravityRoots);
-    this.titleRetryAt = undefined;
+    this.nextTitleRead = 0;
     this.eventStamp = undefined;
     this.send({ type: 'clear-titles' });
     if (this.watching) void this.poll();
@@ -87,6 +90,19 @@ export class ActivityPanel {
     const generation = this.titleGeneration;
     const matches = await this.titleReader.read(candidates);
     if (generation === this.titleGeneration) return matches;
+  }
+
+  updateContext(snapshot: AntigravityQuotaSnapshot | CodexQuotaSnapshot): void {
+    const readings = snapshot.status === 'available' ? snapshot.context?.conversations ?? [] : [];
+    const next = new Map<string, number>();
+    for (const reading of readings) {
+      if (reading.usedPercent !== null) next.set(reading.sessionId, reading.usedPercent);
+    }
+    const previous = this.contexts.get(snapshot.provider);
+    if (previous?.size === next.size && [...next].every(([id, value]) => previous.get(id) === value)) return;
+    this.contexts.set(snapshot.provider, next);
+    this.contextVersion++;
+    if (this.watching && this.showingLive) void this.poll();
   }
 
   async saveSettings(update: unknown): Promise<void> {
@@ -132,22 +148,23 @@ export class ActivityPanel {
 
   private async updateLive(): Promise<void> {
     try {
-      const next = await eventStamp(this.home);
+      const next = `${await eventStamp(this.home)}:${this.contextVersion}`;
       const liveTab = this.showingLive;
       if (liveTab) await this.updateSupplemental();
       const showTitles = liveTab && this.titlesEnabled;
-      const retry = showTitles && this.titleRetryAt !== undefined && Date.now() >= this.titleRetryAt;
-      if (next === this.eventStamp && !retry) return;
+      const readTitles = showTitles && Date.now() >= this.nextTitleRead;
+      if (next === this.eventStamp && !readTitles) return;
       const generation = this.titleGeneration;
       const rows = await readSessions(this.home, this.supplementalRows);
       if (!this.watching) return;
-      if (showTitles && this.showingLive && generation === this.titleGeneration) await this.resolveTitles(rows);
+      if (readTitles && this.showingLive && generation === this.titleGeneration) await this.resolveTitles(rows);
       if (generation !== this.titleGeneration || liveTab !== this.showingLive) return;
       if (!this.watching) return;
       this.eventStamp = next;
       const liveRows = rows.map(row => {
         const displayTitle = showTitles ? this.titles.get(titleKey(row)) : undefined;
-        const liveRow = { ...row, dismissibleAt: dismissibleAt(row) };
+        const contextPercent = this.contexts.get(row.provider)?.get(row.sessionId);
+        const liveRow = { ...row, dismissibleAt: dismissibleAt(row), ...(contextPercent !== undefined && { contextPercent }) };
         return displayTitle ? { ...liveRow, displayTitle } : liveRow;
       });
       this.liveRows = new Map(liveRows.map(row => [titleKey(row), row]));
@@ -168,21 +185,11 @@ export class ActivityPanel {
 
   private async resolveTitles(rows: LiveSession[]): Promise<void> {
     const candidates = rows.filter(supportsTitle).slice(0, 100);
-    const keys = new Set(candidates.map(titleKey));
-    for (const key of this.titles.keys()) {
-      if (!keys.has(key)) this.titles.delete(key);
-    }
-    const missing = candidates.filter(row => !this.titles.has(titleKey(row)));
-    if (missing.length === 0) {
-      this.titleRetryAt = undefined;
-      return;
-    }
-    if (this.titleRetryAt !== undefined && Date.now() < this.titleRetryAt) return;
-
-    const matches = await this.readTitles(missing);
+    const matches = candidates.length ? await this.readTitles(candidates) : new Map<string, string>();
     if (!matches) return;
+    this.titles.clear();
     for (const [key, title] of matches) this.titles.set(key, title);
-    this.titleRetryAt = matches.size < missing.length ? Date.now() + 5000 : undefined;
+    this.nextTitleRead = Date.now() + 5000;
   }
 
   private async updateAlerts(): Promise<void> {

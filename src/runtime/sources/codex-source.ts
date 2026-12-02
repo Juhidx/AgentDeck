@@ -6,6 +6,7 @@ import { QuotaWindow, CodexQuotaSnapshot, CodexConversationContext } from '../..
 import { LiveSession } from '../../shared/sessions';
 import { localDirectory, object } from '../files';
 import { codexHome } from '../paths';
+import { workspaceLabel } from '../project-label';
 import { activityRetentionMs } from '../stored-event';
 
 const maxRollouts = 16;
@@ -21,6 +22,34 @@ interface RolloutReading {
 
 export function rolloutSessionId(path: string): string | undefined {
   return eventIdentifier(/^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl$/.exec(basename(path))?.[1]);
+}
+
+export async function readCodexThreadNames(ids: ReadonlySet<string>, home = codexHome()): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  if (!ids.size) return names;
+  const path = join(home, 'session_index.jsonl');
+  try {
+    const before = await lstat(path);
+    if (!before.isFile()) return names;
+    const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const info = await file.stat();
+      if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino) return names;
+      const tail = await readTail(file, info.size, 2 * 1024 * 1024);
+      for (const line of tail.split('\n').reverse()) {
+        const record = rolloutRecord(line);
+        const id = eventIdentifier(record?.id);
+        if (!id || !ids.has(id) || names.has(id) || typeof record?.thread_name !== 'string') continue;
+        names.set(id, record.thread_name);
+        if (names.size === ids.size) break;
+      }
+    } finally {
+      await file.close();
+    }
+  } catch {
+    // The index is optional and can rotate while Codex is running.
+  }
+  return names;
 }
 
 export async function listCodexRollouts(sessionsDirectory: string, dayLimit: number): Promise<string[]> {
@@ -102,6 +131,8 @@ async function readSubagentRollout(path: string, cutoff: number): Promise<LiveSe
         provider: 'codex', source: 'rollout', sessionId, parentSessionId, startedAt, turnStartedAt: startedAt, status: 'active',
         last: { kind: 'session.started', sourceEvent: 'SubagentStart', occurredAt: startedAt },
       };
+      const projectLabel = workspaceLabel(meta?.cwd);
+      if (projectLabel) row.projectLabel = projectLabel;
       // The first meta record belongs to the child. Copied records from the
       // parent are present in older inline forks and must not drive child state.
       const tail = await readTail(file, info.size, initialTailBytes);

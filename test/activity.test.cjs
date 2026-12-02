@@ -490,7 +490,7 @@ test('busy tool activity preserves another session and its turn duration', async
   assert.equal((await routeAgentEvent(completion, home)).delivery, 'short-turn');
 });
 
-test('Live titles default on, use the first provider prompt, mask emails and support opting out', async t => {
+test('Live correlates titles, projects, and context by session and keeps sensitive input out of persisted activity', async t => {
   const { home, env } = await tempHome(t);
   const original = Object.fromEntries(['AGENTDECK_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'ANTIGRAVITY_HOME', 'FLEET_DIR']
     .map(key => [key, process.env[key]]));
@@ -522,8 +522,11 @@ test('Live titles default on, use the first provider prompt, mask emails and sup
     { type: 'user', message: { role: 'user', content: [{ type: 'text', text: `Investigate ${fakeCredential} ${'a'.repeat(100)}` }] } },
     { type: 'user', content: 'Second Claude prompt' },
   ].map(line => JSON.stringify(line)).join('\n'));
-  await hook(cli, env, 'codex', { hook_event_name: 'UserPromptSubmit', session_id: 'codex-title', turn_id: 'turn-1' });
-  await hook(cli, env, 'claude', { hook_event_name: 'UserPromptSubmit', session_id: 'claude-title', transcript_path: join(home, 'ignored.jsonl') });
+  await hook(cli, env, 'codex', { hook_event_name: 'UserPromptSubmit', session_id: 'codex-title', turn_id: 'turn-1',
+    cwd: 'D:\\private-parent\\Fixture project\\' });
+  await hook(cli, env, 'claude', { hook_event_name: 'UserPromptSubmit', session_id: 'claude-title', transcript_path: join(home, 'ignored.jsonl'),
+    cwd: '/home/private-parent/Claude fixture' });
+  await hook(cli, env, 'codex', { hook_event_name: 'Stop', session_id: 'codex-title', turn_id: 'turn-1' });
   panel.selectTab('live');
   panel.setVisible(true);
   const lastLive = () => messages.findLast(message => message.type === 'live');
@@ -537,8 +540,34 @@ test('Live titles default on, use the first provider prompt, mask emails and sup
   const claudeTitle = withTitles.find(row => row.provider === 'claude').displayTitle;
   assert.ok(claudeTitle.startsWith('Investigate [redacted]') && claudeTitle.endsWith('…'));
   assert.equal(claudeTitle.length, 80);
-  assert.doesNotMatch(JSON.stringify(runCli(env, 'events')), /displayTitle|person@example|private fixture/);
-  assert.ok(runCli(env, 'sessions').every(row => row.displayTitle === undefined));
+  const rows = runCli(env, 'sessions');
+  assert.equal(rows.find(row => row.provider === 'codex').projectLabel, 'Fixture project');
+  assert.equal(rows.find(row => row.provider === 'claude').projectLabel, 'Claude fixture');
+  assert.doesNotMatch(JSON.stringify(rows), /displayTitle|private-parent/);
+  assert.doesNotMatch(JSON.stringify(runCli(env, 'events')), /displayTitle|person@example|private fixture|projectLabel|private-parent/);
+  assert.doesNotMatch(JSON.stringify(await readAlerts(home)), /projectLabel|private-parent/);
+
+  const context = (sessionId, usedPercent) => ({
+    sessionId, usedPercent, observedAt: new Date().toISOString(), usedTokens: usedPercent, capacityTokens: 100,
+  });
+  const tracked = context('codex-title', 42);
+  panel.updateContext({ provider: 'codex', status: 'available', context: {
+    active: tracked, conversations: [tracked, context('claude-title', 91)],
+  } });
+  await eventually(() => lastLive()?.rows.some(row => row.provider === 'codex' && row.contextPercent === 42));
+  assert.equal(lastLive().rows.find(row => row.provider === 'claude').contextPercent, undefined);
+  panel.updateContext({ provider: 'codex', status: 'unavailable' });
+  await eventually(() => lastLive()?.rows.every(row => row.contextPercent === undefined));
+
+  const index = join(env.CODEX_HOME, 'session_index.jsonl');
+  await writeFile(index, [
+    { id: 'another-session', thread_name: 'Unrelated title' },
+    { id: 'codex-title', thread_name: 'Old name' },
+    { id: 'codex-title', thread_name: 'Review person@example.com in D:\\Private Area\\Repo' },
+  ].map(record => JSON.stringify(record)).concat('{', '').join('\n'));
+  await eventually(() => lastLive()?.rows.some(row => row.displayTitle === 'Review [email] in [path]'));
+  assert.equal((await panel.readTitles(contextCandidates)).get('codex:codex-title'), 'Review [email] in [path]');
+  assert.doesNotMatch(JSON.stringify(lastLive()), /Private Area|Old name|Unrelated title/);
 
   panel.setTitleOptions(true, false);
   await eventually(() => lastLive()?.rows.some(row => row.displayTitle?.includes('person@example.com')));
