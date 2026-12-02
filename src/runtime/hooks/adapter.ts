@@ -3,7 +3,7 @@ import { AgentEvent, eventIdentifier } from '../../shared/events';
 import { FileSnapshot, json, object, RuntimeError } from '../files';
 
 export type GroupedHookProvider = 'codex' | 'claude';
-export type HookProvider = GroupedHookProvider | 'cursor' | 'kimi';
+export type HookProvider = GroupedHookProvider | 'antigravity' | 'cursor' | 'kimi';
 export type HookMode = 'plan' | 'apply' | 'remove';
 export type LegacyHookOwner = 'Frenemy' | 'Notifier';
 export type HookOwner = 'AgentDeck' | LegacyHookOwner;

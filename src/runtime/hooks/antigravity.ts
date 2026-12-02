@@ -1,0 +1,199 @@
+import { lstat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join, parse, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { AgentEvent, eventIdentifier } from '../../shared/events';
+import { matchesPosixArguments, matchesWindowsShellArguments, posixQuote, windowsShellCommand } from '../command-line';
+import { errorCode, json, object, RuntimeError } from '../files';
+import { HookChange, HookConfigUpdate, HookPlanContext, JsonHookAdapter } from './adapter';
+import { legacyHookMatcher, LegacyHookMatcher } from './legacy';
+
+const managedEvents = ['PreInvocation', 'PostToolUse', 'Stop'] as const;
+const legacyEvents = ['PreToolUse', 'PostToolUse', 'Stop'] as const;
+const groupedEvents = new Set<string>(['PreToolUse', 'PostToolUse']);
+type HookEntry = Record<string, unknown>;
+
+export class AntigravityHookAdapter extends JsonHookAdapter {
+  readonly provider = 'antigravity' as const;
+  override readonly supportsWorkspace = true;
+
+  constructor(
+    private readonly configDirectory = () => resolve(process.env.ANTIGRAVITY_CONFIG_DIR || join(homedir(), '.gemini', 'config')),
+    private readonly legacyMatcher: LegacyHookMatcher = legacyHookMatcher,
+  ) {
+    super();
+  }
+
+  override configPath(workspace?: string): string {
+    return workspace === undefined
+      ? join(this.configDirectory(), 'hooks.json')
+      : join(resolve(workspace), '.agents', 'hooks.json');
+  }
+
+  override async verifyWorkspace(workspace?: string): Promise<void> {
+    if (workspace === undefined) return;
+    const root = resolve(workspace);
+    const directory = await lstat(root).catch(() => undefined);
+    if (root === parse(root).root || !directory?.isDirectory()) {
+      throw new RuntimeError('Select an existing Antigravity workspace directory.');
+    }
+    const agents = await lstat(join(root, '.agents')).catch(error => {
+      if (errorCode(error) !== 'ENOENT') throw error;
+    });
+    if (agents && !agents.isDirectory()) throw new RuntimeError('The workspace .agents path must be a directory.');
+  }
+
+  override normalizeEvent(
+    name: string,
+    input: unknown,
+    now: () => string = () => new Date().toISOString(),
+  ): AgentEvent | undefined {
+    const payload = object(input);
+    const sessionId = eventIdentifier(payload?.conversationId);
+    if (!payload || !sessionId || (payload.hookEventName !== undefined && payload.hookEventName !== name)) return;
+    const tool = object(payload.toolCall);
+    const failed = typeof payload.error === 'string' && payload.error.trim().length > 0;
+    let kind: AgentEvent['kind'];
+    switch (name) {
+      case 'PreInvocation': if (tool) return; kind = 'agent.active'; break;
+      case 'PostToolUse': if (!tool) return; kind = failed ? 'tool.failed' : 'agent.active'; break;
+      case 'Stop':
+        if (tool || payload.fullyIdle === false) return;
+        if (payload.terminationReason === 'USER_CANCELED') kind = 'agent.interrupted';
+        else kind = failed || payload.terminationReason === 'ERROR' ? 'agent.failed' : 'agent.finished';
+        break;
+      default: return;
+    }
+
+    const event: AgentEvent = { provider: this.provider, kind, sourceEvent: name, occurredAt: now(), sessionId };
+    const turnId = eventIdentifier(payload.turnId);
+    if (turnId) event.turnId = turnId;
+    if (name === 'PostToolUse') {
+      const step = sequence(payload.stepIdx);
+      const toolCallId = eventIdentifier(tool?.id) ?? (step === undefined ? undefined : `step:${step}`);
+      if (toolCallId) event.toolCallId = toolCallId;
+    }
+    if (name === 'PreInvocation') {
+      const step = sequence(payload.initialNumSteps);
+      const invocation = sequence(payload.invocationNum);
+      if (step !== undefined && invocation !== undefined) event.toolCallId = `invocation:${step}:${invocation}`;
+    }
+    return event;
+  }
+
+  override planConfig({ snapshot, mode, replaceLegacy, node, launcher }: HookPlanContext): HookConfigUpdate {
+    const original = this.parseJsonDocument(snapshot);
+    const document = { ...original };
+    const changes: HookChange[] = [];
+    const legacy: HookChange[] = [];
+    const owned = object(original.agentdeck);
+    if (Object.hasOwn(original, 'agentdeck') && !owned) throw new RuntimeError('The AgentDeck hook namespace must be an object.');
+    const agentdeck = { ...owned };
+
+    for (const event of managedEvents) {
+      const args = this.hookArgs(event, launcher);
+      const words = [node, ...args];
+      const command = process.platform === 'win32' ? windowsShellCommand(words) : words.map(posixQuote).join(' ');
+      const desired = { type: 'command', command, timeout: 5 };
+      let found = false;
+      const entries = this.entriesFor(agentdeck[event], event);
+      const next = this.rewrite(entries, event, (handler, matcher) => {
+        const command = handler.command;
+        if (handler.args !== undefined || (handler.type !== undefined && handler.type !== 'command') ||
+            typeof command !== 'string' || !(matchesPosixArguments(command, args) || matchesWindowsShellArguments(command, args))) {
+          return handler;
+        }
+        const correctMatcher = matcher === (groupedEvents.has(event) ? '*' : undefined);
+        const change = { event, owner: 'AgentDeck' as const, ...(matcher === undefined ? {} : { matcher }) };
+        if (mode !== 'remove' && !found && correctMatcher) {
+          found = true;
+          if (!isDeepStrictEqual(handler, desired)) changes.push({ ...change, action: 'remove' }, { ...change, action: 'add' });
+          return desired;
+        }
+        changes.push({ ...change, action: 'remove' });
+      });
+      if (mode !== 'remove' && !found) {
+        const grouped = groupedEvents.has(event);
+        next.push(grouped ? { matcher: '*', hooks: [desired] } : desired);
+        changes.push({ action: 'add', event, owner: 'AgentDeck', ...(grouped ? { matcher: '*' } : {}) });
+      }
+      this.updateEvent(agentdeck, event, entries, next);
+    }
+    if (Object.keys(agentdeck).length) document.agentdeck = agentdeck;
+    else delete document.agentdeck;
+
+    // Notifier used a flat layout in older releases. Check both shapes without
+    // claiming the whole namespace or deleting Frenemy's PreInvocation handler.
+    for (const namespace of ['snitch', 'notifier', 'Notifier', undefined]) {
+      const originalScope = namespace === undefined ? original : object(original[namespace]);
+      if (!originalScope) continue;
+      const scope = namespace === undefined ? document : { ...originalScope };
+      for (const event of legacyEvents) {
+        const value = originalScope[event];
+        if (!Array.isArray(value)) continue;
+        const next = this.rewrite(value, event, (handler, matcher) => {
+          const owner = this.legacyMatcher.matchHandler(handler, {
+            allowMissingType: true,
+            matchCommand: command => this.legacyMatcher.matchNotifierCommand(command, this.provider) ??
+              (namespace === 'snitch'
+                ? this.legacyMatcher.matchFrenemyBeatCommand(command, 'agent-beat', /^agy(?: beat| done)?$/)
+                : undefined),
+          });
+          if (!owner) return handler;
+          const change: HookChange = { action: 'remove', event, owner, ...(matcher === undefined ? {} : { matcher }) };
+          if (originalScope.enabled !== false) legacy.push(change);
+          if (mode !== 'remove' && replaceLegacy) {
+            changes.push(change);
+            return;
+          }
+          return handler;
+        });
+        this.updateEvent(scope, event, value, next);
+      }
+      if (namespace !== undefined && !isDeepStrictEqual(scope, originalScope)) {
+        if (Object.keys(scope).length) document[namespace] = scope;
+        else delete document[namespace];
+      }
+    }
+    return changes.length ? { changes, legacy, content: json(document) } : { changes, legacy };
+  }
+
+  private entriesFor(value: unknown, event: string): HookEntry[] {
+    if (value === undefined) return [];
+    if (!Array.isArray(value) || !value.every(entry => object(entry) !== undefined)) {
+      throw new RuntimeError(`Antigravity AgentDeck handlers for ${event} have an unsupported shape.`);
+    }
+    return value;
+  }
+
+  private rewrite(
+    entries: unknown[], event: string,
+    visit: (handler: HookEntry, matcher?: string) => HookEntry | undefined,
+  ): unknown[] {
+    return entries.flatMap(entry => {
+      const record = object(entry);
+      if (!record) return [entry];
+      if (Array.isArray(record.hooks) && record.hooks.every(handler => object(handler) !== undefined)) {
+        const matcher = typeof record.matcher === 'string' ? record.matcher : undefined;
+        const handlers = record.hooks.flatMap(handler => visit(handler, matcher) ?? []);
+        if (isDeepStrictEqual(handlers, record.hooks)) return [entry];
+        if (!handlers.length && Object.keys(record).every(key => key === 'hooks' || key === 'matcher')) return [];
+        return [{ ...record, hooks: handlers }];
+      }
+      // Some legacy releases represented Stop as a group, while native tool
+      // handlers require groups. Preserve unrecognized entries in either form.
+      if (groupedEvents.has(event) && record.hooks !== undefined) return [entry];
+      return visit(record) ?? [];
+    });
+  }
+
+  private updateEvent(scope: HookEntry, event: string, before: unknown[], after: unknown[]): void {
+    if (isDeepStrictEqual(before, after)) return;
+    if (after.length) scope[event] = after;
+    else delete scope[event];
+  }
+}
+
+function sequence(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value;
+}

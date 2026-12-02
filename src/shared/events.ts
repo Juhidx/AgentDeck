@@ -17,7 +17,8 @@ export function eventIdentifier(value: unknown): string | undefined {
 }
 
 export function isPromptEvent(event: Pick<AgentEvent, 'sourceEvent'>): boolean {
-  return event.sourceEvent === 'UserPromptSubmit' || event.sourceEvent === 'beforeSubmitPrompt' || event.sourceEvent === 'TurnStarted';
+  return event.sourceEvent === 'UserPromptSubmit' || event.sourceEvent === 'beforeSubmitPrompt' ||
+    event.sourceEvent === 'TurnStarted' || event.sourceEvent === 'PreInvocation';
 }
 
 export function subagentLifecycleEvent(event: Pick<AgentEvent, 'sourceEvent'>): 'subagentstart' | 'subagentstop' | undefined {

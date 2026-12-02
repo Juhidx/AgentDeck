@@ -41,8 +41,9 @@ agentdeck hooks rollback claude <backup-id>
 
 Use `agentdeck uninstall` to remove AgentDeck-owned user hook registrations
 across the supported providers. Add `--workspace <path>` to include that
-folder's Cursor hooks, or use **AgentDeck: Remove Hook Registrations** to
-include open local folders. Backups and shared runtime data remain available.
+folder's Antigravity and Cursor hooks, or use **AgentDeck: Remove Hook
+Registrations** to include open local folders. Backups and shared runtime data
+remain available.
 
 Remove deletes AgentDeck entries. Rollback restores the previous bytes using
 the backup ID returned by apply or remove. It skips restoration if the current
@@ -360,6 +361,29 @@ Codex and Claude Code, including their masked account labels. Desktop delivery
 uses the same settings as other alerts. Turn off delivery for this category
 with `agentdeck alerts settings autoSwitch=false`. The history still records
 the switch and its delivery status.
+
+## Antigravity hooks
+
+```text
+agentdeck hooks plan antigravity --replace-legacy
+agentdeck hooks apply antigravity --replace-legacy
+agentdeck hooks remove antigravity
+agentdeck hooks rollback antigravity <backup-id>
+```
+
+The default config is `~/.gemini/config/hooks.json`. Set
+`ANTIGRAVITY_CONFIG_DIR` to point AgentDeck at a different config directory.
+Use `--workspace <path>` on any of these commands to target that workspace's
+`.agents/hooks.json`. Each command operates on the selected file. Use the same
+scope when rolling back a backup.
+
+AgentDeck registers `PreInvocation`, `PostToolUse`, and `Stop` in the
+`agentdeck` namespace. The cutover identifies Frenemy and Notifier commands by
+their launch arguments. It preserves existing `PreInvocation` handlers,
+unrelated commands, and other namespaces. Start with one scope per workspace
+while verifying your install. AgentDeck deduplicates callbacks carrying stable
+event identifiers. Some Antigravity versions send `Stop` without a turn ID.
+[Google Antigravity hook reference](https://antigravity.google/docs/hooks)
 
 ## Cursor hooks
 

@@ -23,7 +23,8 @@ export function eventChangePath(home = agentDeckHome()): string {
 export async function storeEvent(event: AgentEvent, home = agentDeckHome()): Promise<void> {
   const paths = join(home, 'events');
   const tempDir = join(home, '.tmp');
-  const isToolEvent = ['posttooluse', 'posttoolusefailure', 'permissionrequest', 'permissionresult'].includes(event.sourceEvent.toLowerCase());
+  const isToolEvent = ['preinvocation', 'posttooluse', 'posttoolusefailure', 'permissionrequest', 'permissionresult']
+    .includes(event.sourceEvent.toLowerCase());
   const lifecycleParent = !isToolEvent && subagentLifecycleEvent(event) ? event.parentSessionId : undefined;
   const hasStrongIdentity = isToolEvent ? !!event.toolCallId : !!event.turnId || !!lifecycleParent;
   const identity = hasStrongIdentity

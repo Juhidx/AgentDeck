@@ -1,5 +1,6 @@
 import { RuntimeError } from '../files';
 import { HookProvider, HookProviderAdapter } from './adapter';
+import { AntigravityHookAdapter } from './antigravity';
 import { ClaudeHookAdapter } from './claude';
 import { CodexHookAdapter } from './codex';
 import { CursorHookAdapter } from './cursor';
@@ -48,6 +49,7 @@ export function createDefaultHookRegistry(): HookProviderRegistry {
   return new HookProviderRegistry([
     new CodexHookAdapter(),
     new ClaudeHookAdapter(),
+    new AntigravityHookAdapter(),
     new CursorHookAdapter(),
     new KimiHookAdapter(),
   ]);
