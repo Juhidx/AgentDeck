@@ -17,6 +17,7 @@ export interface AgentEvent {
   sessionId: string;
   sourceEvent: string;
   turnId?: string;
+  startsTurn?: boolean;
   dedupeId?: string;
   toolCallId?: string;
   parentSessionId?: string;
@@ -29,7 +30,8 @@ export function eventIdentifier(value: unknown): string | undefined {
   if (typeof value === 'string' && /^[a-z\d_.:-]{1,200}$/i.test(value)) return value;
 }
 
-export function isPromptEvent(event: Pick<AgentEvent, 'sourceEvent'>): boolean {
+export function isPromptEvent(event: Pick<AgentEvent, 'sourceEvent' | 'startsTurn'>): boolean {
+  if (event.startsTurn !== undefined) return event.startsTurn;
   return event.sourceEvent === 'UserPromptSubmit' || event.sourceEvent === 'beforeSubmitPrompt' ||
     event.sourceEvent === 'TurnStarted' || event.sourceEvent === 'PreInvocation';
 }

@@ -49,9 +49,11 @@ export function sessionRows(events: AgentEvent[]): LiveSession[] {
     if (timeline && shouldIgnore(timeline, event)) continue;
 
     const nextStatus = statusFor(event, timeline?.row.status);
-    const newTurn = kind === 'session.started' || (isPromptEvent(event) &&
+    const prompt = isPromptEvent(event);
+    const newTurn = kind === 'session.started' || (prompt &&
       (event.turnId ? event.turnId !== timeline?.currentTurn :
-        sourceEvent !== 'PreInvocation' || !timeline || timeline.row.status === 'ready' || terminal(timeline.row.status)));
+        event.startsTurn === true || sourceEvent !== 'PreInvocation' || !timeline ||
+        timeline.row.status === 'ready' || terminal(timeline.row.status)));
     const turnStartedAt = newTurn ? occurredAt : timeline?.row.turnStartedAt;
     const row: LiveSession = {
       provider: event.provider, sessionId: event.sessionId, status: nextStatus,
@@ -78,7 +80,7 @@ export function sessionRows(events: AgentEvent[]): LiveSession[] {
     const reopen = kind === 'session.started' && timeline?.row.status === 'ended';
     const closedTurns = reopen ? new Set<string>() : timeline?.closedTurns ?? new Set<string>();
     const seenTurns = reopen ? new Set<string>() : timeline?.seenTurns ?? new Set<string>();
-    const currentTurn = event.turnId ?? (reopen || isPromptEvent(event) ? undefined : timeline?.currentTurn);
+    const currentTurn = event.turnId ?? (reopen || prompt ? undefined : timeline?.currentTurn);
     if (currentTurn) seenTurns.add(currentTurn);
     if (currentTurn && terminal(nextStatus)) closedTurns.add(currentTurn);
     sessions.set(key, currentTurn ? { row, closedTurns, seenTurns, currentTurn } : { row, closedTurns, seenTurns });

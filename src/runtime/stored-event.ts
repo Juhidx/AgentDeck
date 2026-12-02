@@ -17,6 +17,12 @@ export function parseStoredEvent(raw: unknown): AgentEvent | undefined {
   const dedupeId = eventIdentifier(value.dedupeId);
   if (dedupeId) event.dedupeId = dedupeId;
   if (typeof value.toolCallId === 'string') event.toolCallId = value.toolCallId;
+  if (typeof value.startsTurn === 'boolean') event.startsTurn = value.startsTurn;
+  else if (event.provider === 'antigravity' && event.sourceEvent === 'PreInvocation' && event.toolCallId) {
+    // Older runtimes encoded the provider's invocation number in this ID.
+    const invocation = /^invocation:\d+:(\d+)$/.exec(event.toolCallId)?.[1];
+    if (invocation !== undefined) event.startsTurn = Number(invocation) === 0;
+  }
   if (typeof value.parentSessionId === 'string') event.parentSessionId = value.parentSessionId;
   const relayJobId = relayJobIdentifier(value.relayJobId);
   if (relayJobId) event.relayJobId = relayJobId;

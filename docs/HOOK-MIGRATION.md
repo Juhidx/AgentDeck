@@ -386,6 +386,8 @@ event identifiers. For `Stop` without a turn ID, it also deduplicates matching
 execution attempts when the latest input in the local transcript confirms the
 callback. Callbacks without that evidence are recorded independently. Prompt
 text and transcript paths stay out of AgentDeck's stored events and alerts.
+When numbered model invocations are available, Live and the completion alert
+timer use invocation zero as the start of the execution.
 Live, context readings, and Stop correlation look for transcripts in the
 Antigravity app, CLI, and IDE data directories. An explicit `ANTIGRAVITY_HOME`
 selects one transcript root. The editor also honors its

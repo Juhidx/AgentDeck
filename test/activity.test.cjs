@@ -591,6 +591,53 @@ test('busy tool activity preserves another session and its turn duration', async
   assert.equal((await routeAgentEvent(completion, home)).delivery, 'short-turn');
 });
 
+test('Antigravity completion timing and Live dismissal use the first invocation', async t => {
+  const { home, env } = await tempHome(t);
+  const { normalizeHook } = require('../dist/runtime/hooks/events');
+  const { AntigravityHookAdapter } = require('../dist/runtime/hooks/antigravity');
+  const { dismissSession, readSessions } = require('../dist/runtime/live');
+  const { readSessionEvents } = require('../dist/runtime/session-store');
+  const adapter = new AntigravityHookAdapter();
+  const start = Date.now() - 30_000;
+  const time = offset => new Date(start + offset).toISOString();
+  const base = { conversationId: 'invocation-timing' };
+  const invocation = (index, step, offset) => adapter.normalizeEvent('PreInvocation', {
+    ...base, hookEventName: 'PreInvocation', invocationNum: index, initialNumSteps: step,
+  }, () => time(offset));
+  const stop = offset => adapter.normalizeEvent('Stop', { ...base, hookEventName: 'Stop', fullyIdle: true }, () => time(offset));
+  const first = invocation(0, 5, 0);
+  assert.equal(first.startsTurn, true);
+  assert.equal(normalizeHook('antigravity', 'PreInvocation', { ...base, invocationNum: 2 }).startsTurn, false);
+  runCli(env, 'alerts', 'settings', 'desktopEnabled=true', 'minimumDurationSeconds=10');
+  await storeEvent(first, home);
+  // Older runtimes recorded the invocation identity without the turn flag.
+  const { startsTurn: _startsTurn, ...legacy } = invocation(1, 6, 18_100);
+  await storeEvent(legacy, home);
+  for (let index = 2; index <= 52; index++) {
+    await storeEvent(invocation(index, 5 + index, 18_000 + index * 100), home);
+  }
+  const stored = await readSessionEvents(first, home);
+  assert.ok(stored.length <= 17);
+  assert.equal(stored[0].occurredAt, first.occurredAt);
+  const completed = stop(25_000);
+  await storeEvent(completed, home);
+  assert.equal((await routeAgentEvent(completed, home)).delivery, 'queued');
+  const [finished] = await readSessions(home, []);
+  assert.equal(finished.turnStartedAt, first.occurredAt);
+
+  await dismissSession(finished, home);
+  await storeEvent(invocation(53, 58, 26_000), home);
+  assert.deepEqual(await readSessions(home, []), []);
+  const next = invocation(0, 59, 27_000);
+  await storeEvent(next, home);
+  const [reopened] = await readSessions(home, []);
+  assert.equal(reopened.turnStartedAt, next.occurredAt);
+  assert.equal(reopened.status, 'active');
+  const quickCompletion = stop(29_000);
+  await storeEvent(quickCompletion, home);
+  assert.equal((await routeAgentEvent(quickCompletion, home)).delivery, 'short-turn');
+});
+
 test('Live correlates titles, projects, and context by session and keeps sensitive input out of persisted activity', async t => {
   const { home, env } = await tempHome(t);
   const original = Object.fromEntries(['AGENTDECK_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'ANTIGRAVITY_HOME', 'FLEET_DIR']

@@ -101,6 +101,7 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
     if (name === 'PreInvocation') {
       const step = sequence(payload.initialNumSteps);
       const invocation = sequence(payload.invocationNum);
+      if (invocation !== undefined) event.startsTurn = invocation === 0;
       if (step !== undefined && invocation !== undefined) event.toolCallId = `invocation:${step}:${invocation}`;
     }
     return event;

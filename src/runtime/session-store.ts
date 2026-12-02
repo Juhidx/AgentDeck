@@ -1,7 +1,7 @@
 import { lstat, readFile, readdir, unlink } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
-import { AgentEvent } from '../shared/events';
+import { AgentEvent, isPromptEvent } from '../shared/events';
 import { LiveSession } from '../shared/sessions';
 import { errorCode, hash, json, object, writeAtomically } from './files';
 import { LockBusyError, withFileLock } from './locks';
@@ -75,7 +75,8 @@ async function updateSession(path: string, update: (state: StoredSession) => Sto
 }
 
 function isToolActivity(event: AgentEvent): boolean {
-  return /^posttooluse(?:failure)?$/i.test(event.sourceEvent);
+  return /^posttooluse(?:failure)?$/i.test(event.sourceEvent) ||
+    (event.sourceEvent === 'PreInvocation' && !isPromptEvent(event));
 }
 
 export async function readSessionEvents(event: Pick<AgentEvent, 'provider' | 'sessionId'>, home: string): Promise<AgentEvent[]> {
