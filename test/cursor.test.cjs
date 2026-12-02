@@ -10,7 +10,7 @@ const cli = resolve(__dirname, '../dist/runtime/cli.js');
 
 async function temporaryHomes(t) {
   const home = await mkdtemp(join(tmpdir(), "AgentDeck's Cursor test "));
-  const env = { ...process.env, AGENTDECK_HOME: join(home, 'runtime'), CURSOR_HOME: join(home, 'cursor') };
+  const env = { ...process.env, AGENTDECK_HOME: join(home, 'runtime'), CURSOR_HOME: join(home, 'cursor'), FLEET_DIR: join(home, 'fleet') };
   t.after(() => rm(home, { recursive: true, force: true }));
   return { home, env, launcher: join(env.AGENTDECK_HOME, 'launcher.cjs') };
 }

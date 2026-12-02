@@ -272,8 +272,11 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
         <button type="button" data-provider="all" aria-pressed="true">All</button>
         <button type="button" data-provider="codex" aria-pressed="false">Codex</button>
         <button type="button" data-provider="claude" aria-pressed="false">Claude Code</button>
+        <button type="button" data-provider="antigravity" aria-pressed="false">Antigravity</button>
+        <button type="button" data-provider="copilot" aria-pressed="false">Copilot</button>
         <button type="button" data-provider="cursor" aria-pressed="false">Cursor</button>
         <button type="button" data-provider="kimi" aria-pressed="false">Kimi Code</button>
+        <button type="button" data-provider="shell" aria-pressed="false">Shell</button>
       </div>
       <div id="live-sessions">Reading local events…</div>
     </section>

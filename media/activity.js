@@ -10,17 +10,22 @@
   const saveButton = document.getElementById('save-alerts');
   const feedback = document.getElementById('alert-feedback');
   const titleSettings = document.getElementById('title-settings');
-  const providerNames = { codex: 'Codex', claude: 'Claude Code', cursor: 'Cursor', kimi: 'Kimi Code', antigravity: 'Antigravity' };
+  const providerNames = {
+    codex: 'Codex', claude: 'Claude Code', cursor: 'Cursor', kimi: 'Kimi Code',
+    antigravity: 'Antigravity', copilot: 'Copilot', shell: 'Shell',
+  };
   const statusNames = {
     ready: 'Ready', active: 'Active', waiting: 'Needs input', finished: 'Finished',
     failed: 'Failed', interrupted: 'Interrupted', ended: 'Ended',
   };
   const eventNames = {
     sessionstart: 'Session started', sessionend: 'Session ended', userpromptsubmit: 'Prompt submitted', beforesubmitprompt: 'Prompt submitted',
-    turnstarted: 'Turn started', posttooluse: 'Tool finished', posttoolusefailure: 'Tool failed',
+    turnstarted: 'Turn started', preinvocation: 'Model invocation started',
+    posttooluse: 'Tool finished', posttoolusefailure: 'Tool failed',
     permissionrequest: 'Approval requested', permissionresult: 'Approval resolved',
     subagentstart: 'Subagent started', subagentstop: 'Subagent stopped', stop: 'Turn ended',
     stopfailure: 'Turn failed', interrupt: 'Turn interrupted', notification: 'Notification received',
+    fleetrunning: 'Job running', fleetdone: 'Job finished', fleetfailed: 'Job failed', fleetcancelled: 'Job cancelled',
   };
   const outcomeNames = {
     disabled: 'Desktop alerts off', muted: 'Muted', focused: 'VS Code was focused', filtered: 'Category turned off', 'short-turn': 'Below minimum duration',
@@ -85,7 +90,7 @@
     liveCount.textContent = String(active);
     liveCount.setAttribute('aria-label', `${active} active or waiting sessions`);
     if (rows.length === 0) {
-      liveList.textContent = selectedProvider === 'all' ? 'No recent hook activity.' : 'No recent activity for this provider.';
+      liveList.textContent = selectedProvider === 'all' ? 'No recent agent or job activity.' : 'No recent activity for this provider.';
       return;
     }
     const list = document.createElement('ul');
@@ -102,16 +107,19 @@
     details.dataset.session = key;
     const summary = document.createElement('summary');
     const provider = providerNames[row.provider] ?? row.provider;
-    summary.append(textElement('strong', row.parentSessionId ? `${provider} subagent` : provider));
-    if (row.displayTitle) {
-      const title = textElement('span', row.displayTitle, 'session-title');
-      title.title = row.displayTitle;
+    const isJob = row.source === 'fleet' || row.source === 'shell';
+    const label = row.parentSessionId ? `${provider} subagent` : isJob ? `${provider} job` : provider;
+    summary.append(textElement('strong', label));
+    const name = row.displayTitle || row.projectLabel;
+    if (name) {
+      const title = textElement('span', name, 'session-title');
+      title.title = name;
       summary.append(title);
     }
     const status = textElement('span', statusNames[row.status] ?? row.status, 'session-status');
     status.dataset.status = row.status;
     summary.append(status);
-    const shortId = textElement('code', row.sessionId.slice(0, 12), 'session-id');
+    const shortId = textElement('code', (isJob ? row.sessionId.slice(6) : row.sessionId).slice(0, 12), 'session-id');
     shortId.title = row.sessionId;
     summary.append(shortId);
     details.append(summary);
@@ -119,6 +127,15 @@
     const timeline = document.createElement('dl');
     timeline.append(textElement('dt', 'Last action'), eventDetail(row.last));
     if (row.previous) timeline.append(textElement('dt', 'Before that'), eventDetail(row.previous));
+    if (row.progress) {
+      const { step, total } = row.progress;
+      timeline.append(textElement('dt', 'Progress'), textElement('dd', total ? `${step} of ${total}` : `Step ${step}`));
+    }
+    if (row.heartbeatAt && row.status === 'active') {
+      const heartbeat = document.createElement('dd');
+      heartbeat.append(timeElement(row.heartbeatAt));
+      timeline.append(textElement('dt', 'Last heartbeat'), heartbeat);
+    }
     const started = document.createElement('dd');
     started.append(timeElement(row.startedAt));
     timeline.append(textElement('dt', 'First seen'), started);
@@ -133,6 +150,8 @@
   }
 
   function eventName(event) {
+    const source = event.sourceEvent?.toLowerCase();
+    if (source?.startsWith('fleet') && eventNames[source]) return eventNames[source];
     if (event.kind === 'account.switched') {
       const action = event.reason === 'auto' ? 'Automatically switched' : 'Switched';
       const from = event.fromAccountLabel ? ` from “${event.fromAccountLabel}”` : '';

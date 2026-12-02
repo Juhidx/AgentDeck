@@ -3,10 +3,14 @@ import { AgentEvent, Provider, isPromptEvent } from './events';
 export type SessionStatus = 'ready' | 'active' | 'waiting' | 'finished' | 'failed' | 'interrupted' | 'ended';
 
 export interface LiveSession {
-  provider: Provider;
+  provider: Provider | 'shell';
   sessionId: string;
   parentSessionId?: string;
   displayTitle?: string;
+  projectLabel?: string;
+  source?: 'hook' | 'rollout' | 'agyfeed' | 'fleet' | 'shell';
+  progress?: { step: number; total?: number };
+  heartbeatAt?: string;
   status: SessionStatus;
   startedAt: string;
   last: Pick<AgentEvent, 'kind' | 'sourceEvent' | 'occurredAt'>;

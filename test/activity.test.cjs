@@ -18,7 +18,10 @@ const cli = resolve(__dirname, '../dist/runtime/cli.js');
 async function tempHome(t) {
   const home = await mkdtemp(join(tmpdir(), 'AgentDeck activity '));
   t.after(() => rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
-  return { home, env: { ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude') } };
+  return { home, env: {
+    ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'),
+    CLAUDE_CONFIG_DIR: join(home, 'claude'), FLEET_DIR: join(home, 'fleet'),
+  } };
 }
 
 function runCli(env, ...args) {
@@ -166,6 +169,54 @@ test('dashboard activity refreshes on new events and persists only changed alert
   const secondToken = await readFile(eventChangePath(home), 'utf8');
   assert.match(secondToken, /^\d+-[a-f0-9-]{36}$/);
   assert.notEqual(secondToken, firstToken);
+});
+
+test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook event', async t => {
+  const { home, env } = await tempHome(t);
+  const original = Object.fromEntries(['AGENTDECK_HOME', 'FLEET_DIR'].map(key => [key, process.env[key]]));
+  for (const key of Object.keys(original)) process.env[key] = env[key];
+  const messages = [];
+  const panel = new ActivityPanel(message => messages.push(message));
+  t.after(() => {
+    panel.setVisible(false);
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const jobs = join(env.FLEET_DIR, 'jobs');
+  await mkdir(jobs, { recursive: true });
+  const path = join(jobs, 'build.json');
+  const started = Math.floor(Date.now() / 1000) - 30;
+  const build = { id: 'build', agent: 'shell', state: 'running', started, beat: started + 20,
+    step: 2, total: 4, title: 'private prompt', note: 'private command', cwd: 'C:\\private\\Dashboard' };
+  const bytes = JSON.stringify(build);
+  await Promise.all([
+    writeFile(path, bytes),
+    writeFile(join(jobs, 'relay.json'), JSON.stringify({ ...build, id: 'relay', agent: 'agy', state: 'failed' })),
+    writeFile(join(jobs, 'retired.json'), JSON.stringify({ ...build, id: 'retired', state: 'done', started: 100, beat: 101 })),
+    writeFile(join(jobs, 'broken.json'), '{'),
+    writeFile(join(jobs, 'wrong-id.json'), bytes),
+  ]);
+  const rows = runCli(env, 'sessions');
+  assert.deepEqual(rows.map(row => [row.sessionId, row.provider, row.source, row.status]), [
+    ['fleet:build', 'shell', 'shell', 'active'], ['fleet:relay', 'antigravity', 'fleet', 'failed'],
+  ]);
+  assert.equal(rows[0].projectLabel, 'Dashboard');
+  assert.deepEqual(rows[0].progress, { step: 2, total: 4 });
+  assert.equal(rows[0].heartbeatAt, new Date(build.beat * 1000).toISOString());
+  assert.doesNotMatch(JSON.stringify(rows), /private/);
+  assert.equal(await readFile(path, 'utf8'), bytes);
+  panel.selectTab('live');
+  panel.setVisible(true);
+  await eventually(() => messages.find(message => message.type === 'live' && message.rows[0]?.status === 'active'));
+  const tokenPath = eventChangePath(home);
+  await assert.rejects(stat(tokenPath), { code: 'ENOENT' });
+  const finished = JSON.stringify({ ...build, state: 'done', step: 4, beat: started + 21 });
+  await writeFile(path, finished);
+  await eventually(() => messages.find(message => message.type === 'live' && message.rows[0]?.status === 'finished'));
+  await assert.rejects(stat(tokenPath), { code: 'ENOENT' });
+  assert.equal(await readFile(path, 'utf8'), finished);
 });
 
 test('stores and alerts on separate subagent turns without a turn ID, while deduplicating lifecycle events', async t => {

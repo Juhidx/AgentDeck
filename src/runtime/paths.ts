@@ -27,3 +27,7 @@ export function antigravityHomes(override = process.env.ANTIGRAVITY_HOME ?? ''):
 export function agentDeckHome(): string {
   return resolve(process.env.AGENTDECK_HOME || join(homedir(), '.agentdeck'));
 }
+
+export function fleetDir(): string {
+  return resolve(process.env.FLEET_DIR || join(homedir(), '.fleet'));
+}

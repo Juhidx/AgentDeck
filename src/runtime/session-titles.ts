@@ -8,7 +8,7 @@ import { listAntigravityTranscripts, readAntigravityTranscriptPrompt } from './s
 import { listCodexRollouts, rolloutSessionId } from './sources/codex-source';
 
 type TitleProvider = 'codex' | 'claude' | 'antigravity';
-export type TitleCandidate = Pick<LiveSession, 'provider' | 'sessionId' | 'parentSessionId'>;
+export type TitleCandidate = Pick<LiveSession, 'provider' | 'sessionId' | 'parentSessionId' | 'source'>;
 const maxTranscriptBytes = 512 * 1024;
 const maxTitleCharacters = 80;
 
@@ -17,7 +17,8 @@ export function titleKey(row: Pick<LiveSession, 'provider' | 'sessionId'>): stri
 }
 
 export function supportsTitle(row: TitleCandidate): row is TitleCandidate & { provider: TitleProvider } {
-  return !row.parentSessionId && (row.provider === 'codex' || row.provider === 'claude' || row.provider === 'antigravity') &&
+  return row.source !== 'fleet' && !row.parentSessionId &&
+    (row.provider === 'codex' || row.provider === 'claude' || row.provider === 'antigravity') &&
     eventIdentifier(row.sessionId) !== undefined;
 }
 
