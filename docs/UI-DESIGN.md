@@ -159,7 +159,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
   - Displays the **soonest-expiring** `UsageResetGrant` by default (label + local expiration date/time + timezone).
   - Dropdown reveals all remaining available grants sorted by soonest expiration.
   - **Hides completely** when `resetGrants.length === 0` or the provider opt-in is off (never renders an empty box).
-- **Context section** (shown on the active account card): Model + effort label, `% · usedTokens / capacityTokens`, blue bar, dropdown of up to **10 recent conversations** (`Latest: {sanitized title}`), and `{leftTokens} left`.
+- **Context section** (shown on the active account card when attribution is verified): Model + effort label, `% · usedTokens / capacityTokens`, blue bar, dropdown of up to **10 recent conversations** (`Latest: {sanitized title}`), and `{leftTokens} left`. Rollout and status-line context without verified account attribution stays in the provider's `Local profile` section.
 - **Multi-Account controls**:
   - Active account cards display a green `Active` badge; non-active saved account cards display a one-click `Switch` button in their header.
   - A compact `Accounts` action in the `Quotas` header (next to `Refresh`) opens the **Multi-Account Manager Drawer** for adding via OAuth, importing, locking, configuring auto-switch, or backup/restore.

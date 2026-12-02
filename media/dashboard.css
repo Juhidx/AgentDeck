@@ -72,6 +72,33 @@ h2 {
   border-top: 1px solid var(--vscode-sideBarSectionHeader-border, transparent);
 }
 
+.saved-quota-card {
+  border: 1px solid var(--vscode-sideBarSectionHeader-border, var(--vscode-panel-border));
+  margin-bottom: 0.55rem;
+  padding: 0.55rem;
+}
+
+.saved-quota-card summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.saved-quota-card > details > summary {
+  margin-bottom: 0.35rem;
+}
+
+.saved-quota-card > details[open] + .saved-quota-preview { display: none; }
+.saved-quota-preview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr));
+  gap: 0.5rem;
+}
+
+.saved-quota-preview .quota {
+  padding: 0.25rem 0 0;
+  border: 0;
+}
+
 .conversation-context select {
   max-width: 100%;
   font: inherit;

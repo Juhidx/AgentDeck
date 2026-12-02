@@ -139,7 +139,7 @@
       },
       {
         "command": "agentDeck.refreshAll",
-        "title": "AgentDeck: Refresh All Quota Providers"
+        "title": "AgentDeck: Refresh All Providers & Accounts"
       },
       {
         "command": "agentDeck.copilot.signIn",

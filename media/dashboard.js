@@ -8,6 +8,10 @@ const antigravityQuota = document.getElementById('antigravity-quota');
 const antigravityReading = document.getElementById('antigravity-quota-reading');
 const refresh = document.getElementById('refresh');
 const refreshFeedback = document.getElementById('refresh-feedback');
+const savedQuotaProviders = [
+  { provider: 'codex', container: document.getElementById('codex-saved-quotas'), heading: document.getElementById('codex-profile-heading') },
+  { provider: 'claude', container: document.getElementById('claude-saved-quotas'), heading: document.getElementById('claude-profile-heading') },
+];
 const selectedConversations = new Map();
 const contextSnapshots = new Map();
 const contextTitles = new Map();
@@ -51,7 +55,7 @@ function describeDuration(window) {
   return `${window.durationMinutes} minutes`;
 }
 
-function renderWindow(window, pace, name = describeDuration(window), usageText = `${Math.round(window.usedPercent)}% used`) {
+function renderWindow(window, pace, name = describeDuration(window), usageText = `${Math.round(window.usedPercent)}% used`, showReset = true) {
   const reset = window.resetsAt ? new Date(window.resetsAt) : null;
   const resetDue = reset !== null && reset.getTime() <= Date.now();
   const group = document.createElement('div');
@@ -87,7 +91,7 @@ function renderWindow(window, pace, name = describeDuration(window), usageText =
     group.append(track);
   }
 
-  if (reset) {
+  if (reset && showReset) {
     const description = document.createElement('p');
     description.className = 'muted';
     description.textContent = `${resetDue ? 'Scheduled reset was' : 'Resets'} ${reset.toLocaleString()}`;
@@ -115,6 +119,12 @@ window.addEventListener('message', ({ data: snapshot }) => {
     refreshFeedback.hidden = false;
     return;
   }
+  if (snapshot?.type === 'quotas:update') {
+    renderSavedQuotas(snapshot.cards);
+    refresh.disabled = false;
+    refreshFeedback.hidden = true;
+    return;
+  }
   if (snapshot?.type === 'context-titles' || snapshot?.type === 'clear-titles') {
     const providers = snapshot.type === 'clear-titles' ? [...contextTitles.keys()] : [snapshot.provider];
     for (const provider of providers) {
@@ -139,11 +149,80 @@ window.addEventListener('message', ({ data: snapshot }) => {
   if (!snapshot || (snapshot.provider !== 'codex' && snapshot.provider !== 'claude')) return;
   if (snapshot.provider === 'codex') {
     contextSnapshots.set(snapshot.provider, snapshot);
-    refresh.disabled = false;
-    refreshFeedback.hidden = true;
   }
   renderQuotaSnapshot(snapshot);
 });
+
+function renderSavedQuotas(cards) {
+  for (const { provider, container, heading } of savedQuotaProviders) {
+    const accounts = cards.filter(card => card.provider === provider);
+    const previous = new Map([...container.querySelectorAll('details[data-account-id]')].map(panel => [panel.dataset.accountId, panel]));
+    const focused = document.activeElement?.closest('details[data-account-id]');
+    const panels = accounts.map(card => renderSavedQuota(card, previous.get(card.accountId)?.open));
+    container.replaceChildren(...panels);
+    heading.hidden = accounts.length === 0;
+    if (focused && previous.get(focused.dataset.accountId) === focused) {
+      const index = accounts.findIndex(card => card.accountId === focused.dataset.accountId);
+      panels[index]?.querySelector('summary')?.focus();
+    }
+  }
+}
+
+function renderSavedQuota(card, open = card.isActive) {
+  const group = document.createElement('div');
+  group.className = 'saved-quota-card';
+  const details = document.createElement('details');
+  details.dataset.accountId = card.accountId;
+  details.open = open;
+  const summary = document.createElement('summary');
+  const label = document.createElement('strong');
+  label.textContent = card.accountLabel;
+  summary.append(label);
+  if (card.isActive) {
+    const active = document.createElement('span');
+    active.className = 'badge';
+    active.textContent = 'Active';
+    summary.append(active);
+  }
+  if (card.planTier) summary.append(` · ${card.planTier}`);
+  details.append(summary);
+
+  const preview = document.createElement('div');
+  preview.className = 'saved-quota-preview';
+  const noData = { 'auth-required': 'Sign-in required.', unreadable: 'Could not read quota data.', unavailable: 'Quota service unavailable.' };
+  if (card.windows.length) {
+    for (const quota of card.windows) {
+      const pace = card.pace?.[quota.kind];
+      details.append(renderWindow(quota, pace));
+      preview.append(renderWindow(quota, pace, undefined, undefined, false));
+    }
+  } else {
+    const message = noData[card.status] ?? 'No quota reading.';
+    const note = document.createElement('p');
+    note.className = 'muted';
+    note.textContent = message;
+    details.append(note);
+    preview.append(message);
+  }
+
+  const grants = renderResetGrants(card.resetGrants);
+  if (grants) details.append(grants);
+  if (card.observedAt) {
+    const observed = document.createElement('p');
+    observed.className = 'muted';
+    const source = card.source === 'cached-inactive' ? 'Cached reading' : 'Last received';
+    observed.textContent = `${source} ${new Date(card.observedAt).toLocaleString()}`;
+    details.append(observed);
+  }
+  if (card.hint) {
+    const hint = document.createElement('p');
+    hint.className = 'muted';
+    hint.textContent = card.hint;
+    details.append(hint);
+  }
+  group.append(details, preview);
+  return group;
+}
 
 function renderCopilotQuota(snapshot) {
   copilotQuota.hidden = snapshot.disabled === true;
@@ -314,7 +393,7 @@ function renderContext(context, provider) {
 
 refresh.addEventListener('click', () => {
   refresh.disabled = true;
-  vscode.postMessage('refresh');
+  vscode.postMessage({ type: 'quotas:refresh' });
 });
 
 selectTab(tabs.find(tab => tab.id === vscode.getState()?.selectedTab) ?? tabs[0]);

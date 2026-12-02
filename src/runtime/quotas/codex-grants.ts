@@ -6,7 +6,7 @@ import { parseCodexSnapshot, sharedCodexQuotas } from '../quota-cache';
 import { defaultQuotaAccount, quotaSnapshotPath } from '../quota-scope';
 import { codexTokenClaims } from '../sources/codex-auth';
 import { availableGrants, cachedGrants, fetchUsage, readProviderJson, usageGrant, usageRequestTimeoutMs, usageRetryAt, usageTimestamp, validBearer } from './provider-usage';
-import { ReadQuotaCredential, SavedQuotaReader, SavedQuotaReading } from './saved-accounts';
+import { ReadQuotaCredential, SavedQuotaReader, SavedQuotaReading, SavedQuotaRefresh } from './saved-accounts';
 import { SharedQuotaCache } from './shared-cache';
 
 const grantEndpoint = 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits';
@@ -28,11 +28,18 @@ export class CodexQuotaCollector implements SavedQuotaReader {
 
   constructor(private readonly options: CodexGrantOptions = {}) {}
 
-  async collect(force = false): Promise<CodexQuotaSnapshot> {
-    const [local, remote] = await Promise.all([sharedCodexQuotas(force), this.readGrants(force)]);
+  async collect(force = false, savedActive?: SavedQuotaRefresh['active']): Promise<CodexQuotaSnapshot> {
+    const [local, remote] = await Promise.all([sharedCodexQuotas(force), this.readProfileGrants(force, savedActive)]);
     if (remote.status !== 'available' || !remote.resetGrants?.length || !this.enabled()) return local;
     if (local.status !== 'available') return remote;
     return { ...local, resetGrants: remote.resetGrants };
+  }
+
+  private async readProfileGrants(force: boolean, savedActive?: SavedQuotaRefresh['active']): Promise<CodexQuotaSnapshot> {
+    if (!this.enabled()) return noGrants;
+    const active = await savedActive;
+    if (!active) return this.readGrants(force);
+    return active.observedAt && active.resetGrants ? codexGrantSnapshot(active.resetGrants, active.observedAt) : noGrants;
   }
 
   async readGrants(force = false): Promise<CodexQuotaSnapshot> {

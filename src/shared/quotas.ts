@@ -117,6 +117,24 @@ export interface AccountQuotaCardSnapshot {
   hint?: string;
 }
 
+export type ProfileQuotaCardSnapshot = UsageQuotaSnapshot & {
+  schemaVersion: 1;
+  accountId: 'default';
+  accountLabel: string;
+  isActive: true;
+};
+
+export interface QuotaRefreshResult {
+  profiles: QuotaSnapshots;
+  accounts: AccountQuotaCardSnapshot[];
+}
+
+export interface SavedQuotasUpdate {
+  type: 'quotas:update';
+  cards: (AccountQuotaCardSnapshot & { pace?: Partial<Record<string, QuotaPace>> })[];
+  updatedAt: string;
+}
+
 export const quotaProviderNames = {
   codex: 'Codex', claude: 'Claude', copilot: 'Copilot', antigravity: 'Antigravity',
 } satisfies Record<QuotaProvider, string>;

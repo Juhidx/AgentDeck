@@ -4,11 +4,12 @@ const { test } = require('node:test');
 const { QuotaRefreshScheduler } = require('../dist/extension/quota-refresh');
 
 const settings = { activeIntervalMs: 60_000, pauseWhenUnfocused: true };
-const empty = {
+const emptyProfiles = {
   codex: { provider: 'codex', status: 'no-data' }, claude: { provider: 'claude', status: 'no-data' },
   copilot: { provider: 'copilot', status: 'auth-required' },
   antigravity: { provider: 'antigravity', status: 'unavailable' },
 };
+const empty = { profiles: emptyProfiles, accounts: [] };
 
 function fakeClock() {
   let time = Date.UTC(2026, 11, 1, 8);
@@ -55,7 +56,7 @@ test('one refresh loop pauses on blur, refreshes on focus and honors cadence cha
   assert.equal(calls.length, 4);
 });
 
-test('the earliest reset triggers a forced read and an expired reading backs off', async () => {
+test('a live saved account reset triggers refresh and backoff while cached-only cards are ignored', async () => {
   const clock = fakeClock();
   const calls = [];
   const reset = clock.now() + 10_000;
@@ -65,8 +66,11 @@ test('the earliest reset triggers a forced read and an expired reading backs off
   const scheduler = new QuotaRefreshScheduler(async force => {
     calls.push(force);
     return {
-      ...empty, codex: quota('codex', reset + 3600_000), claude: quota('claude', reset + 3600_000),
-      copilot: quota('copilot', calls.length < 4 ? reset : reset + 3600_000),
+      profiles: { ...emptyProfiles, codex: quota('codex', reset + 3600_000), copilot: quota('copilot', reset + 3600_000) },
+      accounts: [
+        { ...quota('claude', reset - 60_000), source: 'cached-inactive' },
+        { ...quota('codex', calls.length < 4 ? reset : reset + 3600_000), source: 'oauth-api' },
+      ],
     };
   }, settings, true, clock);
   await scheduler.refresh(false);

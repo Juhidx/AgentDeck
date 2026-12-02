@@ -9,7 +9,8 @@ import { CodexQuotaCollector } from '../runtime/quotas/codex-grants';
 import { CopilotAuth, readGhToken, readLocalCopilotToken } from '../runtime/quotas/copilot-auth';
 import { CopilotQuotaCollector } from '../runtime/quotas/copilot';
 import { createQuotaCollectorRegistry } from '../runtime/quotas/registry';
-import { QuotaSnapshots, quotaProviderNames, summarizeQuotaWindows } from '../shared/quotas';
+import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult, quotaProviderNames,
+  summarizeQuotaWindows } from '../shared/quotas';
 import { readEditorGitHubToken, signInToGitHub } from './copilot-auth';
 import { Dashboard } from './dashboard';
 import { EditorFocusReporter } from './focus';
@@ -41,15 +42,15 @@ export function activate(context: vscode.ExtensionContext): void {
     },
   });
   const scheduler = new QuotaRefreshScheduler(async force => {
-    const snapshots = await registry.collectAll(force);
-    const readings = await Promise.all(Object.values(snapshots).map(async snapshot => ({
-      snapshot, history: await registry.readHistory(snapshot.provider, snapshot),
-    })));
+    const result = await registry.collectWithSavedAccounts(force, (snapshot, history) => {
+      if (!disposed) dashboard.update(snapshot, history);
+    });
+    const readings = await Promise.all(result.accounts.map(async card => ({ card, history: await registry.readAccountHistory(card) })));
     if (!disposed) {
-      for (const { snapshot, history } of readings) dashboard.update(snapshot, history);
-      updateStatus(status, snapshots);
+      dashboard.updateSavedAccounts(readings);
+      updateStatus(status, result);
     }
-    return snapshots;
+    return result;
   }, refreshSettings(), vscode.window.state.focused);
   const onRefreshFailure = () => {
     if (!disposed) dashboard.refreshFailed();
@@ -78,8 +79,8 @@ export function activate(context: vscode.ExtensionContext): void {
     dashboard.onRefresh(() => void scheduler.refresh().catch(onRefreshFailure)),
     dashboard,
     vscode.commands.registerCommand('agentDeck.open', () => vscode.commands.executeCommand('agentDeck.dashboard.focus')),
-    vscode.commands.registerCommand('agentDeck.refresh', async () => (await scheduler.refresh()).codex),
-    vscode.commands.registerCommand('agentDeck.refreshAll', () => scheduler.refresh()),
+    vscode.commands.registerCommand('agentDeck.refresh', async () => (await scheduler.refresh()).profiles.codex),
+    vscode.commands.registerCommand('agentDeck.refreshAll', async () => quotaCards(await scheduler.refresh())),
     vscode.commands.registerCommand('agentDeck.copilot.signIn', async () => {
       if (!copilotEnabled() || disposed) return;
       try {
@@ -130,19 +131,44 @@ function refreshSettings(): QuotaRefreshSettings {
   };
 }
 
-function updateStatus(status: vscode.StatusBarItem, snapshots: QuotaSnapshots): void {
+function quotaCards(result: QuotaRefreshResult): (ProfileQuotaCardSnapshot | AccountQuotaCardSnapshot)[] {
+  return Object.values(result.profiles).flatMap((snapshot): (ProfileQuotaCardSnapshot | AccountQuotaCardSnapshot)[] => {
+    if ('disabled' in snapshot && snapshot.disabled) return [];
+    const accounts = result.accounts.filter(card => card.provider === snapshot.provider);
+    if (accounts.some(card => card.isActive)) return accounts;
+    return [
+      { ...snapshot, schemaVersion: 1, accountId: 'default', accountLabel: quotaProviderNames[snapshot.provider], isActive: true },
+      ...accounts,
+    ];
+  });
+}
+
+function updateStatus(status: vscode.StatusBarItem, result: QuotaRefreshResult): void {
   const labels: string[] = [];
   const details: string[] = [];
-  for (const snapshot of Object.values(snapshots)) {
-    if (snapshot.status !== 'available') continue;
+  for (const snapshot of Object.values(result.profiles)) {
     const name = quotaProviderNames[snapshot.provider];
-    if (snapshot.windows.length) {
-      const summary = summarizeQuotaWindows(snapshot.windows);
+    const active = result.accounts.find(card => card.provider === snapshot.provider && card.isActive &&
+      card.status === 'available' && card.source === 'oauth-api' && card.windows.length > 0);
+    const windows = active?.windows ?? (snapshot.status === 'available' ? snapshot.windows : []);
+    if (windows.length) {
+      const summary = summarizeQuotaWindows(windows);
       labels.push(summary.usedPercent === null ? `${name} reset due` : `${name} ${Math.round(summary.usedPercent)}% used`);
-    } else if (snapshot.provider === 'claude' && snapshot.context) {
+    } else if (snapshot.provider === 'claude' && snapshot.status === 'available' && snapshot.context) {
       labels.push(`${name} context ${Math.round(snapshot.context.usedPercent)}%`);
     }
-    details.push(`${name} last received ${new Date(snapshot.observedAt).toLocaleString()}`);
+    if (snapshot.status === 'available') {
+      const scope = result.accounts.some(card => card.provider === snapshot.provider) ? ' local profile' : '';
+      details.push(`${name}${scope} last received ${new Date(snapshot.observedAt).toLocaleString()}`);
+    }
+  }
+  for (const card of result.accounts) {
+    const label = `${quotaProviderNames[card.provider]} (${card.accountLabel})${card.isActive ? ' · Active' : ''}`;
+    const summary = summarizeQuotaWindows(card.windows);
+    const usage = summary.usedPercent !== null ? `${Math.round(summary.usedPercent)}% used` : card.windows.length ? 'Reset due' : 'Quota unavailable';
+    const received = card.observedAt ? ` · ${new Date(card.observedAt).toLocaleString()}` : '';
+    const cached = card.source === 'cached-inactive' && card.observedAt ? ' · Cached' : '';
+    details.push(`${label} · ${usage}${cached}${received}`);
   }
   status.text = `$(dashboard) ${labels.length ? labels.join(' · ') : 'AgentDeck'}`;
   status.tooltip = details.length ? details.join('\n') : 'No recent quota readings';

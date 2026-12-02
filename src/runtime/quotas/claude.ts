@@ -9,7 +9,7 @@ import { rememberQuotaResets } from '../quota-resets';
 import { defaultQuotaAccount, quotaSnapshotPath } from '../quota-scope';
 import { claudeGrantUsageUrl, claudeUsageUrl, curlClaudeUsage, readClaudeCredentials } from './claude-transport';
 import { UsageResponse, availableGrants, cachedGrants, fetchUsage, usageGrant, usageRetryAt, usageTimestamp, validBearer } from './provider-usage';
-import { ReadQuotaCredential, SavedQuotaReader, SavedQuotaReading } from './saved-accounts';
+import { ReadQuotaCredential, SavedQuotaReader, SavedQuotaReading, SavedQuotaRefresh } from './saved-accounts';
 import { SharedQuotaCache } from './shared-cache';
 
 const noUsage: ClaudeQuotaSnapshot = { provider: 'claude', status: 'no-data' };
@@ -30,12 +30,12 @@ export class ClaudeQuotaCollector implements SavedQuotaReader {
 
   constructor(private readonly options: ClaudeUsageOptions = {}) {}
 
-  async collect(force = false): Promise<ClaudeQuotaSnapshot> {
+  async collect(force = false, savedActive?: SavedQuotaRefresh['active']): Promise<ClaudeQuotaSnapshot> {
     const home = this.options.home ?? agentDeckHome();
     const profile = this.options.profile ?? claudeHome();
     const [local, remote] = await Promise.all([
       readClaudeQuotas(home, profile),
-      this.readUsage(force, home, profile),
+      this.readProfileUsage(force, home, profile, savedActive),
     ]);
     if (remote.status !== 'available' || !this.enabled()) return local;
     if (local.status !== 'available') return remote;
@@ -45,6 +45,20 @@ export class ClaudeQuotaCollector implements SavedQuotaReader {
       ...remote, windows, observedAt: remote.windows.length ? remote.observedAt : local.observedAt,
       ...(local.context && { context: local.context }),
     };
+  }
+
+  private async readProfileUsage(force: boolean, home: string, profile: string,
+    savedActive?: SavedQuotaRefresh['active']): Promise<ClaudeQuotaSnapshot> {
+    if (!this.enabled()) return noUsage;
+    const active = await savedActive;
+    if (!active) return this.readUsage(force, home, profile);
+    if (active.source !== 'oauth-api' || active.status !== 'available' || !active.observedAt) return noUsage;
+    const snapshot = claudeUsageSnapshot(active.windows, active.resetGrants ?? [], active.observedAt);
+    if (snapshot.status === 'available' && snapshot.windows.length && this.enabled()) {
+      await this.recordProfileUsage(snapshot, home, profile);
+      await this.scheduleProfileResets(snapshot, home, profile);
+    }
+    return snapshot;
   }
 
   async readSaved(accountId: string, readCredential: ReadQuotaCredential, force: boolean): Promise<SavedQuotaReading> {
@@ -108,18 +122,26 @@ export class ClaudeQuotaCollector implements SavedQuotaReader {
       const retryAt = usageRetryAt(result, now);
       if (result.status !== 200) return { snapshot: noUsage, ...(retryAt && { retryAt }) };
       const reading = normalizeClaudeUsage(result.data, now);
-      if (reading.status === 'available' && reading.windows.length) {
-        await new QuotaHistory(home, clock).record(reading, profile).catch(() => undefined);
-        await checkLowQuota(reading, profile, home, defaultQuotaAccount, now).catch(() => undefined);
-      }
+      if (reading.status === 'available' && reading.windows.length) await this.recordProfileUsage(reading, home, profile);
       return { snapshot: reading };
     }, scope);
     if (!enabled() || snapshot.status !== 'available') return noUsage;
     if (snapshot.windows.length) {
-      await rememberQuotaResets(snapshot, profile, home, clock()).catch(() => undefined);
-      await startQuotaResetWatcher(home).catch(() => undefined);
+      await this.scheduleProfileResets(snapshot, home, profile);
     }
     return claudeUsageSnapshot(snapshot.windows, availableGrants(snapshot.resetGrants ?? [], clock()), snapshot.observedAt);
+  }
+
+  private async recordProfileUsage(snapshot: ClaudeQuotaSnapshot, home: string, profile: string): Promise<void> {
+    const clock = this.options.clock ?? Date.now;
+    await new QuotaHistory(home, clock).record(snapshot, profile).catch(() => undefined);
+    await checkLowQuota(snapshot, profile, home, defaultQuotaAccount, clock()).catch(() => undefined);
+  }
+
+  private async scheduleProfileResets(snapshot: ClaudeQuotaSnapshot, home: string, profile: string): Promise<void> {
+    const clock = this.options.clock ?? Date.now;
+    await rememberQuotaResets(snapshot, profile, home, clock()).catch(() => undefined);
+    await startQuotaResetWatcher(home).catch(() => undefined);
   }
 
   private enabled(): boolean {

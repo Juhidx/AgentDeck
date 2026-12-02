@@ -1,4 +1,5 @@
-import { QuotaProvider, QuotaProviderSnapshot, QuotaSample, QuotaSnapshots } from '../../shared/quotas';
+import { AccountQuotaCardSnapshot, QuotaProvider, QuotaProviderSnapshot, QuotaRefreshResult, QuotaSample, QuotaSnapshots,
+  UsageQuotaSnapshot } from '../../shared/quotas';
 import { ClaudeCredentialFile, CodexCredentialFile } from '../accounts/credentials';
 import { FileAccountVault } from '../accounts/vault';
 import { agentDeckHome, claudeHome, codexHome } from '../paths';
@@ -7,10 +8,10 @@ import { AntigravityQuotaCollector } from './antigravity';
 import { ClaudeQuotaCollector } from './claude';
 import { CodexQuotaCollector } from './codex-grants';
 import { CopilotQuotaCollector } from './copilot';
-import { SavedAccountQuotas } from './saved-accounts';
+import { SavedAccountQuotas, SavedQuotaRefresh } from './saved-accounts';
 
 interface QuotaCollector<P extends QuotaProvider> {
-  collect(force: boolean): Promise<QuotaProviderSnapshot<P>>;
+  collect(force: boolean, savedActive?: SavedQuotaRefresh['active']): Promise<QuotaProviderSnapshot<P>>;
   readHistory?(snapshot: QuotaProviderSnapshot<P>): Promise<QuotaSample[]>;
   saved?: SavedAccountQuotas;
 }
@@ -27,13 +28,30 @@ export class QuotaCollectorRegistry {
     return Object.hasOwn(this.collectors, provider);
   }
 
-  async collect<P extends QuotaProvider>(provider: P, force = false): Promise<QuotaProviderSnapshot<P>> {
+  async collect<P extends QuotaProvider>(provider: P, force = false, savedActive?: SavedQuotaRefresh['active']): Promise<QuotaProviderSnapshot<P>> {
     try {
-      return await this.collectors[provider].collect(force);
+      return await this.collectors[provider].collect(force, savedActive);
     } catch {
       this.onFailure(provider);
       return { provider, status: 'unreadable' } as QuotaProviderSnapshot<P>;
     }
+  }
+
+  async collectWithSavedAccounts(force: boolean, onProfile: (snapshot: UsageQuotaSnapshot, history: QuotaSample[]) => void): Promise<QuotaRefreshResult> {
+    const providers = Object.keys(this.collectors).filter(provider => this.has(provider));
+    const results = await Promise.all(providers.map(async provider => {
+      const saved = await this.collectors[provider].saved?.refreshSet(force).catch(() => {
+        this.onFailure(provider);
+        return undefined;
+      });
+      const snapshot = await this.collect(provider, force, saved?.active);
+      onProfile(snapshot, await this.readHistory(provider, snapshot));
+      return { snapshot, accounts: await saved?.accounts ?? [] };
+    }));
+    return {
+      profiles: Object.fromEntries(results.map(({ snapshot }) => [snapshot.provider, snapshot])) as QuotaSnapshots,
+      accounts: results.flatMap(result => result.accounts),
+    };
   }
 
   async collectAll(force: boolean): Promise<QuotaSnapshots> {
@@ -44,6 +62,10 @@ export class QuotaCollectorRegistry {
 
   savedAccounts(provider: QuotaProvider): SavedAccountQuotas | undefined {
     return this.collectors[provider].saved;
+  }
+
+  async readAccountHistory(card: AccountQuotaCardSnapshot): Promise<QuotaSample[]> {
+    return await this.savedAccounts(card.provider)?.readHistory(card.accountId) ?? [];
   }
 
   async readHistory<P extends QuotaProvider>(provider: P, snapshot: QuotaProviderSnapshot<P>): Promise<QuotaSample[]> {
@@ -71,11 +93,11 @@ export function createQuotaCollectorRegistry({
   const history = new QuotaHistory(home);
   return new QuotaCollectorRegistry({
     codex: {
-      collect: force => codex.collect(force), readHistory: () => history.read('codex', codexHome()),
+      collect: (force, active) => codex.collect(force, active), readHistory: () => history.read('codex', codexHome()),
       saved: new SavedAccountQuotas(new FileAccountVault(new CodexCredentialFile(), home), codex, codexHome(), history),
     },
     claude: {
-      collect: force => claude.collect(force), readHistory: () => history.read('claude', claudeHome()),
+      collect: (force, active) => claude.collect(force, active), readHistory: () => history.read('claude', claudeHome()),
       saved: new SavedAccountQuotas(new FileAccountVault(new ClaudeCredentialFile(), home), claude, claudeHome(), history),
     },
     copilot,

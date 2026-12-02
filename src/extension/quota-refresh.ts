@@ -1,4 +1,4 @@
-import { QuotaSnapshots } from '../shared/quotas';
+import { QuotaRefreshResult } from '../shared/quotas';
 
 export interface QuotaRefreshSettings {
   activeIntervalMs: number;
@@ -10,27 +10,28 @@ const systemTimers = { now: Date.now, set: setTimeout, clear: clearTimeout };
 
 export class QuotaRefreshScheduler {
   private timer: NodeJS.Timeout | undefined;
-  private pending: Promise<QuotaSnapshots> | undefined;
+  private pending: Promise<QuotaRefreshResult> | undefined;
   private completedAt: number | undefined;
   private nextReset: number | undefined;
   private retryDelay: number | undefined;
   private disposed = false;
 
   constructor(
-    private readonly collect: (force: boolean) => Promise<QuotaSnapshots>,
+    private readonly collect: (force: boolean) => Promise<QuotaRefreshResult>,
     private settings: QuotaRefreshSettings,
     private focused: boolean,
     private readonly timers = systemTimers,
   ) {}
 
-  refresh(force = true): Promise<QuotaSnapshots> {
+  refresh(force = true): Promise<QuotaRefreshResult> {
     if (this.pending) return this.pending;
     this.clearTimer();
     this.pending = this.collect(force).then(result => {
       const now = this.timers.now();
       let next = Infinity;
       let expired = false;
-      for (const snapshot of Object.values(result)) {
+      const liveAccounts = result.accounts.filter(card => card.source === 'oauth-api');
+      for (const snapshot of [...Object.values(result.profiles), ...liveAccounts]) {
         if (snapshot.status !== 'available') continue;
         for (const window of snapshot.windows) {
           const reset = Date.parse(window.resetsAt ?? '');

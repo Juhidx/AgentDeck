@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import { object } from '../runtime/files';
 import { titleKey } from '../runtime/session-titles';
-import { QuotaPace, QuotaSample, UsageQuotaSnapshot, calculateQuotaPace, quotaSeriesKey } from '../shared/quotas';
+import { AccountQuotaCardSnapshot, QuotaPace, QuotaSample, SavedQuotasUpdate, UsageQuotaSnapshot,
+  calculateQuotaPace, quotaSeriesKey } from '../shared/quotas';
 import { ActivityPanel } from './activity';
 
 type DashboardQuota = UsageQuotaSnapshot & { pace?: Partial<Record<string, QuotaPace>> };
@@ -11,6 +12,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   readonly onRefresh = this.refreshRequested.event;
   private view: vscode.WebviewView | undefined;
   private readonly quotas = new Map<UsageQuotaSnapshot['provider'], DashboardQuota>();
+  private savedQuotas: SavedQuotasUpdate | undefined;
   private readonly activity: ActivityPanel;
   private readonly titleSettings = vscode.workspace.onDidChangeConfiguration(event => {
     if (event.affectsConfiguration('agentDeck.live')) this.loadTitleOptions();
@@ -39,6 +41,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       if (message === 'copilot-sign-in') void vscode.commands.executeCommand('agentDeck.copilot.signIn');
       if (message === 'title-settings') void vscode.commands.executeCommand('workbench.action.openSettings', 'agentDeck.live');
       const request = object(message);
+      if (request?.type === 'quotas:refresh') this.refreshRequested.fire();
       if (request?.type === 'select-tab' && typeof request.tab === 'string') this.activity.selectTab(request.tab);
       if (request?.type === 'save-alert-settings') void this.activity.saveSettings(request.settings);
     });
@@ -62,6 +65,21 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     const activity = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'activity.js'));
     const style = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'dashboard.css'));
     view.webview.html = dashboardHtml(view.webview.cspSource, script.toString(), activity.toString(), style.toString());
+  }
+
+  updateSavedAccounts(readings: { card: AccountQuotaCardSnapshot; history: QuotaSample[] }[]): void {
+    const cards = readings.map(({ card, history }) => {
+      const pace: Partial<Record<string, QuotaPace>> = {};
+      if (card.observedAt) {
+        for (const window of card.windows) {
+          const estimate = calculateQuotaPace(window, card.observedAt, history);
+          if (estimate) pace[quotaSeriesKey(window)] = estimate;
+        }
+      }
+      return { ...card, pace };
+    });
+    this.savedQuotas = { type: 'quotas:update', cards, updatedAt: new Date().toISOString() };
+    if (this.view) void this.view.webview.postMessage(this.savedQuotas);
   }
 
   update(snapshot: UsageQuotaSnapshot, history: readonly QuotaSample[] = []): void {
@@ -102,6 +120,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
 
   private sendSnapshot(): void {
     if (this.view) for (const snapshot of this.quotas.values()) void this.view.webview.postMessage(snapshot);
+    if (this.view && this.savedQuotas) void this.view.webview.postMessage(this.savedQuotas);
     this.publishContextTitles();
   }
 
@@ -148,11 +167,15 @@ function dashboardHtml(source: string, script: string, activity: string, style: 
   </nav>
   <main>
     <section id="quotas" role="tabpanel" aria-labelledby="tab-quotas">
-      <header><h2>Quota usage</h2><button id="refresh" type="button">Refresh</button></header>
+      <header><h2>Quota usage</h2><button id="refresh" type="button">Refresh All</button></header>
       <p id="refresh-feedback" class="muted" role="status" hidden></p>
       <h3>Codex</h3>
+      <div id="codex-saved-quotas" class="saved-quotas"></div>
+      <h4 id="codex-profile-heading" hidden>Local profile</h4>
       <div id="quota-reading" role="status">Reading local session logs…</div>
       <h3>Claude Code</h3>
+      <div id="claude-saved-quotas" class="saved-quotas"></div>
+      <h4 id="claude-profile-heading" hidden>Local profile</h4>
       <div id="claude-quota-reading" role="status">Reading local status line data…</div>
       <section id="copilot-quota" aria-labelledby="copilot-heading" hidden>
         <h3 id="copilot-heading">GitHub Copilot</h3>

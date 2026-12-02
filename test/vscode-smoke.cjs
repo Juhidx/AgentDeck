@@ -9,11 +9,25 @@ const { promisify } = require('node:util');
 const vscode = require('vscode');
 
 exports.run = async function () {
+  const fetchNetwork = global.fetch;
+  global.fetch = (input, options) => {
+    assert.equal(new URL(input).hostname, '127.0.0.1', 'Use a fixture for provider requests');
+    return fetchNetwork(input, options);
+  };
+  try {
+    await verifyExtension();
+  } finally {
+    global.fetch = fetchNetwork;
+  }
+};
+
+async function verifyExtension() {
   const extension = vscode.extensions.getExtension('juhidx.agentdeck');
   assert.ok(extension, 'AgentDeck should be installed in the test host');
   await extension.activate();
   assert.equal(extension.isActive, true);
 
+  let companion;
   if (process.env.AGENTDECK_SMOKE_BOOTSTRAP === '1') {
     const { installedRuntime, launcherPath } = loadedModule(extension, 'dist', 'runtime', 'install.js');
     let runtime;
@@ -24,6 +38,7 @@ exports.run = async function () {
     assert.ok(runtime, 'Extension should install the companion into the fixture home');
     assert.match(runtime.node, /[\\/]node(?:js)?(?:\.exe)?$/i);
     assert.match(await readFile(launcherPath(), 'utf8'), /current\.json/);
+    companion = { node: runtime.node, launcher: launcherPath() };
     console.log('AgentDeck bootstrapped the companion with standalone Node.');
     if (process.env.AGENTDECK_SMOKE_ACCOUNTS === '1') await verifyAccountImport(runtime.node, launcherPath());
   }
@@ -49,10 +64,9 @@ exports.run = async function () {
   }
   assert.equal(snapshot.status, 'available');
   assert.equal(snapshot.windows[0].usedPercent, 42);
-  const allQuotas = await vscode.commands.executeCommand('agentDeck.refreshAll');
+  const allQuotas = await refreshProfiles();
   assert.deepEqual(allQuotas.codex, snapshot);
   assert.equal(allQuotas.claude.provider, 'claude');
-  assert.equal(allQuotas.copilot.provider, 'copilot');
   assert.equal(allQuotas.antigravity.provider, 'antigravity');
   if (process.env.AGENTDECK_SMOKE_COPILOT === '1') {
     await verifyCopilot(extension, allQuotas.copilot);
@@ -191,6 +205,11 @@ exports.run = async function () {
   assert.equal(recovered.windows[0].usedPercent, 42);
   console.log('AgentDeck published a refresh failure and recovered on retry.');
 
+  if (process.env.AGENTDECK_SMOKE_SAVED_QUOTAS === '1') {
+    assert.ok(companion, 'Bootstrap the companion for saved-account smoke tests');
+    await verifySavedQuotas(extension, companion);
+  }
+
   if (process.env.AGENTDECK_SMOKE_SYNC === '1') {
     const pointer = join(process.env.AGENTDECK_HOME, 'runtime', 'current.json');
     for (let attempt = 0; attempt < 30; attempt++) {
@@ -203,7 +222,17 @@ exports.run = async function () {
     }
     assert.fail('VS Code did not synchronize the installed runtime');
   }
-};
+}
+
+async function refreshProfiles() {
+  const cards = await vscode.commands.executeCommand('agentDeck.refreshAll');
+  assert.ok(Array.isArray(cards));
+  return Object.fromEntries(cards.filter(card => card.accountId === 'default').map(card => {
+    const { schemaVersion, accountId, accountLabel, isActive, ...snapshot } = card;
+    assert.equal(schemaVersion, 1);
+    return [snapshot.provider, snapshot];
+  }));
+}
 
 async function verifyAccountImport(node, launcher) {
   assert.ok(process.env.CODEX_HOME && process.env.AGENTDECK_HOME, 'Use dedicated Codex and AgentDeck fixture roots');
@@ -250,7 +279,7 @@ async function verifyCopilot(extension, initial) {
   const config = vscode.workspace.getConfiguration('agentDeck.copilot');
   const target = vscode.ConfigurationTarget.Global;
   assert.equal(config.inspect('enable').globalValue, false, 'Disable Copilot in the isolated test profile before activating AgentDeck');
-  assert.deepEqual(initial, { provider: 'copilot', status: 'unavailable', disabled: true });
+  assert.equal(initial, undefined);
 
   const { CopilotAuth } = loadedModule(extension, 'dist', 'runtime', 'quotas', 'copilot-auth.js');
   const { CopilotQuotaCollector, normalizeCopilotQuota } = loadedModule(extension, 'dist', 'runtime', 'quotas', 'copilot.js');
@@ -274,7 +303,7 @@ async function verifyCopilot(extension, initial) {
   };
   try {
     await config.update('enable', true, target);
-    const { copilot } = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    const { copilot } = await refreshProfiles();
     assert.deepEqual(copilot.premium, { used: 50, limit: 200, unit: 'requests' });
     assert.deepEqual(reading, copilot);
     assert.equal(requestToken, 'fixture-editor');
@@ -316,13 +345,15 @@ async function verifyAntigravity(extension, initial) {
   };
   try {
     await mkdir(directory, { recursive: true });
-    await writeFile(hub, JSON.stringify({ pid: process.pid, httpPort: port, csrfToken: 'smoke-token' }));
     await mkdir(transcriptDirectory, { recursive: true });
     await writeFile(transcript, [
       JSON.stringify({ type: 'USER_INPUT', content: 'Review usage for reader@example.test' }),
       JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 3000, cache_read_tokens: 2000, context_window_size: 10000 }),
     ].join('\n'));
-    const { antigravity } = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    await writeFile(hub, JSON.stringify({ pid: process.pid, httpPort: port, csrfToken: 'smoke-token' }));
+    let { antigravity } = await refreshProfiles();
+    // A settings-triggered refresh can already be in progress when the fixture becomes available.
+    if (!antigravity.context || !antigravity.windows?.length) ({ antigravity } = await refreshProfiles());
     assert.deepEqual(antigravity.windows.map(window => [window.pool, window.usedPercent]), [['gemini', 40], ['claude-gpt', 80]]);
     assert.equal(antigravity.context.active.usedPercent, 50);
     assert.doesNotMatch(JSON.stringify(antigravity), /reader@example/);
@@ -366,7 +397,7 @@ async function verifyUsageGrants(initial) {
   try {
     await codex.update('fetchResetGrants', true, target);
     await claude.update('fetchUsageLimits', true, target);
-    const { codex: codexReading, claude: claudeReading } = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    const { codex: codexReading, claude: claudeReading } = await refreshProfiles();
     assert.equal(codexReading.windows[0].usedPercent, 42);
     assert.deepEqual(codexReading.resetGrants, [{ kind: 'full', expiresAt: expiry, count: 1 }]);
     assert.equal(claudeReading.windows[0].usedPercent, 49);
@@ -377,6 +408,92 @@ async function verifyUsageGrants(initial) {
     await claude.update('fetchUsageLimits', undefined, target);
     await Promise.all([rm(codexAuth, { force: true }), rm(claudeAuth, { force: true })]);
     global.fetch = originalFetch;
+  }
+}
+
+async function verifySavedQuotas(extension, companion) {
+  const claude = vscode.workspace.getConfiguration('agentDeck.claudeCode');
+  const target = vscode.ConfigurationTarget.Global;
+  assert.equal(claude.get('fetchUsageLimits'), false);
+  const { Dashboard } = loadedModule(extension, 'dist', 'extension', 'dashboard.js');
+  const { updateSavedAccounts } = Dashboard.prototype;
+  const fetchFixture = global.fetch;
+  const run = promisify(execFile);
+  const codexAuth = join(process.env.CODEX_HOME, 'auth.json');
+  const claudeAuth = join(process.env.CLAUDE_CONFIG_DIR, '.credentials.json');
+  const reset = Date.now() + 2 * 3600_000;
+  const fixtures = new Map();
+  const trace = [];
+  const accounts = [];
+  let update;
+  await mkdir(process.env.CLAUDE_CONFIG_DIR, { recursive: true });
+  Dashboard.prototype.updateSavedAccounts = function (...args) {
+    updateSavedAccounts.apply(this, args);
+    update = this.savedQuotas;
+  };
+  global.fetch = async (url, options) => {
+    const fixture = fixtures.get(options?.headers?.Authorization);
+    if (!fixture) {
+      if (new URL(url).hostname === '127.0.0.1') return fetchFixture(url, options);
+      return new Response(null, { status: 401 });
+    }
+    trace.push([fixture.provider, fixture.percent, url, options.method]);
+    if (fixture.provider === 'codex') {
+      return Response.json({ rate_limit: { primary_window: {
+        used_percent: fixture.percent, limit_window_seconds: 18_000, reset_at: reset / 1000,
+      } } });
+    }
+    return Response.json({ five_hour: { utilization: fixture.percent, resets_at: reset } });
+  };
+  try {
+    for (const [provider, path] of [['codex', codexAuth], ['claude', claudeAuth]]) {
+      for (const [label, percent] of [['First', 17], ['Second', 58]]) {
+        const token = `fixture-editor-saved-${provider}-${label}`;
+        fixtures.set(`Bearer ${token}`, { provider, percent });
+        const credentials = provider === 'codex' ? { tokens: { access_token: token } } : { claudeAiOauth: { accessToken: token } };
+        await writeFile(path, JSON.stringify(credentials));
+        const { stdout } = await run(companion.node, [companion.launcher, 'accounts', 'import', provider, '--label', label], {
+          timeout: 8000, windowsHide: true,
+        });
+        accounts.push({ ...JSON.parse(stdout), percent, active: label === 'Second' });
+      }
+    }
+    const findCard = (cards, account) => cards.find(card => card.provider === account.provider && card.accountId === account.accountId);
+    const cold = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    assert.equal(trace.filter(([provider]) => provider === 'claude').length, 0);
+    for (const account of accounts.filter(account => account.provider === 'claude')) {
+      assert.equal(findCard(cold, account).source, 'cached-inactive');
+      assert.equal(findCard(cold, account).status, 'no-data');
+    }
+    await claude.update('fetchUsageLimits', true, target);
+    const cards = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    assert.equal(update.type, 'quotas:update');
+    assert.ok(Number.isFinite(Date.parse(update.updatedAt)));
+    for (const account of accounts) {
+      const card = findCard(cards, account);
+      assert.equal(card.isActive, account.active);
+      assert.equal(card.windows[0].usedPercent, account.percent);
+      assert.equal(card.context, undefined);
+      assert.equal(findCard(update.cards, account).windows[0].usedPercent, account.percent);
+    }
+    assert.deepEqual(trace.filter(([provider]) => provider === 'codex').map(request => request.slice(2)),
+      Array(2).fill(['https://chatgpt.com/backend-api/wham/usage', 'GET']));
+    assert.deepEqual(trace.filter(([provider]) => provider === 'claude').map(request => request.slice(2)),
+      Array(2).fill(['https://api.anthropic.com/api/oauth/usage?cedar_ember=1', 'GET']));
+    assert.doesNotMatch(JSON.stringify(update), /fixture-editor-saved/);
+    await claude.update('fetchUsageLimits', false, target);
+    const degraded = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    for (const account of accounts.filter(account => account.provider === 'claude')) {
+      assert.equal(findCard(degraded, account).source, 'cached-inactive');
+      assert.equal(findCard(degraded, account).windows[0].usedPercent, account.percent);
+    }
+    assert.equal(trace.length, 4);
+    console.log('AgentDeck refreshed independent saved Codex and Claude quota cards, coalesced the active reading, and honored Claude opt-in.');
+  } finally {
+    await claude.update('fetchUsageLimits', undefined, target);
+    await Promise.all([rm(codexAuth, { force: true }), rm(claudeAuth, { force: true })]);
+    global.fetch = fetchFixture;
+    Dashboard.prototype.updateSavedAccounts = updateSavedAccounts;
   }
 }
 
