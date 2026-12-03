@@ -132,6 +132,9 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   - **JSON driver configs**: Verify the equivalent lifecycle for Claude,
     Antigravity, Copilot, and Kimi user configs. Keep unrelated values and
     numeric literals intact and preserve user-supplied server options.
+  - **Uninstall**: Verify owned hook and user MCP removal together. Preserve
+    unrelated entries and report malformed configs while completing cleanup
+    of the other files. Keep backup IDs available for rollback.
 - **Pass criteria**: Automated tests verify a silent detached worker survives parent MCP exit, `cancel` terminates the entire child process tree, `crew_job_recover` handles orphaned runs, `crew_job_apply` rejects active workers / out-of-scope edits / drifted files, Copilot `notify` routes cleanly, cross-workspace discovery finds the job, and completion fires exactly one `relayJob` alert.
 
 ### Milestone F — Option B UI Parity, Status Bar & First-Run Import

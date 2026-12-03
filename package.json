@@ -145,7 +145,7 @@
       },
       {
         "command": "agentDeck.uninstall",
-        "title": "AgentDeck: Remove Hook Registrations"
+        "title": "AgentDeck: Remove Hook and MCP Registrations"
       }
     ]
   },

@@ -12,6 +12,20 @@ import { relayAdapters } from './provider-adapters';
 
 type McpMode = 'plan' | 'apply' | 'remove';
 
+interface McpPlan {
+  path: string;
+  changes: Array<{ name: RelayRoute; action: 'add' | 'replace' | 'remove' }>;
+  legacy: RelayRoute[];
+  conflicts: RelayRoute[];
+  unavailable: RelayRoute[];
+  backup?: string;
+}
+
+interface McpRemoval extends McpPlan {
+  kind: 'mcp';
+  driver: RelayRoute;
+}
+
 export interface McpConfigAdapter {
   path(): string;
   readonly registrationDefaults?: Readonly<Record<string, unknown>>;
@@ -35,7 +49,7 @@ export class McpMigrationService {
     private readonly migrator = new ConfigFileMigrator(() => join(agentDeckHome(), 'mcp-backups'), 'MCP'),
   ) {}
 
-  async configure(driver: RelayRoute, mode: McpMode, replaceLegacy = false) {
+  async configure(driver: RelayRoute, mode: McpMode, replaceLegacy = false): Promise<McpPlan> {
     const adapter = this.config(driver);
     const path = adapter.path();
     const home = agentDeckHome();
@@ -52,7 +66,7 @@ export class McpMigrationService {
     }
 
     const plan = (snapshot: FileSnapshot) => {
-      const changes: Array<{ name: RelayRoute; action: 'add' | 'replace' | 'remove' }> = [];
+      const changes: McpPlan['changes'] = [];
       const legacy: RelayRoute[] = [];
       const conflicts: RelayRoute[] = [];
       const unavailable: RelayRoute[] = [];
@@ -107,6 +121,19 @@ export class McpMigrationService {
 
   async rollback(driver: RelayRoute, id: string): Promise<void> {
     await this.migrator.rollback(this.config(driver).path(), id);
+  }
+
+  async removeAll(onFailure: (driver: RelayRoute, error: unknown) => void): Promise<McpRemoval[]> {
+    const removed: McpRemoval[] = [];
+    for (const driver of this.registry.keys()) {
+      try {
+        const plan = await this.configure(driver, 'remove');
+        if (plan.changes.length) removed.push({ ...plan, kind: 'mcp', driver });
+      } catch (error) {
+        onFailure(driver, error);
+      }
+    }
+    return removed;
   }
 
   private config(driver: RelayRoute): McpConfigAdapter {

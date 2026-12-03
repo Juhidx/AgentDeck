@@ -14,7 +14,7 @@ function fixtureEnvironment(root, overrides = {}) {
     LOCALAPPDATA: join(root, 'local-app-data'), APPDATA: join(root, 'app-data'),
     AGENTDECK_HOME: join(root, 'agentdeck'), CODEX_HOME: join(root, 'codex'),
     CLAUDE_CONFIG_DIR: join(root, 'claude'), ANTIGRAVITY_CONFIG_DIR: join(root, 'antigravity-config'),
-    ANTIGRAVITY_HOME: join(root, 'antigravity'), CURSOR_HOME: join(root, 'cursor'),
+    ANTIGRAVITY_HOME: join(root, 'antigravity'), CURSOR_HOME: join(root, 'cursor'), COPILOT_HOME: join(root, 'copilot'),
     KIMI_CODE_HOME: join(root, 'kimi'), FLEET_DIR: join(root, 'fleet'),
   };
   const overridesByName = new Map(Object.entries(homes).map(([key, value]) => [key, [key, value]]));

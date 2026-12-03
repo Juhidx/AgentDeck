@@ -404,7 +404,7 @@ export interface AnalyticsUtcHourIndexV1 {
 | `agentdeck --version` | `[DONE]` | Print bundled/installed runtime version. |
 | `agentdeck runtime <install\|status>` | `[DONE]` | Install/upgrade runtime behind `launcher.cjs` or inspect `current.json`. |
 | `agentdeck runtime prepare-supervisor` | `[DONE]` | Compile or verify the cached Windows Job Object supervisor without launching a worker. |
-| `agentdeck uninstall` | `[EXTEND]` | Cleanly remove AgentDeck-owned hooks (`[DONE]`) & MCP registrations (Milestone E), preserving unrelated entries. |
+| `agentdeck uninstall` | `[DONE]` | Remove AgentDeck-owned hooks and user MCP registrations. Preserve unrelated entries and report per-config failures with backup IDs for successful removals. |
 | `agentdeck quotas [codex\|claude\|antigravity\|copilot] [--account <id>\|--all-accounts] [--refresh]` | `[EXTEND]` | Bare `quotas [--refresh]` preserves the single-object Codex output. For Codex, Claude, and Antigravity, `--account` returns one redacted card and `--all-accounts` returns `AccountQuotaCardSnapshot[]`. |
 | `agentdeck claude-statusline [config]` | `[DONE]` | Zero-credential Claude Code statusline feed & snippet generator. |
 | `agentdeck events` / `agentdeck sessions` | `[DONE]` | Inspect recent sanitized events (<=50) or live session projections. |
@@ -436,7 +436,7 @@ account change intact.
 | `agentDeck.switchAccount` | `AgentDeck: Switch Provider Account…` | Milestone C/F | Quick-pick a saved account or switch from its quota card. Codex and Claude use the vault's atomic switch and backup. Antigravity guides the user through provider sign-in and verifies the selected account on the newest hub. |
 | `agentDeck.showDiagnostics` | `AgentDeck: Show Diagnostics` | Milestone C/F | Show the redacted account report, including Windows vault placement, unsupported Claude macOS Keychain switching, and an active Codex Accounts Manager conflict. Milestone F extends the report to other runtime capabilities. |
 | `agentDeck.copilot.signIn` | `AgentDeck: Connect GitHub for Copilot Usage` | `[DONE]` | Request GitHub sign-in for Copilot quota usage. |
-| `agentDeck.uninstall` | `AgentDeck: Remove Hook Registrations` | `[EXTEND]` | Remove AgentDeck-owned user and workspace hooks while preserving unrelated entries. Milestone E adds MCP removal. |
+| `agentDeck.uninstall` | `AgentDeck: Remove Hook and MCP Registrations` | `[DONE]` | Remove AgentDeck-owned user and workspace hooks and user MCP registrations while preserving unrelated entries. |
 | `agentDeck.openAnalytics` | `AgentDeck: Open Usage Analytics` | Milestone H | Opens/reveals singleton Main Editor `"AgentDeck: Usage Analytics"` panel (accepts optional `{ provider, accountId, tab }`). |
 | `agentDeck.analytics.rebuildIndex` | `AgentDeck: Rebuild Usage Analytics Index…` | Milestone H | Quick-pick provider (`Codex`, `Claude Code`, `Antigravity`, `All`) to rebuild derived UTC-hour index from read-only logs. |
 | `agentDeck.analytics.exportHeatmap` | `AgentDeck: Export Usage Heatmap (SVG)…` | Milestone H | Opens Explorer directly on the `Export` tab with Activity Heatmap preview selected. |

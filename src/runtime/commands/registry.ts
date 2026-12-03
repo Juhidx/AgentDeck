@@ -114,8 +114,13 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
     const [flag, workspace] = options;
     const validWorkspace = options.length === 2 && flag === '--workspace' && workspace && !workspace.startsWith('--');
     if (options.length !== 0 && !validWorkspace) return false;
-    const { defaultHookMigrationService } = require('../hooks/config') as typeof import('../hooks/config');
-    return print(await defaultHookMigrationService.removeAll(workspace ? [workspace] : []));
+    const { removeOwnedRegistrations } = require('../registration-cleanup') as typeof import('../registration-cleanup');
+    const { removed, failures } = await removeOwnedRegistrations(workspace ? [workspace] : []);
+    print(removed);
+    if (failures.length) {
+      process.stderr.write(failures.join('\n') + '\n');
+      process.exitCode = 1;
+    }
   }],
   ['hooks', runHookConfig],
   ['accounts', runAccounts],

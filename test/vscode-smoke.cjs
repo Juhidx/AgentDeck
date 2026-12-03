@@ -11,7 +11,7 @@ exports.run = async function () {
   const root = process.env.AGENTDECK_SMOKE_ROOT;
   assert.ok(root && isAbsolute(root), 'Launch this smoke suite with scripts/smoke.cjs.');
   for (const name of ['AGENTDECK_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'ANTIGRAVITY_HOME',
-    'ANTIGRAVITY_CONFIG_DIR', 'CURSOR_HOME', 'KIMI_CODE_HOME', 'FLEET_DIR', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME']) {
+    'ANTIGRAVITY_CONFIG_DIR', 'CURSOR_HOME', 'KIMI_CODE_HOME', 'COPILOT_HOME', 'FLEET_DIR', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME']) {
     const home = process.env[name];
     assert.ok(home && isAbsolute(home), `Missing smoke fixture home ${name}.`);
     const inside = relative(root, home);

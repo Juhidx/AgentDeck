@@ -40,11 +40,14 @@ agentdeck hooks rollback codex <backup-id>
 agentdeck hooks rollback claude <backup-id>
 ```
 
-Use `agentdeck uninstall` to remove AgentDeck-owned user hook registrations
-across the supported providers. Add `--workspace <path>` to include that
-folder's Antigravity and Cursor hooks, or use **AgentDeck: Remove Hook
-Registrations** to include open local folders. Backups and shared runtime data
-remain available.
+Use `agentdeck uninstall` to remove AgentDeck-owned user hooks and MCP
+registrations. Add `--workspace <path>` to include that folder's Antigravity
+and Cursor hooks, or use **AgentDeck: Remove Hook and MCP Registrations** to
+include open local folders. Backups and shared runtime data remain available.
+If a config cannot be updated, the CLI reports the failure and exits nonzero
+after cleaning the other configs. Its output includes backup IDs for the
+files it changed. Restore an MCP backup with
+`agentdeck mcp rollback <driver> <backup-id>`.
 
 Remove deletes AgentDeck entries. Rollback restores the previous bytes using
 the backup ID returned by apply or remove. It skips restoration if the current
