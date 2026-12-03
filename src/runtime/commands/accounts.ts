@@ -1,0 +1,72 @@
+import type { FileAccountVault } from '../accounts/vault';
+import { print } from './output';
+
+export async function runAccounts(options: string[]): Promise<void | false> {
+  const [action, provider, ...args] = options;
+  if (action === 'diagnostics' && options.length === 1) {
+    const { accountDiagnostics } = require('../accounts/diagnostics') as typeof import('../accounts/diagnostics');
+    print(await accountDiagnostics());
+    return;
+  }
+  if (!provider) return false;
+  const { createAccountVaultRegistry } = require('../accounts/registry') as typeof import('../accounts/registry');
+  const warn = (message: string) => { process.stderr.write(`Warning: ${message}\n`); };
+  const registry = createAccountVaultRegistry(undefined, warn);
+  const label = args[0] === '--label' && args.length === 2 && !args[1]?.startsWith('--') ? args[1] : undefined;
+  const acceptsLabel = args.length === 0 || !!label;
+  if (action === 'sign-in' && provider === 'codex' && acceptsLabel) {
+    const vault = registry.fileVault(provider);
+    if (!vault) return false;
+    const { CodexAccountSignIn } = require('../accounts/codex-sign-in') as typeof import('../accounts/codex-sign-in');
+    const cancellation = new AbortController();
+    const interrupt = () => { process.exitCode = 130; cancellation.abort(); };
+    const terminate = () => { process.exitCode = 143; cancellation.abort(); };
+    process.on('SIGINT', interrupt).on('SIGTERM', terminate);
+    try {
+      process.stderr.write('Complete Codex sign-in in your browser.\n');
+      const result = await new CodexAccountSignIn(vault, undefined, undefined, warn).add(label, cancellation.signal);
+      if (result) print(result);
+    } finally {
+      process.off('SIGINT', interrupt).off('SIGTERM', terminate);
+    }
+    return;
+  }
+  if (action === 'import-legacy' && provider === 'codex' && args.length === 1 && args[0]) {
+    const vault = registry.fileVault(provider);
+    if (!vault) return false;
+    const { importLegacyCodexAccounts } = require('../accounts/legacy-codex') as typeof import('../accounts/legacy-codex');
+    print(await importLegacyCodexAccounts(args[0], vault));
+    return;
+  }
+  const vault = registry.find(provider);
+  if (!vault) return false;
+  if (action === 'list' && args.length === 0) print(await vault.list());
+  else if (action === 'import' && acceptsLabel) {
+    print(await vault.importCurrent(label));
+  } else if (action === 'switch' && args.length === 1 && args[0]) {
+    const result = await vault.switchTo(args[0]);
+    print(result);
+    if (result.changed && provider === 'codex') await afterCodexCliSwitch(registry.fileVault(provider));
+  } else if (action === 'backup' && (args.length === 0 || (args.length === 1 && args[0] === '--list'))) {
+    print(args[0] === '--list' ? await vault.listBackups() : await vault.backupCurrent());
+  } else if (action === 'restore' && args.length === 1 && args[0]) {
+    const result = await vault.restoreBackup(args[0]);
+    print(result);
+    if (result.changed && provider === 'codex') await afterCodexCliSwitch(registry.fileVault(provider));
+  } else return false;
+}
+
+async function afterCodexCliSwitch(vault: FileAccountVault | undefined): Promise<void> {
+  if (!vault) return;
+  try {
+    const { CodexDesktopRestart, desktopRestartIssue } = require('../accounts/codex-desktop') as typeof import('../accounts/codex-desktop');
+    const mode = await vault.desktopRestartMode();
+    const issue = desktopRestartIssue(await new CodexDesktopRestart().afterSwitch(mode, async running => {
+      if (running) process.stderr.write('Restart the Codex desktop app to use the current sign-in.\n');
+      return false;
+    }, async () => await vault.desktopRestartMode() === mode));
+    if (issue) process.stderr.write(`Warning: ${issue}\n`);
+  } catch {
+    process.stderr.write('Warning: AgentDeck could not check Codex desktop restart settings after changing the sign-in.\n');
+  }
+}

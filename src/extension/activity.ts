@@ -2,11 +2,10 @@ import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { alertPath, readAlerts, updateAlertSettings } from '../runtime/alerts/store';
 import { eventChangePath } from '../runtime/event-store';
-import { dismissSession, readSessions, SupplementalSessionReader } from '../runtime/live';
+import { dismissSession, readSessions, SupplementalSessionReader, supplementalSessionSources } from '../runtime/live';
 import { agentDeckHome, antigravityTranscriptHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
 import { SessionTitleReader, TitleCandidate, supportsTitle, titleKey } from '../runtime/session-titles';
-import { AntigravitySubagentReader } from '../runtime/sources/antigravity-source';
 import { AntigravityQuotaSnapshot, ClaudeQuotaSnapshot, CodexQuotaSnapshot } from '../shared/quotas';
 import { liveWorkerTree } from '../shared/live-tree';
 import { ActivityMessage, LiveDismissRequest, LiveRow, SidebarTab } from '../shared/rpc';
@@ -43,7 +42,7 @@ export class ActivityPanel {
     private readonly send: (message: ActivityMessage) => void,
     private readonly antigravityRoots = antigravityTranscriptHomes,
     private supplemental: Pick<SupplementalSessionReader, 'read'> | undefined =
-      new SupplementalSessionReader(new AntigravitySubagentReader(antigravityRoots)),
+      new SupplementalSessionReader(supplementalSessionSources(antigravityRoots)),
     private readonly clock = systemClock,
   ) {
     this.titleReader = new SessionTitleReader(true, antigravityRoots);

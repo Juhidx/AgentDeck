@@ -88,10 +88,10 @@ export async function recentCodexRollouts(sessions: string, limit = maxRollouts)
 }
 
 export class CodexSubagentReader {
-  constructor(private readonly sessions = join(codexHome(), 'sessions'), private readonly clock = Date.now) {}
+  constructor(private readonly sessions?: string, private readonly clock = Date.now) {}
 
   async read(): Promise<LiveSession[]> {
-    const paths = await recentCodexRollouts(this.sessions, 64).catch(() => []);
+    const paths = await recentCodexRollouts(this.sessions ?? join(codexHome(), 'sessions'), 64).catch(() => []);
     const cutoff = this.clock() - activityRetentionMs;
     const subagents = new Map<string, LiveSession>();
     for (let index = 0; index < paths.length; index += 8) {

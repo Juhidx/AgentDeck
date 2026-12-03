@@ -38,10 +38,10 @@ interface FleetSnapshot {
 
 /** Reads published Fleet snapshots and durable job metadata. */
 export class FleetJobReader {
-  constructor(private readonly root = fleetDir(), private readonly clock = Date.now) {}
+  constructor(private readonly root?: string, private readonly clock = Date.now) {}
 
   async read(): Promise<LiveSession[]> {
-    const jobs = join(this.root, 'jobs');
+    const jobs = join(this.root ?? fleetDir(), 'jobs');
     const directory = await lstat(jobs).catch(() => undefined);
     if (!directory?.isDirectory()) return [];
     const entries = await localDirectory(jobs).catch(() => []);

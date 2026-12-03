@@ -1,0 +1,131 @@
+import { print } from './output';
+import { runAccounts } from './accounts';
+
+// Commands return false for invalid arguments. Operational failures reach the CLI error handler.
+export type CliCommand = (options: string[]) => Promise<void | false>;
+
+// Load command dependencies on demand so native hook dispatch stays lightweight.
+export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliCommand>([
+  ['--version', async options => {
+    if (options.length !== 0) return false;
+    const { version } = require('../../../package.json') as { version: string };
+    process.stdout.write(`${version}\n`);
+  }],
+  ['quotas', async options => {
+    const { createQuotaCollectorRegistry } = require('../quotas/registry') as typeof import('../quotas/registry');
+    const registry = createQuotaCollectorRegistry();
+    const provider = options[0]?.startsWith('--') ? 'codex' : (options.shift() ?? 'codex');
+    const force = options.at(-1) === '--refresh';
+    if (force) options.pop();
+    if (registry.has(provider)) {
+      if (options.length === 0) return print(await registry.collect(provider, force));
+      const saved = registry.savedAccounts(provider);
+      if (saved && options.length === 1 && options[0] === '--all-accounts') return print(await saved.collectAll(force));
+      if (saved && options.length === 2 && options[0] === '--account' && options[1] && !options[1].startsWith('--')) {
+        return print(await saved.collect(options[1], force));
+      }
+    }
+    return false;
+  }],
+  ['claude-statusline', async options => {
+    const { runClaudeStatusline, claudeStatuslineConfig } = require('../claude-statusline') as typeof import('../claude-statusline');
+    if (options.length === 0) return runClaudeStatusline();
+    if (options.length === 1 && options[0] === 'config') return print(await claudeStatuslineConfig());
+    return false;
+  }],
+  ['events', async options => {
+    if (options.length !== 0) return false;
+    const { recentEvents } = require('../event-store') as typeof import('../event-store');
+    print(await recentEvents());
+  }],
+  ['sessions', async options => {
+    if (options.length !== 0) return false;
+    const { readSessions } = require('../live') as typeof import('../live');
+    return print(await readSessions());
+  }],
+  ['alerts', async options => {
+    const { readAlerts, updateAlertSettings } = require('../alerts/store') as typeof import('../alerts/store');
+    if (options.length === 0) return print(await readAlerts());
+    if (options[0] === 'settings') {
+      const update = Object.fromEntries(options.slice(1).map(option => {
+        const separator = option.indexOf('=');
+        const name = separator > 0 ? option.slice(0, separator) : '';
+        const raw = option.slice(separator + 1);
+        let value: unknown = raw;
+        if (raw === 'true' || raw === 'false') value = raw === 'true';
+        else if (/^\d+$/.test(raw)) value = Number(raw);
+        return [name, value];
+      }));
+      const settings = await updateAlertSettings(update);
+      const { startQuotaResetWatcher } = require('../quota-reset-watcher') as typeof import('../quota-reset-watcher');
+      await startQuotaResetWatcher().catch(() => undefined);
+      return print(settings);
+    }
+    return false;
+  }],
+  ['deliver-alert', async options => {
+    if (options.length !== 1 || !options[0]) return false;
+    const { deliverDesktopAlert } = require('../alerts/desktop') as typeof import('../alerts/desktop');
+    return deliverDesktopAlert(options[0]);
+  }],
+  ['watch-quota-resets', async options => {
+    if (options.length !== 0) return false;
+    const { watchQuotaResets } = require('../quota-reset-watcher') as typeof import('../quota-reset-watcher');
+    return watchQuotaResets();
+  }],
+  ['runtime', async options => {
+    if (options.length !== 1) return false;
+    const { installedRuntime, installRuntime } = require('../install') as typeof import('../install');
+    if (options[0] === 'status') return print(await installedRuntime());
+    if (options[0] === 'install') {
+      const installation = await installRuntime(process.execPath);
+      const { startQuotaResetWatcher } = require('../quota-reset-watcher') as typeof import('../quota-reset-watcher');
+      await startQuotaResetWatcher().catch(() => undefined);
+      return print(installation);
+    }
+    return false;
+  }],
+  ['hook', async options => {
+    if (options.length !== 2) return false;
+    const [provider, event] = options;
+    const { isHookProvider } = require('../hooks/events') as typeof import('../hooks/events');
+    if (isHookProvider(provider) && event) {
+      const { dispatchHook } = require('../hooks/dispatch') as typeof import('../hooks/dispatch');
+      await dispatchHook(provider, event);
+    }
+  }],
+  ['uninstall', async options => {
+    const [flag, workspace] = options;
+    const validWorkspace = options.length === 2 && flag === '--workspace' && workspace && !workspace.startsWith('--');
+    if (options.length !== 0 && !validWorkspace) return false;
+    const { defaultHookMigrationService } = require('../hooks/config') as typeof import('../hooks/config');
+    return print(await defaultHookMigrationService.removeAll(workspace ? [workspace] : []));
+  }],
+  ['hooks', runHookConfig],
+  ['accounts', runAccounts],
+]);
+
+async function runHookConfig(options: string[]): Promise<void | false> {
+  const [mode, provider, ...args] = options;
+  const { defaultHookRegistry } = require('../hooks/registry') as typeof import('../hooks/registry');
+  const adapter = provider ? defaultHookRegistry.find(provider) : undefined;
+  if (!adapter) return false;
+  let workspace: string | undefined;
+  const index = args.indexOf('--workspace');
+  if (index >= 0) {
+    const directory = args[index + 1];
+    if (!adapter.supportsWorkspace || !directory || directory.startsWith('--')) return false;
+    workspace = directory;
+    args.splice(index, 2);
+  }
+  const { defaultHookMigrationService } = require('../hooks/config') as typeof import('../hooks/config');
+  if (mode === 'plan' || mode === 'apply') {
+    if (args.length > 0 && (args.length !== 1 || args[0] !== '--replace-legacy')) return false;
+    print(await defaultHookMigrationService.configure(adapter.provider, mode, args[0] === '--replace-legacy', workspace));
+  } else if (mode === 'remove' && args.length === 0) {
+    print(await defaultHookMigrationService.configure(adapter.provider, mode, false, workspace));
+  } else if (mode === 'rollback' && args.length === 1 && args[0]) {
+    await defaultHookMigrationService.rollback(adapter.provider, args[0], workspace);
+    print({ restored: true });
+  } else return false;
+}

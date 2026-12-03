@@ -3,7 +3,7 @@ import { AntigravityAccountVault } from '../runtime/accounts/antigravity';
 import { AutoSwitchCoordinator, publishAutoSwitchAlert } from '../runtime/accounts/auto-switch';
 import { accountDiagnostics } from '../runtime/accounts/diagnostics';
 import { createAccountVaultRegistry } from '../runtime/accounts/registry';
-import { removeInstalledHooks } from '../runtime/hooks/config';
+import { defaultHookMigrationService } from '../runtime/hooks/config';
 import { syncInstalledRuntime } from '../runtime/install';
 import { antigravityHomes, antigravityTranscriptHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
@@ -160,7 +160,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (choice !== remove) return;
       const workspaces = vscode.workspace.workspaceFolders?.flatMap(folder => folder.uri.scheme === 'file' ? [folder.uri.fsPath] : []) ?? [];
       try {
-        const plans = await removeInstalledHooks(workspaces);
+        const plans = await defaultHookMigrationService.removeAll(workspaces);
         void vscode.window.showInformationMessage(plans.length ? `Removed AgentDeck hooks from ${plans.length} configuration files.` : 'No AgentDeck hooks were found.');
       } catch {
         void vscode.window.showErrorMessage('AgentDeck could not remove all hook registrations. Check your provider configurations and try again.');
