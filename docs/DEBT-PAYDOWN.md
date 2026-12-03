@@ -32,7 +32,7 @@ flowchart LR
 
 ## 2. Wave 1 — Runtime Reliability, Hot-Path, Extension UX & Test Hygiene
 
-**Suggested branch:** `fix/debt-wave1-reliability`
+**Branch:** `fix/debt-wave1-reliability`
 
 ### `D1` (`HIGH`) — Harden `locks.ts` recovery, contention backoff & leader-lock PID reuse
 - **Target files:** `src/runtime/locks.ts`, `src/runtime/session-store.ts`, `src/runtime/alerts/store.ts`, `src/runtime/quota-resets.ts`, `src/runtime/accounts/index-store.ts`, `src/runtime/quotas/shared-cache.ts`, `test/hooks.test.cjs`
@@ -170,7 +170,7 @@ flowchart LR
 
 ## 3. Wave 2 — Shared Contracts, OOP Quotas/Accounts, CI & Packaging
 
-**Suggested branch:** `refactor/debt-wave2-contracts-oop`
+**Branch:** `fix/debt-wave2-contracts-oop`
 
 ### `D13` (`HIGH`) — Canonical `src/shared/providers.ts` catalog & remove duplicated provider metadata
 - **Target files:** `src/shared/providers.ts` (new), `src/shared/alerts.ts`, `src/shared/quotas.ts`, `src/runtime/sources/fleet.ts`, `src/runtime/accounts/credentials.ts`, `src/extension/dashboard.ts`, `media/activity.js`, `media/dashboard.js`
@@ -224,7 +224,7 @@ flowchart LR
 
 ## 4. Wave 3 — Typed Webview, Non-Destructive DOM, Sources & Smoke Split (Pre-Milestone F/H)
 
-**Suggested branch:** `refactor/debt-wave3-webview-sources` (or split into `3a` Webview ahead of Milestone F and `3b` Sources/Smoke ahead of Milestone H)
+**Branch:** `fix/debt-wave3-webview-sources` (or split into `3a` Webview ahead of Milestone F and `3b` Sources/Smoke ahead of Milestone H)
 
 ### `D21` (`HIGH`) — Compile webview scripts from strict TypeScript ES modules (`src/webview/*.ts` → `media/`)
 - **Target files:** `tsconfig.webview.json` (new), `src/webview/*.ts` (replacing raw `media/*.js` source), `src/extension/dashboard.ts`, `package.json`
