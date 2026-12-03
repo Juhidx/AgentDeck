@@ -48,6 +48,12 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
     const { runRelayStdio } = require('../relay/stdio') as typeof import('../relay/stdio');
     return runRelayStdio(options[0]);
   }],
+  ['relay-run-windows', async options => {
+    const [workspace, jobId, token] = options;
+    if (options.length !== 3 || !workspace || !jobId || !token) return false;
+    const { DurableWindowsJobs } = require('../relay/windows-jobs') as typeof import('../relay/windows-jobs');
+    await new DurableWindowsJobs().run(workspace, jobId, token);
+  }],
   ['alerts', async options => {
     const { readAlerts, updateAlertSettings } = require('../alerts/store') as typeof import('../alerts/store');
     if (options.length === 0) return print(await readAlerts());
