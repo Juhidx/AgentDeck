@@ -1,0 +1,80 @@
+const assert = require('node:assert/strict');
+const { mkdir, writeFile } = require('node:fs/promises');
+const { join } = require('node:path');
+const { test } = require('node:test');
+const { installRuntime, launcherPath } = require('../dist/runtime/install');
+const { RelayStatusTool } = require('../dist/runtime/relay/status');
+const { FleetJobReader } = require('../dist/runtime/sources/fleet');
+const { version } = require('../package.json');
+const { createTempHomes, runCli } = require('./helpers/fixture.cjs');
+
+async function fixtureJob(fleet, workspace, job) {
+  const jobs = join(fleet, 'jobs');
+  const run = join(workspace, '.worker-state', 'durable-jobs', 'runs', job.id);
+  await Promise.all([mkdir(jobs, { recursive: true }), mkdir(run, { recursive: true })]);
+  await writeFile(join(run, 'meta.json'), JSON.stringify({ ...job, prompt: 'fixture-private-prompt' }));
+  await writeFile(join(jobs, `${job.id}.json`), JSON.stringify({ jobId: job.id, workdir: workspace, durableRunDir: run }));
+}
+
+test('Relay status reads are restricted to the requested workspace and provider', async t => {
+  const { root, env } = await createTempHomes(t, 'AgentDeck Relay status ');
+  const workspace = join(root, 'First workspace');
+  const other = join(root, 'Second workspace');
+  const now = Date.now();
+  const first = { id: 'a'.repeat(16), agent: 'agy', status: 'running', created_at: now };
+  const second = { ...first, id: 'b'.repeat(16) };
+  const wrongProvider = { ...first, id: 'c'.repeat(16), agent: 'codex' };
+  const old = { ...first, id: 'd'.repeat(16), status: 'completed', created_at: now - 8 * 86400_000 };
+  await fixtureJob(env.FLEET_DIR, workspace, first);
+  await fixtureJob(env.FLEET_DIR, other, second);
+  await fixtureJob(env.FLEET_DIR, workspace, wrongProvider);
+  await fixtureJob(env.FLEET_DIR, workspace, old);
+
+  const status = new RelayStatusTool('agy', new FleetJobReader(env.FLEET_DIR), () => workspace);
+  const list = await status.read();
+  assert.equal(list.provider, 'antigravity');
+  assert.deepEqual(list.jobs.map(job => job.jobId), [first.id]);
+  assert.equal((await status.read({ working_directory: other, job_id: second.id })).jobId, second.id);
+  const saved = await status.read({ job_id: old.id });
+  assert.equal(saved.status, 'completed');
+  assert.equal(saved.workdirLabel, 'First workspace');
+  assert.doesNotMatch(JSON.stringify(saved), /fixture-private-prompt|durableRunDir|workdir":/);
+  await assert.rejects(status.read({ job_id: second.id }), /No published Relay job/);
+  await assert.rejects(status.read({ job_id: wrongProvider.id }), /No published Relay job/);
+  await assert.rejects(status.read({ job_id: '../not-a-job' }), /16 lowercase hexadecimal/);
+  await assert.rejects(status.read({ working_directory: 'relative' }), /absolute local directory/);
+});
+
+test('the installed launcher negotiates stdio and advertises the status tool for each Relay route', async t => {
+  const { env } = await createTempHomes(t, 'AgentDeck Relay launcher ');
+  await installRuntime(process.execPath, env.AGENTDECK_HOME);
+  const launcher = launcherPath(env.AGENTDECK_HOME);
+  const request = (id, method, params) => ({ jsonrpc: '2.0', id, method, params });
+  const handshake = [
+    request('early', 'tools/list'),
+    request(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } }),
+    request(undefined, 'notifications/initialized'),
+    request(2, 'tools/list'),
+  ].map(message => JSON.stringify(message)).join('\r\n') + '\r\n';
+  for (const route of ['codex', 'claude', 'agy', 'copilot', 'kimi']) {
+    const result = runCli(launcher, env, ['mcp', route], { input: handshake });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    const [early, initialized, listed, ...unexpected] = result.stdout.trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(early.id, 'early');
+    assert.equal(early.error.code, -32002);
+    assert.deepEqual(initialized.result, {
+      protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'agentdeck-relay', version },
+    });
+    assert.equal(listed.id, 2);
+    assert.deepEqual(listed.result.tools.map(tool => [tool.name, tool.annotations.readOnlyHint]),
+      [[`ask_${route}_job_status`, true]]);
+    assert.deepEqual(unexpected, []);
+  }
+  const malformed = '{invalid}\n' + 'x'.repeat(65_537) + '\n' +
+    JSON.stringify(request(3, 'ping')) + '\n';
+  const result = runCli(launcher, env, ['mcp', 'codex'], { input: malformed });
+  assert.equal(result.status, 0, result.stderr);
+  const frames = result.stdout.trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(frames.map(frame => [frame.id, frame.error?.code]), [[null, -32700], [null, -32700], [3, undefined]]);
+});

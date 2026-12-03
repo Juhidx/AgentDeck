@@ -43,6 +43,11 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
     const { readSessions } = require('../live') as typeof import('../live');
     return print(await readSessions());
   }],
+  ['mcp', async options => {
+    if (options.length !== 1) return false;
+    const { runRelayStdio } = require('../relay/stdio') as typeof import('../relay/stdio');
+    return runRelayStdio(options[0]);
+  }],
   ['alerts', async options => {
     const { readAlerts, updateAlertSettings } = require('../alerts/store') as typeof import('../alerts/store');
     if (options.length === 0) return print(await readAlerts());

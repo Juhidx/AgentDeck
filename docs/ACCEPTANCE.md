@@ -81,6 +81,9 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
 - **Read-only discovery**: The Relay tab follows existing Fleet pointers across
   workspaces, supports Frenemy 2.0.0 and per-run metadata, and shows job status
   and reported timing without exposing prompts, logs, or absolute paths.
+- **Stdio status foundation**: Each launcher route negotiates the MCP session
+  and advertises workspace-scoped status reads for its provider. Validate this
+  through the installed launcher with isolated Fleet metadata.
 - **All 5 CLI Adapters**: Stdio MCP servers via `launcher.cjs mcp {codex|claude|agy|copilot|kimi}` with per-call `model` and `reasoning_effort` overrides, Copilot piped-stdin support + best-effort MCP `notify` tool, and Kimi upgraded to full durable async parity.
 - **No-Kill Supervision Contract**:
   - `*_start` / `*_write_start` default to `timeout_seconds = 0` (no watchdog kill) and `maxSilenceS = 86400` (24h).
