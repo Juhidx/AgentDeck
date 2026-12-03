@@ -88,10 +88,15 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   MIT license in both archives. Through the installed runtime, compile and
   reuse the cached supervisor, then verify kernel-confirmed process-tree
   cancellation against a fixture worker and its descendant.
-- **Detached Windows lifecycle**: Verify a fixture worker survives submitter
+- **Detached worker lifecycle**: Verify a fixture worker survives submitter
   exit with no default deadline, carries Relay lineage through its environment,
   and publishes Fleet status and verified quiescence after cancellation or an
   explicit timeout.
+- **POSIX supervision**: Verify the runner starts a new session and process
+  group, signals the group on cancellation, escalates when SIGTERM is ignored,
+  and confirms its original group is absent. POSIX process-group evidence
+  covers that group. A descendant can exit the group, so this evidence alone
+  cannot authorize staged writes.
 - **All 5 CLI Adapters**: Stdio MCP servers via `launcher.cjs mcp {codex|claude|agy|copilot|kimi}` with per-call `model` and `reasoning_effort` overrides, Copilot piped-stdin support + best-effort MCP `notify` tool, and Kimi upgraded to full durable async parity.
 - **No-Kill Supervision Contract**:
   - `*_start` / `*_write_start` default to `timeout_seconds = 0` (no watchdog kill) and `maxSilenceS = 86400` (24h).

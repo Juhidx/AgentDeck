@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { lstat, mkdir, realpath, rm, unlink } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import { eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
 import type { Provider } from '../../shared/providers';
 import { isRelayProvider, type RelayProvider } from '../../shared/relay';
@@ -12,7 +12,9 @@ import { errorCode, json, object, readBoundedFile, RuntimeError, writeAtomically
 import { withFileLock } from '../locks';
 import { agentDeckHome, fleetDir } from '../paths';
 import { WindowsJobSupervisor } from './windows-supervisor';
-import { WindowsWorkerSupervisor, type WindowsWorkerResult } from './windows-worker';
+import { WindowsWorkerSupervisor } from './windows-worker';
+import { PosixWorkerSupervisor } from './posix-worker';
+import type { ProcessSupervisor, WorkerActivity, WorkerResult } from './process-supervisor';
 
 interface WorkerCommand {
   executable: string;
@@ -33,29 +35,30 @@ interface SubmitJob extends Omit<WorkerCommand, 'timeoutSeconds'>, JobLineage {
   timeoutSeconds?: number;
 }
 
-type JobStatus = 'queued' | 'running' | WindowsWorkerResult['status'];
+type JobStatus = 'queued' | 'running' | WorkerResult['status'];
 
 const runParts = ['.worker-state', 'durable-jobs', 'runs'];
 const maxLaunchBytes = 64 * 1024;
 const tokenFormat = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
-/** Publishes a Fleet pointer and hands a prepared Windows worker to a detached runtime. */
-export class DurableWindowsJobs {
-  private readonly supervisor: Pick<WindowsWorkerSupervisor, 'run'>;
+/** Publishes a Fleet pointer and hands a prepared worker to a detached runtime. */
+export class DurableRelayJobs {
+  private readonly supervisor: ProcessSupervisor;
 
   constructor(
     private readonly home = agentDeckHome(),
     private readonly fleet = fleetDir(),
     private readonly env = process.env,
-    supervisor?: Pick<WindowsWorkerSupervisor, 'run'>,
+    supervisor?: ProcessSupervisor,
   ) {
-    this.supervisor = supervisor ?? new WindowsWorkerSupervisor(new WindowsJobSupervisor(home));
+    this.supervisor = supervisor ?? (process.platform === 'win32' ?
+      new WindowsWorkerSupervisor(new WindowsJobSupervisor(home)) : new PosixWorkerSupervisor());
   }
 
   async submit(job: SubmitJob): Promise<string> {
-    requireWindows();
+    requireSupportedPlatform();
     const command = parseCommand({ ...job, timeoutSeconds: job.timeoutSeconds ?? 0 });
-    if (!command || !isRelayProvider(job.provider)) throw new RuntimeError('Invalid Windows Relay worker command.');
+    if (!command || !isRelayProvider(job.provider)) throw new RuntimeError('Invalid Relay worker command.');
     const input = job.input ?? '';
     if (Buffer.byteLength(input) > maxLaunchBytes) throw new RuntimeError('Relay worker input exceeds the supported size.');
     const workspace = await canonicalDirectory(job.workspace);
@@ -88,7 +91,7 @@ export class DurableWindowsJobs {
       throw error;
     }
 
-    const child = spawn(process.execPath, [join(__dirname, '..', 'cli.js'), 'relay-run-windows', workspace, jobId, token], {
+    const child = spawn(process.execPath, [join(__dirname, '..', 'cli.js'), 'relay-run', workspace, jobId, token], {
       cwd: workspace, env: runtimeChildEnv(this.home, this.env), detached: true, stdio: 'ignore', windowsHide: true,
     });
     try {
@@ -97,13 +100,13 @@ export class DurableWindowsJobs {
     } catch {
       await Promise.allSettled(['stdin', 'launch.json'].map(name => unlink(join(directory, name))));
       await writeAtomically(meta, json({ ...record, status: 'failed', finished_at: Date.now(), quiescence: { state: 'unknown' } }));
-      throw new RuntimeError('Could not start the detached Windows Relay runner.');
+      throw new RuntimeError('Could not start the detached Relay runner.');
     }
     return jobId;
   }
 
   async run(workspacePath: string, jobId: string, token: string): Promise<void> {
-    requireWindows();
+    requireSupportedPlatform();
     if (!relayJobIdentifier(jobId) || !tokenFormat.test(token)) throw new RuntimeError('Invalid Relay launch identity.');
     const workspace = await canonicalDirectory(workspacePath);
     const directory = await jobDirectory(workspace, [...runParts, jobId], false);
@@ -114,7 +117,7 @@ export class DurableWindowsJobs {
       const command = parseCommand(spec);
       if (!spec || !command || spec.token !== token || !isRelayProvider(spec.provider) ||
           typeof spec.createdAt !== 'number' || !Number.isSafeInteger(spec.createdAt) || spec.createdAt <= 0) {
-        throw new RuntimeError('Invalid Windows Relay launch specification.');
+        throw new RuntimeError('Invalid Relay launch specification.');
       }
       // Consuming the one-shot private spec before spawn prevents a second runner from launching the same job.
       await unlink(specPath);
@@ -124,25 +127,33 @@ export class DurableWindowsJobs {
       const meta = join(directory, 'meta.json');
       let status: JobStatus = 'queued';
       let heartbeatAt = 0;
-      const publish = (next: JobStatus, result?: WindowsWorkerResult) => {
+      let activity: WorkerActivity | undefined;
+      const publish = (next: JobStatus, result?: WorkerResult) => {
         status = next;
         heartbeatAt = Date.now();
         return writeAtomically(meta, json({
           ...record, status, runner: { pid: process.pid, heartbeat_at: heartbeatAt },
+          ...(activity && { worker: { pid: activity.pid, process_group_id: activity.processGroupId } }),
           ...(!result && status === 'running' && {
-            quiescence: { state: 'active', containment: 'windows_job_object_no_breakaway' },
+            quiescence: { state: 'active', containment: this.supervisor.containment },
           }),
-          ...(result && { finished_at: heartbeatAt, exit_code: result.exitCode,
-            quiescence: { state: result.quiescence, containment: result.quiescence === 'verified_stopped' &&
-              result.contained ? 'windows_job_object_no_breakaway' : undefined } }),
+          ...(result && {
+            finished_at: heartbeatAt, exit_code: result.exitCode,
+            quiescence: {
+              state: result.quiescence, containment: result.containment,
+              ...(result.quiescence === 'verified_stopped' && result.containment === 'posix_process_group' &&
+                { scope: 'process_group' }),
+            },
+          }),
         }));
       };
       const env = workerEnvironment(this.home, this.env, spec, jobId);
-      let result: WindowsWorkerResult;
+      let result: WorkerResult;
       try {
         await publish('queued');
-        result = await this.supervisor.run({ ...command, jobId, token, workspace, directory, env }, async started => {
-          const next = started ? 'running' : status;
+        result = await this.supervisor.run({ ...command, jobId, token, workspace, directory, env }, async worker => {
+          activity = worker ?? activity;
+          const next = activity ? 'running' : status;
           if (next !== status || Date.now() - heartbeatAt >= 5000) await publish(next);
         });
       } catch {
@@ -155,15 +166,18 @@ export class DurableWindowsJobs {
   }
 }
 
-function requireWindows() {
-  if (process.platform !== 'win32') throw new RuntimeError('This durable Relay runner requires Windows.');
+function requireSupportedPlatform() {
+  if (process.platform !== 'win32' && process.platform !== 'linux' && process.platform !== 'darwin') {
+    throw new RuntimeError('The durable Relay runner requires Windows, Linux, or macOS.');
+  }
 }
 
 function parseCommand(value: unknown): WorkerCommand | undefined {
   const record = object(value);
   if (!record) return;
   const { executable, args, timeoutSeconds } = record;
-  if (typeof executable !== 'string' || !/^[a-z]:[\\/][^:\0\r\n]*\.exe$/i.test(executable) ||
+  if (typeof executable !== 'string' || !absoluteLocalPath(executable) ||
+      (process.platform === 'win32' && !/\.exe$/i.test(executable)) ||
       !Array.isArray(args) || !args.every((arg): arg is string => typeof arg === 'string' && !arg.includes('\0')) ||
       typeof timeoutSeconds !== 'number' || !Number.isSafeInteger(timeoutSeconds) ||
       timeoutSeconds < 0 || timeoutSeconds > 2_147_483) return;
@@ -171,12 +185,17 @@ function parseCommand(value: unknown): WorkerCommand | undefined {
 }
 
 async function canonicalDirectory(path: string): Promise<string> {
-  if (!/^[a-z]:[\\/][^:\0\r\n]*$/i.test(path)) throw new RuntimeError('Relay requires an absolute local directory.');
+  if (!absoluteLocalPath(path)) throw new RuntimeError('Relay requires an absolute local directory.');
   const canonical = await realpath(path);
-  if (!/^[a-z]:[\\/][^:\0\r\n]*$/i.test(canonical) || !(await lstat(canonical)).isDirectory()) {
+  if (!absoluteLocalPath(canonical) || !(await lstat(canonical)).isDirectory()) {
     throw new RuntimeError('Relay requires an absolute local directory.');
   }
   return canonical;
+}
+
+function absoluteLocalPath(path: string): boolean {
+  return !/[\0\r\n]/.test(path) && isAbsolute(path) &&
+    (process.platform !== 'win32' || /^[a-z]:[\\/][^:]*$/i.test(path));
 }
 
 async function jobDirectory(root: string, parts: readonly string[], create: boolean) {
