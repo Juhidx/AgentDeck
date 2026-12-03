@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { tempDirectory } = require('./helpers/fixture.cjs');
+const { fixtureEnvironment, tempDirectory } = require('./helpers/fixture.cjs');
 const { execFile, spawnSync } = require('node:child_process');
 const { lstat, mkdir, readdir, readFile, rename, rm, symlink, utimes, writeFile } = require('node:fs/promises');
 
@@ -119,7 +119,9 @@ test('Codex browser sign-in saves through the CLI without replacing the active l
   await writeFile(join(abandoned, 'auth.json'), codexCredentials('fixture-abandoned-token'), { mode: 0o600 });
   const stale = new Date(Date.now() - 48 * 60 * 60 * 1000);
   await Promise.all([abandoned, unrelated].map(path => utimes(path, stale, stale)));
-  const binary = join(root, process.platform === 'win32' ? 'codex.exe' : 'codex');
+  const bin = join(root, 'fixture-bin');
+  await mkdir(bin);
+  const binary = join(bin, process.platform === 'win32' ? 'codex.exe' : 'codex');
   const launcher = join(root, 'stub-codex-launch.cjs');
   const browser = join(root, 'stub-browser-sign-in.cjs');
   const content = codexCredentials('fixture-browser-access-token', 'browser-user');
@@ -130,7 +132,10 @@ test('Codex browser sign-in saves through the CLI without replacing the active l
     const cp = require('node:child_process');
     const spawn = cp.spawn;
     cp.spawn = (executable, args, options) => {
-      assert.equal(executable.toLowerCase(), fs.realpathSync(process.env.AGENTDECK_FIXTURE_CODEX_BINARY).toLowerCase());
+      const actual = fs.realpathSync.native(executable);
+      const expected = fs.realpathSync.native(process.env.AGENTDECK_FIXTURE_CODEX_BINARY);
+      assert.equal(process.platform === 'win32' ? actual.toLowerCase() : actual,
+        process.platform === 'win32' ? expected.toLowerCase() : expected);
       assert.deepEqual(args, ['login']);
       assert.equal(options.stdio, 'ignore');
       return spawn(process.execPath, [${JSON.stringify(browser)}], options);
@@ -139,7 +144,7 @@ test('Codex browser sign-in saves through the CLI without replacing the active l
   await writeFile(browser, `
     const assert = require('node:assert/strict');
     const fs = require('node:fs');
-    assert.equal(process.cwd(), process.env.CODEX_HOME);
+    assert.equal(fs.realpathSync.native(process.cwd()), fs.realpathSync.native(process.env.CODEX_HOME));
     assert.match(process.cwd(), /[\\\\/]\\.codex-login-[a-z\\d]+$/i);
     assert.equal(process.env.OPENAI_API_KEY, undefined);
     assert.equal(process.env.CODEX_ACCESS_TOKEN, undefined);
@@ -152,11 +157,13 @@ test('Codex browser sign-in saves through the CLI without replacing the active l
     process.exitCode = Number(process.env.AGENTDECK_FIXTURE_LOGIN_FAILURE || 0);
   `);
   const signIn = (fail = false, executable = binary) => spawnSync(process.execPath, [cli, 'accounts', 'sign-in', 'codex', '--label', 'Browser account'], {
-    env: { ...env, PATH: root, NODE_OPTIONS: `--require "${launcher.replaceAll('\\', '/')}"`, ELECTRON_RUN_AS_NODE: '1',
+    env: fixtureEnvironment(root, { AGENTDECK_HOME: env.AGENTDECK_HOME, CODEX_HOME: env.CODEX_HOME,
+      CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR, PATH: bin,
+      NODE_OPTIONS: `--require "${launcher.replaceAll('\\', '/')}"`, ELECTRON_RUN_AS_NODE: '1',
       OPENAI_API_KEY: 'fixture-inherited-api-key', CODEX_ACCESS_TOKEN: 'fixture-inherited-token',
       AGENTDECK_FIXTURE_CODEX_BINARY: executable,
       ...(fail && { AGENTDECK_FIXTURE_LOGIN_FAILURE: '1' }),
-    },
+    }),
     encoding: 'utf8', timeout: 8000,
   });
   const failed = signIn(true);
@@ -172,7 +179,7 @@ test('Codex browser sign-in saves through the CLI without replacing the active l
   assert.equal(result.account.isActive, false);
   let duplicate;
   if (process.platform === 'win32' && ['x64', 'arm64'].includes(process.arch)) {
-    const npm = join(root, 'node_modules', '@openai');
+    const npm = join(bin, 'node_modules', '@openai');
     const packageRoot = join(npm, `codex-win32-${process.arch}`);
     const target = `${process.arch === 'x64' ? 'x86_64' : 'aarch64'}-pc-windows-msvc`;
     const native = join(packageRoot, 'vendor', target, 'bin', 'codex.exe');
