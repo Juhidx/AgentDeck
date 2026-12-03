@@ -1,9 +1,8 @@
 import { eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
-import { maxRelayPromptBytes, type RelayProvider } from '../../shared/relay';
+import { maxRelayPromptBytes, type RelayProvider, type RelayRoute } from '../../shared/relay';
 import { object, RuntimeError } from '../files';
 import { DurableRelayJobs, maxRelayTimeoutSeconds, relayIdempotencyKeyPattern } from './durable-jobs';
 import type { RelayProviderAdapter } from './provider-adapters';
-import type { RelayRoute } from './routes';
 
 const workspaceProperty = { type: 'string', description: 'Absolute workspace directory. Defaults to the server working directory.' };
 const modelPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;

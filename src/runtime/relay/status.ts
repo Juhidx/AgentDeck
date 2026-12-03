@@ -1,8 +1,8 @@
 import { relayJobIdentifier } from '../../shared/events';
+import { providerForRoute, type RelayRoute } from '../../shared/relay';
 import { object, RuntimeError } from '../files';
 import { FleetJobReader } from '../sources/fleet';
 import type { DurableRelayJobs } from './durable-jobs';
-import { providerForRoute, type RelayRoute } from './routes';
 
 export class RelayStatusTool {
   readonly definition;

@@ -1,5 +1,6 @@
 import { open, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { RelayTerminalStatus } from '../../shared/relay';
 import { openRegularFile } from '../files';
 
 export type WorkerContainment = 'windows_job_object_no_breakaway' | 'posix_process_group';
@@ -21,7 +22,7 @@ export interface WorkerActivity {
 }
 
 export interface WorkerResult {
-  status: 'completed' | 'failed' | 'cancelled' | 'timed_out';
+  status: RelayTerminalStatus;
   quiescence: 'verified_stopped' | 'unknown';
   exitCode?: number | undefined;
   containment?: WorkerContainment;

@@ -5,7 +5,9 @@ import { lstat, mkdir, realpath, rm, unlink } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
 import type { Provider } from '../../shared/providers';
-import { isRelayProvider, maxRelayPromptBytes, type RelayProvider } from '../../shared/relay';
+import { isRelayProvider, maxRelayPromptBytes, routeForProvider, type RelayProvider, type RelayTerminalStatus } from '../../shared/relay';
+import { queueDesktopAlert } from '../alerts/desktop';
+import { routeRelayJob } from '../alerts/router';
 import { recursiveCleanup } from '../artifact-cleanup';
 import { runtimeChildEnv } from '../child-environment';
 import { errorCode, hash, json, object, readBoundedFile, RuntimeError, writeAtomically } from '../files';
@@ -172,7 +174,9 @@ export class DurableRelayJobs {
       child.unref();
     } catch {
       await Promise.allSettled(['stdin', 'launch.json'].map(name => unlink(join(directory, name))));
-      await writeAtomically(meta, json({ ...record, status: 'failed', finished_at: Date.now(), quiescence: { state: 'unknown' } }));
+      const finishedAt = Date.now();
+      await writeAtomically(meta, json({ ...record, status: 'failed', finished_at: finishedAt, quiescence: { state: 'unknown' } }));
+      await this.alertOutcome(jobId, provider, 'failed', finishedAt);
       throw new RuntimeError('Could not start the detached Relay runner.');
     }
     return jobId;
@@ -246,7 +250,20 @@ export class DurableRelayJobs {
         }
       }
       await publish(result.status, result);
+      await this.alertOutcome(jobId, spec.provider, result.status, heartbeatAt);
     });
+  }
+
+  private async alertOutcome(jobId: string, provider: RelayProvider, status: RelayTerminalStatus, finishedAt: number) {
+    try {
+      const alert = await routeRelayJob({
+        kind: 'relay.job', provider, route: routeForProvider(provider), jobId, status,
+        occurredAt: new Date(finishedAt).toISOString(),
+      }, this.home);
+      if (alert.delivery === 'queued') await queueDesktopAlert(alert.id, this.home);
+    } catch {
+      // Alert delivery is best-effort once the terminal result is committed.
+    }
   }
 }
 

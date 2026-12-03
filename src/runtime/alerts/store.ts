@@ -1,7 +1,9 @@
 import { join } from 'node:path';
-import { alertCategory, AlertDelivery, AlertRecord, AlertSettings, AlertSnapshot, parseAlertSettingsPatch } from '../../shared/alerts';
-import { eventIdentifier, isProvider } from '../../shared/events';
+import { alertCategory, AlertDelivery, AlertRecord, AlertSettings, AlertSnapshot,
+  parseAlertSettingsPatch } from '../../shared/alerts';
+import { eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
 import { isAntigravityQuotaPool } from '../../shared/quotas';
+import { isRelayRoute, isRelayTerminalStatus, providerForRoute, type RelayTerminalStatus } from '../../shared/relay';
 import { json, object, RuntimeError, writeAtomically } from '../files';
 import { CorruptJsonStateError, readJsonState } from '../json-state';
 import { withFileLock } from '../locks';
@@ -12,7 +14,7 @@ import { parseStoredEvent } from '../stored-event';
 
 const defaults: AlertSettings = {
   desktopEnabled: false, muted: false, sound: false, suppressWhenEditorFocused: false, minimumDurationSeconds: 0,
-  completion: true, input: true, failure: true, quotaReset: true, lowQuota: true, autoSwitch: true,
+  completion: true, input: true, failure: true, quotaReset: true, lowQuota: true, autoSwitch: true, relayJob: true,
 };
 
 const historyLimit = 200;
@@ -66,6 +68,10 @@ function parseStoredAlerts(value: unknown): StoredAlerts | undefined {
 function sanitizedAlert({ id, event, category, delivery }: AlertRecord): AlertRecord {
   const { kind, occurredAt, provider } = event;
   const base = { kind, occurredAt, provider };
+  if (event.kind === 'relay.job') {
+    const { jobId, route, status } = event;
+    return { id, category, delivery, event: { ...base, kind: event.kind, provider: event.provider, jobId, route, status } };
+  }
   if (event.kind === 'account.switched') {
     const { switchId, fromAccountLabel, toAccountLabel, reason } = event;
     return { id, category, delivery, event: {
@@ -98,6 +104,12 @@ function isAlertRecord(value: unknown): value is AlertRecord {
   const event = object(record?.event);
   if (!record || !eventIdentifier(record.id) || !deliveries.has(record.delivery) ||
       !event || !isProvider(event.provider) || !validDate(event.occurredAt)) return false;
+  if (event.kind === 'relay.job') {
+    const jobId = relayJobIdentifier(event.jobId);
+    return record.category === 'relayJob' && jobId !== undefined &&
+      isRelayRoute(event.route) && providerForRoute(event.route) === event.provider && isRelayTerminalStatus(event.status) &&
+      record.id === relayAlertId(jobId, event.status);
+  }
   if (event.kind === 'quota.reset') {
     return record.category === 'quotaReset' && (event.window === 'five-hour' || event.window === 'weekly') && validDate(event.resetsAt) &&
       validAccountFields(event) && (event.pool === undefined || (event.provider === 'antigravity' && isAntigravityQuotaPool(event.pool)));
@@ -124,6 +136,10 @@ function isAlertRecord(value: unknown): value is AlertRecord {
 
 function validDate(value: unknown): value is string {
   return typeof value === 'string' && Number.isFinite(Date.parse(value));
+}
+
+export function relayAlertId(jobId: string, status: RelayTerminalStatus): string {
+  return `relay-${jobId}-${status}`;
 }
 
 function validAccountFields(event: Record<string, unknown>): boolean {

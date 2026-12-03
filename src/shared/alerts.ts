@@ -2,9 +2,10 @@ import { MultiAccountProvider } from './accounts';
 import { AgentEvent, Provider } from './events';
 import { AntigravityQuotaPool, QuotaResetWindow, quotaPoolName, quotaWindowName } from './quotas';
 import { PROVIDER_CATALOG } from './providers';
+import { relayJobLabel, type RelayProvider, type RelayRoute, type RelayTerminalStatus } from './relay';
 import { object } from './validation';
 
-export type AlertCategory = 'completion' | 'input' | 'failure' | 'quotaReset' | 'lowQuota' | 'autoSwitch';
+export type AlertCategory = 'completion' | 'input' | 'failure' | 'quotaReset' | 'lowQuota' | 'autoSwitch' | 'relayJob';
 export type AlertDelivery = 'disabled' | 'muted' | 'focused' | 'filtered' | 'short-turn' | 'queued' | 'sending' | 'sent' | 'failed';
 
 export interface AlertSettings {
@@ -19,6 +20,7 @@ export interface AlertSettings {
   quotaReset: boolean;
   lowQuota: boolean;
   autoSwitch: boolean;
+  relayJob: boolean;
 }
 
 export function parseAlertSettingsPatch(input: unknown, strict = true): { patch: Partial<AlertSettings>; issue?: string } {
@@ -30,7 +32,8 @@ export function parseAlertSettingsPatch(input: unknown, strict = true): { patch:
       if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 3600) patch[key] = value;
       else if (strict) return { patch, issue: 'Minimum turn duration must be a whole number from 0 to 3600 seconds.' };
     } else if (key === 'desktopEnabled' || key === 'muted' || key === 'sound' || key === 'suppressWhenEditorFocused' ||
-      key === 'completion' || key === 'input' || key === 'failure' || key === 'quotaReset' || key === 'lowQuota' || key === 'autoSwitch') {
+      key === 'completion' || key === 'input' || key === 'failure' || key === 'quotaReset' || key === 'lowQuota' ||
+      key === 'autoSwitch' || key === 'relayJob') {
       if (typeof value === 'boolean') patch[key] = value;
       else if (strict) return { patch, issue: 'Alert toggles require a boolean value.' };
     } else if (strict) {
@@ -67,7 +70,16 @@ export interface AutoSwitchEvent {
   occurredAt: string;
 }
 
-export type AlertEvent = AgentEvent | QuotaResetEvent | LowQuotaEvent | AutoSwitchEvent;
+export interface RelayJobEvent {
+  kind: 'relay.job';
+  provider: RelayProvider;
+  route: RelayRoute;
+  jobId: string;
+  status: RelayTerminalStatus;
+  occurredAt: string;
+}
+
+export type AlertEvent = AgentEvent | QuotaResetEvent | LowQuotaEvent | AutoSwitchEvent | RelayJobEvent;
 
 export const lowQuotaThresholds = [20, 5] as const;
 
@@ -92,6 +104,7 @@ export function alertCategory(kind: AgentEvent['kind']): AlertCategory | undefin
 export function alertText(event: AlertEvent): { title: string; body: string } {
   const account = 'accountLabel' in event && event.accountLabel ? ` (${event.accountLabel})` : '';
   const title = `AgentDeck · ${PROVIDER_CATALOG[event.provider].name}${account}`;
+  if (event.kind === 'relay.job') return { title, body: `${relayJobLabel(event.status)}.` };
   if (event.kind === 'quota.reset') {
     const window = event.pool ? `${quotaPoolName(event.pool)} ${quotaWindowName(event.window)}` : quotaWindowName(event.window);
     return { title, body: `${window} usage window reached its scheduled reset.` };

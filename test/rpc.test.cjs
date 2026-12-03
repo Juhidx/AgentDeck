@@ -12,10 +12,10 @@ test('sidebar requests use a discriminator and validate payloads before dispatch
     { type: 'ready', tab: 'unknown' },
     { type: 'tab:select', tab: 'analytics' }, { type: 'alerts:saveSettings', settings: { sound: 1 } },
     { type: 'alerts:saveSettings', settings: { minimumDurationSeconds: 3601 } },
-    { type: 'alerts:saveSettings', settings: { relayJob: true } }]) {
+    { type: 'alerts:saveSettings', settings: { relayJob: 'true' } }]) {
     assert.equal(parseWebviewMessage(message), undefined);
   }
-  const settings = { type: 'alerts:saveSettings', settings: { sound: true, minimumDurationSeconds: 5 } };
+  const settings = { type: 'alerts:saveSettings', settings: { sound: true, minimumDurationSeconds: 5, relayJob: false } };
   assert.deepEqual(parseWebviewMessage(settings), settings);
 
   const dismiss = { type: 'live:dismissSession', provider: 'shell', sessionId: 'fleet:one', lastOccurredAt: '2026-12-01T10:00:00Z' };

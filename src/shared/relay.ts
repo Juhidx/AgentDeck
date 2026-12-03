@@ -3,15 +3,53 @@ import type { Provider } from './providers';
 // The modified Frenemy Codex wrapper accepts this many UTF-8 bytes over stdin.
 export const maxRelayPromptBytes = 200_000;
 
-const relayProviders = ['codex', 'claude', 'antigravity', 'copilot', 'kimi'] as const;
-export type RelayProvider = typeof relayProviders[number];
+const relayRoutes = {
+  codex: 'codex',
+  claude: 'claude',
+  agy: 'antigravity',
+  copilot: 'copilot',
+  kimi: 'kimi',
+} as const satisfies Record<string, Provider>;
+
+export type RelayRoute = keyof typeof relayRoutes;
+export type RelayProvider = typeof relayRoutes[RelayRoute];
+
+export function isRelayRoute(value: unknown): value is RelayRoute {
+  return typeof value === 'string' && Object.hasOwn(relayRoutes, value);
+}
+
+export function providerForRoute(route: RelayRoute): RelayProvider {
+  return relayRoutes[route];
+}
+
+export function routeForProvider(provider: RelayProvider): RelayRoute {
+  const routes = Object.keys(relayRoutes) as RelayRoute[];
+  return routes.find(route => relayRoutes[route] === provider)!;
+}
 
 export function isRelayProvider(value: unknown): value is RelayProvider {
-  return relayProviders.some(provider => provider === value);
+  return Object.values(relayRoutes).some(provider => provider === value);
+}
+
+const relayJobLabels = {
+  completed: 'Relay job completed',
+  failed: 'Relay job failed',
+  cancelled: 'Relay job cancelled',
+  timed_out: 'Relay job timed out',
+} as const;
+
+export type RelayTerminalStatus = keyof typeof relayJobLabels;
+
+export function isRelayTerminalStatus(status: unknown): status is RelayTerminalStatus {
+  return typeof status === 'string' && Object.hasOwn(relayJobLabels, status);
+}
+
+export function relayJobLabel(status: RelayTerminalStatus): string {
+  return relayJobLabels[status];
 }
 
 export type RelayJobStatus =
-  | 'queued' | 'running' | 'cancelling' | 'completed' | 'failed' | 'timed_out' | 'runner_lost' | 'cancelled';
+  | 'queued' | 'running' | 'cancelling' | 'runner_lost' | RelayTerminalStatus;
 
 /** Display metadata only. Older Fleet jobs may omit timeout and containment. */
 export interface DurableJobSummary {

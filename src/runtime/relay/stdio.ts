@@ -1,11 +1,10 @@
 import { TextDecoder } from 'node:util';
-import { maxRelayPromptBytes } from '../../shared/relay';
+import { isRelayRoute, maxRelayPromptBytes, providerForRoute } from '../../shared/relay';
 import { object, RuntimeError } from '../files';
 import { RelayStatusTool } from './status';
 import { DurableRelayJobs } from './durable-jobs';
 import { RelayCancelTool, RelayStartTool } from './job-tools';
 import { relayAdapters } from './provider-adapters';
-import { isRelayRoute, providerForRoute } from './routes';
 
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
 // A one-byte character can become a six-byte JSON escape. Reserve room for

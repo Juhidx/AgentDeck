@@ -3,7 +3,7 @@ import type { AlertCategory } from '../shared/alerts.js';
 import type { ContextTitleProvider, SidebarTab } from '../shared/rpc.js';
 
 const sidebarTabs = ['quotas', 'live', 'alerts', 'relay'] as const;
-const alertCategories = ['all', 'completion', 'input', 'failure', 'quotaReset', 'lowQuota', 'autoSwitch'] as const;
+const alertCategories = ['all', 'completion', 'input', 'failure', 'quotaReset', 'lowQuota', 'autoSwitch', 'relayJob'] as const;
 const disclosureLimit = 1024;
 export type LiveFilter = 'all' | LiveProvider;
 export type AlertFilter = 'all' | AlertCategory;

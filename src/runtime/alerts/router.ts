@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { AlertCategory, AlertDelivery, AlertRecord, AlertSettings, AutoSwitchEvent, LowQuotaEvent, QuotaResetEvent,
+import { AlertCategory, AlertDelivery, AlertRecord, AlertSettings, AutoSwitchEvent, LowQuotaEvent, QuotaResetEvent, RelayJobEvent,
   alertCategory, lowQuotaThresholds } from '../../shared/alerts';
 import { AgentEvent, isPromptEvent, subagentLifecycleEvent } from '../../shared/events';
 import { resetJitterMs, sameQuotaReset } from '../../shared/quotas';
@@ -7,7 +7,7 @@ import { recentEvents } from '../event-store';
 import { hasFocusedEditor } from '../focus';
 import { agentDeckHome } from '../paths';
 import { readSessionEvents } from '../session-store';
-import { editAlerts, LowQuotaCycle, lowQuotaCycleLimit } from './store';
+import { editAlerts, LowQuotaCycle, lowQuotaCycleLimit, relayAlertId } from './store';
 
 const permissionOverlapMs = 3000;
 
@@ -112,7 +112,12 @@ export function routeAutoSwitch(event: AutoSwitchEvent, home: string): Promise<A
   return routeOnce(event.switchId, event, 'autoSwitch', home);
 }
 
-async function routeOnce(id: string, event: QuotaResetEvent | AutoSwitchEvent, category: 'quotaReset' | 'autoSwitch',
+export function routeRelayJob(event: RelayJobEvent, home: string): Promise<AlertRecord> {
+  return routeOnce(relayAlertId(event.jobId, event.status), event, 'relayJob', home);
+}
+
+async function routeOnce(id: string, event: QuotaResetEvent | AutoSwitchEvent | RelayJobEvent,
+  category: 'quotaReset' | 'autoSwitch' | 'relayJob',
   home: string): Promise<AlertRecord> {
   const focused = await hasFocusedEditor(home);
   return editAlerts(home, async state => {

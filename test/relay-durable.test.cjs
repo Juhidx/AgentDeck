@@ -2,10 +2,11 @@ const assert = require('node:assert/strict');
 const { readFile, writeFile } = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
+const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
 const { installRuntime } = require('../dist/runtime/install');
 const { PosixWorkerSupervisor } = require('../dist/runtime/relay/posix-worker');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
-const { createTempHomes, eventually, runCli } = require('./helpers/fixture.cjs');
+const { createTempHomes, eventually, preloadLauncher, runCli } = require('./helpers/fixture.cjs');
 
 test('POSIX teardown rechecks a transient permissions response before declaring the group stopped',
   { skip: process.platform === 'win32' }, async t => {
@@ -134,6 +135,39 @@ test('a detached Relay worker survives its caller and publishes the verified res
   const ended = await finished(shortRun);
   assert.deepEqual([ended.status, ended.exit_code, ended.quiescence.state], ['completed', 0, 'verified_stopped']);
   assert.match(await readFile(join(shortRun, 'stdout.log'), 'utf8'), /fixture output/);
+
+  const { AGENTDECK_HOME: home } = env;
+  const alertFor = (id, delivery) => eventually(async () => (await readAlerts(home)).history.find(record =>
+    record.event.jobId === id && record.delivery === delivery));
+  assert.equal((await alertFor(jobId, 'disabled')).event.status, 'cancelled');
+  assert.equal((await alertFor(timeoutId, 'disabled')).event.status, 'timed_out');
+  assert.deepEqual((await alertFor(shortId, 'disabled')).event, {
+    kind: 'relay.job', provider: 'codex', route: 'codex', jobId: shortId, status: 'completed',
+    occurredAt: new Date(ended.finished_at).toISOString(),
+  });
+
+  const preload = join(root, 'desktop-fixture.cjs');
+  const desktopLog = join(root, 'desktop calls.jsonl');
+  await writeFile(preload, [
+    'const child = require("node:child_process");',
+    'const { appendFileSync } = require("node:fs");',
+    'child.execFile = (executable, args, options, callback) => {',
+    `  appendFileSync(${JSON.stringify(desktopLog)}, JSON.stringify(args) + "\\n");`,
+    '  queueMicrotask(() => callback(null, "", ""));',
+    '};',
+  ].join('\n'));
+  await preloadLauncher(home, preload);
+  await updateAlertSettings({ desktopEnabled: true }, home);
+  for (const [script, status] of [['console.log("fixture output");', 'completed'], ['process.exitCode = 1;', 'failed']]) {
+    await writeFile(worker, script);
+    const submission = runCli(submitter, env, [root, worker, marker]);
+    assert.equal(submission.status, 0, submission.stderr);
+    const id = submission.stdout.trim();
+    assert.equal((await alertFor(id, 'sent')).event.status, status);
+    assert.equal((await readAlerts(home)).history.filter(record => record.event.jobId === id).length, 1);
+  }
+  assert.equal((await readFile(desktopLog, 'utf8')).trim().split('\n').length, 2);
+  await updateAlertSettings({ desktopEnabled: false }, home);
 
   if (process.platform === 'win32') return;
   const stubbornMarker = join(root, 'stubborn worker');

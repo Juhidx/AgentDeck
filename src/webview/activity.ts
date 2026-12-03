@@ -1,5 +1,6 @@
 import { isLiveProvider, PROVIDER_CATALOG, type LiveProvider } from '../shared/providers.js';
 import type { AlertEvent, AlertRecord, AlertSettings } from '../shared/alerts.js';
+import { relayJobLabel } from '../shared/relay.js';
 import type { LiveTreeNode } from '../shared/live-tree.js';
 import type { ActivityFeedbackScope, ActivityMessage, LiveRow, UiFeedback } from '../shared/rpc.js';
 import type { SessionStatus } from '../shared/sessions.js';
@@ -311,6 +312,7 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
 
   function eventName(event: AlertEvent | LiveRow['last']) {
 
+    if (event.kind === 'relay.job') return relayJobLabel(event.status);
     if (event.kind === 'account.switched') {
       const action = event.reason === 'auto' ? 'Automatically switched' : 'Switched';
       const from = event.fromAccountLabel ? ` from “${event.fromAccountLabel}”` : '';
@@ -426,6 +428,7 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
         case 'quotaReset':
         case 'lowQuota':
         case 'autoSwitch':
+        case 'relayJob':
           settings[name] = input.checked;
           break;
       }

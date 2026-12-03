@@ -153,10 +153,26 @@ test('an unfocused select patch cancels an earlier deferred options update when 
 
 test('conversation changes and sidebar filters persist through refresh while focused selects keep their nodes', async t => {
   const { document, requests, send, click, change, persisted } = await sidebar(t, {
-    selectedTab: 'tab-alerts', alertFilter: 'quotaReset', liveFilter: 'codex', conversations: { codex: 'selected' },
+    selectedTab: 'tab-alerts', alertFilter: 'relayJob', liveFilter: 'codex', conversations: { codex: 'selected' },
   });
   assert.deepEqual(requests[0], { type: 'ready', tab: 'alerts' });
-  assert.equal(document.getElementById('alert-filter').value, 'quotaReset');
+  assert.equal(document.getElementById('alert-filter').value, 'relayJob');
+  send({ type: 'alerts:update', snapshot: {
+    settings: { relayJob: true, minimumDurationSeconds: 0 },
+    history: [
+      { id: 'relay', category: 'relayJob', delivery: 'sent',
+        event: { provider: 'codex', kind: 'relay.job', status: 'completed', occurredAt: observedAt } },
+      { id: 'turn', category: 'completion', delivery: 'sent',
+        event: { provider: 'codex', kind: 'agent.finished', occurredAt: observedAt } },
+    ],
+  } });
+  assert.match(document.getElementById('alert-history').textContent, /Relay job completed/);
+  assert.doesNotMatch(document.getElementById('alert-history').textContent, /Turn finished/);
+  const relayToggle = document.querySelector('input[name="relayJob"]');
+  assert.equal(relayToggle.checked, true);
+  relayToggle.click();
+  click('save-alerts');
+  assert.deepEqual(requests.at(-1), { type: 'alerts:saveSettings', settings: { relayJob: false } });
   assert.equal(document.querySelector('#live-filter [data-provider="codex"]').getAttribute('aria-pressed'), 'true');
   click('tab-quotas');
   const latest = { sessionId: 'latest', observedAt, usedPercent: 10, capacityTokens: 100, usedTokens: 10 };
