@@ -1,23 +1,49 @@
-/* exported dashboardActivity */
-const dashboardActivity = (() => {
-  const liveList = document.getElementById('live-sessions');
-  const liveFeedback = document.getElementById('live-feedback');
-  const liveFilter = document.getElementById('live-filter');
-  const liveCount = document.getElementById('live-count');
-  const cursorActivity = document.getElementById('cursor-activity');
-  const kimiActivity = document.getElementById('kimi-activity');
-  const historyList = document.getElementById('alert-history');
-  const historyFilter = document.getElementById('alert-filter');
-  const settingsForm = document.getElementById('alert-settings');
-  const saveButton = document.getElementById('save-alerts');
-  const feedback = document.getElementById('alert-feedback');
-  const titleSettings = document.getElementById('title-settings');
+import { isLiveProvider, PROVIDER_CATALOG, type LiveProvider } from '../shared/providers.js';
+import type { AlertEvent, AlertRecord, AlertSettings } from '../shared/alerts.js';
+import type { LiveTreeNode } from '../shared/live-tree.js';
+import type { ActivityFeedbackScope, ActivityMessage, LiveRow, UiFeedback } from '../shared/rpc.js';
+import type { SessionStatus } from '../shared/sessions.js';
+import { element, feedbackText, type PostMessage } from './dom.js';
+
+interface WorkerSummary {
+  running: number;
+  waiting: number;
+  ready: number;
+  done: number;
+  failed: number;
+  providers: Map<LiveProvider, number>;
+  latest?: LiveRow['last'];
+}
+
+interface LiveBranch extends LiveTreeNode {
+  row: LiveRow;
+  workers: LiveBranch[];
+  summary: WorkerSummary;
+}
+
+function providerDisplayName(provider: LiveProvider) {
+  return PROVIDER_CATALOG[provider].name;
+}
+
+export function createActivityPanel(postMessage: PostMessage) {
+  const liveList = element('live-sessions', HTMLElement);
+  const liveFeedback = element('live-feedback', HTMLElement);
+  const liveFilter = element('live-filter', HTMLElement);
+  const liveCount = element('live-count', HTMLElement);
+  const cursorActivity = element('cursor-activity', HTMLElement);
+  const kimiActivity = element('kimi-activity', HTMLElement);
+  const historyList = element('alert-history', HTMLElement);
+  const historyFilter = element('alert-filter', HTMLSelectElement);
+  const settingsForm = element('alert-settings', HTMLFormElement);
+  const saveButton = element('save-alerts', HTMLButtonElement);
+  const feedback = element('alert-feedback', HTMLElement);
+  const titleSettings = element('title-settings', HTMLElement);
   const workerOrigins = { relay: 'MCP Relay', subagent: 'Subagent', swarm: 'Swarm' };
   const statusNames = {
     ready: 'Ready', active: 'Active', waiting: 'Needs input', finished: 'Finished',
     failed: 'Failed', interrupted: 'Interrupted', ended: 'Ended',
   };
-  const eventNames = {
+  const eventNames: Readonly<Record<string, string>> = {
     sessionstart: 'Session started', sessionend: 'Session ended', userpromptsubmit: 'Prompt submitted', beforesubmitprompt: 'Prompt submitted',
     turnstarted: 'Turn started', preinvocation: 'Model invocation started',
     postinvocation: 'Model responded',
@@ -33,25 +59,25 @@ const dashboardActivity = (() => {
     disabled: 'Desktop alerts off', muted: 'Muted', focused: 'VS Code was focused', filtered: 'Category turned off', 'short-turn': 'Below minimum duration',
     queued: 'Queued', sending: 'Sending', sent: 'Sent to desktop', failed: 'Desktop delivery failed',
   };
-  const changedSettings = new Set();
-  const disclosures = new Map();
-  const terminalStatuses = new Set(['finished', 'failed', 'interrupted', 'ended']);
-  let sessions = [];
-  let liveTree = [];
-  let history = [];
-  let selectedProvider = 'all';
+  const changedSettings = new Set<string>();
+  const disclosures = new Map<string, boolean>();
+  const terminalStatuses = new Set<SessionStatus>(['finished', 'failed', 'interrupted', 'ended']);
+  let sessions: LiveRow[] = [];
+  let liveTree: LiveTreeNode[] = [];
+  let history: AlertRecord[] = [];
+  let selectedProvider: LiveProvider | 'all' = 'all';
   let nextDismissibleAt = Infinity;
   let saving = false;
   let settingsLoaded = false;
 
-  function textElement(tag, text, className) {
+  function textElement<K extends keyof HTMLElementTagNameMap>(tag: K, text: string, className?: string) {
     const element = document.createElement(tag);
     element.textContent = text;
     if (className) element.className = className;
     return element;
   }
 
-  function timeElement(value) {
+  function timeElement(value: string) {
     const time = new Date(value);
     const element = textElement('time', time.toLocaleString());
     element.dateTime = value;
@@ -60,24 +86,24 @@ const dashboardActivity = (() => {
 
   function renderLive() {
     const activeElement = document.activeElement;
-    const focusedDisclosure = liveList.contains(activeElement) ? activeElement.closest('details[data-disclosure]') : undefined;
+    const focusedDisclosure = activeElement && liveList.contains(activeElement) ? activeElement.closest<HTMLDetailsElement>('details[data-disclosure]') : undefined;
     const focusedKey = focusedDisclosure?.dataset.disclosure;
     const focusedTag = activeElement?.tagName;
-    for (const item of liveList.querySelectorAll('details[data-disclosure]')) {
-      disclosures.set(item.dataset.disclosure, item.open);
+    for (const item of liveList.querySelectorAll<HTMLDetailsElement>('details[data-disclosure]')) {
+      if (item.dataset.disclosure) disclosures.set(item.dataset.disclosure, item.open);
     }
     const rows = new Map(sessions.map(row => [`${row.provider}:${row.sessionId}`, row]));
     for (const id of disclosures.keys()) {
       if (!rows.has(id.slice(id.indexOf(':') + 1))) disclosures.delete(id);
     }
-    function visibleBranch(node, includeChildren = selectedProvider === 'all') {
+    function visibleBranch(node: LiveTreeNode, includeChildren = selectedProvider === 'all'): LiveBranch | undefined {
       const row = rows.get(node.key);
       if (!row) return;
       const matches = includeChildren || row.provider === selectedProvider;
-      const workers = node.children.map(child => visibleBranch(child, matches)).filter(Boolean);
+      const workers = node.children.map(child => visibleBranch(child, matches)).filter(branch => branch !== undefined);
       if (matches || workers.length) return { ...node, row, workers, summary: workerSummary(workers) };
     }
-    const roots = liveTree.map(node => visibleBranch(node)).filter(Boolean);
+    const roots = liveTree.map(node => visibleBranch(node)).filter(branch => branch !== undefined);
     const now = Date.now();
     nextDismissibleAt = sessions.reduce((next, row) => row.dismissibleAt > now ? Math.min(next, row.dismissibleAt) : next, Infinity);
 
@@ -91,22 +117,23 @@ const dashboardActivity = (() => {
       liveList.replaceChildren(sessionList(roots));
     }
     if (focusedKey) {
-      const details = [...liveList.querySelectorAll('details[data-disclosure]')]
+      const details = [...liveList.querySelectorAll<HTMLDetailsElement>('details[data-disclosure]')]
         .find(item => item.dataset.disclosure === focusedKey);
-      const control = details && [...details.children].find(child => child.tagName === focusedTag);
-      (control ?? details?.firstElementChild ?? liveFilter.querySelector('[aria-pressed="true"]'))?.focus({ preventScroll: true });
+      const control = details && [...details.children].find(child => child instanceof HTMLElement && child.tagName === focusedTag);
+      const target = control ?? details?.querySelector('summary') ?? liveFilter.querySelector('button[aria-pressed="true"]');
+      if (target instanceof HTMLElement) target.focus({ preventScroll: true });
     }
   }
 
-  function isWorking(row) {
+  function isWorking(row: LiveRow) {
     return row.status === 'active' || row.status === 'waiting';
   }
 
-  function workerSummary(workers) {
-    const summary = { running: 0, waiting: 0, ready: 0, done: 0, failed: 0, providers: new Map(), latest: undefined };
+  function workerSummary(workers: LiveBranch[]) {
+    const summary: WorkerSummary = { running: 0, waiting: 0, ready: 0, done: 0, failed: 0, providers: new Map() };
     const pending = [...workers];
-    while (pending.length) {
-      const { row, workers: children } = pending.pop();
+    for (let branch = pending.pop(); branch; branch = pending.pop()) {
+      const { row, workers: children } = branch;
       pending.push(...children);
       if (isWorking(row)) {
         summary[row.status === 'active' ? 'running' : 'waiting']++;
@@ -119,12 +146,12 @@ const dashboardActivity = (() => {
     return summary;
   }
 
-  function countsLabel(summary) {
-    return ['running', 'waiting', 'ready', 'done', 'failed']
+  function countsLabel(summary: WorkerSummary) {
+    return (['running', 'waiting', 'ready', 'done', 'failed'] as const)
       .filter(status => summary[status]).map(status => `${summary[status]} ${status}`).join(' · ');
   }
 
-  function sessionList(branches, nested = false) {
+  function sessionList(branches: LiveBranch[], nested = false) {
     const list = document.createElement('ul');
     list.className = 'session-list';
     for (const branch of branches) {
@@ -135,7 +162,7 @@ const dashboardActivity = (() => {
     return list;
   }
 
-  function disclosure(key, defaultOpen, className) {
+  function disclosure(key: string, defaultOpen: boolean, className: string) {
     const details = document.createElement('details');
     details.className = className;
     details.open = disclosures.get(key) ?? defaultOpen;
@@ -143,14 +170,14 @@ const dashboardActivity = (() => {
     return details;
   }
 
-  function providerPill(provider, count = 1) {
-    const monogram = providerPresentation(provider)?.monogram ?? provider;
+  function providerPill(provider: LiveProvider, count = 1) {
+    const monogram = PROVIDER_CATALOG[provider].monogram;
     const pill = textElement('span', count > 1 ? `${monogram} ×${count}` : monogram, 'worker-provider');
     pill.title = providerDisplayName(provider);
     return pill;
   }
 
-  function workerPreview(summary) {
+  function workerPreview(summary: WorkerSummary) {
     const strip = textElement('span', '↳', 'worker-preview');
     strip.append(textElement('strong', countsLabel(summary)));
     for (const [provider, count] of summary.providers) strip.append(providerPill(provider, count));
@@ -158,12 +185,12 @@ const dashboardActivity = (() => {
     return strip;
   }
 
-  function workerPanel({ key, workers, summary }) {
+  function workerPanel({ key, workers, summary }: LiveBranch) {
     const group = disclosure(`workers:${key}`, true, 'worker-group');
     group.append(textElement('summary', `Workers · ${countsLabel(summary)}`));
     const box = document.createElement('div');
     box.className = 'worker-rail';
-    const rank = branch => isWorking(branch.row) ? 0
+    const rank = (branch: LiveBranch) => isWorking(branch.row) ? 0
       : branch.summary.latest || !terminalStatuses.has(branch.row.status) ? 1 : 2;
     const sorted = [...workers].sort((a, b) => rank(a) - rank(b) ||
       b.row.last.occurredAt.localeCompare(a.row.last.occurredAt) || a.key.localeCompare(b.key));
@@ -179,7 +206,7 @@ const dashboardActivity = (() => {
     return group;
   }
 
-  function sessionCard(branch, nested) {
+  function sessionCard(branch: LiveBranch, nested: boolean) {
     const { row, key, workers, summary: workerCounts, viaProvider } = branch;
     const details = disclosure(`session:${key}`, false, nested ? 'session-card worker-card' : 'session-card');
     details.dataset.session = key;
@@ -202,7 +229,7 @@ const dashboardActivity = (() => {
     status.dataset.status = row.status;
     summary.append(status);
     if (nested) {
-      const origin = workerOrigins[row.origin] ?? (row.relayJobId ? workerOrigins.relay :
+      const origin = (row.origin && workerOrigins[row.origin]) ?? (row.relayJobId ? workerOrigins.relay :
         row.parentSessionId || row.isSubagent ? workerOrigins.subagent : undefined);
       if (origin) summary.append(textElement('span', origin, 'worker-tag'));
       if (viaProvider) summary.append(textElement('span', `via ${providerDisplayName(viaProvider)}`, 'worker-tag'));
@@ -256,7 +283,7 @@ const dashboardActivity = (() => {
       remove.type = 'button';
       remove.addEventListener('click', () => {
         liveFeedback.hidden = true;
-        vscode.postMessage({ type: 'live:dismissSession', provider: row.provider, sessionId: row.sessionId,
+        postMessage({ type: 'live:dismissSession', provider: row.provider, sessionId: row.sessionId,
           lastOccurredAt: row.last.occurredAt });
       });
       details.append(remove);
@@ -264,7 +291,7 @@ const dashboardActivity = (() => {
     return details;
   }
 
-  function durationLabel(milliseconds) {
+  function durationLabel(milliseconds: number) {
     const seconds = Math.max(0, Math.floor(milliseconds / 1000));
     if (seconds < 60) return `${seconds}s`;
     const minutes = Math.floor(seconds / 60);
@@ -275,20 +302,19 @@ const dashboardActivity = (() => {
   window.setInterval(() => {
     if (document.hidden || liveList.closest('[hidden]')) return;
     if (Date.now() >= nextDismissibleAt) renderLive();
-    for (const elapsed of liveList.querySelectorAll('time[data-running-since]')) {
+    for (const elapsed of liveList.querySelectorAll<HTMLTimeElement>('time[data-running-since]')) {
       elapsed.textContent = durationLabel(Date.now() - Number(elapsed.dataset.runningSince));
     }
   }, 1000);
 
-  function eventDetail(event) {
+  function eventDetail(event: LiveRow['last']) {
     const detail = textElement('dd', `${eventName(event)} · `);
     detail.append(timeElement(event.occurredAt));
     return detail;
   }
 
-  function eventName(event) {
-    const source = event.sourceEvent?.toLowerCase();
-    if (source?.startsWith('fleet') && Object.hasOwn(eventNames, source)) return eventNames[source];
+  function eventName(event: AlertEvent | LiveRow['last']) {
+
     if (event.kind === 'account.switched') {
       const action = event.reason === 'auto' ? 'Automatically switched' : 'Switched';
       const from = event.fromAccountLabel ? ` from “${event.fromAccountLabel}”` : '';
@@ -296,24 +322,27 @@ const dashboardActivity = (() => {
     }
     if (event.kind === 'quota.reset' || event.kind === 'quota.low') {
       const period = event.window === 'five-hour' ? '5-hour' : 'Weekly';
-      const pool = Object.hasOwn(antigravityPools, event.pool) ? antigravityPools[event.pool] : undefined;
+      const pool = event.pool && PROVIDER_CATALOG.antigravity.pools[event.pool];
       const window = pool ? `${pool} ${period}` : period;
       if (event.kind === 'quota.reset') return `${window} scheduled reset`;
       const remaining = Math.round((100 - event.usedPercent) * 10) / 10;
       return `${window} quota has ${remaining}% left`;
     }
+    const source = event.sourceEvent?.toLowerCase();
+    const sourceLabel = source && Object.hasOwn(eventNames, source) ? eventNames[source] : undefined;
+    if (source?.startsWith('fleet') && sourceLabel) return sourceLabel;
     if (event.kind === 'agent.failed') return source === 'subagentstop' ? 'Subagent failed' : 'Turn failed';
     if (event.kind === 'agent.interrupted') return source === 'subagentstop' ? 'Subagent interrupted' : 'Turn interrupted';
     if (event.kind === 'agent.finished') return source === 'subagentstop' ? 'Subagent finished' : 'Turn finished';
-    return Object.hasOwn(eventNames, source) ? eventNames[source] : event.sourceEvent ?? 'Activity';
+    return sourceLabel ?? event.sourceEvent ?? 'Activity';
   }
 
-  function showProviderActivity(element, provider) {
+  function showProviderActivity(element: HTMLElement, provider: LiveProvider) {
     const rows = sessions.filter(row => row.provider === provider);
     const active = rows.filter(row => row.status === 'active' || row.status === 'waiting').length;
     const name = providerDisplayName(provider);
     if (active) element.textContent = `${active} active ${name} ${active === 1 ? 'session' : 'sessions'}`;
-    else if (rows.length) element.textContent = `Last activity ${new Date(rows[0].last.occurredAt).toLocaleString()}`;
+    else if (rows[0]) element.textContent = `Last activity ${new Date(rows[0].last.occurredAt).toLocaleString()}`;
     else element.textContent = `Waiting for ${name} hook activity.`;
   }
 
@@ -341,29 +370,30 @@ const dashboardActivity = (() => {
     historyList.replaceChildren(list);
   }
 
-  function showSettings(settings) {
+  function showSettings(settings: AlertSettings) {
     settingsLoaded = true;
     for (const [name, value] of Object.entries(settings)) {
       const field = settingsForm.elements.namedItem(name);
-      if (!field || changedSettings.has(name)) continue;
-      if (field.type === 'checkbox') field.checked = value;
-      else field.value = value;
+      if (!(field instanceof HTMLInputElement) || changedSettings.has(name)) continue;
+      if (typeof value === 'boolean') field.checked = value;
+      else field.value = String(value);
     }
     saveButton.disabled = saving || changedSettings.size === 0;
   }
 
   liveFilter.addEventListener('click', event => {
-    const selected = event.target.closest('button[data-provider]');
-    if (!selected) return;
-    selectedProvider = selected.dataset.provider;
+    const selected = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-provider]') : null;
+    const provider = selected?.dataset.provider;
+    if (provider !== 'all' && !isLiveProvider(provider)) return;
+    selectedProvider = provider;
     liveFeedback.hidden = true;
     for (const button of liveFilter.querySelectorAll('button')) button.setAttribute('aria-pressed', String(button === selected));
     renderLive();
   });
-  titleSettings.addEventListener('click', () => vscode.postMessage({ type: 'live:titleSettings' }));
+  titleSettings.addEventListener('click', () => postMessage({ type: 'live:titleSettings' }));
   historyFilter.addEventListener('change', renderHistory);
   settingsForm.addEventListener('input', event => {
-    if (!settingsLoaded || saving) return;
+    if (!settingsLoaded || saving || !(event.target instanceof HTMLInputElement)) return;
     changedSettings.add(event.target.name);
     feedback.textContent = '';
     saveButton.disabled = false;
@@ -371,15 +401,32 @@ const dashboardActivity = (() => {
   settingsForm.addEventListener('submit', event => {
     event.preventDefault();
     if (!settingsLoaded || saving || changedSettings.size === 0 || !settingsForm.reportValidity()) return;
-    const settings = {};
+    const settings: Partial<AlertSettings> = {};
     for (const name of changedSettings) {
       const input = settingsForm.elements.namedItem(name);
-      settings[name] = input.type === 'checkbox' ? input.checked : input.valueAsNumber;
+      if (!(input instanceof HTMLInputElement)) continue;
+      switch (name) {
+        case 'minimumDurationSeconds':
+          settings[name] = input.valueAsNumber;
+          break;
+        case 'desktopEnabled':
+        case 'muted':
+        case 'sound':
+        case 'suppressWhenEditorFocused':
+        case 'completion':
+        case 'input':
+        case 'failure':
+        case 'quotaReset':
+        case 'lowQuota':
+        case 'autoSwitch':
+          settings[name] = input.checked;
+          break;
+      }
     }
     saving = true;
     saveButton.disabled = true;
     for (const field of settingsForm.querySelectorAll('input')) field.disabled = true;
-    vscode.postMessage({ type: 'alerts:saveSettings', settings });
+    postMessage({ type: 'alerts:saveSettings', settings });
   });
 
   function finishSaving() {
@@ -387,7 +434,7 @@ const dashboardActivity = (() => {
     for (const field of settingsForm.querySelectorAll('input')) field.disabled = false;
   }
 
-  function handleFeedback(message) {
+  function handleFeedback(message: UiFeedback<ActivityFeedbackScope>) {
     switch (message.scope) {
       case 'live':
       case 'live:dismissSession':
@@ -406,7 +453,7 @@ const dashboardActivity = (() => {
   }
 
   return {
-    handle(message) {
+    handle(message: ActivityMessage) {
       switch (message.type) {
         case 'live:update':
           liveFeedback.hidden = true;
@@ -437,4 +484,4 @@ const dashboardActivity = (() => {
       }
     },
   };
-})();
+}

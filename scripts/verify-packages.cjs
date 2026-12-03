@@ -13,8 +13,8 @@ const notices = 'THIRD-PARTY-NOTICES.md';
 const packageDocs = ['docs/HOOK-MIGRATION.md', 'docs/SOURCE-BASELINE.md', notices];
 const runtimeFiles = [bin.agentdeck.slice(2), 'dist/runtime/launcher.js', 'dist/shared/providers.js',
   'dist/runtime/vendor/smol-toml/index.js', vendorLicense];
-const mediaFiles = ['media/agentdeck.svg', 'media/dashboard.css', 'media/dashboard.js',
-  'media/accounts.js', 'media/activity.js'];
+const mediaFiles = ['media/agentdeck.svg', 'media/dashboard.css', 'media/modules/shared/providers.js',
+  ...['dashboard', 'accounts', 'activity', 'dom'].map(name => `media/modules/webview/${name}.js`)];
 
 function isRuntimeScript(path) {
   return /^dist\/(?:runtime|shared)\/(?:[\w-]+\/)*[\w-]+\.js$/.test(path);

@@ -8,5 +8,6 @@
 !dist/runtime/vendor/smol-toml/LICENSE
 !dist/shared/**/*.js
 !media/*.css
-!media/*.js
+!media/modules/webview/*.js
+!media/modules/shared/providers.js
 !media/*.svg

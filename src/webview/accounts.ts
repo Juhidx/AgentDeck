@@ -1,87 +1,107 @@
-/* exported AccountPanel */
-class AccountPanel {
-  #panel = document.getElementById('accounts-panel');
-  #overview = document.getElementById('quota-overview');
-  #openButton = document.getElementById('open-accounts');
-  #backButton = document.getElementById('back-to-quotas');
-  #providerButtons = [...document.querySelectorAll('#account-providers button')];
-  #accountList = document.getElementById('managed-accounts');
-  #signIn = document.getElementById('sign-in-codex');
-  #signInAntigravity = document.getElementById('sign-in-antigravity');
-  #importLegacy = document.getElementById('import-legacy');
-  #detailsFeedback = document.getElementById('account-details-feedback');
-  #actionFeedback = document.getElementById('account-action-feedback');
-  #overviewFeedback = document.getElementById('refresh-feedback');
-  #refresh = document.getElementById('accounts-refresh');
-  #refreshFeedback = document.getElementById('accounts-refresh-feedback');
-  #backups = document.getElementById('account-backups');
-  #backupControls = document.getElementById('account-backup-controls');
-  #restore = document.getElementById('restore-backup');
-  #autoSwitch = document.getElementById('auto-switch');
-  #desktopRestartControl = document.getElementById('codex-desktop-restart-control');
-  #tokenRefreshControl = document.getElementById('codex-token-refresh-control');
-  #policyFields = document.getElementById('auto-switch-fields');
-  #policyFeedback = document.getElementById('auto-switch-feedback');
-  #lockButton = document.getElementById('account-lock');
-  #lockStatus = document.getElementById('account-lock-status');
-  #policy;
-  #policyDirty = false;
-  #lockUntil;
-  #provider = 'codex';
-  #readId;
-  #busy = false;
-  #vscode;
+import type { AccountBackupSummary, AccountSummary, AutoSwitchPolicy, MultiAccountProvider } from '../shared/accounts.js';
+import type { AccountPanelMessage, AccountPanelRequest } from '../shared/rpc.js';
+import { element, feedbackText, type PostMessage } from './dom.js';
 
-  constructor(vscode, refreshQuotas) {
-    this.#vscode = vscode;
+type AccountAction = Extract<AccountPanelRequest, { type: 'accounts:action' }>;
+
+export class AccountPanel {
+  #panel = element('accounts-panel', HTMLElement);
+  #overview = element('quota-overview', HTMLElement);
+  #openButton = element('open-accounts', HTMLButtonElement);
+  #backButton = element('back-to-quotas', HTMLButtonElement);
+  #providerButtons = [...document.querySelectorAll<HTMLButtonElement>('#account-providers button')];
+  #accountList = element('managed-accounts', HTMLElement);
+  #signIn = element('sign-in-codex', HTMLButtonElement);
+  #signInAntigravity = element('sign-in-antigravity', HTMLButtonElement);
+  #importLegacy = element('import-legacy', HTMLButtonElement);
+  #detailsFeedback = element('account-details-feedback', HTMLElement);
+  #actionFeedback = element('account-action-feedback', HTMLElement);
+  #overviewFeedback = element('refresh-feedback', HTMLElement);
+  #refresh = element('accounts-refresh', HTMLButtonElement);
+  #refreshFeedback = element('accounts-refresh-feedback', HTMLElement);
+  #backups = element('account-backups', HTMLSelectElement);
+  #backupControls = element('account-backup-controls', HTMLElement);
+  #restore = element('restore-backup', HTMLButtonElement);
+  #autoSwitch = element('auto-switch', HTMLFormElement);
+  #desktopRestartControl = element('codex-desktop-restart-control', HTMLElement);
+  #tokenRefreshControl = element('codex-token-refresh-control', HTMLElement);
+  #policyFields = element('auto-switch-fields', HTMLFieldSetElement);
+  #policyFeedback = element('auto-switch-feedback', HTMLElement);
+  #lockButton = element('account-lock', HTMLButtonElement);
+  #lockStatus = element('account-lock-status', HTMLElement);
+  #policyInputs = {
+    enabled: element('policy-enabled', HTMLInputElement),
+    weeklyRemainingThreshold: element('policy-weeklyRemainingThreshold', HTMLInputElement),
+    fiveHourRemainingThreshold: element('policy-fiveHourRemainingThreshold', HTMLInputElement),
+    lockDurationMinutes: element('policy-lockDurationMinutes', HTMLInputElement),
+    codexDesktopRestart: element('policy-codexDesktopRestart', HTMLSelectElement),
+    codexBackgroundTokenRefresh: element('policy-codexBackgroundTokenRefresh', HTMLInputElement),
+  };
+  #policy: AutoSwitchPolicy | undefined;
+  #policyDirty = false;
+  #lockUntil = NaN;
+  #provider: MultiAccountProvider = 'codex';
+  #readId: string | undefined;
+  #busy = false;
+  #postMessage: PostMessage;
+
+  constructor(postMessage: PostMessage, refreshQuotas: () => void) {
+    this.#postMessage = postMessage;
     this.#openButton.addEventListener('click', () => this.#setOpen(true));
     this.#backButton.addEventListener('click', () => this.#setOpen(false));
     this.#panel.addEventListener('keydown', event => {
       if (event.key === 'Escape' && !(event.target instanceof HTMLSelectElement)) this.#setOpen(false);
     });
     for (const button of this.#providerButtons) {
-      button.addEventListener('click', () => this.#selectProvider(button.dataset.provider));
+      const provider = button.dataset.provider;
+      if (provider === 'codex' || provider === 'claude' || provider === 'antigravity') {
+        button.addEventListener('click', () => this.#selectProvider(provider));
+      }
     }
     this.#refresh.addEventListener('click', refreshQuotas);
     this.#backups.addEventListener('change', () => { this.#restore.disabled = !this.#backups.value; });
-    this.wireAction(this.#signIn, () => this.#provider === 'codex' && ({ action: 'signIn', provider: 'codex' }));
+    this.wireAction(this.#signIn, () => this.#provider === 'codex' && ({ type: 'accounts:action', action: 'signIn', provider: 'codex' }));
     this.wireAction(this.#signInAntigravity, () => this.#provider === 'antigravity' &&
-      ({ action: 'signInAntigravity', provider: 'antigravity' }));
-    this.wireAction(document.getElementById('import-current'), () => ({ action: 'importCurrent', provider: this.#provider }));
-    this.wireAction(this.#importLegacy, () => this.#provider === 'codex' && ({ action: 'importLegacy', provider: 'codex' }));
-    this.wireAction(document.getElementById('backup-current'), () => ({ action: 'backup', provider: this.#provider }));
-    this.wireAction(this.#restore, () => this.#backups.value && {
+      ({ type: 'accounts:action', action: 'signInAntigravity', provider: 'antigravity' }));
+    this.wireAction(element('import-current', HTMLButtonElement), () => ({ type: 'accounts:action', action: 'importCurrent', provider: this.#provider }));
+    this.wireAction(this.#importLegacy, () => this.#provider === 'codex' && ({ type: 'accounts:action', action: 'importLegacy', provider: 'codex' }));
+    this.wireAction(element('backup-current', HTMLButtonElement), () => this.#provider !== 'antigravity' &&
+      ({ type: 'accounts:action', action: 'backup', provider: this.#provider }));
+    this.wireAction(this.#restore, () => this.#provider !== 'antigravity' && this.#backups.value !== '' && {
+      type: 'accounts:action',
       action: 'restore', provider: this.#provider, backupId: this.#backups.value,
     });
-    this.wireAction(this.#lockButton, () => ({
+    this.wireAction(this.#lockButton, () => this.#provider !== 'antigravity' && ({
+      type: 'accounts:action',
       action: this.#lockUntil > Date.now() ? 'unlock' : 'lock', provider: this.#provider,
     }));
     this.#autoSwitch.addEventListener('input', () => { this.#policyDirty = true; });
     this.#autoSwitch.addEventListener('submit', event => {
       event.preventDefault();
-      if (this.#busy || !this.#policy || !this.#autoSwitch.reportValidity()) return;
-      const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes, codexDesktopRestart } = this.#autoSwitch.elements;
+      if (this.#provider === 'antigravity' || this.#busy || !this.#policy || !this.#autoSwitch.reportValidity()) return;
+      const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes, codexDesktopRestart } = this.#policyInputs;
+      const restart = codexDesktopRestart.value;
       this.#sendAction({
         type: 'accounts:patchPolicy', provider: this.#provider,
         settings: {
           enabled: enabled.checked, weeklyRemainingThreshold: weeklyRemainingThreshold.valueAsNumber,
           fiveHourRemainingThreshold: fiveHourRemainingThreshold.value === '' ? null : fiveHourRemainingThreshold.valueAsNumber,
           lockDurationMinutes: lockDurationMinutes.valueAsNumber,
-          ...(this.#provider === 'codex' && { codexDesktopRestart: codexDesktopRestart.value,
-            codexBackgroundTokenRefresh: this.#autoSwitch.elements.codexBackgroundTokenRefresh.checked }),
+          ...(this.#provider === 'codex' && { codexDesktopRestart: restart === 'off' || restart === 'auto' ? restart : 'manual',
+            codexBackgroundTokenRefresh: this.#policyInputs.codexBackgroundTokenRefresh.checked }),
         },
       });
     });
   }
 
-  wireAction(button, request) {
+  wireAction(button: HTMLButtonElement, request: () => AccountAction | false) {
     button.dataset.accountAction = '';
     button.setAttribute('aria-disabled', String(this.#busy));
     button.addEventListener('click', () => {
       if (this.#busy || button.disabled) return;
       const action = request();
       if (!action) return;
-      this.#sendAction({ type: 'accounts:action', ...action });
+      this.#sendAction(action);
     });
   }
 
@@ -98,7 +118,7 @@ class AccountPanel {
     if (refreshed && !this.#panel.hidden) this.#readDetails();
   }
 
-  handle(message) {
+  handle(message: AccountPanelMessage) {
     if (message.type === 'ui:feedback') {
       const target = this.#panel.hidden ? this.#overviewFeedback : this.#actionFeedback;
       target.textContent = feedbackText(message);
@@ -140,7 +160,7 @@ class AccountPanel {
     this.#detailsFeedback.textContent = message.accounts.length ? '' : 'No saved accounts for this provider.';
   }
 
-  #setOpen(open) {
+  #setOpen(open: boolean) {
     this.#panel.hidden = !open;
     this.#overview.hidden = open;
     this.#openButton.setAttribute('aria-expanded', String(open));
@@ -148,7 +168,7 @@ class AccountPanel {
     if (open) this.#readDetails();
   }
 
-  #selectProvider(provider) {
+  #selectProvider(provider: MultiAccountProvider) {
     if (provider === this.#provider) return;
     this.#provider = provider;
     this.#actionFeedback.hidden = true;
@@ -172,10 +192,10 @@ class AccountPanel {
   #readDetails() {
     this.#readId = crypto.randomUUID();
     this.#detailsFeedback.textContent = 'Reading saved accounts…';
-    this.#vscode.postMessage({ type: 'accounts:read', provider: this.#provider, requestId: this.#readId });
+    this.#postMessage({ type: 'accounts:read', provider: this.#provider, requestId: this.#readId });
   }
 
-  #setBusy(busy) {
+  #setBusy(busy: boolean) {
     this.#busy = busy;
     this.#policyFields.disabled = busy || !this.#policy;
     for (const button of document.querySelectorAll('[data-account-action]')) {
@@ -183,23 +203,23 @@ class AccountPanel {
     }
   }
 
-  #sendAction(request) {
+  #sendAction(request: AccountPanelRequest) {
     this.#setBusy(true);
     (this.#panel.hidden ? this.#overviewFeedback : this.#actionFeedback).hidden = true;
-    this.#vscode.postMessage(request);
+    this.#postMessage(request);
   }
 
-  #showPolicy(policy, lockUntil, block) {
+  #showPolicy(policy?: AutoSwitchPolicy, lockUntil?: string, block?: string) {
     this.#policy = policy;
     this.#lockUntil = Date.parse(lockUntil ?? '');
     if (!this.#policyDirty) {
-      const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes, codexDesktopRestart } = this.#autoSwitch.elements;
+      const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes, codexDesktopRestart } = this.#policyInputs;
       enabled.checked = policy?.enabled ?? false;
-      weeklyRemainingThreshold.value = policy?.weeklyRemainingThreshold ?? '';
-      fiveHourRemainingThreshold.value = policy?.fiveHourRemainingThreshold ?? '';
-      lockDurationMinutes.value = policy?.lockDurationMinutes ?? '';
+      weeklyRemainingThreshold.value = String(policy?.weeklyRemainingThreshold ?? '');
+      fiveHourRemainingThreshold.value = String(policy?.fiveHourRemainingThreshold ?? '');
+      lockDurationMinutes.value = String(policy?.lockDurationMinutes ?? '');
       codexDesktopRestart.value = policy?.codexDesktopRestart ?? 'manual';
-      this.#autoSwitch.elements.codexBackgroundTokenRefresh.checked = policy?.codexBackgroundTokenRefresh === true;
+      this.#policyInputs.codexBackgroundTokenRefresh.checked = policy?.codexBackgroundTokenRefresh === true;
     }
     this.#policyFields.disabled = this.#busy || !policy;
     this.#policyFeedback.textContent = block ?? '';
@@ -213,8 +233,8 @@ class AccountPanel {
     this.#lockStatus.textContent = locked ? `Locked until ${new Date(this.#lockUntil).toLocaleString()}` : '';
   }
 
-  #showAccounts(accounts) {
-    const focused = document.activeElement?.dataset.switchAccount;
+  #showAccounts(accounts: AccountSummary[]) {
+    const focused = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.switchAccount : undefined;
     const rows = accounts.map(account => {
       const row = document.createElement('li');
       const label = document.createElement('strong');
@@ -233,7 +253,7 @@ class AccountPanel {
         button.textContent = 'Switch';
         button.dataset.switchAccount = account.accountId;
         button.setAttribute('aria-label', `Switch to ${account.label}`);
-        this.wireAction(button, () => ({ action: 'switch', provider: account.provider, accountId: account.accountId }));
+        this.wireAction(button, () => ({ type: 'accounts:action', action: 'switch', provider: account.provider, accountId: account.accountId }));
         row.append(button);
       }
       return row;
@@ -244,7 +264,7 @@ class AccountPanel {
     (next ?? this.#providerButtons.find(button => button.dataset.provider === this.#provider))?.focus();
   }
 
-  #showBackups(backups) {
+  #showBackups(backups: AccountBackupSummary[]) {
     const selected = this.#backups.value;
     const options = backups.map(backup => {
       const time = new Date(backup.createdAt).toLocaleString();

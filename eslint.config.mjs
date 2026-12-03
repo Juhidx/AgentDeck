@@ -38,7 +38,7 @@ const webviewSinkRules = {
 };
 
 export default defineConfig([
-  { ignores: ['dist/**'] },
+  { ignores: ['dist/**', 'media/modules/**'] },
   {
     files: ['src/**/*.ts'],
     extends: [js.configs.recommended, tseslint.configs.recommendedTypeChecked],
@@ -145,36 +145,17 @@ export default defineConfig([
     rules: { 'no-unused-vars': ['error', unusedOptions] },
   },
   {
-    files: ['media/**/*.js'],
-    extends: [js.configs.recommended],
+    files: ['src/webview/**/*.ts'],
     languageOptions: {
-      sourceType: 'script',
-      globals: { ...globals.browser, acquireVsCodeApi: 'readonly' },
+      globals: globals.browser,
+      parserOptions: { projectService: false, project: './tsconfig.webview.json' },
     },
     rules: {
-      'no-unused-vars': ['error', unusedOptions],
       ...webviewSinkRules,
-    },
-  },
-  // The dashboard loads these as classic scripts with a shared global scope.
-  {
-    files: ['media/accounts.js'],
-    languageOptions: { globals: { feedbackText: 'readonly' } },
-  },
-  {
-    files: ['media/dashboard.js'],
-    languageOptions: { globals: { AccountPanel: 'readonly', dashboardActivity: 'readonly' } },
-  },
-  {
-    files: ['media/activity.js'],
-    languageOptions: {
-      globals: {
-        antigravityPools: 'readonly',
-        feedbackText: 'readonly',
-        providerDisplayName: 'readonly',
-        providerPresentation: 'readonly',
-        vscode: 'readonly',
-      },
+      '@typescript-eslint/no-restricted-imports': ['error', {
+        paths: ['vscode'],
+        patterns: ['node:*', '../runtime', '../runtime/*', '../extension', '../extension/*'],
+      }],
     },
   },
 ]);

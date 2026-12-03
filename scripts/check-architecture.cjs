@@ -8,6 +8,7 @@ const defaultRoot = resolve(__dirname, '..');
 
 const DEFAULT_ENTRYPOINTS = [
   'src/extension/extension.ts',
+  'src/webview/dashboard.ts',
   'src/runtime/cli.ts',
   'src/runtime/launcher.ts',
 ];

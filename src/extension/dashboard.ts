@@ -46,11 +46,9 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     const disposal = view.onDidDispose(() => { if (this.view === view) this.releaseView(); });
     this.viewDisposables = [messages, visibility, disposal];
 
-    const script = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'dashboard.js'));
-    const accounts = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'accounts.js'));
-    const activity = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'activity.js'));
+    const script = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'modules', 'webview', 'dashboard.js'));
     const style = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'dashboard.css'));
-    view.webview.html = dashboardHtml(view.webview.cspSource, script.toString(), accounts.toString(), activity.toString(), style.toString());
+    view.webview.html = dashboardHtml(view.webview.cspSource, script.toString(), style.toString());
   }
 
   private receive(view: vscode.WebviewView, input: unknown): void {
@@ -213,8 +211,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   }
 }
 
-function dashboardHtml(source: string, script: string, accounts: string, activity: string, style: string): string {
-  const providerData = encodeURIComponent(JSON.stringify(PROVIDER_CATALOG));
+function dashboardHtml(source: string, script: string, style: string): string {
   const accountButtons = multiAccountProviders.map((provider, index) =>
     `<button type="button" data-provider="${provider}" aria-pressed="${index === 0}">${PROVIDER_CATALOG[provider].name}</button>`).join('\n');
   const liveButtons = Object.values(PROVIDER_CATALOG).map(({ id, name, shortName }) =>
@@ -226,12 +223,10 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${source}; style-src ${source};">
   <link rel="stylesheet" href="${style}">
-  <script src="${accounts}" defer></script>
-  <script src="${script}" defer></script>
-  <script src="${activity}" defer></script>
+  <script type="module" src="${script}"></script>
   <title>AgentDeck</title>
 </head>
-<body data-provider-catalog="${providerData}">
+<body>
   <nav role="tablist" aria-label="AgentDeck sections">
     <button id="tab-quotas" type="button" role="tab" aria-controls="quotas" aria-selected="true">Quotas</button>
     <button id="tab-live" type="button" role="tab" aria-controls="live" aria-selected="false" tabindex="-1">Live <span id="live-count" class="badge" hidden></span></button>
@@ -289,16 +284,16 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
         <form id="auto-switch">
           <fieldset id="auto-switch-fields" disabled>
             <legend>Auto-switch</legend>
-            <label><input type="checkbox" name="enabled"> Enable when quota is low</label>
-            <label>Weekly quota left (%) <input type="number" name="weeklyRemainingThreshold" min="0" max="100" step="any" required></label>
-            <label>5-hour quota left (%) <input type="number" name="fiveHourRemainingThreshold" min="0" max="100" step="any" placeholder="Off"></label>
+            <label><input type="checkbox" id="policy-enabled" name="enabled"> Enable when quota is low</label>
+            <label>Weekly quota left (%) <input type="number" id="policy-weeklyRemainingThreshold" name="weeklyRemainingThreshold" min="0" max="100" step="any" required></label>
+            <label>5-hour quota left (%) <input type="number" id="policy-fiveHourRemainingThreshold" name="fiveHourRemainingThreshold" min="0" max="100" step="any" placeholder="Off"></label>
             <p class="muted">Set a threshold to 0 to ignore that window.</p>
-            <label>Lock duration (minutes) <input type="number" name="lockDurationMinutes" min="0" max="9007199254740991" step="1" required></label>
+            <label>Lock duration (minutes) <input type="number" id="policy-lockDurationMinutes" name="lockDurationMinutes" min="0" max="9007199254740991" step="1" required></label>
             <label id="codex-token-refresh-control" title="Refresh eligible inactive Codex sign-ins nearing expiry. Use this only when AgentDeck manages those sign-ins.">
-              <input type="checkbox" name="codexBackgroundTokenRefresh"> Refresh inactive Codex tokens
+              <input type="checkbox" id="policy-codexBackgroundTokenRefresh" name="codexBackgroundTokenRefresh"> Refresh inactive Codex tokens
             </label>
             <label id="codex-desktop-restart-control" title="After an account change, Auto asks the running desktop app to quit and reopens it after it exits.">Codex desktop restart
-              <select name="codexDesktopRestart">
+              <select id="policy-codexDesktopRestart" name="codexDesktopRestart">
                 <option value="off">Off</option>
                 <option value="manual" selected>Manual</option>
                 <option value="auto">Auto</option>
