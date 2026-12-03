@@ -41,9 +41,9 @@ export class AntigravityQuotaCollector extends QuotaCollector<'antigravity'> {
 
   constructor(private readonly options: AntigravityCollectorOptions = {}) {
     super(options);
-    const { roots = antigravityHomes, home = agentDeckHome(), enabled = () => true, clock } = options;
+    const { roots = antigravityHomes, home, enabled = () => true, clock } = options;
     this.source = options.source ?? new AntigravityHubSource();
-    const vault = options.vault ?? new AntigravityAccountVault(home, undefined, roots, this.source, enabled);
+    const vault = () => options.vault ?? new AntigravityAccountVault(home, undefined, roots, this.source, enabled);
     this.saved = new AntigravitySavedQuotas(home, roots, this.source, vault, enabled, clock);
   }
 

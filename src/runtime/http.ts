@@ -25,6 +25,7 @@ export async function readHttpJson(response: Response): Promise<unknown> {
 }
 
 export function retryAfterDelay(header: string | null | undefined, now: number): number | undefined {
-  const delay = header && /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header ?? '') - now;
+  const value = header?.trim() ?? '';
+  const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now;
   if (Number.isFinite(delay)) return delay;
 }

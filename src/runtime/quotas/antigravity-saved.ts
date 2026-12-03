@@ -2,6 +2,7 @@ import { AccountSummary } from '../../shared/accounts';
 import { AccountQuotaCardSnapshot, AntigravityQuotaSnapshot } from '../../shared/quotas';
 import type { HubAccountVault } from '../accounts/capabilities';
 import { hash, json, RuntimeError } from '../files';
+import { agentDeckHome } from '../paths';
 import { quotaSnapshotPath } from '../quota-scope';
 import { AntigravityHub, AntigravityHubAccount, AntigravityHubSource, antigravityRequestTimeoutMs } from '../sources/antigravity-source';
 import { normalizeVerifiedAntigravityQuota, parseAntigravitySnapshot } from './antigravity-format';
@@ -19,14 +20,14 @@ interface AccountHub {
 
 export class AntigravitySavedQuotas extends SavedAccountQuotaCollectorBase {
   constructor(
-    private readonly home: string,
+    private readonly home: string | undefined,
     private readonly roots: () => readonly string[],
     private readonly source: AntigravityHubSource,
-    private readonly vault: HubAccountVault,
+    private readonly vault: () => HubAccountVault,
     private readonly enabled: () => boolean,
     private readonly clock = Date.now,
   ) {
-    super('antigravity', () => json(roots()), 'local-hub', home, clock);
+    super('antigravity', () => json(roots()), 'local-hub', { ...(home !== undefined && { home }), clock });
   }
 
   override async refreshSet(force: boolean): Promise<SavedQuotaRefresh> {
@@ -61,7 +62,7 @@ export class AntigravitySavedQuotas extends SavedAccountQuotaCollectorBase {
     for (const entry of readings) {
       if (entry && !distinct.has(entry.account.identity)) distinct.set(entry.account.identity, entry);
     }
-    const { state, ids } = await this.vault.observe([...distinct.values()].map(entry => entry.account), readings.find(Boolean)?.account);
+    const { state, ids } = await this.vault().observe([...distinct.values()].map(entry => entry.account), readings.find(Boolean)?.account);
     for (const [identity, id] of ids) {
       const entry = distinct.get(identity);
       if (entry) hubs.set(id, entry);
@@ -87,7 +88,7 @@ export class AntigravitySavedQuotas extends SavedAccountQuotaCollectorBase {
   private async read(account: AccountSummary, entry: AccountHub | undefined, profile: string,
     force: boolean): Promise<AccountQuotaCardSnapshot> {
     const { accountId, label, isActive, planTier } = account;
-    const path = quotaSnapshotPath(this.home, 'antigravity', profile, accountId);
+    const path = quotaSnapshotPath(this.home ?? agentDeckHome(), 'antigravity', profile, accountId);
     const cache = new SharedQuotaCache(path, parseAntigravitySnapshot, {
       busySnapshot: unavailable, clock: this.clock, waitMs: 2 * antigravityRequestTimeoutMs + 500, retainLastAvailable: true,
     });

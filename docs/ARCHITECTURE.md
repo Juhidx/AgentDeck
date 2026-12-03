@@ -84,7 +84,7 @@ flowchart TD
   RT_HOOKS --> RT_LIVE
   RT_HOOKS --> RT_ALERTS
   RT_QUOTA --> RT_ALERTS
-  RT_ACCTS --> RT_QUOTA
+  RT_QUOTA --> RT_ACCTS
   RT_ACCTS --> RT_ALERTS
   RT_RELAY --> RT_LIVE
   RT_RELAY --> RT_ALERTS
@@ -131,9 +131,10 @@ Statuses reflect the verified codebase state on `main`: `[DONE]` (implemented & 
 | `quotas.ts` | `[EXTEND]` | Generalize to `ProviderQuotaSnapshot` across all 6 providers: `provider`, `accountId` (default `'default'`), `profileHash`, `status` (`available \| no-data \| unavailable \| auth-required \| unreadable`), `source` (`rollout \| statusline \| oauth-api \| local-server \| gh-cli \| hook-activity`), `windows[]`, `resetGrants?: UsageResetGrant[]`, `context?: { active, conversations[] /* <=10 */ }`, `observedAt`. Add pure pace/burn-rate helpers (`windowElapsedPercent`, `burnRatePerHour`, `forecast`) and keep `summarizeQuotaWindows`. |
 | `alerts.ts` | `[EXTEND]` | Keep **`quotaReset`** as the canonical category & setting key for scheduled 5h/weekly window resets. Add categories **`lowQuota`**, **`autoSwitch`**, **`relayJob`**, plus `snoozedUntil?: string`. Extend `AlertEvent` union with `LowQuotaEvent`, `AutoSwitchEvent`, and `RelayJobEvent` (carrying `provider: Provider`, `route`, `jobId` — do NOT add `'relay'` to `Provider`). |
 | `accounts.ts` | `[DONE]` | Shared `AccountSummary`, `ProviderAccountsState`, `AutoSwitchPolicy`, and `DesktopRestartMode` types for redacted account state. |
+| `providers.ts` | `[DONE]` | Provider names, capabilities, quota pools, and labels shared by the runtime and editor. |
 | `relay.ts` | `[NEW]` | Pure types: `McpAdapterStatus`, `DurableJobSummary`, `QuiescenceState`, `QuotaAdvisory`. |
 | `analytics.ts` | `[NEW]` | Pure contracts & helpers for Deep Usage Analytics: `AnalyticsCapabilities`, `TokenTotals`, `ApiEquivalentCost`, `IndexCoverage`, `IndexingProgress`, `PeriodBucketRow`, `ModelUsageRow`, `SessionAnalyticsRow`, `ProjectMatrixPoint`, `WeeklyEquivalentPeriod`, `UsageInsight`, `ContentAttributionSummary`, `ProviderAnalyticsSnapshot`, `CompareAnalyticsSnapshot`, `AnalyticsPreferences`, `LocalMilestoneBadge`, `LocalDataInventoryEntry`. Zero `vscode`/`fs`. |
-| `rpc.ts` | `[NEW]` | Two scoped discriminated unions: compact sidebar protocol (`ExtensionToWebview` / `WebviewToExtension`, adding only `ui:openAnalytics`) and dedicated Deep Usage Explorer protocol (`AnalyticsExtensionToWebview` / `AnalyticsWebviewToExtension`). |
+| `rpc.ts` | `[EXTEND]` | Validates the shipped sidebar protocol (`ExtensionToWebview` / `WebviewToExtension`). Add `ui:openAnalytics` and the dedicated Deep Usage Explorer protocol (`AnalyticsExtensionToWebview` / `AnalyticsWebviewToExtension`). |
 
 ### Canonical Alert Event Variants & Deduplication Keys
 | Category | `AlertEvent` Variant | Required Fields | Deduplication Key |
@@ -355,7 +356,7 @@ export interface AnalyticsUtcHourIndexV1 {
 ├── alerts.json                                  # { settings (AlertSettings), history (AlertRecord[<=200]) }
 ├── editor-focus/
 │   └── {pid}-{uuid}.focus                       # Per-window heartbeat (utimes every 3s, 10s TTL, -2s skew tolerance)
-├── hook-backups/
+├── hook-backups/                                 # Newest 25 across providers
 │   └── {uuid}.json                              # Base64 pre-edit bytes + post-edit sha256 + mode
 ├── analytics/                                   # 100% rebuildable derived state; ZERO raw prompts/paths/tokens
 │   ├── salt.key                                 # 32-byte machine-local random hex salt (0600) for HMAC file/project handles
@@ -478,7 +479,7 @@ account change intact.
 - **Clean Build & Legal Packaging**:
   - `npm run build` cleans compiled `dist/` subtrees before `tsc` so deleted files never linger in archives.
   - Maintain a root `THIRD-PARTY-NOTICES.md` covering **Quota Nexus** (MIT), **Frenemy/Snitch** (MIT, Zakariya Syed + carried third-party notices), **Notifier** (MIT, Kamal Pulaparthi), **Codex Accounts Manager** (MIT, wannanbigpig), **Claude Code Usage** (`2.5.2`, MIT, GrowthJack — code/semantics attribution only; zero raster PNG assets reused), and vendored **`smol-toml`** (`1.9.1`, **BSD-3-Clause**).
-  - Add `"THIRD-PARTY-NOTICES.md"` to `package.json#files` and bundle the exact same legal set (`LICENSE`, `THIRD-PARTY-NOTICES.md`, `dist/runtime/vendor/smol-toml/LICENSE`) into the repository, `dist/agentdeck.vsix`, `dist/agentdeck-*.tgz`, AND every staged `~/.agentdeck/runtime/releases/{sha256}/` (`install.ts#readBundle()`).
+  - Keep `THIRD-PARTY-NOTICES.md` in the VSIX allowlist and the runtime packaging script. Both archives and each staged `~/.agentdeck/runtime/releases/{sha256}/` include the project license, third-party notices, and `dist/runtime/vendor/smol-toml/LICENSE`.
 
 ---
 

@@ -20,7 +20,7 @@ export interface ProfileQuotaReading<P extends QuotaProvider> {
 export abstract class QuotaCollector<P extends QuotaProvider> {
   abstract readonly provider: P;
 
-  constructor(private readonly collectionOptions: QuotaCollectionOptions = {}) {}
+  constructor(readonly collectionOptions: Readonly<QuotaCollectionOptions> = {}) {}
 
   abstract collect(force?: boolean, savedActive?: SavedQuotaRefresh['active']): Promise<QuotaProviderSnapshot<P>>;
 

@@ -26,8 +26,15 @@ test('Claude profile discovery trims overrides and keeps the existing default pr
   const xdg = join(home, 'xdg config');
   const override = ` ${first} , , ${second} , ${first} `;
   assert.deepEqual(claudeHomes({ CLAUDE_CONFIG_DIR: override }, home), [first, second]);
+  const caseVariants = { CLAUDE_CONFIG_DIR: `${first},${first.toUpperCase()},${second}` };
+  for (const platform of ['win32', 'darwin']) {
+    assert.deepEqual(claudeHomes(caseVariants, home, platform), [first, second]);
+  }
+  assert.deepEqual(claudeHomes(caseVariants, home, 'linux'), [first, first.toUpperCase(), second]);
   assert.deepEqual(claudeHomes({ CLAUDE_CONFIG_DIR: '  ', XDG_CONFIG_HOME: ` ${xdg} ` }, home),
     [join(home, '.claude'), join(xdg, 'claude')]);
+  assert.deepEqual(claudeHomes({ XDG_CONFIG_HOME: ' relative-config ' }, home),
+    [join(home, '.claude'), join(home, '.config', 'claude')]);
   withEnvOverrides(t, { CLAUDE_CONFIG_DIR: override });
   assert.equal(claudeHome(), first);
 });
@@ -42,6 +49,7 @@ test('the common HTTP reader cancels oversized responses and parses Retry-After 
   assert.equal(cancelled, true);
   assert.deepEqual(await readHttpJson(Response.json({ fixture: 42 })), { fixture: 42 });
   assert.equal(retryAfterDelay('45', now), 45_000);
+  assert.equal(retryAfterDelay(' 2030 ', now), 2_030_000);
   assert.equal(retryAfterDelay(new Date(now + 90_000).toUTCString(), now), 90_000);
   assert.equal(retryAfterDelay('invalid', now), undefined);
 });

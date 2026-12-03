@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { access, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { maintainCodexLoginProfiles } from './accounts/codex-login-profiles';
 import { atomicTempName, recursiveCleanup, sweepStaleArtifacts } from './artifact-cleanup';
 import { runtimeChildEnv } from './child-environment';
 import { pathDirectories } from './executables';
@@ -53,6 +54,7 @@ export async function installRuntime(node: string, home = agentDeckHome(), onlyU
     throw new RuntimeError('Runtime installation requires a standalone Node.js executable.');
   }
   await access(node, constants.X_OK);
+  if (!onlyUpgrade) await maintainCodexLoginProfiles(home);
 
   const version = await bundledVersion();
   const bundle = await readBundle();
@@ -131,7 +133,7 @@ async function publishRelease(destination: string, files: Array<[string, Buffer]
     await writeFile(join(stage, 'package.json'), json({ version }), { mode: 0o600 });
     await renameWithRetry(stage, destination);
   } finally {
-    await rm(stage, recursiveCleanup);
+    await rm(stage, recursiveCleanup).catch(() => undefined);
   }
 }
 
@@ -142,7 +144,7 @@ async function pruneReleases(directory: string, keep: Set<string | undefined>): 
     const path = resolve(directory, entry.name);
     if (dirname(path) !== resolve(directory) || path === sourceRoot) continue;
     const info = await lstat(path).catch(() => undefined);
-    if (info?.isDirectory() && info.mtimeMs < cutoff) await rm(path, { recursive: true, force: true }).catch(() => undefined);
+    if (info?.isDirectory() && info.mtimeMs < cutoff) await rm(path, recursiveCleanup).catch(() => undefined);
   }
 }
 
@@ -157,6 +159,7 @@ async function isMissing(path: string): Promise<boolean> {
 }
 
 export async function syncInstalledRuntime(home = agentDeckHome()): Promise<RuntimeInstallation | null> {
+  await maintainCodexLoginProfiles(home);
   const active = await installedRuntime(home).catch(missingOnCorruption);
   // Older editor windows can still activate after another window installed a newer release.
   if (active && compareVersions(await bundledVersion(), active.version) < 0) return active;

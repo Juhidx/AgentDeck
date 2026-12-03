@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 
 export function codexHome(): string {
   return configuredHome(process.env.CODEX_HOME, join(homedir(), '.codex'));
@@ -9,12 +9,20 @@ export function claudeHome(): string {
   return claudeHomes()[0];
 }
 
-export function claudeHomes(env = process.env, home = homedir()): [string, ...string[]] {
+export function claudeHomes(env = process.env, home = homedir(), platform = process.platform): [string, ...string[]] {
   const explicit = (env.CLAUDE_CONFIG_DIR ?? '').split(',').map(path => path.trim()).filter(Boolean).map(path => resolve(path));
-  const [primary, ...additional] = new Set(explicit);
+  const seen = new Set<string>();
+  const caseInsensitive = platform === 'win32' || platform === 'darwin';
+  const [primary, ...additional] = explicit.filter(path => {
+    const key = caseInsensitive ? path.toLowerCase() : path;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
   if (primary) return [primary, ...additional];
   // Keep the existing default primary for commands that operate on one profile.
-  const xdg = configuredHome(env.XDG_CONFIG_HOME, join(home, '.config'));
+  const override = env.XDG_CONFIG_HOME?.trim() ?? '';
+  const xdg = isAbsolute(override) ? resolve(override) : join(home, '.config');
   return [resolve(home, '.claude'), join(xdg, 'claude')];
 }
 

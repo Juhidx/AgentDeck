@@ -39,7 +39,7 @@ export class CodexQuotaCollector extends QuotaCollector<'codex'> implements Save
     return { ...local, resetGrants: remote.resetGrants };
   }
 
-  protected override historyProfile(): string { return this.options.profile ?? codexHome(); }
+  override historyProfile(): string { return this.options.profile ?? codexHome(); }
 
   private async readProfileGrants(force: boolean, savedActive?: SavedQuotaRefresh['active']): Promise<CodexQuotaSnapshot> {
     if (!this.enabled()) return noGrants;

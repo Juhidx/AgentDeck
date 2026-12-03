@@ -43,7 +43,7 @@ export class ClaudeQuotaCollector extends QuotaCollector<'claude'> implements Sa
     };
   }
 
-  protected override historyProfile(): string { return this.options.profile ?? claudeHome(); }
+  override historyProfile(): string { return this.options.profile ?? claudeHome(); }
 
   private async readProfileUsage(force: boolean, home: string, profile: string,
     savedActive?: SavedQuotaRefresh['active']): Promise<ClaudeQuotaSnapshot> {

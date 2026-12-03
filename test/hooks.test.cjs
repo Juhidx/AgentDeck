@@ -306,16 +306,18 @@ test('runtime install and extension sync repair corrupt installation pointers wi
   const staleStage = join(releases, '.staged-A123bc');
   const freshStage = join(releases, '.staged-B123cd');
   const linkedStage = join(releases, '.staged-C123de');
+  const linkedTarget = join(env.AGENTDECK_HOME, 'external-stage-target');
   const staleTemp = join(runtime, '.agentdeck-00000000-0000-4000-8000-000000000001.tmp');
   const eventTempDir = join(env.AGENTDECK_HOME, '.tmp');
   const staleEventTemp = join(eventTempDir, basename(staleTemp));
   const unrelated = join(runtime, '.agentdeck-user.tmp');
-  await Promise.all([staleStage, freshStage, eventTempDir].map(path => fs.mkdir(path)));
+  await Promise.all([staleStage, freshStage, eventTempDir, linkedTarget].map(path => fs.mkdir(path)));
   const release = join(releases, initial.release);
-  await fs.symlink(release, linkedStage, process.platform === 'win32' ? 'junction' : 'dir');
+  await fs.symlink(linkedTarget, linkedStage, process.platform === 'win32' ? 'junction' : 'dir');
   await Promise.all([staleTemp, staleEventTemp, unrelated].map(path => fs.writeFile(path, 'fixture')));
   const stale = new Date(Date.now() - 48 * 60 * 60 * 1000);
-  await Promise.all([staleTemp, staleEventTemp, staleStage, unrelated].map(path => fs.utimes(path, stale, stale)));
+  await Promise.all([staleTemp, staleEventTemp, staleStage, unrelated, linkedTarget].map(path => fs.utimes(path, stale, stale)));
+  if (process.platform !== 'win32') await fs.lutimes(linkedStage, stale, stale);
   const damaged = ['broken JSON', '{"release":"invalid"}', '[]', 'null'];
   for (const [index, content] of damaged.entries()) {
     await fs.writeFile(pointer, content);
@@ -325,7 +327,8 @@ test('runtime install and extension sync repair corrupt installation pointers wi
   }
   const copies = (await fs.readdir(runtime)).filter(name => /^current\.json\.corrupt-\d+$/.test(name)).sort();
   for (const path of [staleTemp, staleEventTemp, staleStage]) await assert.rejects(fs.lstat(path), { code: 'ENOENT' });
-  for (const path of [freshStage, unrelated, linkedStage, release]) await fs.lstat(path);
+  for (const path of [freshStage, unrelated, linkedStage, linkedTarget, release]) await fs.lstat(path);
+  assert.equal((await fs.lstat(linkedStage)).isSymbolicLink(), true);
   assert.deepEqual(await Promise.all(copies.map(name => fs.readFile(join(runtime, name), 'utf8'))), damaged.slice(1));
   if (process.platform !== 'win32') {
     for (const name of copies) assert.equal((await fs.stat(join(runtime, name))).mode & 0o077, 0);
@@ -536,6 +539,15 @@ test('hook migrations retain the latest 25 backups and keep the latest edit reve
   const retained = (await fs.readdir(directory)).sort();
   assert.deepEqual(retained, [...ids.slice(2).map(id => `${id}.json`), `${applied.backup}.json`, 'keep.json'].sort());
   assert.match(run(env, 'hooks', 'rollback', 'claude', ids[0]).stderr, /latest 25/);
+  const backupPath = join(directory, `${applied.backup}.json`);
+  const validBackup = await fs.readFile(backupPath);
+  const installed = await fs.readFile(config);
+  await fs.writeFile(backupPath, '{"truncated":');
+  assert.match(run(env, 'hooks', 'rollback', 'claude', applied.backup).stderr, /backup does not match/);
+  await fs.truncate(backupPath, 17 * 1024 * 1024);
+  assert.match(run(env, 'hooks', 'rollback', 'claude', applied.backup).stderr, /backup does not match/);
+  assert.deepEqual(await fs.readFile(config), installed);
+  await fs.writeFile(backupPath, validBackup);
   success(run(env, 'hooks', 'rollback', 'claude', applied.backup));
   assert.equal(await fs.readFile(config, 'utf8'), original);
 });

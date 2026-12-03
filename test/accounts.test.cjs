@@ -204,6 +204,7 @@ test('Codex browser sign-in saves through the CLI without replacing the active l
 
 test('cancelling Codex browser onboarding discards credentials and releases the cross-process login lock', async t => {
   const { home, codex, accountDir } = await fixture(t);
+  const { installRuntime, syncInstalledRuntime } = require('../dist/runtime/install');
   const vault = new FileAccountVault(new CodexCredentialFile(() => codex), home);
   const cancellation = new AbortController();
   let markStarted;
@@ -220,13 +221,24 @@ test('cancelling Codex browser onboarding discards credentials and releases the 
   t.after(() => cancellation.abort());
   const pending = service.add(undefined, cancellation.signal);
   await Promise.race([started, pending]);
+  const abandoned = join(accountDir('codex'), '.codex-login-HJK789');
+  const stale = new Date(Date.now() - 48 * 60 * 60 * 1000);
   try {
+    await mkdir(abandoned, { mode: 0o700 });
+    await writeFile(join(abandoned, 'auth.json'), codexCredentials('fixture-orphan-token'), { mode: 0o600 });
+    await utimes(abandoned, stale, stale);
     await assert.rejects(service.add(), /Another AgentDeck window or command is signing in/);
+    await installRuntime(process.execPath, home);
+    assert.ok((await lstat(abandoned)).isDirectory());
   } finally {
     cancellation.abort();
   }
   assert.equal(await pending, undefined);
   assert.deepEqual((await vault.list()).accounts, []);
+  const exited = spawnSync(process.execPath, ['-e', ''], { timeout: 5000 });
+  assert.equal(exited.status, 0);
+  await writeFile(join(accountDir('codex'), 'login.lock'), String(exited.pid));
+  await syncInstalledRuntime(home);
   assert.deepEqual(await readdir(accountDir('codex')), []);
 });
 

@@ -1,7 +1,6 @@
 import { AccountQuotaCardSnapshot, QuotaProvider, QuotaProviderSnapshot, QuotaRefreshResult, QuotaSample, QuotaSnapshots,
   UsageQuotaSnapshot } from '../../shared/quotas';
 import { AccountVaultRegistry, createAccountVaultRegistry } from '../accounts/registry';
-import { claudeHome, codexHome } from '../paths';
 import { AntigravityQuotaCollector } from './antigravity';
 import { ProfileQuotaReading } from './base';
 import { ClaudeQuotaCollector } from './claude';
@@ -97,8 +96,8 @@ export function createQuotaCollectorRegistry({
   const antigravityVault = vaults.capability('antigravity', 'hub');
   const antigravityCollector = antigravity ?? new AntigravityQuotaCollector(antigravityVault ? { vault: antigravityVault } : {});
   return new QuotaCollectorRegistry({ codex, claude, copilot, antigravity: antigravityCollector }, onFailure, {
-    ...(codexVault && { codex: new SavedAccountQuotas(codexVault, codex, codexHome()) }),
-    ...(claudeVault && { claude: new SavedAccountQuotas(claudeVault, claude, claudeHome()) }),
+    ...(codexVault && { codex: new SavedAccountQuotas(codexVault, codex) }),
+    ...(claudeVault && { claude: new SavedAccountQuotas(claudeVault, claude) }),
     ...(antigravityVault && { antigravity: antigravityCollector.saved }),
   });
 }
