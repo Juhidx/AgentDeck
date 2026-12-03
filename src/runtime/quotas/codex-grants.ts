@@ -7,6 +7,7 @@ import { defaultQuotaAccount, quotaSnapshotPath } from '../quota-scope';
 import { codexTokenClaims } from '../sources/codex-auth';
 import { validBearer } from '../../shared/validation';
 import { providerRequestTimeoutMs } from '../http';
+import { QuotaCollector, QuotaCollectionOptions } from './base';
 import { availableGrants, cachedGrants, fetchUsage, readProviderJson, usageGrant, usageRetryAt, usageTimestamp } from './provider-usage';
 import { ReadQuotaCredential, SavedQuotaReader, SavedQuotaReading, SavedQuotaRefresh } from './saved-accounts';
 import { SharedQuotaCache } from './shared-cache';
@@ -17,25 +18,28 @@ const noGrants: CodexQuotaSnapshot = { provider: 'codex', status: 'no-data' };
 const codexAuthRequired: CodexQuotaSnapshot = { provider: 'codex', status: 'auth-required' };
 const codexUnavailable: CodexQuotaSnapshot = { provider: 'codex', status: 'unavailable' };
 
-interface CodexGrantOptions {
+interface CodexGrantOptions extends QuotaCollectionOptions {
   enabled?: () => boolean;
   request?: typeof fetch;
-  clock?: () => number;
-  home?: string;
   profile?: string;
 }
 
-export class CodexQuotaCollector implements SavedQuotaReader {
+export class CodexQuotaCollector extends QuotaCollector<'codex'> implements SavedQuotaReader {
   readonly provider = 'codex';
 
-  constructor(private readonly options: CodexGrantOptions = {}) {}
+  constructor(private readonly options: CodexGrantOptions = {}) { super(options); }
 
-  async collect(force = false, savedActive?: SavedQuotaRefresh['active']): Promise<CodexQuotaSnapshot> {
-    const [local, remote] = await Promise.all([sharedCodexQuotas(force), this.readProfileGrants(force, savedActive)]);
+  override async collect(force = false, savedActive?: SavedQuotaRefresh['active']): Promise<CodexQuotaSnapshot> {
+    const [local, remote] = await Promise.all([
+      sharedCodexQuotas(force, defaultQuotaAccount, this.options),
+      this.readProfileGrants(force, savedActive),
+    ]);
     if (remote.status !== 'available' || !remote.resetGrants?.length || !this.enabled()) return local;
     if (local.status !== 'available') return remote;
     return { ...local, resetGrants: remote.resetGrants };
   }
+
+  protected override historyProfile(): string { return this.options.profile ?? codexHome(); }
 
   private async readProfileGrants(force: boolean, savedActive?: SavedQuotaRefresh['active']): Promise<CodexQuotaSnapshot> {
     if (!this.enabled()) return noGrants;

@@ -1,15 +1,11 @@
 import { AccountSummary } from '../../shared/accounts';
-import { AccountQuotaCardSnapshot, AntigravityQuotaSnapshot, QuotaSample } from '../../shared/quotas';
+import { AccountQuotaCardSnapshot, AntigravityQuotaSnapshot } from '../../shared/quotas';
 import { AntigravityAccountVault } from '../accounts/antigravity';
 import { hash, json, RuntimeError } from '../files';
-import { QuotaHistory } from '../quota-history';
-import { checkLowQuotaReadings } from '../quota-low';
-import { startQuotaResetWatcher } from '../quota-reset-watcher';
-import { rememberQuotaResetReadings } from '../quota-resets';
-import { quotaSnapshotPath, ScopedQuotaReading } from '../quota-scope';
+import { quotaSnapshotPath } from '../quota-scope';
 import { AntigravityHub, AntigravityHubAccount, AntigravityHubSource, antigravityRequestTimeoutMs } from '../sources/antigravity-source';
 import { normalizeVerifiedAntigravityQuota, parseAntigravitySnapshot } from './antigravity-format';
-import { SavedAccountQuotaCollector, SavedQuotaRefresh } from './saved-accounts';
+import { SavedAccountQuotaCollectorBase, SavedQuotaRefresh } from './saved-accounts';
 import { SharedQuotaCache } from './shared-cache';
 
 const unavailable: AntigravityQuotaSnapshot = { provider: 'antigravity', status: 'unavailable' };
@@ -21,9 +17,7 @@ interface AccountHub {
   account: AntigravityHubAccount;
 }
 
-export class AntigravitySavedQuotas implements SavedAccountQuotaCollector {
-  private readonly history: QuotaHistory;
-
+export class AntigravitySavedQuotas extends SavedAccountQuotaCollectorBase {
   constructor(
     private readonly home: string,
     private readonly roots: () => readonly string[],
@@ -32,10 +26,10 @@ export class AntigravitySavedQuotas implements SavedAccountQuotaCollector {
     private readonly enabled: () => boolean,
     private readonly clock = Date.now,
   ) {
-    this.history = new QuotaHistory(home, clock);
+    super('antigravity', () => json(roots()), 'local-hub', home, clock);
   }
 
-  async refreshSet(force: boolean): Promise<SavedQuotaRefresh> {
+  override async refreshSet(force: boolean): Promise<SavedQuotaRefresh> {
     const { profile, accounts, hubs } = await this.scan();
     const activeAccount = accounts.find(account => account.isActive);
     const active = activeAccount ? this.read(activeAccount, hubs.get(activeAccount.accountId), profile, force)
@@ -43,21 +37,13 @@ export class AntigravitySavedQuotas implements SavedAccountQuotaCollector {
     return { active, accounts: this.readAll(accounts, hubs, active, profile, force) };
   }
 
-  async collectAll(force: boolean): Promise<AccountQuotaCardSnapshot[]> {
-    return (await this.refreshSet(force)).accounts;
-  }
-
-  async collect(accountId: string, force: boolean): Promise<AccountQuotaCardSnapshot> {
+  override async collect(accountId: string, force: boolean): Promise<AccountQuotaCardSnapshot> {
     const { profile, accounts, hubs } = await this.scan();
     const target = accounts.find(account => account.accountId === accountId);
     if (!target) throw new RuntimeError('No saved Antigravity account matches that ID.');
     const card = await this.read(target, hubs.get(accountId), profile, force);
-    await this.recordAlerts([card], profile);
+    if (this.enabled()) await this.recordAlerts([card], profile);
     return card;
-  }
-
-  readHistory(accountId: string, profile = json(this.roots())): Promise<QuotaSample[]> {
-    return this.history.read('antigravity', profile, accountId).catch(() => []);
   }
 
   private async scan() {
@@ -128,24 +114,10 @@ export class AntigravitySavedQuotas implements SavedAccountQuotaCollector {
       if (entry.account.identity !== confirmed?.identity) return { snapshot: unavailable };
       if (!this.enabled()) return;
       const snapshot = normalizeVerifiedAntigravityQuota(payload, confirmed, this.clock());
-      await this.history.record(snapshot, profile, accountId).catch(() => undefined);
+      await this.observations.recordHistory(snapshot, profile, accountId);
       return { snapshot };
     } catch {
       return { snapshot: unavailable };
     }
-  }
-
-  private async recordAlerts(cards: readonly AccountQuotaCardSnapshot[], profile: string): Promise<void> {
-    const readings: ScopedQuotaReading[] = cards.flatMap(card => card.source === 'local-hub' &&
-      card.observedAt && card.windows.some(window => window.resetsAt) ? [{
-        provider: card.provider, observedAt: card.observedAt, windows: card.windows,
-        accountId: card.accountId, accountLabel: card.accountLabel, mirrorsProfile: card.isActive,
-      }] : []);
-    if (!readings.length || !this.enabled()) return;
-    await Promise.all([
-      rememberQuotaResetReadings(readings, profile, this.home, this.clock()).catch(() => undefined),
-      checkLowQuotaReadings(readings, profile, this.home, this.clock()).catch(() => undefined),
-    ]);
-    await startQuotaResetWatcher(this.home).catch(() => undefined);
   }
 }

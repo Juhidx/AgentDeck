@@ -1,5 +1,5 @@
 import { print } from './output';
-import { runAccounts } from './accounts';
+import { cliAccountVaults, runAccounts } from './accounts';
 
 // Commands return false for invalid arguments. Operational failures reach the CLI error handler.
 export type CliCommand = (options: string[]) => Promise<void | false>;
@@ -13,7 +13,7 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
   }],
   ['quotas', async options => {
     const { createQuotaCollectorRegistry } = require('../quotas/registry') as typeof import('../quotas/registry');
-    const registry = createQuotaCollectorRegistry();
+    const registry = createQuotaCollectorRegistry({ vaults: cliAccountVaults() });
     const provider = options[0]?.startsWith('--') ? 'codex' : (options.shift() ?? 'codex');
     const force = options.at(-1) === '--refresh';
     if (force) options.pop();

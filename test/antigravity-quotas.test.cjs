@@ -386,6 +386,11 @@ test('named Antigravity quotas reject stale summaries and an identity change dur
   assert.deepEqual(recovered.map(card => [card.accountId === first.accountId, card.isActive, card.windows[0]?.usedPercent]), [
     [true, false, 20], [false, false, undefined], [false, true, 50],
   ]);
+  const { active, accounts } = await collector.saved.refreshSet(false);
+  const profileReading = await collector.collectWithHistory(false, active);
+  assert.equal(profileReading.snapshot.windows[0].usedPercent, 50);
+  assert.deepEqual(profileReading.history.map(sample => sample.usedPercent), [50]);
+  await accounts;
 });
 
 async function accountHub(t, provider, initialEmail, initialRemaining, reset) {

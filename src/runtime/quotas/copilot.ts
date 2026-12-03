@@ -4,6 +4,7 @@ import { hash, object } from '../files';
 import { providerRequestTimeoutMs, readHttpJson, retryAfterDelay } from '../http';
 import { agentDeckHome } from '../paths';
 import { defaultQuotaAccount, quotaSnapshotPath } from '../quota-scope';
+import { QuotaCollector, QuotaCollectionOptions } from './base';
 import { CopilotAuth } from './copilot-auth';
 import { QuotaCollection, SharedQuotaCache } from './shared-cache';
 
@@ -15,15 +16,13 @@ const unavailable: CopilotQuotaSnapshot = { provider: 'copilot', status: 'unavai
 const authRequired: CopilotQuotaSnapshot = { provider: 'copilot', status: 'auth-required' };
 const disabled: CopilotQuotaSnapshot = { provider: 'copilot', status: 'unavailable', disabled: true };
 
-interface CopilotCollectorOptions {
+interface CopilotCollectorOptions extends QuotaCollectionOptions {
   auth?: CopilotAuth;
   request?: typeof fetch;
-  clock?: () => number;
   enabled?: () => boolean;
-  home?: string;
 }
 
-export class CopilotQuotaCollector {
+export class CopilotQuotaCollector extends QuotaCollector<'copilot'> {
   readonly provider = 'copilot';
   private readonly cache: SharedQuotaCache<CopilotQuotaSnapshot>;
   private readonly auth: CopilotAuth;
@@ -34,6 +33,7 @@ export class CopilotQuotaCollector {
 
   constructor({ auth = new CopilotAuth(), request = fetch, clock = Date.now, enabled = () => true,
     home = agentDeckHome() }: CopilotCollectorOptions = {}) {
+    super({ home, clock });
     this.auth = auth;
     this.request = request;
     this.clock = clock;
@@ -44,7 +44,7 @@ export class CopilotQuotaCollector {
     });
   }
 
-  async collect(force = false): Promise<CopilotQuotaSnapshot> {
+  override async collect(force = false): Promise<CopilotQuotaSnapshot> {
     if (!this.enabled()) return disabled;
     const token = await this.auth.token();
     if (!this.enabled()) return disabled;

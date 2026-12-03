@@ -1,5 +1,13 @@
 import type { FileAccountVault } from '../accounts/vault';
+import type { AccountVaultRegistry } from '../accounts/registry';
 import { print } from './output';
+
+function warn(message: string): void { process.stderr.write(`Warning: ${message}\n`); }
+
+export function cliAccountVaults(): AccountVaultRegistry {
+  const { createAccountVaultRegistry } = require('../accounts/registry') as typeof import('../accounts/registry');
+  return createAccountVaultRegistry(undefined, warn);
+}
 
 export async function runAccounts(options: string[]): Promise<void | false> {
   const [action, provider, ...args] = options;
@@ -9,9 +17,7 @@ export async function runAccounts(options: string[]): Promise<void | false> {
     return;
   }
   if (!provider) return false;
-  const { createAccountVaultRegistry } = require('../accounts/registry') as typeof import('../accounts/registry');
-  const warn = (message: string) => { process.stderr.write(`Warning: ${message}\n`); };
-  const registry = createAccountVaultRegistry(undefined, warn);
+  const registry = cliAccountVaults();
   const label = args[0] === '--label' && args.length === 2 && !args[1]?.startsWith('--') ? args[1] : undefined;
   const acceptsLabel = args.length === 0 || !!label;
   if (action === 'sign-in' && provider === 'codex' && acceptsLabel) {

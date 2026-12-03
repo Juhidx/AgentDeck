@@ -19,12 +19,17 @@ export class AccountVaultRegistry {
     const vault = this.find(provider);
     return vault instanceof FileAccountVault ? vault : undefined;
   }
+
+  antigravityVault(): AntigravityAccountVault | undefined {
+    const vault = this.find('antigravity');
+    return vault instanceof AntigravityAccountVault ? vault : undefined;
+  }
 }
 
 export function createAccountVaultRegistry(home = agentDeckHome(), warn?: (message: string) => void,
-  antigravity = new AntigravityAccountVault(home, warn)): AccountVaultRegistry {
+  antigravity = new AntigravityAccountVault(home, warn), allowCodexTokenRefresh?: () => boolean): AccountVaultRegistry {
   return new AccountVaultRegistry([
-    new FileAccountVault(new CodexCredentialFile(), home, warn),
+    new FileAccountVault(new CodexCredentialFile(), home, warn, undefined, allowCodexTokenRefresh),
     new FileAccountVault(new ClaudeCredentialFile(), home, warn),
     antigravity,
   ]);

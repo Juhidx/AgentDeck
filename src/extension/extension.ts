@@ -48,16 +48,16 @@ export function activate(context: vscode.ExtensionContext): void {
     source: antigravitySource,
     vault: antigravityVault,
   });
+  const vaults = createAccountVaultRegistry(undefined, warnAccountVault, antigravityVault,
+    () => !disposed && !accounts.isBusy() && !autoSwitchBlock('codex'));
   const registry = createQuotaCollectorRegistry({
-    copilot, antigravity,
-    allowCodexTokenRefresh: () => !disposed && !accounts.isBusy() && !autoSwitchBlock('codex'),
+    vaults, copilot, antigravity,
     codex: new CodexQuotaCollector({ enabled: () => vscode.workspace.getConfiguration('agentDeck.codex').get('fetchResetGrants', false) }),
     claude: new ClaudeQuotaCollector({ enabled: claudeUsageEnabled }),
     onFailure: provider => {
       if (!disposed) output.appendLine(`${PROVIDER_CATALOG[provider].shortName} quota refresh failed.`);
     },
   });
-  const vaults = createAccountVaultRegistry(undefined, warnAccountVault, antigravityVault);
   const runtimeSync = syncInstalledRuntime();
   const autoSwitch = new AutoSwitchCoordinator(vaults, provider => !disposed && !accounts.isBusy() && !autoSwitchBlock(provider),
     provider => { if (!disposed) output.appendLine(`${PROVIDER_CATALOG[provider].shortName} automatic account switch could not finish.`); });

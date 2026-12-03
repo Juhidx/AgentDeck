@@ -4,8 +4,7 @@ import { RuntimeError } from './files';
 import { readStdinJson } from './input';
 import { installedRuntime, launcherPath } from './install';
 import { agentDeckHome, claudeHome } from './paths';
-import { startQuotaResetWatcher } from './quota-reset-watcher';
-import { rememberQuotaResets } from './quota-resets';
+import { QuotaObservations } from './quotas/base';
 
 export async function runClaudeStatusline(): Promise<void> {
   const reading = normalizeClaudeStatusline(await readStdinJson(512 * 1024).catch(() => undefined));
@@ -21,11 +20,11 @@ export async function runClaudeStatusline(): Promise<void> {
   const profile = claudeHome();
   try {
     const saved = await saveClaudeQuotas(reading, home, profile);
+    const observations = new QuotaObservations(home);
     if (saved && reading.windows.length > 0) {
       const { provider, status, observedAt, windows } = reading;
-      await rememberQuotaResets({ provider, status, observedAt, windows }, profile, home);
-    }
-    await startQuotaResetWatcher(home);
+      await observations.scheduleResets({ provider, status, observedAt, windows }, profile);
+    } else await observations.wakeWatcher();
   } catch {
     // A runtime write error should leave Claude's terminal status line usable.
   }
