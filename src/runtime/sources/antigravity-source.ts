@@ -1,12 +1,11 @@
-import { constants } from 'node:fs';
-import { lstat, open, opendir, realpath } from 'node:fs/promises';
+import { lstat, opendir, realpath } from 'node:fs/promises';
 import { IncomingMessage, request } from 'node:http';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { eventIdentifier } from '../../shared/events';
 import { AntigravityContextSnapshot, AntigravityConversationContext } from '../../shared/quotas';
 import { LiveSession, LiveWorkerOrigin } from '../../shared/sessions';
-import { errorCode, hash, object } from '../files';
+import { errorCode, hash, object, readBoundedFile, RuntimeError } from '../files';
 import { antigravityTranscriptHomes } from '../paths';
 import { activityRetentionMs } from '../stored-event';
 
@@ -401,21 +400,11 @@ function transcriptPrompt(content: string): string {
 }
 
 async function readTranscriptLines(path: string, maximumBytes: number, tail: boolean): Promise<string[]> {
-  if (relative(path, await realpath(path)) !== '' || !(await lstat(path)).isFile()) return [];
-  const file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
-  try {
-    const info = await file.stat();
-    if (!info.isFile()) return [];
-    const bytes = Math.min(info.size, maximumBytes);
-    const offset = tail ? info.size - bytes : 0;
-    const buffer = Buffer.alloc(bytes);
-    const { bytesRead } = await file.read(buffer, 0, bytes, offset);
-    const lines = buffer.subarray(0, bytesRead).toString('utf8').split('\n');
-    if (offset > 0) lines.shift();
-    return lines;
-  } finally {
-    await file.close();
-  }
+  if (relative(path, await realpath(path)) !== '') return [];
+  const { bytes, offset } = await readBoundedFile(path, { maxBytes: maximumBytes, tail });
+  const lines = bytes.toString('utf8').split('\n');
+  if (offset > 0) lines.shift();
+  return lines;
 }
 
 function parseTranscriptLine(line: string): Record<string, unknown> | undefined {
@@ -448,21 +437,18 @@ async function readHubs(root: string): Promise<AntigravityHub[]> {
 }
 
 async function readHub(path: string, port: number): Promise<AntigravityHub | undefined> {
-  if (port < 1 || port > 65_535 || !(await lstat(path)).isFile()) return;
-  const file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
-  try {
-    const info = await file.stat();
-    if (!info.isFile() || info.size === 0 || info.size > maxHubBytes || (process.getuid && info.uid !== process.getuid())) return;
-    const buffer = Buffer.alloc(info.size);
-    const { bytesRead } = await file.read(buffer);
-    const record = object(JSON.parse(buffer.toString('utf8', 0, bytesRead)));
-    const pid = numericField(record?.pid);
-    if (numericField(record?.httpPort) !== port || !pid || !pidIsAlive(pid) ||
-        typeof record?.csrfToken !== 'string' || !/^[\x21-\x7e]{1,512}$/.test(record.csrfToken)) return;
-    return { pid, port, token: record.csrfToken, modifiedAt: info.mtimeMs };
-  } finally {
-    await file.close();
-  }
+  if (port < 1 || port > 65_535) return;
+  const { bytes, info } = await readBoundedFile(path, { maxBytes: maxHubBytes, whole: true,
+    validate(info) {
+      if (process.getuid && info.uid !== process.getuid()) throw new RuntimeError('The Antigravity hub file belongs to another user.');
+    },
+  });
+  if (!bytes.length) return;
+  const record = object(JSON.parse(bytes.toString('utf8')));
+  const pid = numericField(record?.pid);
+  if (numericField(record?.httpPort) !== port || !pid || !pidIsAlive(pid) ||
+      typeof record?.csrfToken !== 'string' || !/^[\x21-\x7e]{1,512}$/.test(record.csrfToken)) return;
+  return { pid, port, token: record.csrfToken, modifiedAt: info.mtimeMs };
 }
 
 function numericField(value: unknown): number | undefined {

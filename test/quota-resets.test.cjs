@@ -8,8 +8,9 @@ const { test } = require('node:test');
 const { setTimeout } = require('node:timers/promises');
 const { alertText } = require('../dist/shared/alerts');
 const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
+const { routeAgentEvent, routeQuotaReset } = require('../dist/runtime/alerts/router');
 const { EditorFocusLease } = require('../dist/runtime/focus');
-const { readQuotaResets, rememberQuotaResetReadings, rememberQuotaResets, resetCatchUpMs } = require('../dist/runtime/quota-resets');
+const { handleDueQuotaReset, readQuotaResets, rememberQuotaResetReadings, rememberQuotaResets, resetCatchUpMs } = require('../dist/runtime/quota-resets');
 const { processDueQuotaResets, watchQuotaResets } = require('../dist/runtime/quota-reset-watcher');
 
 const cli = resolve(__dirname, '../dist/runtime/cli.js');
@@ -46,6 +47,63 @@ async function eventually(probe) {
   }
   assert.fail('The quota reset watcher did not finish the expected work');
 }
+
+test('watching a corrupt reset schedule quarantines it and accepts fresh deadlines', async t => {
+  const { home, env } = await temporaryHomes(t);
+  const path = join(home, 'quota-resets.json');
+  await updateAlertSettings({ desktopEnabled: true }, home);
+  await writeFile(path, '{"invalid":true}');
+  await watchQuotaResets(home);
+  assert.deepEqual(await readQuotaResets(home), []);
+  const copies = (await fs.readdir(home)).filter(name => name.startsWith('quota-resets.json.corrupt-'));
+  assert.equal(copies.length, 1);
+  assert.equal(await readFile(join(home, copies[0]), 'utf8'), '{"invalid":true}');
+  const now = Date.now();
+  await rememberQuotaResets(quotaSnapshot(now, now + 60_000, now + 3_600_000), env.CODEX_HOME, home, now);
+  assert.equal((await readQuotaResets(home)).length, 2);
+});
+
+test('reset delivery holds a per-reset claim while concurrent schedule writes and agent alerts finish', async t => {
+  const { home, env } = await temporaryHomes(t);
+  const now = Date.now();
+  const dueAt = now + 1000;
+  await updateAlertSettings({ desktopEnabled: true }, home);
+  await rememberQuotaResets(quotaSnapshot(now, dueAt, now + 3_600_000), env.CODEX_HOME, home, now);
+  const [reset] = (await readQuotaResets(home)).filter(entry => entry.window === 'five-hour');
+  const updated = quotaSnapshot(dueAt, dueAt + 18_000_000, now + 3_600_000);
+  let release;
+  let entered;
+  const started = new Promise(resolve => { entered = resolve; });
+  const held = new Promise(resolve => { release = resolve; });
+  const callbackError = new Error('fixture delivery interruption');
+  const interrupted = handleDueQuotaReset(reset.id, home, dueAt, async entry => {
+    await routeQuotaReset(entry.id, {
+      kind: 'quota.reset', provider: 'codex', window: 'five-hour', resetsAt: iso(dueAt), occurredAt: iso(dueAt),
+    }, home);
+    entered();
+    await held;
+    throw callbackError;
+  });
+  const rejected = assert.rejects(interrupted, callbackError);
+  try {
+    await Promise.race([started, interrupted]);
+    await Promise.all([
+      rememberQuotaResets(updated, env.CODEX_HOME, home, dueAt),
+      routeAgentEvent({
+        kind: 'agent.finished', sourceEvent: 'Stop', provider: 'codex', sessionId: 'session', occurredAt: iso(dueAt),
+      }, home),
+    ]);
+  } finally {
+    release();
+    await rejected;
+  }
+  assert.equal((await readQuotaResets(home)).find(entry => entry.id === reset.id).handled, false);
+  // The pending reset reuses the already queued alert after the interrupted claim.
+  await updateAlertSettings({ desktopEnabled: false }, home);
+  await processDueQuotaResets(home, dueAt);
+  assert.equal((await readQuotaResets(home)).find(entry => entry.id === reset.id).handled, true);
+  assert.equal((await readAlerts(home)).history.filter(alert => alert.id === reset.id).length, 1);
+});
 
 test('quota reset schedule updates future deadlines, rejects stale reads and keeps due windows once', async t => {
   const { home, env } = await temporaryHomes(t);

@@ -1,9 +1,8 @@
-import { constants } from 'node:fs';
-import { lstat, open, realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { AgentEvent, eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
 import { LiveSession, SessionStatus } from '../../shared/sessions';
-import { localDirectory, object } from '../files';
+import { localDirectory, object, readBoundedFile } from '../files';
 import { fleetDir } from '../paths';
 import { workspaceLabel } from '../project-label';
 import { activityRetentionMs } from '../stored-event';
@@ -103,18 +102,8 @@ export class FleetJobReader {
 
 async function readMetadata(path: string): Promise<Record<string, unknown> | undefined> {
   try {
-    const before = await lstat(path);
-    if (!before.isFile() || before.size > maxMetadataBytes) return;
-    const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-    try {
-      const opened = await file.stat();
-      if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size > maxMetadataBytes) return;
-      const bytes = Buffer.alloc(opened.size);
-      const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
-      return object(JSON.parse(bytes.subarray(0, bytesRead).toString('utf8')));
-    } finally {
-      await file.close();
-    }
+    const { bytes } = await readBoundedFile(path, { maxBytes: maxMetadataBytes, whole: true });
+    return object(JSON.parse(bytes.toString('utf8')));
   } catch {
     // Fleet publishes with atomic replacement. A removed, locked or malformed row can be skipped.
   }

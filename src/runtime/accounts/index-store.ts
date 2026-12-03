@@ -1,16 +1,13 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AccountSummary, AutoSwitchPolicy, isDesktopRestartMode, MultiAccountProvider, ProviderAccountsState } from '../../shared/accounts';
-import { json, localDirectory, object, RuntimeError, writeAtomically } from '../files';
+import { json, object, quarantineCorruptFile, RuntimeError, writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
 import { accountDirectory, readAccountFile } from './private-files';
 
 const indexLimit = 512 * 1024;
 const keySize = 32;
-const quarantineLimit = 3;
 export const maxSavedAccounts = 1024;
-const quarantineName = /^index\.json\.corrupt-(\d{1,15})$/;
 const planNames: Readonly<Record<string, string>> = {
   free: 'Free', plus: 'Plus', pro: 'Pro', max: 'Max', ultra: 'Ultra', team: 'Team',
   business: 'Business', enterprise: 'Enterprise', edu: 'Edu',
@@ -108,18 +105,7 @@ export class AccountIndexStore {
   }
 
   private async quarantine(content: Buffer): Promise<void> {
-    const matches = (await localDirectory(this.directory)).flatMap(entry => {
-      const epoch = quarantineName.exec(entry.name)?.[1];
-      return entry.isFile() && epoch ? [{ name: entry.name, epoch: Number(epoch) }] : [];
-    }).sort((a, b) => b.epoch - a.epoch);
-    const newest = matches[0];
-    if (newest) {
-      const previous = await readAccountFile(join(this.directory, newest.name), indexLimit, true).catch(() => undefined);
-      if (previous?.equals(content)) return;
-    }
-    const next = Math.max(this.clock(), newest ? newest.epoch + 1 : 0);
-    await writeAtomically(`${this.path}.corrupt-${next}`, content, { createOnly: true });
-    for (const old of matches.slice(quarantineLimit - 1)) await unlink(join(this.directory, old.name));
+    await quarantineCorruptFile(this.path, content, { keepOriginal: true, clock: this.clock });
   }
 }
 

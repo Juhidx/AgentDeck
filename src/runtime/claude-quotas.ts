@@ -1,7 +1,7 @@
-import { readFile } from 'node:fs/promises';
 import { eventIdentifier } from '../shared/events';
 import { ClaudeContextReading, ClaudeQuotaSnapshot, QuotaWindow } from '../shared/quotas';
-import { errorCode, json, object, writeAtomically } from './files';
+import { json, object, writeAtomically } from './files';
+import { CorruptJsonStateError, readJsonState } from './json-state';
 import { LockBusyError, withFileLock } from './locks';
 import { agentDeckHome, claudeHome } from './paths';
 import { QuotaHistory } from './quota-history';
@@ -53,31 +53,40 @@ function capacity(value: unknown): number | null {
 }
 
 export async function readClaudeQuotas(home = agentDeckHome(), profile = claudeHome(), accountId = defaultQuotaAccount): Promise<ClaudeQuotaSnapshot> {
+  const path = claudeQuotaPath(home, profile, accountId);
   try {
-    const data = object(JSON.parse(await readFile(claudeQuotaPath(home, profile, accountId), 'utf8')));
-    if (data?.provider === 'claude' && data.status === 'available' && typeof data.observedAt === 'string' &&
-        Number.isFinite(Date.parse(data.observedAt)) && Array.isArray(data.windows)) {
-      const windows = data.windows.flatMap(window => {
-        const item = object(window);
-        if (item?.kind !== 'primary' && item?.kind !== 'secondary') return [];
-        const usedPercent = percentage(item.usedPercent);
-        if (usedPercent === undefined) return [];
-        const parsed: QuotaWindow = {
-          kind: item.kind, usedPercent, durationMinutes: item.kind === 'primary' ? 300 : 10_080,
-          resetsAt: typeof item.resetsAt === 'string' && Number.isFinite(Date.parse(item.resetsAt)) ? item.resetsAt : null,
-        };
-        return [parsed];
-      });
-      const context = parseContext(data.context);
-      if (windows.length > 0 || context) return {
-        provider: 'claude', status: 'available', observedAt: data.observedAt, windows, ...(context && { context }),
-      };
-      return { provider: 'claude', status: 'no-data' };
-    }
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') return { provider: 'claude', status: 'no-data' };
+    return await readClaudeQuotaFile(path).catch(error => {
+      if (!(error instanceof CorruptJsonStateError)) throw error;
+      return withFileLock(`${path}.lock`, () => readClaudeQuotaFile(path, true), { retries: 3 });
+    });
+  } catch {
+    return { provider: 'claude', status: 'unreadable' };
   }
-  return { provider: 'claude', status: 'unreadable' };
+}
+
+async function readClaudeQuotaFile(path: string, recover = false): Promise<ClaudeQuotaSnapshot> {
+  return await readJsonState(path, parseQuotaReading, 'The stored Claude quota reading is invalid.', recover) ??
+    { provider: 'claude', status: 'no-data' };
+}
+
+function parseQuotaReading(value: unknown): ClaudeQuotaSnapshot | undefined {
+  const data = object(value);
+  if (data?.provider !== 'claude' || data.status !== 'available' || typeof data.observedAt !== 'string' ||
+      !Number.isFinite(Date.parse(data.observedAt)) || !Array.isArray(data.windows)) return;
+  const windows = data.windows.flatMap(window => {
+    const item = object(window);
+    if (item?.kind !== 'primary' && item?.kind !== 'secondary') return [];
+    const usedPercent = percentage(item.usedPercent);
+    if (usedPercent === undefined) return [];
+    const parsed: QuotaWindow = {
+      kind: item.kind, usedPercent, durationMinutes: item.kind === 'primary' ? 300 : 10_080,
+      resetsAt: typeof item.resetsAt === 'string' && Number.isFinite(Date.parse(item.resetsAt)) ? item.resetsAt : null,
+    };
+    return [parsed];
+  });
+  const context = parseContext(data.context);
+  if (windows.length === 0 && !context) return { provider: 'claude', status: 'no-data' };
+  return { provider: 'claude', status: 'available', observedAt: data.observedAt, windows, ...(context && { context }) };
 }
 
 function parseContext(input: unknown): ClaudeContextReading | undefined {
@@ -91,7 +100,7 @@ export async function saveClaudeQuotas(reading: ClaudeStatuslineReading, home = 
   const path = claudeQuotaPath(home, profile, accountId);
   try {
     return await withFileLock(`${path}.lock`, async () => {
-      const previous = await readClaudeQuotas(home, profile, accountId);
+      const previous = await readClaudeQuotaFile(path, true);
       if (previous.status === 'available' && previous.observedAt > reading.observedAt) return false;
       const windows = reading.replaceWindows ? reading.windows : previous.status === 'available' ? previous.windows : [];
       const context = reading.context === null ? undefined : (reading.context ?? (previous.status === 'available' ? previous.context : undefined));

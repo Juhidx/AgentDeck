@@ -1,8 +1,8 @@
-import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AntigravityQuotaPool, QuotaResetWindow, UsageQuotaSnapshot, isAntigravityQuotaPool,
   quotaResetBucket, resetWindow, sameQuotaReset } from '../shared/quotas';
-import { errorCode, hash, json, object, RuntimeError, writeAtomically } from './files';
+import { hash, json, object, RuntimeError, writeAtomically } from './files';
+import { CorruptJsonStateError, readJsonState } from './json-state';
 import { withFileLock } from './locks';
 import { agentDeckHome } from './paths';
 import { defaultQuotaAccount, isQuotaAccountId, quotaAccountLabel, ScopedQuotaReading } from './quota-scope';
@@ -31,21 +31,29 @@ function schedulePath(home: string): string {
 }
 
 export async function readQuotaResets(home = agentDeckHome()): Promise<ScheduledQuotaReset[]> {
+  const path = schedulePath(home);
   try {
-    const state: unknown = JSON.parse(await readFile(schedulePath(home), 'utf8'));
-    if (!Array.isArray(state)) throw new RuntimeError('The quota reset schedule has an invalid format.');
-    return state.filter(isScheduledReset).slice(0, maxSchedules).map(({ accountLabel, mirrorsProfile, ...entry }) => {
-      const accountId = entry.accountId ?? defaultQuotaAccount;
-      const label = quotaAccountLabel(accountLabel, accountId);
-      return {
-        ...entry, provider: entry.provider ?? 'codex', accountId, ...(label && { accountLabel: label }),
-        ...(accountId !== defaultQuotaAccount && mirrorsProfile === true && { mirrorsProfile: true as const }),
-      };
-    });
+    return await readSchedule(path);
   } catch (error) {
-    if (errorCode(error) === 'ENOENT') return [];
-    throw error;
+    if (!(error instanceof CorruptJsonStateError)) throw error;
+    return withFileLock(`${path}.lock`, () => readSchedule(path, true), { retries: 5, maxDelayMs: 70 });
   }
+}
+
+async function readSchedule(path: string, recover = false): Promise<ScheduledQuotaReset[]> {
+  return await readJsonState(path, parseSchedule, 'The quota reset schedule has an invalid format.', recover) ?? [];
+}
+
+function parseSchedule(state: unknown): ScheduledQuotaReset[] | undefined {
+  if (!Array.isArray(state)) return;
+  return state.filter(isScheduledReset).slice(0, maxSchedules).map(({ accountLabel, mirrorsProfile, ...entry }) => {
+    const accountId = entry.accountId ?? defaultQuotaAccount;
+    const label = quotaAccountLabel(accountLabel, accountId);
+    return {
+      ...entry, provider: entry.provider ?? 'codex', accountId, ...(label && { accountLabel: label }),
+      ...(accountId !== defaultQuotaAccount && mirrorsProfile === true && { mirrorsProfile: true as const }),
+    };
+  });
 }
 
 function isScheduledReset(value: unknown): value is Omit<ScheduledQuotaReset, 'provider' | 'accountId'> & Partial<Pick<ScheduledQuotaReset, 'provider' | 'accountId'>> {
@@ -150,23 +158,33 @@ function isMirroredProfileDeadline(entries: ScheduledQuotaReset[], next: Schedul
 
 export async function handleDueQuotaReset(id: string, home: string, now: number,
   deliver: (entry: ScheduledQuotaReset) => Promise<void>): Promise<void> {
-  await editSchedule(home, async entries => {
-    // A named-account reading can replace a pending profile entry while the watcher is running.
-    const current = entries.find(entry => entry.id === id && !entry.handled && entry.resetsAt <= now);
-    if (!current) return entries;
+  const claimPath = join(home, 'quota-reset-claims', `${hash(id)}.lock`);
+  await withFileLock(claimPath, async () => {
+    const current = await withScheduleLock(home, entries =>
+      entries.find(entry => entry.id === id && !entry.handled && entry.resetsAt <= now));
+    if (!current) return;
+    // The per-reset claim stays held across delivery while the schedule remains
+    // available to writers. An interrupted delivery can retry with the same ID.
     if (current.resetsAt >= now - resetCatchUpMs) await deliver(current);
-    current.handled = true;
-    return entries;
-  });
+    await editSchedule(home, entries => {
+      const handled = entries.find(entry => entry.id === id);
+      if (handled) handled.handled = true;
+      return entries;
+    });
+  }, { retries: 5, verifyOwnerIdentity: true });
 }
 
 async function editSchedule(home: string,
-  update: (entries: ScheduledQuotaReset[]) => ScheduledQuotaReset[] | Promise<ScheduledQuotaReset[]>): Promise<void> {
-  const path = schedulePath(home);
-  await withFileLock(`${path}.lock`, async () => {
-    const entries = await readQuotaResets(home);
+  update: (entries: ScheduledQuotaReset[]) => ScheduledQuotaReset[]): Promise<void> {
+  await withScheduleLock(home, async (entries, path) => {
     const before = json(entries);
-    const after = json(await update(entries));
+    const after = json(update(entries));
     if (before !== after) await writeAtomically(path, after);
-  }, { retries: 5, maxDelayMs: 70 });
+  });
+}
+
+function withScheduleLock<T>(home: string, visit: (entries: ScheduledQuotaReset[], path: string) => T | Promise<T>): Promise<T> {
+  const path = schedulePath(home);
+  return withFileLock(`${path}.lock`, async () => visit(await readSchedule(path, true), path),
+    { retries: 5, maxDelayMs: 70 });
 }

@@ -1,6 +1,6 @@
-import { open } from 'node:fs/promises';
 import { UsageQuotaSnapshot } from '../../shared/quotas';
-import { json, object, writeAtomically } from '../files';
+import { json, object, quarantineCorruptFile, readBoundedFile, writeAtomically } from '../files';
+import { CorruptJsonStateError, decodeJsonState } from '../json-state';
 import { LockBusyError, withFileLock } from '../locks';
 
 export interface QuotaCollection<T> {
@@ -42,7 +42,7 @@ export class SharedQuotaCache<T extends UsageQuotaSnapshot> {
     const readSource = () => collection ??= collect();
     try {
       return await withFileLock(`${this.file}.lock`, async () => {
-        const latest = await this.readFresh(freshAfter, scope);
+        const latest = await this.readFresh(freshAfter, scope, true);
         if (latest) return latest.snapshot;
         const result = await readSource();
         if (!result) return this.options.busySnapshot;
@@ -83,13 +83,13 @@ export class SharedQuotaCache<T extends UsageQuotaSnapshot> {
     return (this.options.clock ?? Date.now)();
   }
 
-  private async readEntry(scope: string | undefined): Promise<CacheEntry<T> | undefined> {
-    const envelope = await this.readEnvelope();
+  private async readEntry(scope: string | undefined, recover = false): Promise<CacheEntry<T> | undefined> {
+    const envelope = await this.readEnvelope(recover);
     return this.parseEntry(scope === undefined ? envelope : object(envelope?.entries)?.[scope], this.now());
   }
 
-  private async readFresh(freshAfter: number, scope: string | undefined): Promise<CacheEntry<T> | undefined> {
-    const entry = await this.readEntry(scope);
+  private async readFresh(freshAfter: number, scope: string | undefined, recover = false): Promise<CacheEntry<T> | undefined> {
+    const entry = await this.readEntry(scope, recover);
     if (!entry) return;
     const now = this.now();
     if (entry.retryAt !== undefined) return entry.retryAt > now ? entry : undefined;
@@ -115,26 +115,20 @@ export class SharedQuotaCache<T extends UsageQuotaSnapshot> {
       ...(lastAvailable?.status === 'available' && { lastAvailable }) };
   }
 
-  private async readEnvelope(): Promise<Record<string, unknown> | undefined> {
+  private async readEnvelope(recover = false): Promise<Record<string, unknown> | undefined> {
+    const reading = await readBoundedFile(this.file, { maxBytes: maxCacheBytes, whole: true, stable: true }).catch(() => undefined);
+    if (!reading) return;
     try {
-      const file = await open(this.file, 'r');
-      try {
-        const info = await file.stat();
-        if (!info.isFile() || info.size > maxCacheBytes) return;
-        const buffer = Buffer.alloc(info.size);
-        const { bytesRead } = await file.read(buffer);
-        return object(JSON.parse(buffer.toString('utf8', 0, bytesRead)));
-      } finally {
-        await file.close();
-      }
-    } catch {
-      // The next successful collection can replace a missing or damaged cache.
+      return decodeJsonState(reading.bytes, object, 'The stored quota cache is invalid.');
+    } catch (error) {
+      if (!(error instanceof CorruptJsonStateError)) throw error;
+      if (recover) await quarantineCorruptFile(this.file, error.content);
     }
   }
 
   private async publish(entry: CacheEntry<T>, scope: string | undefined): Promise<void> {
     if (scope === undefined) {
-      await writeAtomically(this.file, json({ schemaVersion: 1, ...entry }));
+      await writeAtomically(this.file, json({ schemaVersion: 1, ...entry }), { sync: false });
       return;
     }
 
@@ -145,6 +139,6 @@ export class SharedQuotaCache<T extends UsageQuotaSnapshot> {
       return cached && entry.checkedAt - cached.checkedAt < scopeRetentionMs ? [[key, cached] as const] : [];
     }).sort((left, right) => right[1].checkedAt - left[1].checkedAt);
     const entries = Object.fromEntries([[scope, entry], ...recent.slice(0, maxScopes - 1)]);
-    await writeAtomically(this.file, json({ schemaVersion: 1, entries }));
+    await writeAtomically(this.file, json({ schemaVersion: 1, entries }), { sync: false });
   }
 }

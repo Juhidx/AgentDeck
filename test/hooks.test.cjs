@@ -294,6 +294,63 @@ test('Antigravity Stop commands from both scopes merge ID-less callbacks only wi
   assert.doesNotMatch(JSON.stringify([events, alerts]), /private|outside-transcript/);
 });
 
+test('runtime install and extension sync repair corrupt installation pointers with three private copies', async t => {
+  const { env } = await temporaryHomes(t);
+  const { syncInstalledRuntime } = require('../dist/runtime/install');
+  const runtime = join(env.AGENTDECK_HOME, 'runtime');
+  const pointer = join(runtime, 'current.json');
+  const initial = success(run(env, 'runtime', 'install'));
+  const damaged = ['broken JSON', '{"release":"invalid"}', '[]', 'null'];
+  for (const [index, content] of damaged.entries()) {
+    await fs.writeFile(pointer, content);
+    const repaired = index === 0 ? await syncInstalledRuntime(env.AGENTDECK_HOME) : success(run(env, 'runtime', 'install'));
+    assert.deepEqual(repaired, initial);
+    assert.deepEqual(await readJson(pointer), initial);
+  }
+  const copies = (await fs.readdir(runtime)).filter(name => /^current\.json\.corrupt-\d+$/.test(name)).sort();
+  assert.deepEqual(await Promise.all(copies.map(name => fs.readFile(join(runtime, name), 'utf8'))), damaged.slice(1));
+  if (process.platform !== 'win32') {
+    for (const name of copies) assert.equal((await fs.stat(join(runtime, name))).mode & 0o077, 0);
+  }
+});
+
+test('bounded reads fill short reads, enforce slice limits and reject non-regular paths', async t => {
+  const { home } = await temporaryHomes(t);
+  const { readBoundedFile } = require('../dist/runtime/files');
+  const path = join(home, 'reading');
+  await fs.writeFile(path, '0123456789');
+  const open = fs.open;
+  const attempts = [];
+  t.mock.method(fs, 'open', async (...args) => {
+    const file = await open(...args);
+    const read = file.read.bind(file);
+    file.read = (buffer, offset, length, position) => {
+      attempts.push(position);
+      return read(buffer, offset, Math.min(2, length), position);
+    };
+    return file;
+  });
+  assert.equal((await readBoundedFile(path, { maxBytes: 5 })).bytes.toString(), '01234');
+  assert.equal((await readBoundedFile(path, { maxBytes: 4, offset: 1 })).bytes.toString(), '1234');
+  const tail = await readBoundedFile(path, { maxBytes: 5, tail: true });
+  assert.equal(tail.bytes.toString(), '56789');
+  assert.equal(tail.offset, 5);
+  assert.deepEqual(attempts, [0, 2, 4, 1, 3, 5, 7, 9]);
+  await assert.rejects(readBoundedFile(path, { maxBytes: 5, whole: true }), /exceeds/);
+  const linked = join(home, 'linked');
+  if (process.platform === 'win32') {
+    await fs.symlink(join(home, 'claude home'), linked, 'junction');
+  } else {
+    await fs.symlink(path, linked);
+    const fifo = join(home, 'fifo');
+    const created = spawnSync('mkfifo', [fifo]);
+    assert.ifError(created.error);
+    assert.equal(created.status, 0, created.stderr?.toString());
+    await assert.rejects(readBoundedFile(fifo, { maxBytes: 5 }), /regular file/);
+  }
+  await assert.rejects(readBoundedFile(linked, { maxBytes: 5 }), /regular file/);
+});
+
 test('keeps the launcher and registered command usable through a runtime upgrade', async t => {
   const { home, env, launcher } = await temporaryHomes(t);
   const original = success(run(env, 'runtime', 'install'));

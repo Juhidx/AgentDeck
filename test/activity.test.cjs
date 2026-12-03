@@ -1,14 +1,14 @@
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout } = require('node:timers/promises');
 const { dismissibleAt, sessionRows } = require('../dist/shared/sessions');
 const { liveWorkerTree } = require('../dist/shared/live-tree');
-const { readAlerts } = require('../dist/runtime/alerts/store');
+const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
 const { claimAlert, routeAgentEvent } = require('../dist/runtime/alerts/router');
 const { EditorFocusLease, hasFocusedEditor } = require('../dist/runtime/focus');
 const { ActivityPanel } = require('../dist/extension/activity');
@@ -33,6 +33,28 @@ function runCli(env, ...args) {
   assert.equal(child.status, 0, child.stderr);
   return JSON.parse(child.stdout);
 }
+
+test('alerts quarantine unreadable JSON and preserve future settings during edits', async t => {
+  const { home } = await tempHome(t);
+  const path = join(home, 'alerts.json');
+  await writeFile(path, '{"history":');
+  const recovered = await Promise.all([readAlerts(home), readAlerts(home)]);
+  assert.deepEqual(recovered[0], recovered[1]);
+  assert.deepEqual(recovered[0].history, []);
+  assert.equal(recovered[0].settings.desktopEnabled, false);
+  const copies = (await readdir(home)).filter(name => name.startsWith('alerts.json.corrupt-'));
+  assert.equal(copies.length, 1);
+  assert.equal(await readFile(join(home, copies[0]), 'utf8'), '{"history":');
+
+  await writeFile(path, JSON.stringify({ history: [], settings: { desktopEnabled: true, relayJob: false } }));
+  const { settings } = await readAlerts(home);
+  assert.equal(settings.desktopEnabled, true);
+  assert.equal(settings.quotaReset, true);
+  assert.equal(Object.hasOwn(settings, 'relayJob'), false);
+  await assert.rejects(updateAlertSettings({ relayJob: true }, home), /Unknown alert setting/);
+  await updateAlertSettings({ muted: true }, home);
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).settings.relayJob, false);
+});
 
 function activityPanel(t, env, ...args) {
   const keys = ['AGENTDECK_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'ANTIGRAVITY_HOME', 'FLEET_DIR'];

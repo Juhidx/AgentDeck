@@ -62,7 +62,7 @@ export async function clearSessionDismissal(row: SessionIdentity, dismissal: Dis
 async function updateSession(path: string, update: (state: StoredSession) => StoredSession | undefined): Promise<void> {
   await withFileLock(`${path}.lock`, async () => {
     const state = update(await readSessionFile(path));
-    if (state) await writeAtomically(path, json(state.dismissal ? state : state.events));
+    if (state) await writeAtomically(path, json(state.dismissal ? state : state.events), { sync: state.dismissal !== undefined });
   }, { retries: 12, baseDelayMs: 12, maxDelayMs: 65 });
 }
 

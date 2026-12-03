@@ -35,7 +35,7 @@ export async function storeEvent(event: AgentEvent, home = agentDeckHome()): Pro
   const { projectLabel: _projectLabel, accountLabel: _accountLabel, ...activity } = event;
   await Promise.all([paths, tempDir].map(directory => mkdir(directory, { recursive: true, mode: 0o700 })));
   try {
-    await writeAtomically(file, json(activity), { createOnly: true, tempDir });
+    await writeAtomically(file, json(activity), { createOnly: true, tempDir, sync: false });
   } catch (error) {
     if (errorCode(error) !== 'EEXIST') throw error;
     return;
@@ -45,17 +45,20 @@ export async function storeEvent(event: AgentEvent, home = agentDeckHome()): Pro
   await maintainEvents(paths).catch(() => undefined);
 }
 
-export async function publishActivityChange(home: string, tempDir?: string): Promise<void> {
+export async function publishActivityChange(home: string, preparedTempDir?: string): Promise<void> {
   const path = eventChangePath(home);
-  if (!tempDir) await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const tempDir = preparedTempDir ?? join(home, '.tmp');
+  if (!preparedTempDir) {
+    await Promise.all([dirname(path), tempDir].map(directory => mkdir(directory, { recursive: true, mode: 0o700 })));
+  }
   // Readers compare opaque tokens, so concurrent publishers need no shared counter or lock.
-  await writeAtomically(path, `${Date.now()}-${randomUUID()}`, tempDir ? { tempDir } : {});
+  await writeAtomically(path, `${Date.now()}-${randomUUID()}`, { tempDir, sync: false });
 }
 
-export async function recentEvents(home = agentDeckHome(), limit = 50): Promise<AgentEvent[]> {
+export async function recentEvents(home = agentDeckHome(), limit = 50, { maintain = true } = {}): Promise<AgentEvent[]> {
   const directory = join(home, 'events');
   const files = await eventFiles(directory);
-  if (files.length > 0) await maintainEvents(directory, files).catch(() => undefined);
+  if (maintain && files.length > 0) await maintainEvents(directory, files).catch(() => undefined);
   const cutoff = Date.now() - activityRetentionMs;
   const recent: AgentEvent[] = [];
   for (const file of files.slice(0, maxStoredEvents)) {
@@ -94,8 +97,11 @@ async function maintainEvents(directory: string, knownFiles?: EventFile[]): Prom
     for (const [index, file] of files.entries()) {
       if (index >= maxStoredEvents || file.modifiedAt < cutoff) await unlink(file.path).catch(() => undefined);
     }
-    await pruneStoredSessions(dirname(directory), cutoff);
-    await writeAtomically(stamp, '');
+    const home = dirname(directory);
+    const tempDir = join(home, '.tmp');
+    await pruneStoredSessions(home, cutoff);
+    await mkdir(tempDir, { recursive: true, mode: 0o700 });
+    await writeAtomically(stamp, '', { tempDir, sync: false });
   });
 }
 

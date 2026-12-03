@@ -1,8 +1,8 @@
-import { lstat, open } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { eventIdentifier } from '../shared/events';
 import { LiveSession } from '../shared/sessions';
-import { localDirectory, object } from './files';
+import { localDirectory, object, readBoundedFile } from './files';
 import { antigravityTranscriptHomes, claudeHome, codexHome } from './paths';
 import { listAntigravityTranscripts, readAntigravityTranscriptPrompt } from './sources/antigravity-source';
 import { listCodexRollouts, readCodexThreadNames, rolloutSessionId } from './sources/codex-source';
@@ -114,24 +114,17 @@ async function readTitle(path: string, provider: TitleProvider, maskEmails: bool
     if (text) return displayTitle(text, maskEmails);
     return;
   }
-  const file = await open(path, 'r');
-  try {
-    const info = await file.stat();
-    const buffer = Buffer.alloc(Math.min(info.size, maxTranscriptBytes));
-    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-    for (const line of buffer.subarray(0, bytesRead).toString('utf8').split('\n')) {
-      if (!line.includes('"user"') && !line.includes('"user_message"')) continue;
-      try {
-        const record = object(JSON.parse(line));
-        const prompt = provider === 'codex' ? codexPrompt(record) : claudePrompt(record);
-        const text = prompt && userText(prompt);
-        if (text) return displayTitle(text, maskEmails);
-      } catch {
-        // A live writer can leave an incomplete JSON line at the end of the file.
-      }
+  const { bytes } = await readBoundedFile(path, { maxBytes: maxTranscriptBytes });
+  for (const line of bytes.toString('utf8').split('\n')) {
+    if (!line.includes('"user"') && !line.includes('"user_message"')) continue;
+    try {
+      const record = object(JSON.parse(line));
+      const prompt = provider === 'codex' ? codexPrompt(record) : claudePrompt(record);
+      const text = prompt && userText(prompt);
+      if (text) return displayTitle(text, maskEmails);
+    } catch {
+      // A live writer can leave an incomplete JSON line at the end of the file.
     }
-  } finally {
-    await file.close();
   }
 }
 

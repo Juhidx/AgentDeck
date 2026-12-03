@@ -1,8 +1,8 @@
-import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AlertRecord, AlertSettings, AlertSnapshot } from '../../shared/alerts';
 import { isAntigravityQuotaPool } from '../../shared/quotas';
-import { errorCode, json, object, RuntimeError, writeAtomically } from '../files';
+import { json, object, RuntimeError, writeAtomically } from '../files';
+import { CorruptJsonStateError, readJsonState } from '../json-state';
 import { withFileLock } from '../locks';
 import { agentDeckHome } from '../paths';
 import { isQuotaAccountId, quotaAccountLabel } from '../quota-scope';
@@ -26,6 +26,7 @@ export interface LowQuotaCycle {
 
 interface StoredAlerts extends AlertSnapshot {
   lowQuotaCycles: LowQuotaCycle[];
+  unknownSettings?: Record<string, unknown>;
 }
 
 export function alertPath(home = agentDeckHome()): string {
@@ -33,24 +34,27 @@ export function alertPath(home = agentDeckHome()): string {
 }
 
 export async function readAlerts(home = agentDeckHome()): Promise<AlertSnapshot> {
-  const { settings, history } = await readStoredAlerts(home);
+  const path = alertPath(home);
+  const { settings, history } = await readStoredAlerts(path).catch(error => {
+    if (!(error instanceof CorruptJsonStateError)) throw error;
+    return withFileLock(`${path}.lock`, () => readStoredAlerts(path, true), { retries: 7 });
+  });
   return { settings, history };
 }
 
-async function readStoredAlerts(home: string): Promise<StoredAlerts> {
-  let source: string;
-  try {
-    source = await readFile(alertPath(home), 'utf8');
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') return { settings: { ...defaults }, history: [], lowQuotaCycles: [] };
-    throw error;
-  }
+async function readStoredAlerts(path: string, recover = false): Promise<StoredAlerts> {
+  return await readJsonState(path, parseStoredAlerts, 'AgentDeck alert history has an invalid format.', recover) ??
+    { settings: { ...defaults }, history: [], lowQuotaCycles: [] };
+}
 
-  const state = object(JSON.parse(source));
-  if (!state || !Array.isArray(state.history)) throw new RuntimeError('AgentDeck alert history has an invalid format.');
+function parseStoredAlerts(value: unknown): StoredAlerts | undefined {
+  const state = object(value);
+  if (!state || !Array.isArray(state.history)) return;
   const history = state.history.filter(isAlertRecord).slice(0, historyLimit);
   const lowQuotaCycles = Array.isArray(state.lowQuotaCycles) ? state.lowQuotaCycles.filter(isLowQuotaCycle).slice(0, lowQuotaCycleLimit) : [];
-  return { settings: { ...defaults, ...settingsPatch(state.settings) }, history, lowQuotaCycles };
+  const settings = { ...defaults, ...settingsPatch(state.settings, false) };
+  const unknownSettings = Object.fromEntries(Object.entries(object(state.settings) ?? {}).filter(([key]) => !Object.hasOwn(defaults, key)));
+  return { settings, history, lowQuotaCycles, unknownSettings };
 }
 
 function isLowQuotaCycle(value: unknown): value is LowQuotaCycle {
@@ -106,21 +110,25 @@ export async function updateAlertSettings(update: unknown, home = agentDeckHome(
   });
 }
 
-function settingsPatch(input: unknown): Partial<AlertSettings> {
+function settingsPatch(input: unknown, strict = true): Partial<AlertSettings> {
   const values = object(input);
-  if (!values) throw new RuntimeError('Expected an object containing alert settings.');
+  if (!values && strict) throw new RuntimeError('Expected an object containing alert settings.');
   const patch: Partial<AlertSettings> = {};
-  for (const [key, value] of Object.entries(values)) {
+  for (const [key, value] of Object.entries(values ?? {})) {
     if (key === 'minimumDurationSeconds') {
       if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 3600) {
-        throw new RuntimeError('Minimum turn duration must be a whole number from 0 to 3600 seconds.');
+        if (strict) throw new RuntimeError('Minimum turn duration must be a whole number from 0 to 3600 seconds.');
+        continue;
       }
       patch[key] = value;
     } else if (key === 'desktopEnabled' || key === 'muted' || key === 'sound' || key === 'suppressWhenEditorFocused' ||
       key === 'completion' || key === 'input' || key === 'failure' || key === 'quotaReset' || key === 'lowQuota' || key === 'autoSwitch') {
-      if (typeof value !== 'boolean') throw new RuntimeError('Alert toggles require a boolean value.');
+      if (typeof value !== 'boolean') {
+        if (strict) throw new RuntimeError('Alert toggles require a boolean value.');
+        continue;
+      }
       patch[key] = value;
-    } else {
+    } else if (strict) {
       throw new RuntimeError('Unknown alert setting.');
     }
   }
@@ -130,11 +138,12 @@ function settingsPatch(input: unknown): Partial<AlertSettings> {
 export async function editAlerts<T>(home: string, edit: (state: StoredAlerts) => Promise<{ value: T; changed: boolean }>): Promise<T> {
   const path = alertPath(home);
   return withFileLock(`${path}.lock`, async () => {
-    const state = await readStoredAlerts(home);
+    const state = await readStoredAlerts(path, true);
     const { value, changed } = await edit(state);
     if (changed) {
       state.history.length = Math.min(state.history.length, historyLimit);
-      await writeAtomically(path, json(state));
+      const { settings, unknownSettings, ...history } = state;
+      await writeAtomically(path, json({ settings: { ...unknownSettings, ...settings }, ...history }));
     }
     return value;
   }, { retries: 7 });

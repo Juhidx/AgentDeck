@@ -4,6 +4,7 @@ import { access, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { errorCode, fingerprint, hash, json, readSnapshot, renameWithRetry, RuntimeError, writeAtomically } from './files';
+import { CorruptJsonStateError, readJsonState } from './json-state';
 import { withFileLock } from './locks';
 import { agentDeckHome } from './paths';
 
@@ -23,14 +24,18 @@ export function launcherPath(home = agentDeckHome()): string {
 }
 
 export async function installedRuntime(home = agentDeckHome()): Promise<RuntimeInstallation | null> {
-  try {
-    const pointer: unknown = JSON.parse(await readFile(join(home, 'runtime', 'current.json'), 'utf8'));
-    if (!isRuntimeInstallation(pointer)) throw new RuntimeError('The installed AgentDeck runtime pointer is invalid.');
-    return pointer;
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') return null;
-    throw error;
-  }
+  return readRuntimePointer(home);
+}
+
+async function readRuntimePointer(home: string, recover = false): Promise<RuntimeInstallation | null> {
+  const parse = (value: unknown) => isRuntimeInstallation(value) ? value : undefined;
+  return await readJsonState(join(home, 'runtime', 'current.json'), parse,
+    'The installed AgentDeck runtime pointer is invalid. Run agentdeck runtime install to repair it.', recover) ?? null;
+}
+
+function missingOnCorruption(error: unknown): null {
+  if (!(error instanceof CorruptJsonStateError)) throw error;
+  return null;
 }
 
 function isRuntimeInstallation(value: unknown): value is RuntimeInstallation {
@@ -57,13 +62,13 @@ export async function installRuntime(node: string, home = agentDeckHome(), onlyU
   const launcher = launcherPath(home);
   const launcherHash = hash(launcherContent);
   if (onlyUpgrade) {
-    const active = await installedRuntime(home);
+    const active = await installedRuntime(home).catch(missingOnCorruption);
     if (active?.node === node && active.release === release &&
         fingerprint(await readSnapshot(launcher)) === launcherHash && !(await isMissing(destination))) return active;
   }
 
   return withFileLock(join(runtime, 'install.lock'), async () => {
-    const active = await installedRuntime(home);
+    const active = await readRuntimePointer(home, true);
     if (active && onlyUpgrade && compareVersions(version, active.version) < 0) return active;
     // Keep the executable in registered commands stable while that executable is available.
     const installedNode = active && !(await isMissing(active.node)) ? active.node : node;
@@ -143,7 +148,7 @@ async function isMissing(path: string): Promise<boolean> {
 }
 
 export async function syncInstalledRuntime(home = agentDeckHome()): Promise<RuntimeInstallation | null> {
-  const active = await installedRuntime(home);
+  const active = await installedRuntime(home).catch(missingOnCorruption);
   // Older editor windows can still activate after another window installed a newer release.
   if (active && compareVersions(await bundledVersion(), active.version) < 0) return active;
   const node = active && !(await isMissing(active.node)) ? active.node : await findStandaloneNode();
