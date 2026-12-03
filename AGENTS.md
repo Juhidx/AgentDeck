@@ -98,6 +98,9 @@ Run `npm ci` to install the pinned development dependencies. Use
 `npm run typecheck`, `npm test`, and `npm run build` for local checks.
 Run `npm test -- test/accounts.test.cjs` to check a single suite. Pass more
 `.test.cjs` paths to check several suites. `npm test` runs the full Node suite.
+Use `npm run test:fast -- test/accounts.test.cjs` against an existing build.
+Use the helpers in `test/helpers/fixture.cjs` for temporary directories,
+provider environments, and bounded cleanup retries.
 Use `npm run package:vsix` and `npm run package:runtime` to produce archives in
 `dist/`. To try the CLI without reading real provider data, set `CODEX_HOME`
 and `AGENTDECK_HOME` to temporary directories before running
@@ -109,7 +112,15 @@ isolated VS Code profile using `--extensionDevelopmentPath` for the built
 extension and `--extensionTestsPath` for the test file. Point `CODEX_HOME` at
 a fixture with a rollout that reports 42% usage. Set `agentDeck.copilot.enable`
 to `false` in that profile so startup never uses a real GitHub sign-in.
-Point `ANTIGRAVITY_HOME` at a temporary provider root.
+Point `ANTIGRAVITY_HOME` and `ANTIGRAVITY_CONFIG_DIR` at temporary provider
+roots. Set `AGENTDECK_HOME`, `CLAUDE_CONFIG_DIR`, `CURSOR_HOME`,
+`KIMI_CODE_HOME`, and `FLEET_DIR` to isolated paths for the matching scenarios.
+Enable fixture scenarios with `AGENTDECK_SMOKE_<NAME>=1`. The test file lists
+the flags, including `BOOTSTRAP`, `SYNC`, `ACCOUNTS`, `SAVED_QUOTAS`,
+`ACTIVITY`, `LIVE_SOURCES`, `CODEX_TITLES`, `CODEX_CONTEXT`, `CLAUDE`,
+`ANTIGRAVITY`, `COPILOT`, `CURSOR`, `KIMI`, `PACE`, `LOW_QUOTA`,
+`USAGE_GRANTS`, and `TITLES`. Use the scenario's fixture credentials and
+local responses for quota-provider tests.
 
 ## Architecture & design references
 

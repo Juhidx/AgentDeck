@@ -1,4 +1,4 @@
-# Codex and Claude hook migration
+# Provider hook migration and alerts
 
 AgentDeck supports an explicit cutover for the user-level Codex and Claude Code
 JSON hook files. Use a standalone Node.js 20 or later. The examples use the
@@ -71,17 +71,19 @@ records. Periodic cleanup keeps the newest 1,000 records at most seven days old.
 Live sessions retain their own bounded action history and expire after seven
 days without activity.
 Prompt and tool activity hooks run in the background. The Live tab and
-`agentdeck sessions` show recent Codex and Claude Code activity and subagents.
-The Live tab shows short titles from the first user message in local Codex
-and Claude Code transcripts by default. **Chat title settings** can hide them
-or change email masking. Titles stay in the editor view.
+`agentdeck sessions` show recent activity from Codex, Claude Code, Antigravity,
+Cursor, and Kimi Code hooks. Live also reconciles Codex and Antigravity native
+workers with read-only Fleet rows. The Live tab shows sanitized Codex thread
+names or first-prompt titles from Codex, Claude Code, and Antigravity by
+default. **Chat title settings** can hide them or change email masking.
+Titles stay in the editor view.
 Codex quota snapshots use a shared per-profile cache across the CLI and editor
 windows. Use `agentdeck quotas --refresh` to request a fresh read.
 VS Code checks Codex, Claude Code, GitHub Copilot, and Antigravity usage once per minute by
 default. `agentDeck.refresh.activeIntervalMs` changes the background cadence,
 and `agentDeck.refresh.pauseWhenUnfocused` controls whether the window pauses
 it on blur. The scheduler checks known reset deadlines and briefly retries if
-the last reading still shows an expired window. **Refresh All Quota Providers**
+the last reading still shows an expired window. **Refresh All**
 requests a refresh even when background polling is paused.
 
 The Alerts tab and `agentdeck alerts` share preferences and the latest 200
@@ -90,8 +92,9 @@ or run `agentdeck alerts settings desktopEnabled=true`. Settings also cover
 mute, sound, alert categories, and a minimum duration for completions with a
 known turn start. `suppressWhenEditorFocused=true` records alerts in history
 while skipping desktop delivery whenever a local AgentDeck window is focused.
-The editor renews that focus signal every three seconds while focused, and the
-runtime ignores expired signals and signals from exited processes. The
+The editor renews that signal every three seconds while it is focused and
+focus suppression is enabled. The runtime ignores expired signals and
+signals from exited processes. The
 companion runtime requests desktop delivery with VS Code
 closed. Windows uses the stock Windows PowerShell notification sender. macOS
 uses `osascript`, and Linux needs `notify-send` and a desktop notification
@@ -347,8 +350,8 @@ over when reported usage drops. History retains older cycle boundaries for
 180 days.
 
 **Low quota** alerts use local readings and verified quotas for active and
-inactive saved accounts. Codex and Claude Code can alert when a 5-hour or
-weekly window reaches 20% or less remaining, and again
+inactive saved accounts. Codex, Claude Code, and Antigravity can alert when
+a reported 5-hour or weekly window reaches 20% or less remaining, and again
 at 5% or less. When the first reading is already critical, AgentDeck sends
 only the critical alert. Each threshold is recorded once per window and
 account. Saved-account warnings include the masked account label. The
