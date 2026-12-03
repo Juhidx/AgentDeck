@@ -126,6 +126,9 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   - `crew_job_apply` refuses to apply unless `quiescence.state === 'verified_stopped'`, files are within `allowed_files` (no path traversal or symlink escape), and original files have not drifted (`drift_blocked` preserves staging non-destructively); `crew_job_recover` verifies dead OS processes and unlocks `orphaned` runs.
   - Durable job completion/failure routes through the unified Alert Router (`relayJob` category, deduplicated by `(jobId, status)`), and Copilot's best-effort MCP `notify` tool writes sanitized `AgentEvent` records without blocking the worker.
 - **MCP Migration**: `agentdeck mcp plan|apply|remove|rollback` migrates legacy Frenemy MCP registrations in `~/.codex/config.toml` and equivalent Claude/Antigravity/Copilot/Kimi configs to `launcher.cjs` while preserving unrelated servers.
+  - **Codex config**: Preview and migrate eligible peer registrations through
+    the installed launcher. Verify nested legacy settings, same-name user
+    entries, exact-byte rollback, and refusal after config drift.
 - **Pass criteria**: Automated tests verify a silent detached worker survives parent MCP exit, `cancel` terminates the entire child process tree, `crew_job_recover` handles orphaned runs, `crew_job_apply` rejects active workers / out-of-scope edits / drifted files, Copilot `notify` routes cleanly, cross-workspace discovery finds the job, and completion fires exactly one `relayJob` alert.
 
 ### Milestone F — Option B UI Parity, Status Bar & First-Run Import

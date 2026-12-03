@@ -44,7 +44,7 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
     return print(await readSessions());
   }],
   ['mcp', async options => {
-    if (options.length !== 1) return false;
+    if (options.length !== 1) return runMcpConfig(options);
     const { runRelayStdio } = require('../relay/stdio') as typeof import('../relay/stdio');
     return runRelayStdio(options[0]);
   }],
@@ -120,6 +120,23 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
   ['hooks', runHookConfig],
   ['accounts', runAccounts],
 ]);
+
+async function runMcpConfig(options: string[]): Promise<void | false> {
+  const [mode, driver, flag, ...rest] = options;
+  if (rest.length) return false;
+  const { isRelayRoute } = require('../../shared/relay') as typeof import('../../shared/relay');
+  if (!isRelayRoute(driver)) return false;
+  const { defaultMcpMigrationService: migration } = require('../relay/mcp-migration') as typeof import('../relay/mcp-migration');
+  if ((mode === 'plan' || mode === 'apply') && (flag === undefined || flag === '--replace-legacy')) {
+    return print(await migration.configure(driver, mode, flag === '--replace-legacy'));
+  }
+  if (mode === 'remove' && flag === undefined) return print(await migration.configure(driver, mode));
+  if (mode === 'rollback' && flag) {
+    await migration.rollback(driver, flag);
+    return print({ restored: true });
+  }
+  return false;
+}
 
 async function runHookConfig(options: string[]): Promise<void | false> {
   const [mode, provider, ...args] = options;

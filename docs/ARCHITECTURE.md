@@ -410,7 +410,7 @@ export interface AnalyticsUtcHourIndexV1 {
 | `agentdeck events` / `agentdeck sessions` | `[DONE]` | Inspect recent sanitized events (<=50) or live session projections. |
 | `agentdeck alerts [settings key=value ...]` | `[DONE]` | Inspect or update shared `~/.agentdeck/alerts.json`. |
 | `agentdeck hooks <plan\|apply\|remove\|rollback> <codex\|claude\|antigravity\|cursor\|kimi> [--replace-legacy] [--workspace <path>]` | `[DONE]` | Idempotent hook cutover with dry-run plan, backups, and hash-checked rollback. Workspace scope is available for Antigravity and Cursor. |
-| `agentdeck mcp <plan\|apply\|remove\|rollback> <codex\|claude\|antigravity\|copilot\|kimi> [--replace-legacy]` | `[NEW]` | Migrate Frenemy/legacy MCP entries to `launcher.cjs mcp <agent>`. |
+| `agentdeck mcp <plan\|apply\|remove\|rollback> <codex\|claude\|agy\|copilot\|kimi> [--replace-legacy]` | `[EXTEND]` | Codex supports preview, apply, removal, and hash-checked rollback. Apply adds executable peer routes and keeps other registrations in place, including gated targets. The other driver configurations remain planned. |
 | `agentdeck accounts <list\|switch\|import\|import-legacy\|backup\|restore> <provider> [...]` | `[DONE]` | List, import, and switch saved accounts, verify Antigravity sign-in after switching in Antigravity, and back up or restore file-based sign-ins. |
 | `agentdeck accounts sign-in codex [--label <label>]` | `[DONE]` | Add a saved account through the installed Codex CLI and local browser. Cancel with Ctrl+C. |
 | `agentdeck accounts diagnostics` | `[DONE]` | Report credential storage compatibility and Windows vault placement as redacted JSON. |
