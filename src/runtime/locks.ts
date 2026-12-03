@@ -182,7 +182,7 @@ async function ownerHasExited(pid: number, acquiredAt: number, verifyOwnerIdenti
     const startedAt = await new Promise<number>((resolve, reject) => {
       execFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', command],
         { encoding: 'utf8', timeout: 4000, windowsHide: true }, (error, stdout) => {
-          if (error) reject(error);
+          if (error) reject(error instanceof Error ? error : new Error(error.message));
           else resolve(Number(stdout.trim()));
         });
     });

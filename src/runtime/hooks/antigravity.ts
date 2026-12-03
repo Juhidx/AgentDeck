@@ -201,10 +201,14 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
 
   private entriesFor(value: unknown, event: string): HookEntry[] {
     if (value === undefined) return [];
-    if (!Array.isArray(value) || !value.every(entry => object(entry) !== undefined)) {
-      throw new RuntimeError(`Antigravity AgentDeck handlers for ${event} have an unsupported shape.`);
+    if (!Array.isArray(value)) throw new RuntimeError(`Antigravity AgentDeck handlers for ${event} have an unsupported shape.`);
+    const entries: HookEntry[] = [];
+    for (const entry of value) {
+      const record = object(entry);
+      if (!record) throw new RuntimeError(`Antigravity AgentDeck handlers for ${event} have an unsupported shape.`);
+      entries.push(record);
     }
-    return value;
+    return entries;
   }
 
   private rewrite(
@@ -214,12 +218,15 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
     return entries.flatMap(entry => {
       const record = object(entry);
       if (!record) return [entry];
-      if (Array.isArray(record.hooks) && record.hooks.every(handler => object(handler) !== undefined)) {
-        const matcher = typeof record.matcher === 'string' ? record.matcher : undefined;
-        const handlers = record.hooks.flatMap(handler => visit(handler, matcher, true) ?? []);
-        if (isDeepStrictEqual(handlers, record.hooks)) return [entry];
-        if (!handlers.length && Object.keys(record).every(key => key === 'hooks' || key === 'matcher')) return [];
-        return [{ ...record, hooks: handlers }];
+      if (Array.isArray(record.hooks)) {
+        const groupHandlers = record.hooks.map(handler => object(handler));
+        if (groupHandlers.every((handler): handler is HookEntry => handler !== undefined)) {
+          const matcher = typeof record.matcher === 'string' ? record.matcher : undefined;
+          const handlers = groupHandlers.flatMap(handler => visit(handler, matcher, true) ?? []);
+          if (isDeepStrictEqual(handlers, groupHandlers)) return [entry];
+          if (!handlers.length && Object.keys(record).every(key => key === 'hooks' || key === 'matcher')) return [];
+          return [{ ...record, hooks: handlers }];
+        }
       }
       // Some legacy releases represented Stop as a group, while native tool
       // handlers require groups. Preserve unrecognized entries in either form.

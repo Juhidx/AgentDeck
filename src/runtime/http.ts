@@ -8,11 +8,13 @@ export async function readHttpText(response: Response, maxBytes = providerRespon
   let bytes = 0;
   try {
     for (;;) {
-      const { value, done } = await reader.read();
-      if (done) return Buffer.concat(chunks, bytes).toString('utf8');
-      bytes += value.byteLength;
+      const result = (await reader.read()) as { done: boolean; value?: Uint8Array };
+      if (result.done) return Buffer.concat(chunks, bytes).toString('utf8');
+      const chunk = result.value;
+      if (!chunk) continue;
+      bytes += chunk.byteLength;
       if (bytes > maxBytes) return;
-      chunks.push(value);
+      chunks.push(chunk);
     }
   } finally {
     void reader.cancel().catch(() => undefined);

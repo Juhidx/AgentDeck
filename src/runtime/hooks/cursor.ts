@@ -137,10 +137,14 @@ export class CursorHookAdapter extends JsonHookAdapter {
 
   private handlersFor(value: unknown, event: string): Array<Record<string, unknown>> {
     if (value === undefined) return [];
-    if (!Array.isArray(value) || !value.every(handler => object(handler) !== undefined)) {
-      throw new RuntimeError(`Cursor handlers for ${event} have an unsupported shape.`);
+    if (!Array.isArray(value)) throw new RuntimeError(`Cursor handlers for ${event} have an unsupported shape.`);
+    const handlers: Array<Record<string, unknown>> = [];
+    for (const handler of value) {
+      const record = object(handler);
+      if (!record) throw new RuntimeError(`Cursor handlers for ${event} have an unsupported shape.`);
+      handlers.push(record);
     }
-    return value;
+    return handlers;
   }
 
   private isOwnedCommand(handler: Record<string, unknown>, args: string[]): boolean {
