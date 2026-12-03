@@ -1,23 +1,20 @@
 import * as vscode from 'vscode';
-import { CodexDesktopRestart, desktopRestartIssue } from '../runtime/accounts/codex-desktop';
-import { CodexAccountSignIn } from '../runtime/accounts/codex-sign-in';
-import { accountLabel } from '../runtime/accounts/index-store';
-import { importLegacyCodexAccounts } from '../runtime/accounts/legacy-codex';
+import type { AccountVault, BackupCapableVault } from '../runtime/accounts/capabilities';
+import { CodexDesktopRestart } from '../runtime/accounts/codex-desktop';
 import { AccountVaultRegistry } from '../runtime/accounts/registry';
-import { AccountVault } from '../runtime/accounts/vault';
 import { object, RuntimeError } from '../runtime/files';
-import { AccountSwitchRequest, AccountSwitchResult, FileAccountProvider, isSavedAccountId,
-  MultiAccountProvider, multiAccountProviders } from '../shared/accounts';
+import {
+  AccountSwitchRequest, AccountSwitchResult, isSavedAccountId, MultiAccountProvider, multiAccountProviders,
+} from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
 import { AccountPanelMessage, parseAccountPanelRequest } from '../shared/rpc';
+import { AccountDialogs, AccountUiAdapter, accountUiAdapters, autoSwitchBlock, requireAccountCapability,
+  validateAccountLabel } from './account-ui-adapters';
 import { errorFeedback } from './ui-feedback';
-
-type AccountDialogs = Pick<typeof vscode.window, 'showInputBox' | 'showOpenDialog' | 'showQuickPick' | 'showInformationMessage' |
-  'showWarningMessage' | 'showErrorMessage' | 'withProgress'>;
 
 export class AccountManager implements vscode.Disposable {
   private busy = false;
-  private desktopRestartSequence = 0;
+  private readonly adapters: Readonly<Record<MultiAccountProvider, AccountUiAdapter>>;
   private readonly lifetime = new AbortController();
 
   constructor(
@@ -25,9 +22,13 @@ export class AccountManager implements vscode.Disposable {
     private readonly refreshQuotas: () => Promise<void>,
     private readonly publish: (message: AccountPanelMessage) => void,
     private readonly dialogs: AccountDialogs = vscode.window,
-    private readonly warn: (message: string) => void = () => undefined,
-    private readonly desktopRestart = new CodexDesktopRestart(),
-  ) {}
+    warn: (message: string) => void = () => undefined,
+    desktopRestart = new CodexDesktopRestart(),
+  ) {
+    this.adapters = accountUiAdapters({
+      vaults, dialogs, signal: this.lifetime.signal, refresh: () => this.refreshAfterChange(), warn, desktopRestart,
+    });
+  }
 
   dispose(): void {
     this.lifetime.abort();
@@ -57,17 +58,17 @@ export class AccountManager implements vscode.Disposable {
       if (request.type === 'accounts:patchPolicy') {
         const blocked = (request.settings.enabled || request.settings.codexBackgroundTokenRefresh) && autoSwitchBlock(request.provider);
         if (blocked) throw new RuntimeError(blocked);
-        await this.fileVault(request.provider).updateAutoSwitchSettings(request.settings);
+        const policyVault = requireAccountCapability(this.vaults.capability(request.provider, 'autoSwitch'));
+        await policyVault.updateAutoSwitchSettings(request.settings);
         this.publish({ type: 'accounts:policySaved', provider: request.provider });
         void this.dialogs.showInformationMessage(`Saved ${name} account settings.`);
         return;
       }
       switch (request.action) {
         case 'signIn':
-          await this.signInToCodex();
-          break;
         case 'signInAntigravity':
-          await this.signInToAntigravity(vault);
+        case 'importLegacy':
+          await requireAccountCapability(this.adapters[request.provider].onboarding?.[request.action])(vault);
           break;
         case 'importCurrent': {
           const label = await this.dialogs.showInputBox({
@@ -82,35 +83,20 @@ export class AccountManager implements vscode.Disposable {
           break;
         }
         case 'backup':
-          await vault.backupCurrent();
+          await requireAccountCapability(this.vaults.capability(request.provider, 'backup')).backupCurrent();
           void this.dialogs.showInformationMessage(`Backed up the current ${name} sign-in.`);
           break;
-        case 'importLegacy': {
-          const [file] = await this.dialogs.showOpenDialog({
-            title: 'Import Codex Shared JSON or Sign-in Backup',
-            openLabel: 'Import Codex Accounts',
-            canSelectFiles: true,
-            canSelectMany: false,
-            filters: { JSON: ['json'] },
-          }) ?? [];
-          if (!file) return;
-          if (file.scheme !== 'file') throw new RuntimeError('Select a Codex JSON file on this computer.');
-          const { accounts, skippedDuplicates, skippedInvalid } = await importLegacyCodexAccounts(file.fsPath, this.fileVault('codex'));
-          const count = accounts.length;
-          const summary = `Imported ${count} Codex ${count === 1 ? 'account' : 'accounts'}.` +
-            (skippedDuplicates ? ` Skipped ${skippedDuplicates} already saved.` : '') +
-            (skippedInvalid ? ` Skipped ${skippedInvalid} invalid or unsupported entries.` : '');
-          void this.dialogs.showInformationMessage(summary);
-          if (count) await this.refreshAfterChange();
+        case 'restore': {
+          const backups = requireAccountCapability(this.vaults.capability(request.provider, 'backup'));
+          await this.restore(request.provider, backups, name, request.backupId);
           break;
         }
-        case 'restore':
-          await this.restore(vault, name, request.backupId);
-          break;
         case 'lock':
-        case 'unlock':
-          await this.fileVault(request.provider).setAutoSwitchLock(request.action === 'lock');
+        case 'unlock': {
+          const policyVault = requireAccountCapability(this.vaults.capability(request.provider, 'autoSwitch'));
+          await policyVault.setAutoSwitchLock(request.action === 'lock');
           break;
+        }
       }
     });
   }
@@ -120,43 +106,12 @@ export class AccountManager implements vscode.Disposable {
       const target = input === undefined ? await this.chooseAccount() : readSwitchRequest(input);
       if (!target) return;
       const { provider, accountId } = target;
-      const vault = this.vault(provider);
-      if (provider === 'antigravity') return this.switchAntigravity(vault, accountId);
-      const result = await vault.switchTo(accountId);
-      const label = `${PROVIDER_CATALOG[provider].shortName} · ${result.account.label}`;
-      void this.dialogs.showInformationMessage(result.changed ? `Switched to ${label}.` : `${label} is already active.`);
-      if (provider === 'codex' && result.changed) this.afterCodexChange();
-      await this.refreshAfterChange();
-      return result;
+      return this.adapters[provider].switchAccount(this.vault(provider), accountId);
     });
   }
 
-  afterCodexChange(): void {
-    const sequence = ++this.desktopRestartSequence;
-    void this.restartCodexDesktop(sequence).catch(() => {
-      if (!this.lifetime.signal.aborted) {
-        this.warn('AgentDeck could not check Codex desktop restart settings after changing the sign-in.');
-      }
-    });
-  }
-
-  private async restartCodexDesktop(sequence: number): Promise<void> {
-    const vault = this.fileVault('codex');
-    const mode = await vault.desktopRestartMode();
-    const stillCurrent = async () => !this.lifetime.signal.aborted && sequence === this.desktopRestartSequence &&
-      await vault.desktopRestartMode() === mode;
-    const confirm = async (desktopRunning: boolean) => {
-      if (!desktopRunning && !vscode.extensions.getExtension('openai.chatgpt')?.isActive) return false;
-      const action = desktopRunning ? 'Restart Desktop App' : 'Reload Window';
-      const message = desktopRunning ? 'Restart the Codex desktop app to use the current sign-in.' :
-        'Reload VS Code to reconnect the Codex extension to the current sign-in.';
-      if (await this.dialogs.showInformationMessage(message, action) !== action || !(await stillCurrent())) return false;
-      if (desktopRunning) return true;
-      await vscode.commands.executeCommand('workbench.action.reloadWindow');
-      return false;
-    };
-    const issue = desktopRestartIssue(await this.desktopRestart.afterSwitch(mode, confirm, stillCurrent));
-    if (issue && !this.lifetime.signal.aborted) void this.dialogs.showWarningMessage(issue);
+  afterAccountChange(provider: MultiAccountProvider): void {
+    this.adapters[provider].afterCredentialChange?.();
   }
 
   private async perform<T>(failure: string, operation: () => Promise<T>): Promise<T | undefined> {
@@ -178,75 +133,12 @@ export class AccountManager implements vscode.Disposable {
     }
   }
 
-  private async signInToCodex(): Promise<void> {
-    const label = await this.dialogs.showInputBox({
-      title: 'Add Codex Account',
-      prompt: 'Enter an optional label, then sign in to ChatGPT in your browser.',
-      validateInput: validateAccountLabel,
-    });
-    if (label === undefined || this.lifetime.signal.aborted) return;
-    const result = await this.dialogs.withProgress({
-      location: vscode.ProgressLocation.Notification, title: 'Complete Codex sign-in in your browser', cancellable: true,
-    }, async (_progress, cancellation) => {
-      const controller = new AbortController();
-      const cancel = () => { controller.abort(); };
-      this.lifetime.signal.addEventListener('abort', cancel, { once: true });
-      const listener = cancellation.onCancellationRequested(cancel);
-      if (cancellation.isCancellationRequested || this.lifetime.signal.aborted) cancel();
-      try {
-        return await new CodexAccountSignIn(this.fileVault('codex'), undefined, undefined, this.warn)
-          .add(label.trim() || undefined, controller.signal);
-      } finally {
-        listener.dispose();
-        this.lifetime.signal.removeEventListener('abort', cancel);
-      }
-    });
-    if (!result || this.lifetime.signal.aborted) return;
-    if (result.status === 'already-saved') {
-      void this.dialogs.showInformationMessage('This Codex account is already saved.');
-      return;
-    }
-    void this.dialogs.showInformationMessage(`Saved Codex account “${result.account.label}”.`);
-    await this.refreshAfterChange();
-  }
-
-  private async signInToAntigravity(vault: AccountVault): Promise<void> {
-    const before = await vault.list();
-    if (!(await this.guideAntigravitySignIn('Sign in with another Antigravity account',
-      'Use the account menu in Antigravity to sign in. Keep Antigravity open and return here to verify the sign-in.'))) return;
-    const account = await vault.importCurrent();
-    await this.refreshAfterChange();
-    if (account.accountId === before.activeAccountId) throw new RuntimeError('Antigravity is still signed in to the previous account.');
-    void this.dialogs.showInformationMessage(`Saved Antigravity account “${account.label}”.`);
-  }
-
-  private async switchAntigravity(vault: AccountVault, accountId: string): Promise<AccountSwitchResult | undefined> {
-    const target = (await vault.list()).accounts.find(account => account.accountId === accountId);
-    if (!target) throw new RuntimeError('No saved Antigravity account matches that ID.');
-    if (target.isActive) {
-      void this.dialogs.showInformationMessage(`Antigravity · ${target.label} is already active.`);
-      return { account: target, changed: false };
-    }
-    if (!(await this.guideAntigravitySignIn(`Switch to Antigravity account “${target.label}”`,
-      'Select the matching Google account in Antigravity. Keep Antigravity open and return here to verify the switch.'))) return;
-    await this.refreshAfterChange();
-    const { account } = await vault.switchTo(accountId);
-    void this.dialogs.showInformationMessage(`Switched to Antigravity · ${account.label}.`);
-    return { account, changed: true };
-  }
-
-  private async guideAntigravitySignIn(message: string, detail: string): Promise<boolean> {
-    const confirm = 'Check Sign-in';
-    const answer = await this.dialogs.showInformationMessage(message, { modal: true, detail }, confirm);
-    return answer === confirm && !this.lifetime.signal.aborted;
-  }
-
   private async readDetails(provider: MultiAccountProvider, requestId: string): Promise<void> {
     const identified = { type: 'accounts:details' as const, provider, requestId };
     try {
       const vault = this.vault(provider);
-      const [state, backups] = await Promise.all([vault.list(), vault.listBackups()]);
-      const block = provider === 'antigravity' ? undefined : autoSwitchBlock(provider);
+      const [state, backups] = await Promise.all([vault.list(), this.vaults.capability(provider, 'backup')?.listBackups() ?? []]);
+      const block = autoSwitchBlock(provider);
       this.publish({
         ...identified, status: 'available', accounts: state.accounts, backups, policy: state.policy,
         ...(state.lockUntil && { lockUntil: state.lockUntil }), ...(block && { autoSwitchBlock: block }),
@@ -257,7 +149,7 @@ export class AccountManager implements vscode.Disposable {
     }
   }
 
-  private async restore(vault: AccountVault, name: string, backupId: string): Promise<void> {
+  private async restore(provider: MultiAccountProvider, vault: BackupCapableVault, name: string, backupId: string): Promise<void> {
     const backup = (await vault.listBackups()).find(candidate => candidate.backupId === backupId);
     if (!backup) throw new RuntimeError('That backup is no longer available.');
     const choice = 'Restore';
@@ -270,7 +162,7 @@ export class AccountManager implements vscode.Disposable {
     if (confirmed !== choice) return;
     const result = await vault.restoreBackup(backupId);
     void this.dialogs.showInformationMessage(result.changed ? `Restored the ${name} sign-in.` : `This ${name} sign-in is already active.`);
-    if (result.changed && vault.provider === 'codex') this.afterCodexChange();
+    if (result.changed) this.afterAccountChange(provider);
     await this.refreshAfterChange();
   }
 
@@ -285,12 +177,6 @@ export class AccountManager implements vscode.Disposable {
   private vault(provider: MultiAccountProvider): AccountVault {
     const vault = this.vaults.find(provider);
     if (!vault) throw new RuntimeError('That provider does not support managing saved accounts.');
-    return vault;
-  }
-
-  private fileVault(provider: FileAccountProvider) {
-    const vault = this.vaults.fileVault(provider);
-    if (!vault) throw new RuntimeError('That provider does not support managing credential files.');
     return vault;
   }
 
@@ -326,33 +212,4 @@ function readSwitchRequest(input: unknown): AccountSwitchRequest {
     throw new RuntimeError('Select a saved provider account.');
   }
   return { provider, accountId: value.accountId };
-}
-
-export function autoSwitchBlock(provider: FileAccountProvider): string | undefined {
-  if (provider === 'codex' && codexAccountsManagerStatus() !== 'inactive') {
-    return 'Disable Codex Accounts Manager before using AgentDeck auto-switch or token refresh.';
-  }
-  if (provider === 'claude' && !claudeUsageEnabled()) {
-    return 'Enable Claude Code usage-limit reads before using auto-switch.';
-  }
-}
-
-export function codexAccountsManagerStatus(): 'active' | 'enabled' | 'inactive' {
-  const extension = vscode.extensions.getExtension('wannanbigpig.codex-accounts-manager');
-  if (extension?.isActive) return 'active';
-  return extension ? 'enabled' : 'inactive';
-}
-
-export function claudeUsageEnabled(): boolean {
-  return vscode.workspace.getConfiguration('agentDeck.claudeCode').get('fetchUsageLimits', false);
-}
-
-function validateAccountLabel(label: string): string | undefined {
-  if (!label.trim()) return;
-  try {
-    accountLabel(label);
-  } catch (error) {
-    if (error instanceof RuntimeError) return error.message;
-    throw error;
-  }
 }

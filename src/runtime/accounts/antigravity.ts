@@ -3,9 +3,9 @@ import { RuntimeError } from '../files';
 import { agentDeckHome, antigravityHomes } from '../paths';
 import { AntigravityHubAccount, AntigravityHubSource } from '../sources/antigravity-source';
 import { AccountIndexStore, accountLabel, accountPlan, identityFor, maxSavedAccounts } from './index-store';
-import type { AccountVault } from './vault';
+import type { AccountVault, HubAccountVault } from './capabilities';
 
-export class AntigravityAccountVault implements AccountVault {
+export class AntigravityAccountVault implements AccountVault, HubAccountVault {
   readonly provider = 'antigravity';
   private readonly index: AccountIndexStore;
 
@@ -76,17 +76,7 @@ export class AntigravityAccountVault implements AccountVault {
     return { account: selected, changed: false };
   }
 
-  async listBackups(): Promise<[]> {
-    return [];
-  }
-
-  async backupCurrent(): Promise<never> {
-    throw new RuntimeError('Antigravity credentials are managed by its local hub.');
-  }
-
-  async restoreBackup(): Promise<never> {
-    throw new RuntimeError('Antigravity credentials are managed by its local hub.');
-  }
+  async credentialStore(): Promise<'hub-managed'> { return 'hub-managed'; }
 
   private async readActive(): Promise<AntigravityHubAccount | undefined> {
     if (!this.enabled()) return;

@@ -6,6 +6,7 @@ import { validBearer } from '../../shared/validation';
 import { claudeHome, codexHome, useClaudeKeychain } from '../paths';
 import { codexTokenClaims } from '../sources/codex-auth';
 import { CodexTokenRefresh, TokenRefreshStrategy } from '../sources/codex-refresh';
+import type { CredentialStore, CredentialStoreContext } from './capabilities';
 import { accountPlan } from './index-store';
 import { readAccountFile } from './private-files';
 
@@ -32,6 +33,7 @@ export interface CredentialFileSource {
   capture(now: number): Promise<CapturedCredential>;
   inspect(content: Buffer, now: number): CapturedCredential;
   inspectBackup(content: Buffer, now: number): CapturedCredential | undefined;
+  credentialStore(context: CredentialStoreContext): Promise<CredentialStore>;
 }
 
 abstract class ProviderCredentialFile implements CredentialFileSource {
@@ -39,6 +41,7 @@ abstract class ProviderCredentialFile implements CredentialFileSource {
   abstract readonly name: string;
   abstract activePath(): string;
   abstract inspect(content: Buffer, now: number): CapturedCredential;
+  abstract credentialStore(context: CredentialStoreContext): Promise<CredentialStore>;
 
   async switchPath(): Promise<string> {
     return this.activePath();
@@ -60,6 +63,10 @@ export class CodexCredentialFile extends ProviderCredentialFile {
   readonly name = PROVIDER_CATALOG.codex.name;
 
   constructor(private readonly profile = codexHome, readonly tokenRefresh: TokenRefreshStrategy = new CodexTokenRefresh()) { super(); }
+
+  async credentialStore(context: CredentialStoreContext): Promise<CredentialStore> {
+    return (context.codexStore ?? this).switchPath().then(() => 'file', () => 'unsupported-or-unreadable');
+  }
 
   activePath(): string {
     return join(this.profile(), 'auth.json');
@@ -128,6 +135,10 @@ export class ClaudeCredentialFile extends ProviderCredentialFile {
   readonly name = PROVIDER_CATALOG.claude.name;
 
   constructor(private readonly profile = claudeHome) { super(); }
+
+  async credentialStore({ platform, userHome, claudeProfile = this.profile() }: CredentialStoreContext): Promise<CredentialStore> {
+    return useClaudeKeychain(claudeProfile, platform, userHome) ? 'keychain-unsupported' : 'file';
+  }
 
   activePath(): string {
     const profile = this.profile();

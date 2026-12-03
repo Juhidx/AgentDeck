@@ -751,6 +751,10 @@ test('restore rejects malformed, missing, and out-of-scope backups before alteri
   assert.equal(await readFile(claudeAuth, 'utf8'), claudeBytes);
   assert.deepEqual(fromCli(run('backup', 'claude', '--list')), [claudeBackup]);
   assert.match(run('backup', 'antigravity').stderr, /managed by its local hub/);
+  assert.deepEqual(fromCli(run('backup', 'antigravity', '--list')), []);
+  const hubRestore = run('restore', 'antigravity', claudeBackup.backupId);
+  assert.equal(hubRestore.status, 1);
+  assert.match(hubRestore.stderr, /managed by its local hub/);
 });
 
 test('a failed restore retains the selected backup even when the rolling set is full', async t => {

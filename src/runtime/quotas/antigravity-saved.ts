@@ -1,6 +1,6 @@
 import { AccountSummary } from '../../shared/accounts';
 import { AccountQuotaCardSnapshot, AntigravityQuotaSnapshot } from '../../shared/quotas';
-import { AntigravityAccountVault } from '../accounts/antigravity';
+import type { HubAccountVault } from '../accounts/capabilities';
 import { hash, json, RuntimeError } from '../files';
 import { quotaSnapshotPath } from '../quota-scope';
 import { AntigravityHub, AntigravityHubAccount, AntigravityHubSource, antigravityRequestTimeoutMs } from '../sources/antigravity-source';
@@ -22,7 +22,7 @@ export class AntigravitySavedQuotas extends SavedAccountQuotaCollectorBase {
     private readonly home: string,
     private readonly roots: () => readonly string[],
     private readonly source: AntigravityHubSource,
-    private readonly vault: AntigravityAccountVault,
+    private readonly vault: HubAccountVault,
     private readonly enabled: () => boolean,
     private readonly clock = Date.now,
   ) {

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { unwatchFile, watchFile } from 'node:fs';
 import { lstat, mkdir, readdir, unlink, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import { errorCode, writeAtomically } from './files';
@@ -6,6 +7,12 @@ import { agentDeckHome } from './paths';
 import { isProcessId, processStatus } from './processes';
 
 const maxFocusAge = 10_000;
+
+export function watchFocusSettings(path: string, onChange: () => void): () => void {
+  // Stat watching follows atomic replacement and detects the first creation.
+  watchFile(path, { persistent: false, interval: 1500 }, onChange);
+  return () => { unwatchFile(path, onChange); };
+}
 
 export class EditorFocusLease {
   private readonly name = `${process.pid}-${randomUUID()}.focus`;

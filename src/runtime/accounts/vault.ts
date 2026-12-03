@@ -1,55 +1,31 @@
 import { unlink } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import {
   AccountBackupSummary, AccountRestoreResult, AccountSummary, AccountSwitchResult, AutoSwitchSettings, DesktopRestartMode,
-  isSavedAccountId, MultiAccountProvider, ProviderAccountsState, readAutoSwitchSettings,
+  isSavedAccountId, ProviderAccountsState,
 } from '../../shared/accounts';
 import { AccountQuotaCardSnapshot } from '../../shared/quotas';
-import { hash, RuntimeError, writeAtomically } from '../files';
-import { QuotaCredential } from '../quota-credentials';
-import { chooseAutoSwitchAccount } from './auto-switch-policy';
+import { RuntimeError, writeAtomically } from '../files';
+import type { QuotaCredential, QuotaCredentialVault } from '../quota-credentials';
+import { AutoSwitchService, SwitchDestination, switchLock } from './auto-switch-service';
+import type { AccountVault, AutoSwitchCapableVault, BackupCapableVault, CredentialImportVault, CredentialStoreContext,
+  QuotaSwitchResult, SavedAccountImport } from './capabilities';
 import { CredentialBackupStore } from './backup-store';
 import { CapturedCredential, CredentialFileSource, credentialFileLimit } from './credentials';
 import { AccountIndexStore, accountLabel, identityFor, maxSavedAccounts } from './index-store';
 import { accountDirectory, readAccountFile, warnWindowsVaultLocation } from './private-files';
+import { accountProviderPolicies } from './provider-policy';
 import { SavedTokenRefresh } from './saved-token-refresh';
 import { CredentialSwitch } from './switch';
 
-const maxDateMs = 8.64e15;
-
-interface SwitchDestination {
-  path: string;
-  before: Buffer | undefined;
-  lockUntil: string | undefined;
-  beforePublish?: () => void;
-}
-
-interface QuotaSwitchResult extends AccountSwitchResult {
-  fromAccountLabel: string;
-  occurredAt: string;
-}
-
-export interface SavedAccountImport {
-  content: Buffer;
-  label?: string;
-}
-
-export interface AccountVault {
-  readonly provider: MultiAccountProvider;
-  list(): Promise<ProviderAccountsState>;
-  importCurrent(label?: string): Promise<AccountSummary>;
-  switchTo(accountId: string): Promise<AccountSwitchResult>;
-  listBackups(): Promise<AccountBackupSummary[]>;
-  backupCurrent(): Promise<AccountBackupSummary>;
-  restoreBackup(backupId: string): Promise<AccountRestoreResult>;
-}
-
-export class FileAccountVault implements AccountVault {
+export class FileAccountVault implements AccountVault, AutoSwitchCapableVault, BackupCapableVault, CredentialImportVault, QuotaCredentialVault {
   readonly provider: CredentialFileSource['provider'];
   private readonly index: AccountIndexStore;
   private readonly switching: CredentialSwitch;
   private readonly backups: CredentialBackupStore;
+  private readonly autoSwitch: AutoSwitchService;
   private readonly tokenRefresh?: SavedTokenRefresh;
+  readonly desktopRestartMode?: () => Promise<DesktopRestartMode>;
 
   constructor(
     private readonly source: CredentialFileSource,
@@ -62,13 +38,25 @@ export class FileAccountVault implements AccountVault {
     this.index = new AccountIndexStore(home, source.provider, warn, clock);
     this.backups = new CredentialBackupStore(home, source.provider, warn, clock);
     this.switching = new CredentialSwitch(this.index.directory, this.backups, warn);
-    if (source.tokenRefresh) {
+    const { desktopRestart, tokenRefreshEnabled } = accountProviderPolicies[source.provider];
+    if (desktopRestart) this.desktopRestartMode = async () => desktopRestart((await this.index.list()).policy);
+    if (source.tokenRefresh && tokenRefreshEnabled) {
       this.tokenRefresh = new SavedTokenRefresh(home, this.index, this.switching, source, source.tokenRefresh, {
         path: accountId => this.secretPath(accountId),
         read: (key, account) => this.readSavedCredential(key, account),
         verify: (key, account, content) => this.checkIdentity(key, account, content),
-      }, allowTokenRefresh, clock);
+      }, tokenRefreshEnabled, allowTokenRefresh, clock);
     }
+    this.autoSwitch = new AutoSwitchService(this.index, this.switching, () => this.source.switchPath(), {
+      savedAccount: (state, accountId) => this.savedAccount(state, accountId),
+      identifyCurrentTarget: (key, account, current) => this.identifyCurrentTarget(key, account, current),
+      readSavedCredential: (key, account) => this.readSavedCredential(key, account),
+      replaceActive: (state, key, account, credential, destination) => this.replaceActive(state, key, account, credential, destination),
+    }, clock, this.tokenRefresh);
+  }
+
+  credentialStore(context: CredentialStoreContext) {
+    return this.source.credentialStore(context);
   }
 
   async list(): Promise<ProviderAccountsState> {
@@ -194,72 +182,16 @@ export class FileAccountVault implements AccountVault {
     });
   }
 
-  async updateAutoSwitchSettings(input: AutoSwitchSettings): Promise<void> {
-    const settings = readAutoSwitchSettings(input);
-    if (!settings) throw new RuntimeError('Enter valid thresholds and a nonnegative lock duration.');
-    if (this.provider !== 'codex' && (settings.codexDesktopRestart !== undefined || settings.codexBackgroundTokenRefresh !== undefined)) {
-      throw new RuntimeError('Desktop restart settings and background token refresh are available for Codex.');
-    }
-    await this.index.withWriteLock(async () => {
-      await this.switching.requireSettled();
-      const state = await this.index.loadForWrite();
-      const { fiveHourRemainingThreshold, ...rest } = settings;
-      const policy = { ...state.policy, ...rest };
-      if (fiveHourRemainingThreshold === null) delete policy.fiveHourRemainingThreshold;
-      else policy.fiveHourRemainingThreshold = fiveHourRemainingThreshold;
-      await this.index.save({ ...state, policy });
-    });
+  updateAutoSwitchSettings(settings: AutoSwitchSettings): Promise<void> {
+    return this.autoSwitch.updateAutoSwitchSettings(settings);
   }
 
-  async desktopRestartMode(): Promise<DesktopRestartMode> {
-    if (this.provider !== 'codex') return 'off';
-    return (await this.index.list()).policy.codexDesktopRestart ?? 'manual';
+  setAutoSwitchLock(locked: boolean): Promise<void> {
+    return this.autoSwitch.setAutoSwitchLock(locked);
   }
 
-  async setAutoSwitchLock(locked: boolean): Promise<void> {
-    await this.index.withWriteLock(async () => {
-      await this.switching.requireSettled();
-      const state = await this.index.loadForWrite();
-      const lockUntil = locked ? lockDeadline(state.policy.lockDurationMinutes, this.clock()) : undefined;
-      const { lockUntil: previous, ...unlocked } = state;
-      await this.index.save({ ...unlocked, ...(lockUntil && { lockUntil }) });
-    });
-  }
-
-  async switchForQuota(cards: readonly AccountQuotaCardSnapshot[], allowed: () => boolean): Promise<QuotaSwitchResult | undefined> {
-    if (cards.length < 2 || !allowed() || !(await this.index.list()).policy.enabled) return;
-    return this.index.withWriteLock(async () => {
-      const state = await this.index.loadForWrite();
-      const now = this.clock();
-      if (!state.policy.enabled || isLocked(state, now) || !allowed()) return;
-      const path = await this.source.switchPath();
-      const profile = hash(dirname(path));
-      const scoped = cards.filter(card => card.provider === this.provider && card.profileHash === profile);
-      const observedActive = scoped.find(card => card.isActive);
-      if (!observedActive) return;
-      const savedIds = new Set(state.accounts.map(account => account.accountId));
-      const eligible = scoped.filter(card => savedIds.has(card.accountId));
-      const targetId = chooseAutoSwitchAccount(eligible, observedActive.accountId, state.policy, now);
-      if (!targetId) return;
-      await this.switching.requireSettled();
-      const current = await this.switching.current(path);
-      const key = await this.index.identityKey(true);
-      const active = this.savedAccount(state, observedActive.accountId);
-      if (!current || this.identifyCurrentTarget(key, active, current)?.authState !== 'ok') return;
-      const target = this.savedAccount(state, targetId);
-      await this.tokenRefresh?.requireSettled(targetId);
-      const credential = await this.readSavedCredential(key, target);
-      if (credential?.authState !== 'ok' || !allowed()) return;
-      const result = await this.replaceActive(state, key, target, credential, {
-        path, before: current, lockUntil: switchLock(state, this.clock()),
-        beforePublish: () => {
-          if (!allowed() || chooseAutoSwitchAccount(eligible, active.accountId, state.policy, this.clock()) !== targetId) {
-            throw new RuntimeError('The automatic switch was canceled because its conditions changed.');
-          }
-        },
-      });
-      return { ...result, fromAccountLabel: active.label, occurredAt: new Date(this.clock()).toISOString() };
-    });
+  switchForQuota(cards: readonly AccountQuotaCardSnapshot[], allowed: () => boolean): Promise<QuotaSwitchResult | undefined> {
+    return this.autoSwitch.switchForQuota(cards, allowed);
   }
 
   private async replaceActive(state: ProviderAccountsState, key: Buffer, selected: AccountSummary, credential: CapturedCredential,
@@ -423,21 +355,6 @@ function withActiveAccount(state: ProviderAccountsState, account: AccountSummary
   const accounts = state.accounts.map(row => account && row.accountId === account.accountId ? account : { ...row, isActive: false });
   if (account && !state.accounts.some(row => row.accountId === account.accountId)) accounts.push(account);
   return { ...rest, ...(lockUntil && { lockUntil }), ...(account && { activeAccountId: account.accountId }), accounts };
-}
-
-function isLocked(state: ProviderAccountsState, now: number): boolean {
-  return Date.parse(state.lockUntil ?? '') > now;
-}
-
-function switchLock(state: ProviderAccountsState, now: number): string | undefined {
-  if (!state.policy.enabled) return state.lockUntil;
-  const next = lockDeadline(state.policy.lockDurationMinutes, now);
-  const previous = Date.parse(state.lockUntil ?? '');
-  return previous > now && (!next || previous > Date.parse(next)) ? state.lockUntil : next;
-}
-
-function lockDeadline(minutes: number, now: number): string | undefined {
-  return minutes > 0 ? new Date(Math.min(maxDateMs, now + minutes * 60_000)).toISOString() : undefined;
 }
 
 function activeSummary(saved: AccountSummary, credential: CapturedCredential): AccountSummary {

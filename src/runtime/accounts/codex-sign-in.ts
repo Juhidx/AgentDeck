@@ -8,13 +8,13 @@ import { CodexBrowserLogin } from '../sources/codex-login';
 import { CodexCredentialFile } from './credentials';
 import { accountLabel } from './index-store';
 import { accountDirectory, warnWindowsVaultLocation } from './private-files';
-import { FileAccountVault } from './vault';
+import type { CredentialImportVault } from './capabilities';
 
 type CodexSignInResult = { status: 'saved'; account: AccountSummary } | { status: 'already-saved' };
 
 export class CodexAccountSignIn {
   constructor(
-    private readonly vault: Pick<FileAccountVault, 'provider' | 'importSavedCredentials'>,
+    private readonly vault: CredentialImportVault,
     private readonly home = agentDeckHome(),
     private readonly runLogin: Pick<CodexBrowserLogin, 'run'> = new CodexBrowserLogin(),
     private readonly warn: (message: string) => void = () => undefined,

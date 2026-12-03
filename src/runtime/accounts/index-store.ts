@@ -1,11 +1,12 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { AccountSummary, AutoSwitchPolicy, isDesktopRestartMode, isSavedAccountId, MultiAccountProvider, ProviderAccountsState } from '../../shared/accounts';
+import { AccountSummary, AutoSwitchPolicy, isSavedAccountId, MultiAccountProvider, ProviderAccountsState } from '../../shared/accounts';
 import { json, object, quarantineCorruptFile, RuntimeError, writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
 import { safeAccountLabel } from '../private-text';
 import { isoTimestamp, percentage } from '../../shared/validation';
 import { accountDirectory, readAccountFile } from './private-files';
+import { accountProviderPolicies } from './provider-policy';
 
 const indexLimit = 512 * 1024;
 const keySize = 32;
@@ -128,7 +129,7 @@ export function accountPlan(value: unknown): string | undefined {
 function defaultPolicy(provider: MultiAccountProvider): AutoSwitchPolicy {
   return {
     enabled: false, weeklyRemainingThreshold: 5, lockDurationMinutes: 30,
-    ...(provider === 'codex' && { codexBackgroundTokenRefresh: false, codexDesktopRestart: 'manual' }),
+    ...accountProviderPolicies[provider].defaults,
   };
 }
 
@@ -140,11 +141,8 @@ function parsePolicy(input: unknown, provider: MultiAccountProvider): AutoSwitch
       (policy.fiveHourRemainingThreshold !== undefined && !percentage(policy.fiveHourRemainingThreshold))) return;
   const { enabled, weeklyRemainingThreshold, lockDurationMinutes, fiveHourRemainingThreshold } = policy;
   const result: AutoSwitchPolicy = { enabled, weeklyRemainingThreshold, lockDurationMinutes,
-    ...(fiveHourRemainingThreshold !== undefined && { fiveHourRemainingThreshold }) };
-  if (provider === 'codex') {
-    if (typeof policy.codexBackgroundTokenRefresh === 'boolean') result.codexBackgroundTokenRefresh = policy.codexBackgroundTokenRefresh;
-    if (isDesktopRestartMode(policy.codexDesktopRestart)) result.codexDesktopRestart = policy.codexDesktopRestart;
-  }
+    ...(fiveHourRemainingThreshold !== undefined && { fiveHourRemainingThreshold }),
+    ...accountProviderPolicies[provider].parseFields?.(policy) };
   return result;
 }
 
@@ -181,8 +179,7 @@ function parseAccount(input: unknown, provider: MultiAccountProvider): AccountSu
       typeof value.resetGrantCount !== 'number' || !Number.isSafeInteger(value.resetGrantCount) || value.resetGrantCount < 0) return;
   const { accountId, storageMode, authState, resetGrantCount } = value;
   if (storageMode !== 'vault-file' && storageMode !== 'macos-keychain' && storageMode !== 'hub-managed') return;
-  if (provider === 'antigravity' ? storageMode !== 'hub-managed' :
-    storageMode !== 'vault-file' && (provider !== 'claude' || storageMode !== 'macos-keychain')) return;
+  if (!accountProviderPolicies[provider].storageModes.includes(storageMode)) return;
   if (authState !== 'ok' && authState !== 'expired' && authState !== 'missing' && authState !== 'unsupported') return;
   const planTier = accountPlan(value.planTier);
   const lastObservedAt = isoTimestamp(value.lastObservedAt);

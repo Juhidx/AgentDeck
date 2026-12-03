@@ -1,34 +1,34 @@
 import { homedir } from 'node:os';
-import { agentDeckHome, claudeHome, useClaudeKeychain } from '../paths';
-import { CodexCredentialFile } from './credentials';
+import { agentDeckHome } from '../paths';
+import type { CredentialStoreContext } from './capabilities';
 import { windowsVaultLocation } from './private-files';
+import { AccountVaultRegistry, createAccountVaultRegistry } from './registry';
 
-interface AccountDiagnosticsOptions {
+interface AccountDiagnosticsOptions extends Partial<CredentialStoreContext> {
   home?: string;
-  platform?: NodeJS.Platform;
-  userHome?: string;
   windowsProfile?: string;
-  claudeProfile?: string;
-  codexStore?: Pick<CodexCredentialFile, 'switchPath'>;
   codexAccountsManager?: 'active' | 'enabled' | 'inactive';
+  vaults?: AccountVaultRegistry;
 }
 
 export async function accountDiagnostics({
   home = agentDeckHome(), platform = process.platform, userHome = homedir(), windowsProfile,
-  claudeProfile = claudeHome(), codexStore = new CodexCredentialFile(), codexAccountsManager,
+  codexAccountsManager, vaults = createAccountVaultRegistry(home), ...profiles
 }: AccountDiagnosticsOptions = {}) {
-  const [vaultLocation, codexFileSupported] = await Promise.all([
+  const [vaultLocation, entries] = await Promise.all([
     windowsVaultLocation(home, platform, windowsProfile),
-    codexStore.switchPath().then(() => true, () => false),
+    Promise.all(vaults.list().map(async vault =>
+      [vault.provider, await vault.credentialStore({ platform, userHome, ...profiles })] as const)),
   ]);
+  const stores = new Map(entries);
   return {
     schemaVersion: 1 as const,
     vaultLocation,
     codex: {
-      credentialStore: codexFileSupported ? 'file' as const : 'unsupported-or-unreadable' as const,
+      credentialStore: stores.get('codex') ?? 'unsupported-or-unreadable',
       accountsManager: codexAccountsManager ?? 'unchecked',
     },
-    claude: { credentialStore: useClaudeKeychain(claudeProfile, platform, userHome) ? 'keychain-unsupported' as const : 'file' as const },
-    antigravity: { credentialStore: 'hub-managed' as const },
+    claude: { credentialStore: stores.get('claude') ?? 'unsupported-or-unreadable' },
+    antigravity: { credentialStore: stores.get('antigravity') ?? 'unsupported-or-unreadable' },
   };
 }

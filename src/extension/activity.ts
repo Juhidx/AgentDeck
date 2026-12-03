@@ -1,7 +1,6 @@
-import { lstat, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { alertPath, readAlerts, updateAlertSettings } from '../runtime/alerts/store';
-import { eventChangePath } from '../runtime/event-store';
+import { activityChangeStamp } from '../runtime/event-store';
+import { fileStamp } from '../runtime/files';
 import { dismissSession, readSessions, SupplementalSessionReader, supplementalSessionSources } from '../runtime/live';
 import { agentDeckHome, antigravityTranscriptHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
@@ -182,7 +181,7 @@ export class ActivityPanel {
 
   private async updateLive(): Promise<void> {
     try {
-      const next = `${await eventStamp(this.home)}:${this.contextVersion}`;
+      const next = `${await activityChangeStamp(this.home)}:${this.contextVersion}`;
       const liveTab = this.showingLive;
       await this.updateSupplemental();
       const showTitles = liveTab && this.titlesEnabled;
@@ -236,7 +235,7 @@ export class ActivityPanel {
 
   private async updateAlerts(): Promise<void> {
     try {
-      const next = await stamp(alertPath(this.home));
+      const next = await fileStamp(alertPath(this.home)) ?? 'missing';
       if (next === this.alertStamp) return;
       const snapshot = await readAlerts(this.home);
       if (!this.watching) return;
@@ -245,25 +244,5 @@ export class ActivityPanel {
     } catch (error) {
       if (this.watching) this.send(errorFeedback('alerts', 'Could not read alert history.', error));
     }
-  }
-}
-
-async function eventStamp(home: string): Promise<string> {
-  try {
-    return await readFile(eventChangePath(home), 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    // Older runtimes have no change token until the first event is published after upgrade.
-    return stamp(join(home, 'events'));
-  }
-}
-
-async function stamp(path: string): Promise<string> {
-  try {
-    const info = await lstat(path);
-    return `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    return 'missing';
   }
 }

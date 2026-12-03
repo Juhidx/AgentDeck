@@ -8,6 +8,15 @@ export { object } from '../shared/validation';
 
 export class RuntimeError extends Error {}
 
+export async function fileStamp(path: string): Promise<string | undefined> {
+  try {
+    const info = await lstat(path);
+    return `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+  } catch (error) {
+    if (errorCode(error) !== 'ENOENT') throw error;
+  }
+}
+
 export async function localDirectory(path: string) {
   try {
     return await readdir(path, { withFileTypes: true });

@@ -1,5 +1,7 @@
-import type { FileAccountVault } from '../accounts/vault';
+import type { DesktopRestartVault } from '../accounts/capabilities';
 import type { AccountVaultRegistry } from '../accounts/registry';
+import { PROVIDER_CATALOG } from '../../shared/providers';
+import { RuntimeError } from '../files';
 import { print } from './output';
 
 function warn(message: string): void { process.stderr.write(`Warning: ${message}\n`); }
@@ -13,7 +15,7 @@ export async function runAccounts(options: string[]): Promise<void | false> {
   const [action, provider, ...args] = options;
   if (action === 'diagnostics' && options.length === 1) {
     const { accountDiagnostics } = require('../accounts/diagnostics') as typeof import('../accounts/diagnostics');
-    print(await accountDiagnostics());
+    print(await accountDiagnostics({ vaults: cliAccountVaults() }));
     return;
   }
   if (!provider) return false;
@@ -21,7 +23,7 @@ export async function runAccounts(options: string[]): Promise<void | false> {
   const label = args[0] === '--label' && args.length === 2 && !args[1]?.startsWith('--') ? args[1] : undefined;
   const acceptsLabel = args.length === 0 || !!label;
   if (action === 'sign-in' && provider === 'codex' && acceptsLabel) {
-    const vault = registry.fileVault(provider);
+    const vault = registry.capability(provider, 'credentialImport');
     if (!vault) return false;
     const { CodexAccountSignIn } = require('../accounts/codex-sign-in') as typeof import('../accounts/codex-sign-in');
     const cancellation = new AbortController();
@@ -38,7 +40,7 @@ export async function runAccounts(options: string[]): Promise<void | false> {
     return;
   }
   if (action === 'import-legacy' && provider === 'codex' && args.length === 1 && args[0]) {
-    const vault = registry.fileVault(provider);
+    const vault = registry.capability(provider, 'credentialImport');
     if (!vault) return false;
     const { importLegacyCodexAccounts } = require('../accounts/legacy-codex') as typeof import('../accounts/legacy-codex');
     print(await importLegacyCodexAccounts(args[0], vault));
@@ -52,17 +54,24 @@ export async function runAccounts(options: string[]): Promise<void | false> {
   } else if (action === 'switch' && args.length === 1 && args[0]) {
     const result = await vault.switchTo(args[0]);
     print(result);
-    if (result.changed && provider === 'codex') await afterCodexCliSwitch(registry.fileVault(provider));
+    if (result.changed) await afterCodexCliSwitch(registry.capability(provider, 'desktopRestart'));
   } else if (action === 'backup' && (args.length === 0 || (args.length === 1 && args[0] === '--list'))) {
-    print(args[0] === '--list' ? await vault.listBackups() : await vault.backupCurrent());
+    const backups = registry.capability(provider, 'backup');
+    if (args[0] === '--list') print(await backups?.listBackups() ?? []);
+    else {
+      if (!backups) throw new RuntimeError(`${PROVIDER_CATALOG[vault.provider].shortName} credentials are managed by its local hub.`);
+      print(await backups.backupCurrent());
+    }
   } else if (action === 'restore' && args.length === 1 && args[0]) {
-    const result = await vault.restoreBackup(args[0]);
+    const backups = registry.capability(provider, 'backup');
+    if (!backups) throw new RuntimeError(`${PROVIDER_CATALOG[vault.provider].shortName} credentials are managed by its local hub.`);
+    const result = await backups.restoreBackup(args[0]);
     print(result);
-    if (result.changed && provider === 'codex') await afterCodexCliSwitch(registry.fileVault(provider));
+    if (result.changed) await afterCodexCliSwitch(registry.capability(provider, 'desktopRestart'));
   } else return false;
 }
 
-async function afterCodexCliSwitch(vault: FileAccountVault | undefined): Promise<void> {
+async function afterCodexCliSwitch(vault: DesktopRestartVault | undefined): Promise<void> {
   if (!vault) return;
   try {
     const { CodexDesktopRestart, desktopRestartIssue } = require('../accounts/codex-desktop') as typeof import('../accounts/codex-desktop');

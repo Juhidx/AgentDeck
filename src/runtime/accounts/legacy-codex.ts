@@ -5,12 +5,12 @@ import { codexTokenClaims } from '../sources/codex-auth';
 import { localIdentifier } from './credentials';
 import { accountLabel, maxSavedAccounts } from './index-store';
 import { readAccountFile } from './private-files';
-import { FileAccountVault, SavedAccountImport } from './vault';
+import type { CredentialImportVault, SavedAccountImport } from './capabilities';
 
 const maxImportBytes = 64 * 1024 * 1024;
 const compactJwt = /^[a-z\d_-]+\.[a-z\d_-]+\.[a-z\d_-]+$/i;
 
-export async function importLegacyCodexAccounts(path: string, vault: FileAccountVault, now = Date.now()): Promise<LegacyCodexImportResult> {
+export async function importLegacyCodexAccounts(path: string, vault: CredentialImportVault, now = Date.now()): Promise<LegacyCodexImportResult> {
   if (vault.provider !== 'codex') throw new RuntimeError('Codex JSON can only be imported into the Codex vault.');
   const contents = await readAccountFile(path, maxImportBytes);
   if (!contents) throw new RuntimeError('The selected Codex JSON file was not found.');

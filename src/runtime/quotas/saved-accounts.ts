@@ -1,7 +1,7 @@
 import { AccountSummary, FileAccountProvider } from '../../shared/accounts';
 import { AccountQuotaCardSnapshot, ClaudeQuotaSnapshot, CodexQuotaSnapshot, QuotaSample } from '../../shared/quotas';
 import { hash, RuntimeError } from '../files';
-import { QuotaCredential, SavedAccountCredentialProvider } from '../quota-credentials';
+import type { QuotaCredential, QuotaCredentialVault } from '../quota-credentials';
 import { QuotaObservations } from './base';
 
 export interface SavedQuotaReading {
@@ -67,7 +67,7 @@ export abstract class SavedAccountQuotaCollectorBase implements SavedAccountQuot
 
 export class SavedAccountQuotas extends SavedAccountQuotaCollectorBase {
   constructor(
-    private readonly vault: SavedAccountCredentialProvider,
+    private readonly vault: QuotaCredentialVault,
     private readonly reader: SavedQuotaReader,
     private readonly profile: string,
     home?: string,

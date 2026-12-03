@@ -14,9 +14,11 @@ import { CopilotAuth, readGhToken, readLocalCopilotToken } from '../runtime/quot
 import { CopilotQuotaCollector } from '../runtime/quotas/copilot';
 import { createQuotaCollectorRegistry } from '../runtime/quotas/registry';
 import { AntigravityHubSource } from '../runtime/sources/antigravity-source';
+import type { FileAccountProvider } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
 import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult, summarizeQuotaWindows } from '../shared/quotas';
-import { AccountManager, autoSwitchBlock, claudeUsageEnabled, codexAccountsManagerStatus } from './account-manager';
+import { AccountManager } from './account-manager';
+import { autoSwitchBlock, claudeUsageEnabled, codexAccountsManagerStatus } from './account-ui-adapters';
 import { readEditorGitHubToken, signInToGitHub } from './copilot-auth';
 import { Dashboard } from './dashboard';
 import { EditorFocusReporter } from './focus';
@@ -32,6 +34,9 @@ export function activate(context: vscode.ExtensionContext): void {
   status.show();
 
   let disposed = false;
+  let accountActions: AccountManager | undefined;
+  const mayChangeAccount = (provider: FileAccountProvider) =>
+    !disposed && accountActions?.isBusy() === false && !autoSwitchBlock(provider);
   const warnAccountVault = (message: string) => {
     if (!disposed) output.appendLine(message);
   };
@@ -49,7 +54,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vault: antigravityVault,
   });
   const vaults = createAccountVaultRegistry(undefined, warnAccountVault, antigravityVault,
-    () => !disposed && !accounts.isBusy() && !autoSwitchBlock('codex'));
+    () => mayChangeAccount('codex'));
   const registry = createQuotaCollectorRegistry({
     vaults, copilot, antigravity,
     codex: new CodexQuotaCollector({ enabled: () => vscode.workspace.getConfiguration('agentDeck.codex').get('fetchResetGrants', false) }),
@@ -59,7 +64,7 @@ export function activate(context: vscode.ExtensionContext): void {
     },
   });
   const runtimeSync = syncInstalledRuntime();
-  const autoSwitch = new AutoSwitchCoordinator(vaults, provider => !disposed && !accounts.isBusy() && !autoSwitchBlock(provider),
+  const autoSwitch = new AutoSwitchCoordinator(vaults, mayChangeAccount,
     provider => { if (!disposed) output.appendLine(`${PROVIDER_CATALOG[provider].shortName} automatic account switch could not finish.`); });
   const collectQuotas = (force: boolean) =>
     registry.collectWithSavedAccounts(force, (snapshot, history) => {
@@ -70,7 +75,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const switched = await autoSwitch.evaluate(observed.accounts);
     await Promise.all(switched.map(async ({ provider, event }) => {
       if (!disposed) dashboard.publishAccountMessage({ type: 'accounts:changed', provider });
-      if (provider === 'codex' && !disposed) accounts.afterCodexChange();
+      if (!disposed) accountActions?.afterAccountChange(provider);
       try {
         await runtimeSync.catch(() => null);
         await publishAutoSwitchAlert(event);
@@ -89,9 +94,10 @@ export function activate(context: vscode.ExtensionContext): void {
   const onRefreshFailure = (error: unknown) => {
     if (!disposed) dashboard.refreshFailed(error);
   };
-  const accounts: AccountManager = new AccountManager(vaults, () => scheduler.refreshAfterCurrent(), message => {
+  const accounts = new AccountManager(vaults, () => scheduler.refreshAfterCurrent(), message => {
     if (!disposed) dashboard.publishAccountMessage(message);
   }, undefined, warnAccountVault);
+  accountActions = accounts;
 
   context.subscriptions.push(
     new EditorFocusReporter(),
@@ -125,7 +131,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('agentDeck.refreshAll', async () => quotaCards(await scheduler.refresh())),
     vscode.commands.registerCommand('agentDeck.switchAccount', (target?: unknown) => accounts.switchAccount(target)),
     vscode.commands.registerCommand('agentDeck.showDiagnostics', async () => {
-      const report = await accountDiagnostics({ codexAccountsManager: codexAccountsManagerStatus() });
+      const report = await accountDiagnostics({ vaults, codexAccountsManager: codexAccountsManagerStatus() });
       if (disposed) return report;
       output.appendLine('AgentDeck account diagnostics');
       output.appendLine(`Windows vault location: ${report.vaultLocation}`);

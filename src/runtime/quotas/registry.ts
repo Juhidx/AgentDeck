@@ -92,9 +92,9 @@ export function createQuotaCollectorRegistry({
   vaults = createAccountVaultRegistry(), copilot = new CopilotQuotaCollector(), antigravity,
   claude = new ClaudeQuotaCollector(), codex = new CodexQuotaCollector(), onFailure,
 }: RegistryOptions = {}): QuotaCollectorRegistry {
-  const codexVault = vaults.fileVault('codex');
-  const claudeVault = vaults.fileVault('claude');
-  const antigravityVault = vaults.antigravityVault();
+  const codexVault = vaults.capability('codex', 'quotaCredential');
+  const claudeVault = vaults.capability('claude', 'quotaCredential');
+  const antigravityVault = vaults.capability('antigravity', 'hub');
   const antigravityCollector = antigravity ?? new AntigravityQuotaCollector(antigravityVault ? { vault: antigravityVault } : {});
   return new QuotaCollectorRegistry({ codex, claude, copilot, antigravity: antigravityCollector }, onFailure, {
     ...(codexVault && { codex: new SavedAccountQuotas(codexVault, codex, codexHome()) }),

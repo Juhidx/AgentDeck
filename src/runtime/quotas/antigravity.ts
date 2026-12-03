@@ -1,5 +1,6 @@
 import { AntigravityQuotaSnapshot, AntigravityQuotaWindow } from '../../shared/quotas';
 import { AntigravityAccountVault } from '../accounts/antigravity';
+import type { HubAccountVault } from '../accounts/capabilities';
 import { hash, json } from '../files';
 import { agentDeckHome, antigravityHomes, antigravityTranscriptHomes } from '../paths';
 import { defaultQuotaAccount, quotaSnapshotPath } from '../quota-scope';
@@ -25,7 +26,7 @@ interface AntigravityCollectorOptions extends QuotaCollectionOptions {
   cli?: AntigravityCliQuotaSource;
   cliFallback?: () => boolean;
   enabled?: () => boolean;
-  vault?: AntigravityAccountVault;
+  vault?: HubAccountVault;
 }
 
 interface AntigravityProfileReading {

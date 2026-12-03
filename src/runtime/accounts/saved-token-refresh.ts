@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { AccountSummary } from '../../shared/accounts';
+import { AccountSummary, AutoSwitchPolicy } from '../../shared/accounts';
 import { RuntimeError, writeAtomically } from '../files';
 import { lockIsHeld, withFileLock } from '../locks';
 import { TokenRefreshStrategy } from '../sources/codex-refresh';
@@ -19,16 +19,17 @@ export class SavedTokenRefresh {
     private readonly home: string,
     private readonly index: AccountIndexStore,
     private readonly switching: CredentialSwitch,
-    private readonly source: Pick<CredentialFileSource, 'switchPath' | 'inspectBackup'>,
+    private readonly source: Pick<CredentialFileSource, 'name' | 'switchPath' | 'inspectBackup'>,
     private readonly strategy: TokenRefreshStrategy,
     private readonly files: SavedCredentialFiles,
+    private readonly enabled: (policy: AutoSwitchPolicy) => boolean,
     private readonly allowTokenRefresh: () => boolean,
     private readonly clock: () => number,
   ) {}
 
   async refresh(accountId: string, credential: CapturedCredential): Promise<CapturedCredential | undefined> {
     if (!this.allowTokenRefresh() || !this.strategy.candidate(credential.content, this.clock()) ||
-        !(await this.index.list()).policy.codexBackgroundTokenRefresh) return;
+        !this.enabled((await this.index.list()).policy)) return;
     await accountDirectory(this.home, ['accounts', this.index.provider, 'refresh-attempts'], true);
     return withFileLock(this.refreshLock(accountId), async () => {
       const prepared = await this.index.withWriteLock(() => this.prepareRefresh(accountId));
@@ -58,7 +59,7 @@ export class SavedTokenRefresh {
 
   private async prepareRefresh(accountId: string) {
     const state = await this.index.loadForWrite();
-    if (!state.policy.codexBackgroundTokenRefresh || !this.allowTokenRefresh() || state.activeAccountId === accountId) return;
+    if (!this.enabled(state.policy) || !this.allowTokenRefresh() || state.activeAccountId === accountId) return;
     await this.switching.requireSettled();
     const account = state.accounts.find(row => row.accountId === accountId);
     const key = await this.index.identityKey(true);
@@ -78,7 +79,7 @@ export class SavedTokenRefresh {
     await writeAtomically(attemptPath, [fingerprint, ...attempted.slice(0, 15)].join('\n') + '\n', {
       beforePublish: async () => {
         await this.switching.assertCurrent(target.path, target.current);
-        if (!this.allowTokenRefresh()) throw new RuntimeError('Codex token refresh was canceled.');
+        if (!this.allowTokenRefresh()) throw new RuntimeError(`${this.source.name} token refresh was canceled.`);
       },
     });
     return { candidate, saved };
@@ -98,7 +99,7 @@ export class SavedTokenRefresh {
 
   async requireSettled(accountId: string): Promise<void> {
     if (await lockIsHeld(this.refreshLock(accountId), true)) {
-      throw new RuntimeError('This Codex account is refreshing its credentials. Try again shortly.');
+      throw new RuntimeError(`This ${this.source.name} account is refreshing its credentials. Try again shortly.`);
     }
   }
 }

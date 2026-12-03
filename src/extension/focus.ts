@@ -1,9 +1,7 @@
-import { unwatchFile, watchFile } from 'node:fs';
-import { lstat } from 'node:fs/promises';
 import * as vscode from 'vscode';
 import { alertPath, readAlerts } from '../runtime/alerts/store';
-import { errorCode } from '../runtime/files';
-import { EditorFocusLease } from '../runtime/focus';
+import { fileStamp } from '../runtime/files';
+import { EditorFocusLease, watchFocusSettings } from '../runtime/focus';
 
 export class EditorFocusReporter implements vscode.Disposable {
   private readonly lease = new EditorFocusLease();
@@ -15,17 +13,16 @@ export class EditorFocusReporter implements vscode.Disposable {
   private settingsStamp: string | undefined;
   private suppressionEnabled = false;
   private readonly settingsPath = alertPath();
-  private readonly settingsChanged = () => { if (this.focused) void this.publish(); };
+  private readonly stopWatchingSettings: () => void;
 
   constructor() {
-    // Stat watching follows atomic replacement and detects the first creation.
-    watchFile(this.settingsPath, { persistent: false, interval: 1500 }, this.settingsChanged);
+    this.stopWatchingSettings = watchFocusSettings(this.settingsPath, () => { if (this.focused) void this.publish(); });
     this.setFocused(vscode.window.state.focused);
   }
 
   dispose(): void {
     this.listener.dispose();
-    unwatchFile(this.settingsPath, this.settingsChanged);
+    this.stopWatchingSettings();
     this.setFocused(false);
   }
 
@@ -58,19 +55,14 @@ export class EditorFocusReporter implements vscode.Disposable {
   }
 
   private async readSuppressionSetting(): Promise<boolean> {
-    try {
-      const info = await lstat(this.settingsPath);
-      const stamp = `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
-      if (stamp !== this.settingsStamp) {
-        this.suppressionEnabled = (await readAlerts()).settings.suppressWhenEditorFocused;
-        this.settingsStamp = stamp;
-      }
-      return this.suppressionEnabled;
-    } catch (error) {
-      if (errorCode(error) !== 'ENOENT') throw error;
+    const stamp = await fileStamp(this.settingsPath);
+    if (stamp === undefined) {
       this.settingsStamp = undefined;
       this.suppressionEnabled = false;
-      return false;
+    } else if (stamp !== this.settingsStamp) {
+      this.suppressionEnabled = (await readAlerts()).settings.suppressWhenEditorFocused;
+      this.settingsStamp = stamp;
     }
+    return this.suppressionEnabled;
   }
 }

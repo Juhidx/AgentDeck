@@ -1,8 +1,30 @@
-import { FileAccountProvider } from '../../shared/accounts';
 import { agentDeckHome } from '../paths';
+import type { QuotaCredentialVault } from '../quota-credentials';
 import { AntigravityAccountVault } from './antigravity';
+import type {
+  AccountVault, AutoSwitchCapableVault, BackupCapableVault, CredentialImportVault,
+  DesktopRestartVault, HubAccountVault,
+} from './capabilities';
 import { ClaudeCredentialFile, CodexCredentialFile } from './credentials';
-import { AccountVault, FileAccountVault } from './vault';
+import { FileAccountVault } from './vault';
+
+interface VaultCapabilities {
+  backup: BackupCapableVault;
+  autoSwitch: AutoSwitchCapableVault;
+  quotaCredential: QuotaCredentialVault;
+  credentialImport: CredentialImportVault;
+  desktopRestart: DesktopRestartVault;
+  hub: HubAccountVault;
+}
+
+const capabilityMethods = {
+  backup: ['listBackups', 'backupCurrent', 'restoreBackup'],
+  autoSwitch: ['updateAutoSwitchSettings', 'setAutoSwitchLock', 'switchForQuota'],
+  quotaCredential: ['readQuotaCredential'],
+  credentialImport: ['importSavedCredentials'],
+  desktopRestart: ['desktopRestartMode'],
+  hub: ['observe'],
+} as const satisfies { [K in keyof VaultCapabilities]: readonly (keyof VaultCapabilities[K])[] };
 
 export class AccountVaultRegistry {
   private readonly vaults = new Map<string, AccountVault>();
@@ -15,14 +37,15 @@ export class AccountVaultRegistry {
     return this.vaults.get(provider);
   }
 
-  fileVault(provider: FileAccountProvider): FileAccountVault | undefined {
-    const vault = this.find(provider);
-    return vault instanceof FileAccountVault ? vault : undefined;
+  list(): readonly AccountVault[] {
+    return [...this.vaults.values()];
   }
 
-  antigravityVault(): AntigravityAccountVault | undefined {
-    const vault = this.find('antigravity');
-    return vault instanceof AntigravityAccountVault ? vault : undefined;
+  capability<K extends keyof VaultCapabilities>(provider: string, key: K): VaultCapabilities[K] | undefined {
+    const vault = this.find(provider);
+    if (vault && capabilityMethods[key].every(method => typeof Reflect.get(vault, method) === 'function')) {
+      return vault as AccountVault & VaultCapabilities[K];
+    }
   }
 }
 

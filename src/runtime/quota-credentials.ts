@@ -6,7 +6,7 @@ export interface QuotaCredential {
   authState: Extract<AccountSummary['authState'], 'ok' | 'expired'>;
 }
 
-export interface SavedAccountCredentialProvider {
+export interface QuotaCredentialVault {
   list(): Promise<Pick<ProviderAccountsState, 'accounts' | 'activeAccountId'>>;
   readQuotaCredential(account: AccountSummary): Promise<QuotaCredential | undefined>;
 }
