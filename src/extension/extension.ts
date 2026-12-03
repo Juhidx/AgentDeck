@@ -104,6 +104,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.onDidChangeWindowState(state => scheduler.setFocus(state.focused)),
     vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration('agentDeck.refresh')) scheduler.configure(refreshSettings());
+      if (event.affectsConfiguration('agentDeck.claudeCode.fetchUsageLimits')) {
+        dashboard.publishAccountMessage({ type: 'accounts:changed', provider: 'claude' });
+      }
       if (event.affectsConfiguration('agentDeck.copilot.enable') || event.affectsConfiguration('agentDeck.antigravity') ||
           event.affectsConfiguration('agentDeck.codex.fetchResetGrants') || event.affectsConfiguration('agentDeck.claudeCode.fetchUsageLimits')) {
         void scheduler.refreshAfterCurrent().catch(onRefreshFailure);
@@ -167,8 +170,9 @@ export function activate(context: vscode.ExtensionContext): void {
 
   void scheduler.refresh(false).catch(onRefreshFailure);
   void runtimeSync.then(runtime => {
+    if (disposed) return;
     if (runtime) return startQuotaResetWatcher();
-    if (!disposed) output.appendLine('Install standalone Node.js 20 or later, add it to PATH, then reload VS Code to set up the AgentDeck companion runtime.');
+    output.appendLine('Install standalone Node.js 20 or later, add it to PATH, then reload VS Code to set up the AgentDeck companion runtime.');
   }).catch(() => {
     if (!disposed) output.appendLine('The companion runtime could not be synchronized. Run agentdeck runtime status to inspect it.');
   });

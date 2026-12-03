@@ -1,11 +1,10 @@
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } = require('node:fs/promises');
-const { tmpdir } = require('node:os');
+const { mkdir, readFile, readdir, rm, stat, symlink, writeFile } = require('node:fs/promises');
+
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
-const { setTimeout } = require('node:timers/promises');
 const { dismissibleAt, sessionRows } = require('../dist/shared/sessions');
 const { liveWorkerTree } = require('../dist/shared/live-tree');
 const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
@@ -13,18 +12,13 @@ const { claimAlert, routeAgentEvent } = require('../dist/runtime/alerts/router')
 const { EditorFocusLease, hasFocusedEditor } = require('../dist/runtime/focus');
 const { ActivityPanel } = require('../dist/extension/activity');
 const { eventChangePath, recentEvents, storeEvent } = require('../dist/runtime/event-store');
+const { createTempHomes, eventually, preloadLauncher, withEnvOverrides } = require('./helpers/fixture.cjs');
 
 const cli = resolve(__dirname, '../dist/runtime/cli.js');
 
 async function tempHome(t) {
-  const home = await mkdtemp(join(tmpdir(), 'AgentDeck activity '));
-  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
-  return { home, env: {
-    ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'),
-    CLAUDE_CONFIG_DIR: join(home, 'claude'), FLEET_DIR: join(home, 'fleet'),
-    ANTIGRAVITY_HOME: join(home, 'antigravity'),
-    AGENTDECK_RELAY_JOB_ID: '',
-  } };
+  const { root: home, env } = await createTempHomes(t, 'AgentDeck activity ');
+  return { home, env: { ...env, AGENTDECK_HOME: home } };
 }
 
 function runCli(env, ...args) {
@@ -46,8 +40,18 @@ test('alerts quarantine unreadable JSON and preserve future settings during edit
   assert.equal(copies.length, 1);
   assert.equal(await readFile(join(home, copies[0]), 'utf8'), '{"history":');
 
-  await writeFile(path, JSON.stringify({ history: [], settings: { desktopEnabled: true, relayJob: false } }));
-  const { settings } = await readAlerts(home);
+  const alert = {
+    id: 'fixture', category: 'completion', delivery: 'sent',
+    event: { provider: 'codex', kind: 'agent.finished', sessionId: 'session', sourceEvent: 'Stop',
+      occurredAt: new Date().toISOString(), prompt: 'fixture prompt' },
+  };
+  await writeFile(path, JSON.stringify({
+    history: [alert, { ...alert, id: 'bad-delivery', delivery: 'unknown' }, { ...alert, id: '/invalid' }],
+    settings: { desktopEnabled: true, relayJob: false },
+  }));
+  const { settings, history } = await readAlerts(home);
+  assert.deepEqual(history.map(entry => entry.id), ['fixture']);
+  assert.equal(Object.hasOwn(history[0].event, 'prompt'), false);
   assert.equal(settings.desktopEnabled, true);
   assert.equal(settings.quotaReset, true);
   assert.equal(Object.hasOwn(settings, 'relayJob'), false);
@@ -58,16 +62,9 @@ test('alerts quarantine unreadable JSON and preserve future settings during edit
 
 function activityPanel(t, env, ...args) {
   const keys = ['AGENTDECK_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'ANTIGRAVITY_HOME', 'FLEET_DIR'];
-  const original = keys.map(key => [key, process.env[key]]);
-  for (const key of keys) process.env[key] = env[key];
+  withEnvOverrides(t, Object.fromEntries(keys.map(key => [key, env[key]])));
   const panel = new ActivityPanel(...args);
-  t.after(() => {
-    panel.setVisible(false);
-    for (const [key, value] of original) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  });
+  t.after(() => panel.dispose());
   return panel;
 }
 
@@ -90,14 +87,60 @@ function hook(program, env, provider, input) {
   });
 }
 
-async function eventually(probe) {
-  for (let attempt = 0; attempt < 120; attempt++) {
-    const result = await probe();
-    if (result) return result;
-    await setTimeout(50);
-  }
-  assert.fail('Expected activity did not arrive');
+function manualClock() {
+  let time = Date.now();
+  let timer;
+  return {
+    now: () => time,
+    set(callback) { return timer = callback; },
+    clear(callback) { if (callback === timer) timer = undefined; },
+    scheduled: () => timer !== undefined,
+    async advance(ms) {
+      await eventually(() => timer);
+      time += ms;
+      const callback = timer;
+      timer = undefined;
+      callback();
+      await eventually(() => timer);
+    },
+  };
 }
+
+test('activity replies after hiding, reruns a busy poll, and releases its timers on disposal', async t => {
+  const { home, env } = await tempHome(t);
+  const messages = [];
+  const clock = manualClock();
+  let enter;
+  let release;
+  const started = new Promise(resolve => { enter = resolve; });
+  const blocked = new Promise(resolve => { release = resolve; });
+  const panel = activityPanel(t, env, message => messages.push(message), undefined, {
+    async read() { enter(); await blocked; return []; },
+  }, clock);
+  panel.selectTab('live');
+  panel.setVisible(true);
+  await started;
+  panel.selectTab('alerts');
+  release();
+  // The original Live read is stale once the tab changes. A queued poll must
+  // send a fresh snapshot without waiting for the manual clock to advance.
+  await eventually(() => messages.find(message => message.type === 'live'));
+  await eventually(() => clock.scheduled());
+  const saved = panel.saveSettings({ muted: true });
+  panel.setVisible(false);
+  await saved;
+  await panel.saveSettings({ muted: 'invalid' });
+  assert.ok(messages.some(message => message.type === 'alert-settings-saved' && message.settings.muted));
+  assert.ok(messages.some(message => message.type === 'alert-settings-error'));
+  assert.equal((await readAlerts(home)).settings.muted, true);
+  panel.setVisible(true);
+  await eventually(() => clock.scheduled());
+  panel.dispose();
+  assert.equal(clock.scheduled(), false);
+  assert.equal(await panel.readTitles([{ provider: 'codex', sessionId: 'session' }]), undefined);
+  panel.setVisible(true);
+  assert.equal(clock.scheduled(), false);
+});
 
 test('Live worker tree caps nesting and represents peers, detached workers and cyclic lineage once', () => {
   const rows = [
@@ -176,7 +219,8 @@ test('launcher applies alert policy and starts exactly one detached delivery wit
       queueMicrotask(() => callback(null, '', ''));
     };
   `);
-  const hookEnv = { ...env, NODE_OPTIONS: `--require "${preload.replaceAll('\\', '/')}"`, AGENTDECK_TEST_TOAST_LOG: output };
+  await preloadLauncher(home, preload);
+  const hookEnv = { ...env, AGENTDECK_TEST_TOAST_LOG: output };
   const finish = { hook_event_name: 'Stop', session_id: 'hook-session', turn_id: 'short-turn', last_assistant_message: 'fixture private output' };
   runCli(env, 'alerts', 'settings', 'desktopEnabled=true', 'minimumDurationSeconds=3600');
   await hook(launcher, hookEnv, 'codex', { ...finish, hook_event_name: 'UserPromptSubmit' });
@@ -270,7 +314,8 @@ test('Live dismisses a completed row until a new turn and preserves the hook tim
 test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook event', async t => {
   const { home, env } = await tempHome(t);
   const messages = [];
-  const panel = activityPanel(t, env, message => messages.push(message));
+  const clock = manualClock();
+  const panel = activityPanel(t, env, message => messages.push(message), undefined, undefined, clock);
   const jobs = join(env.FLEET_DIR, 'jobs');
   await mkdir(jobs, { recursive: true });
   const path = join(jobs, 'build.json');
@@ -307,7 +352,7 @@ test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook 
   const finished = JSON.stringify({ ...build, state: 'done', step: 4, beat: started + 21 });
   panel.selectTab('alerts');
   await writeFile(path, finished);
-  panel.nextSupplementalRead = 0;
+  await clock.advance(10_000);
   await eventually(() => messages.find(message => message.type === 'live' && message.rows[0]?.status === 'finished'));
   await assert.rejects(stat(tokenPath), { code: 'ENOENT' });
   assert.equal(await readFile(path, 'utf8'), finished);
@@ -318,6 +363,7 @@ test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook 
   assert.ok(!runCli(env, 'sessions').some(row => row.sessionId === 'fleet:build'));
   assert.equal(await readFile(path, 'utf8'), finished);
   await writeFile(path, JSON.stringify({ ...build, started: started + 22, beat: started + 23 }));
+  await clock.advance(3000);
   await eventually(() => messages.findLast(message => message.type === 'live').rows
     .some(row => row.sessionId === 'fleet:build' && row.status === 'active'));
 });
@@ -702,7 +748,8 @@ test('Antigravity completion timing and Live dismissal use the first invocation'
 test('Live correlates titles, projects, and context by session and keeps sensitive input out of persisted activity', async t => {
   const { home, env } = await tempHome(t);
   const messages = [];
-  const panel = activityPanel(t, env, message => messages.push(message));
+  const clock = manualClock();
+  const panel = activityPanel(t, env, message => messages.push(message), undefined, undefined, clock);
 
   const codexDirectory = join(env.CODEX_HOME, 'sessions', '2026', '11', '30');
   const claudeDirectory = join(env.CLAUDE_CONFIG_DIR, 'projects', 'fixture project');
@@ -736,11 +783,8 @@ test('Live correlates titles, projects, and context by session and keeps sensiti
   assert.equal(withTitles.find(row => row.provider === 'codex').displayTitle, 'Review the build for [email] and summarize the differences');
   const contextCandidates = [{ provider: 'codex', sessionId: 'codex-title' }];
   assert.equal((await panel.readTitles(contextCandidates)).get('codex:codex-title'), 'Review the build for [email] and summarize the differences');
-  await eventually(() => !panel.reading);
   const published = messages.filter(message => message.type === 'live').length;
-  panel.nextTitleRead = 0;
-  await panel.poll();
-  assert.ok(panel.nextTitleRead > Date.now());
+  await clock.advance(5001);
   assert.equal(messages.filter(message => message.type === 'live').length, published);
   const claudeTitle = withTitles.find(row => row.provider === 'claude').displayTitle;
   assert.ok(claudeTitle.startsWith('Investigate [redacted]') && claudeTitle.endsWith('…'));
@@ -775,6 +819,7 @@ test('Live correlates titles, projects, and context by session and keeps sensiti
     { id: 'codex-title', thread_name: 'Old name' },
     { id: 'codex-title', thread_name: 'Review person@example.com in D:\\Private Area\\Repo' },
   ].map(record => JSON.stringify(record)).concat('{', '').join('\n'));
+  await clock.advance(5001);
   await eventually(() => lastLive()?.rows.some(row => row.displayTitle === 'Review [email] in [path]'));
   assert.equal((await panel.readTitles(contextCandidates)).get('codex:codex-title'), 'Review [email] in [path]');
   assert.doesNotMatch(JSON.stringify(lastLive()), /Private Area|Old name|Unrelated title/);

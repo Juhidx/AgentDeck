@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { queueDesktopAlert } from './alerts/desktop';
 import { routeQuotaReset } from './alerts/router';
 import { readAlerts } from './alerts/store';
+import { runtimeChildEnv } from './child-environment';
 import { errorCode } from './files';
 import { installedRuntime, launcherPath } from './install';
 import { lockIsHeld, LockBusyError, withFileLock } from './locks';
@@ -26,7 +28,7 @@ export async function startQuotaResetWatcher(home = agentDeckHome()): Promise<vo
   const runtime = await installedRuntime(home);
   if (!runtime) return;
   const child = spawn(runtime.node, [launcherPath(home), 'watch-quota-resets'], {
-    detached: true, stdio: 'ignore', windowsHide: true, cwd: home, env: { ...process.env, AGENTDECK_HOME: home },
+    detached: true, stdio: 'ignore', windowsHide: true, cwd: tmpdir(), env: runtimeChildEnv(home),
   });
   child.once('error', () => undefined);
   child.unref();

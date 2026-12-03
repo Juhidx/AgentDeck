@@ -1,16 +1,17 @@
 const assert = require('node:assert/strict');
+const { tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
 const { execFile } = require('node:child_process');
-const { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } = require('node:fs/promises');
+const { chmod, mkdir, readdir, readFile, rm, symlink, utimes, writeFile } = require('node:fs/promises');
 const { createServer } = require('node:http');
 const { once } = require('node:events');
-const { tmpdir } = require('node:os');
+
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { promisify } = require('node:util');
 const { AntigravityQuotaCollector, normalizeAntigravityQuota } = require('../dist/runtime/quotas/antigravity');
 const { AntigravityHubSource, readAntigravityStopIdentity } = require('../dist/runtime/sources/antigravity-source');
 const { antigravityHomes, antigravityTranscriptHomes } = require('../dist/runtime/paths');
-const { agyUsageInvocation } = require('../dist/runtime/sources/antigravity-cli');
+const { agyUsageInvocation, AntigravityCliQuotaSource } = require('../dist/runtime/sources/antigravity-cli');
 const { SessionTitleReader } = require('../dist/runtime/session-titles');
 const { readQuotaResets } = require('../dist/runtime/quota-resets');
 const { processDueQuotaResets } = require('../dist/runtime/quota-reset-watcher');
@@ -20,6 +21,15 @@ const now = Date.parse('2026-12-01T08:00:00Z');
 const unavailable = { provider: 'antigravity', status: 'unavailable' };
 const cli = join(__dirname, '../dist/runtime/cli.js');
 const run = promisify(execFile);
+
+test('Windows discovers an Antigravity CLI in a quoted PATH directory', { skip: process.platform !== 'win32' }, async t => {
+  const directory = await tempDirectory(t, 'AgentDeck quoted PATH ');
+  const binary = join(directory, 'agy.exe');
+  await writeFile(binary, 'fixture');
+  withEnvOverrides(t, { PATH: `"${directory}"` });
+  assert.equal(await new AntigravityCliQuotaSource().findBinary(), binary);
+});
+
 const fiveHourReset = '2026-12-01T11:00:00Z';
 const fixtureSummary = {
   response: {
@@ -38,8 +48,7 @@ const fixtureSummary = {
 };
 
 async function temporaryFixture(t) {
-  const root = await mkdtemp(join(tmpdir(), 'agentdeck-antigravity-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDirectory(t, 'agentdeck-antigravity-');
   return root;
 }
 

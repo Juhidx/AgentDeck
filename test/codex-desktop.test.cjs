@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
+const { tempDirectory } = require('./helpers/fixture.cjs');
 const { spawnSync } = require('node:child_process');
-const { mkdir, mkdtemp, readFile, readdir, rm, writeFile } = require('node:fs/promises');
-const { tmpdir } = require('node:os');
+const { mkdir, readFile, readdir, writeFile } = require('node:fs/promises');
+
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { CodexDesktopRestart } = require('../dist/runtime/accounts/codex-desktop');
@@ -13,8 +14,7 @@ const instance = { pid: 12345, startedAt: '638708248000000000' };
 const settings = { enabled: false, weeklyRemainingThreshold: 5, fiveHourRemainingThreshold: null, lockDurationMinutes: 30 };
 
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), 'AgentDeck desktop restart '));
-  t.after(() => rm(root, { force: true, recursive: true }));
+  const root = await tempDirectory(t, 'AgentDeck desktop restart ');
   return root;
 }
 

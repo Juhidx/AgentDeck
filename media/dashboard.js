@@ -121,7 +121,8 @@ function quotaPaceDetails(pace) {
 }
 
 window.addEventListener('message', ({ data: snapshot }) => {
-  if (snapshot?.type === 'accounts:busy' || snapshot?.type === 'accounts:details' || snapshot?.type === 'accounts:changed') {
+  if (snapshot?.type === 'accounts:busy' || snapshot?.type === 'accounts:details' ||
+      snapshot?.type === 'accounts:changed' || snapshot?.type === 'accounts:policySaved') {
     accountPanel.handle(snapshot);
     return;
   }

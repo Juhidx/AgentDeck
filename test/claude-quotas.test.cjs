@@ -1,9 +1,10 @@
 const assert = require('node:assert/strict');
+const { tempDirectory } = require('./helpers/fixture.cjs');
 const { spawnSync } = require('node:child_process');
 const { existsSync } = require('node:fs');
 const fs = require('node:fs/promises');
-const { mkdir, mkdtemp, readFile, rm, writeFile } = fs;
-const { tmpdir } = require('node:os');
+const { mkdir, readFile, writeFile } = fs;
+
 const { basename, dirname, join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { claudeQuotaPath, normalizeClaudeStatusline, readClaudeQuotas, saveClaudeQuotas } = require('../dist/runtime/claude-quotas');
@@ -14,8 +15,7 @@ const { readQuotaResets, rememberQuotaResets } = require('../dist/runtime/quota-
 const cli = resolve(__dirname, '../dist/runtime/cli.js');
 
 async function temporaryHomes(t) {
-  const root = await mkdtemp(join(tmpdir(), "AgentDeck's Claude limits "));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDirectory(t, "AgentDeck's Claude limits ");
   const env = { ...process.env, AGENTDECK_HOME: join(root, 'agentdeck'), CLAUDE_CONFIG_DIR: join(root, 'claude home') };
   await mkdir(env.CLAUDE_CONFIG_DIR);
   return env;

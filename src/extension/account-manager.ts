@@ -58,6 +58,7 @@ export class AccountManager implements vscode.Disposable {
         const blocked = (request.settings.enabled || request.settings.codexBackgroundTokenRefresh) && autoSwitchBlock(request.provider);
         if (blocked) throw new RuntimeError(blocked);
         await this.fileVault(request.provider).updateAutoSwitchSettings(request.settings);
+        this.publish({ type: 'accounts:policySaved', provider: request.provider });
         void this.dialogs.showInformationMessage(`Saved ${name} account settings.`);
         return;
       }

@@ -1,21 +1,20 @@
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs/promises');
-const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { configureHooks } = require('../dist/runtime/hooks/config');
 const { installRuntime } = require('../dist/runtime/install');
 const { recentEvents, storeEvent } = require('../dist/runtime/event-store');
+const { createTempHomes, runCli, tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
 
 const workspace = resolve(__dirname, '..');
 const cli = join(workspace, 'dist', 'runtime', 'cli.js');
 
 async function temporaryHomes(t) {
-  const home = await fs.mkdtemp(join(tmpdir(), "AgentDeck's hooks test "));
-  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const { root: home, env: isolated } = await createTempHomes(t, "AgentDeck's hooks test ");
   const env = {
-    ...process.env,
+    ...isolated,
     AGENTDECK_HOME: join(home, 'runtime home'),
     CODEX_HOME: join(home, 'codex home'),
     CLAUDE_CONFIG_DIR: join(home, 'claude home'),
@@ -28,9 +27,7 @@ async function temporaryHomes(t) {
 }
 
 function run(env, ...args) {
-  const result = spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8', timeout: 8000 });
-  assert.ifError(result.error);
-  return result;
+  return runCli(cli, env, args);
 }
 
 function success(result) {
@@ -506,9 +503,7 @@ test('a failed or contended migration leaves the config intact and retains a bac
 
   const original = '{"model":"old"}';
   await fs.writeFile(path, original);
-  const previousEnv = process.env;
-  process.env = env;
-  t.after(() => { process.env = previousEnv; });
+  withEnvOverrides(t, env);
   const realRename = fs.rename;
   const rename = t.mock.method(fs, 'rename', async (from, to) => {
     if (to === path) throw Object.assign(new Error('simulated file in use'), { code: 'EPERM' });
@@ -535,9 +530,7 @@ test('a failed or contended migration leaves the config intact and retains a bac
 
 test('restricted hard links fall back for the launcher, backups, configs, and deduplicated events', async t => {
   const { env, launcher } = await temporaryHomes(t);
-  const previousEnv = process.env;
-  process.env = env;
-  t.after(() => { process.env = previousEnv; });
+  withEnvOverrides(t, env);
   const denied = t.mock.method(fs, 'link', async () => {
     throw Object.assign(new Error('hard links denied'), { code: 'EPERM' });
   });
@@ -868,9 +861,7 @@ test('launcher records sanitized events concurrently and replies with neutral ho
 
 test('OOP hook adapters extend dispatch and migration polymorphically through HookProviderRegistry', async t => {
   const { home, env } = await temporaryHomes(t);
-  const previousEnv = process.env;
-  process.env = env;
-  t.after(() => { process.env = previousEnv; });
+  withEnvOverrides(t, env);
 
   const { JsonHookAdapter } = require('../dist/runtime/hooks/adapter');
   const { HookMigrationService } = require('../dist/runtime/hooks/config');
@@ -945,8 +936,7 @@ test('OOP hook adapters extend dispatch and migration polymorphically through Ho
 test('runtime sync bootstraps a clean home with standalone Node on PATH', async t => {
   const { dirname, delimiter } = require('node:path');
   const { syncInstalledRuntime, installedRuntime, launcherPath } = require('../dist/runtime/install');
-  const home = await fs.mkdtemp(join(tmpdir(), 'AgentDeck runtime setup '));
-  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const home = await tempDirectory(t, 'AgentDeck runtime setup ');
 
   const realNode = process.execPath;
   const originalPath = process.env.PATH;

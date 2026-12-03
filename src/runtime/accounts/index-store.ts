@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { AccountSummary, AutoSwitchPolicy, isDesktopRestartMode, MultiAccountProvider, ProviderAccountsState } from '../../shared/accounts';
 import { json, object, quarantineCorruptFile, RuntimeError, writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
+import { redactCredentials } from '../private-text';
 import { accountDirectory, readAccountFile } from './private-files';
 
 const indexLimit = 512 * 1024;
@@ -111,7 +112,7 @@ export class AccountIndexStore {
 
 export function accountLabel(input: string): string {
   const clean = input.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim().replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]');
-  if (!clean || Array.from(clean).length > 80 || /\b(?:sk-[\w-]{10,}|gh[pousr]_[\w]{12,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)\b/i.test(clean)) {
+  if (!clean || Array.from(clean).length > 80 || redactCredentials(clean) !== clean) {
     throw new RuntimeError('Use an account label of 1 to 80 characters without credentials.');
   }
   return clean;

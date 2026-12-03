@@ -1,8 +1,8 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs/promises');
-const { mkdir, mkdtemp, readFile, rm, stat, writeFile } = fs;
-const { tmpdir } = require('node:os');
+const { mkdir, readFile, stat, writeFile } = fs;
+
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout } = require('node:timers/promises');
@@ -12,14 +12,14 @@ const { routeAgentEvent, routeQuotaReset } = require('../dist/runtime/alerts/rou
 const { EditorFocusLease } = require('../dist/runtime/focus');
 const { handleDueQuotaReset, readQuotaResets, rememberQuotaResetReadings, rememberQuotaResets, resetCatchUpMs } = require('../dist/runtime/quota-resets');
 const { processDueQuotaResets, watchQuotaResets } = require('../dist/runtime/quota-reset-watcher');
+const { preloadLauncher, tempDirectory } = require('./helpers/fixture.cjs');
 
 const cli = resolve(__dirname, '../dist/runtime/cli.js');
 const iso = value => new Date(value).toISOString();
 
 async function temporaryHomes(t) {
-  const home = await mkdtemp(join(tmpdir(), 'AgentDeck quota resets '));
+  const home = await tempDirectory(t, 'AgentDeck quota resets ');
   const env = { ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'provider home') };
-  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return { home, env };
 }
 
@@ -294,7 +294,8 @@ test('installed watcher sends one alert for each independent 5-hour and weekly d
       setTimeout(() => callback(null, '', ''), alert.event.window === 'five-hour' ? 2000 : 0);
     };
   `);
-  const testEnv = { ...env, NODE_OPTIONS: `--require "${preload.replaceAll('\\', '/')}"`, AGENTDECK_TEST_TOAST_LOG: calls };
+  await preloadLauncher(home, preload);
+  const testEnv = { ...env, AGENTDECK_TEST_TOAST_LOG: calls };
   const session = join(env.CODEX_HOME, 'sessions', '2026', '11', '30');
   await mkdir(session, { recursive: true });
   const now = Date.now();

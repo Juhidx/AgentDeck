@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
+const { tempDirectory } = require('./helpers/fixture.cjs');
 const { spawnSync } = require('node:child_process');
-const { mkdir, mkdtemp, readdir, readFile, rm, writeFile } = require('node:fs/promises');
-const { tmpdir } = require('node:os');
+const { mkdir, readdir, readFile, writeFile } = require('node:fs/promises');
+
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
@@ -12,8 +13,7 @@ const cli = join(__dirname, '../dist/runtime/cli.js');
 const hour = 3600_000;
 
 async function fixture(t) {
-  const home = await mkdtemp(join(tmpdir(), 'AgentDeck saved quota fixtures '));
-  t.after(() => rm(home, { recursive: true, force: true }));
+  const home = await tempDirectory(t, 'AgentDeck saved quota fixtures ');
   const env = {
     ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude'),
     AGENTDECK_CODEX_RESET_GRANTS: '0', AGENTDECK_CLAUDE_USAGE_LIMITS: '0', NODE_OPTIONS: '', AGENTDECK_TEST_REJECT_USAGE: '',

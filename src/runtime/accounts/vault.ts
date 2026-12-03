@@ -112,10 +112,7 @@ export class FileAccountVault implements AccountVault {
       const existing = state.accounts.find(account => account.accountId === accountId);
       if (!existing && state.accounts.length >= maxSavedAccounts) throw new RuntimeError('The account vault is full.');
       const resolvedLabel = displayLabel ?? existing?.label ?? `${this.source.name} account ${state.accounts.length + 1}`;
-      if (displayLabel && credential.privateLabelValues?.some(value =>
-        typeof value === 'string' && value.length > 3 && displayLabel.includes(value))) {
-        throw new RuntimeError('Use an account label that is separate from the credential file.');
-      }
+      verifyCredentialLabel(label, credential);
       const account: AccountSummary = {
         accountId, provider: this.provider, label: resolvedLabel, isActive: true, storageMode: 'vault-file',
         authState: credential.authState, resetGrantCount: existing?.resetGrantCount ?? 0,
@@ -143,6 +140,7 @@ export class FileAccountVault implements AccountVault {
       let skippedDuplicates = 0;
       for (const entry of entries) {
         const parsed = this.source.inspect(entry.content, now);
+        verifyCredentialLabel(entry.label, parsed);
         const accountId = identityFor(key, parsed.identity);
         if (known.has(accountId)) {
           skippedDuplicates++;
@@ -151,6 +149,7 @@ export class FileAccountVault implements AccountVault {
         if (known.size >= maxSavedAccounts) throw new RuntimeError('The import would exceed the account vault limit.');
         const active = accountId === currentId ? current : undefined;
         const credential = active ?? parsed;
+        if (active) verifyCredentialLabel(entry.label, active);
         const label = entry.label ?? `${this.source.name} account ${known.size + 1}`;
         accounts.push({
           accountId, provider: this.provider, label: accountLabel(label), isActive: !!active, storageMode: 'vault-file',
@@ -442,4 +441,11 @@ function lockDeadline(minutes: number, now: number): string | undefined {
 
 function activeSummary(saved: AccountSummary, credential: CapturedCredential): AccountSummary {
   return { ...saved, isActive: true, authState: credential.authState, ...(credential.planTier && { planTier: credential.planTier }) };
+}
+
+function verifyCredentialLabel(label: string | undefined, credential: CapturedCredential): void {
+  if (label && credential.privateLabelValues?.some(value =>
+    typeof value === 'string' && value.length > 3 && label.includes(value))) {
+    throw new RuntimeError('Use an account label that is separate from the credential file.');
+  }
 }

@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { access, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { runtimeChildEnv } from './child-environment';
 import { errorCode, fingerprint, hash, json, readSnapshot, renameWithRetry, RuntimeError, writeAtomically } from './files';
 import { CorruptJsonStateError, readJsonState } from './json-state';
 import { withFileLock } from './locks';
@@ -151,11 +152,11 @@ export async function syncInstalledRuntime(home = agentDeckHome()): Promise<Runt
   const active = await installedRuntime(home).catch(missingOnCorruption);
   // Older editor windows can still activate after another window installed a newer release.
   if (active && compareVersions(await bundledVersion(), active.version) < 0) return active;
-  const node = active && !(await isMissing(active.node)) ? active.node : await findStandaloneNode();
+  const node = active && !(await isMissing(active.node)) ? active.node : await findStandaloneNode(home);
   return node ? installRuntime(node, home, true) : null;
 }
 
-async function findStandaloneNode(): Promise<string | undefined> {
+async function findStandaloneNode(home: string): Promise<string | undefined> {
   const names = process.platform === 'win32' ? ['node.exe'] : ['node', 'nodejs'];
   const folders = (process.env.PATH ?? '').split(delimiter)
     .map(folder => folder.replace(/^"(.*)"$/, '$1')).filter(isAbsolute);
@@ -165,7 +166,8 @@ async function findStandaloneNode(): Promise<string | undefined> {
   for (const candidate of candidates) {
     try {
       await access(candidate, constants.X_OK);
-      const { stdout } = await promisify(execFile)(candidate, ['-p', probe], { timeout: 2000, windowsHide: true });
+      const { stdout } = await promisify(execFile)(candidate, ['-p', probe],
+        { timeout: 2000, windowsHide: true, env: runtimeChildEnv(home) });
       if (stdout.trim() === 'true') return candidate;
     } catch {
       // Try the next candidate if this executable is unavailable or cannot run.

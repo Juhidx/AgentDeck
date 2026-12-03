@@ -417,8 +417,9 @@ function parseTranscriptLine(line: string): Record<string, unknown> | undefined 
 
 async function readHubs(root: string): Promise<AntigravityHub[]> {
   try {
-    const directory = join(root, 'daemon');
-    if (!(await lstat(root)).isDirectory() || !(await lstat(directory)).isDirectory()) return [];
+    const canonical = await realpath(resolve(root));
+    const directory = join(canonical, 'daemon');
+    if (!(await lstat(canonical)).isDirectory() || !(await lstat(directory)).isDirectory()) return [];
     const candidates: AntigravityHub[] = [];
     let listed = 0;
     let examined = 0;

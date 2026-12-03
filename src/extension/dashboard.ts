@@ -14,6 +14,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private readonly accountActionRequested = new vscode.EventEmitter<unknown>();
   readonly onAccountAction = this.accountActionRequested.event;
   private view: vscode.WebviewView | undefined;
+  private viewDisposables: vscode.Disposable[] = [];
   private readonly quotas = new Map<UsageQuotaSnapshot['provider'], DashboardQuota>();
   private savedQuotas: SavedQuotasUpdate | undefined;
   private accountActionBusy = false;
@@ -31,6 +32,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   }
 
   resolveWebviewView(view: vscode.WebviewView): void {
+    this.releaseView();
     this.view = view;
     const media = vscode.Uri.joinPath(this.extensionUri, 'media');
     view.webview.options = { enableScripts: true, localResourceRoots: [media] };
@@ -50,7 +52,11 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         this.accountActionRequested.fire(request);
       }
       if (request?.type === 'select-tab' && typeof request.tab === 'string') this.activity.selectTab(request.tab);
-      if (request?.type === 'save-alert-settings') void this.activity.saveSettings(request.settings);
+      if (ready && this.view === view && request?.type === 'save-alert-settings') {
+        void this.activity.saveSettings(request.settings, reply => {
+          if (this.view === view) void view.webview.postMessage(reply);
+        });
+      }
       if (ready && this.view === view && request?.type === 'live:dismissSession') void this.activity.dismissRow(request);
     });
     const visibility = view.onDidChangeVisibility(() => {
@@ -59,15 +65,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         if (view.visible) this.publishContextTitles();
       }
     });
-    const disposal = view.onDidDispose(() => {
-      messages.dispose();
-      visibility.dispose();
-      disposal.dispose();
-      if (this.view === view) {
-        this.view = undefined;
-        this.activity.setVisible(false);
-      }
-    });
+    const disposal = view.onDidDispose(() => { if (this.view === view) this.releaseView(); });
+    this.viewDisposables = [messages, visibility, disposal];
 
     const script = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'dashboard.js'));
     const accounts = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'accounts.js'));
@@ -123,9 +122,16 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
 
   dispose(): void {
     this.titleSettings.dispose();
-    this.activity.setVisible(false);
+    this.releaseView();
+    this.activity.dispose();
     this.refreshRequested.dispose();
     this.accountActionRequested.dispose();
+  }
+
+  private releaseView(): void {
+    this.view = undefined;
+    for (const listener of this.viewDisposables.splice(0)) listener.dispose();
+    this.activity.setVisible(false);
   }
 
   private loadTitleOptions(): void {

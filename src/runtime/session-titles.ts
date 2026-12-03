@@ -4,6 +4,7 @@ import { eventIdentifier } from '../shared/events';
 import { LiveSession } from '../shared/sessions';
 import { localDirectory, object, readBoundedFile } from './files';
 import { antigravityTranscriptHomes, claudeHome, codexHome } from './paths';
+import { redactCredentials } from './private-text';
 import { listAntigravityTranscripts, readAntigravityTranscriptPrompt } from './sources/antigravity-source';
 import { listCodexRollouts, readCodexThreadNames, rolloutSessionId } from './sources/codex-source';
 
@@ -167,8 +168,7 @@ function userText(text: string): string | undefined {
 }
 
 function displayTitle(text: string, maskEmails: boolean): string {
-  let title = text.replace(/-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|$)/gi, '[redacted]');
-  title = title.replace(/\b(?:sk-[\w-]{16,}|gh[pousr]_[\w]{16,}|github_pat_[\w]{20,}|Bearer\s+[\w.-]{12,}|eyJ[\w-]+\.[\w-]+\.[\w-]+|AIza[\w-]{30,}|AKIA[A-Z\d]{16}|xox[a-z]-[\w-]{12,})\b/gi, '[redacted]');
+  let title = redactCredentials(text);
   if (maskEmails) title = title.replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]');
   // An unquoted path can include spaces, so its ending cannot be inferred safely.
   title = title.replace(/(^|[\s`"'(=])(?:[a-z]:[\\/]|\\\\|~?[\\/]|[\w.-]+[\\/])\S[\s\S]*/i, '$1[path]');

@@ -58,7 +58,6 @@ class AccountPanel {
       event.preventDefault();
       if (this.#busy || !this.#policy || !this.#autoSwitch.reportValidity()) return;
       const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes, codexDesktopRestart } = this.#autoSwitch.elements;
-      this.#policyDirty = false;
       this.#sendAction({
         type: 'accounts:patchPolicy', provider: this.#provider,
         settings: {
@@ -97,6 +96,10 @@ class AccountPanel {
   }
 
   handle(message) {
+    if (message.type === 'accounts:policySaved') {
+      if (message.provider === this.#provider) this.#policyDirty = false;
+      return;
+    }
     if (message.type === 'accounts:changed') {
       if (!this.#panel.hidden && message.provider === this.#provider) this.#readDetails();
       return;

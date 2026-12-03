@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
+const { tempDirectory } = require('./helpers/fixture.cjs');
 const { spawnSync } = require('node:child_process');
-const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
-const { tmpdir } = require('node:os');
+const { mkdir, readFile, writeFile } = require('node:fs/promises');
+
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { editAlerts, readAlerts } = require('../dist/runtime/alerts/store');
@@ -13,8 +14,7 @@ const iso = value => new Date(value).toISOString();
 const cli = resolve(__dirname, '../dist/runtime/cli.js');
 
 async function temporaryHome(t) {
-  const home = await mkdtemp(join(tmpdir(), 'AgentDeck low quota '));
-  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  const home = await tempDirectory(t, 'AgentDeck low quota ');
   return home;
 }
 

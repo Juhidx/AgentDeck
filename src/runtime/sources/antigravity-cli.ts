@@ -23,7 +23,7 @@ export class AntigravityCliQuotaSource {
   async findBinary(): Promise<string | undefined> {
     const windows = process.platform === 'win32';
     const home = homedir();
-    const paths = (process.env.PATH ?? '').split(delimiter).filter(path => isAbsolute(path));
+    const paths = (process.env.PATH ?? '').split(delimiter).map(path => path.replace(/^"(.*)"$/, '$1')).filter(isAbsolute);
     if (windows) {
       paths.push(join(process.env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'Programs', 'Antigravity', 'bin'));
     } else {

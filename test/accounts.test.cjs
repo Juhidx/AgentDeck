@@ -1,11 +1,13 @@
 const assert = require('node:assert/strict');
+const { tempDirectory } = require('./helpers/fixture.cjs');
 const { execFile, spawnSync } = require('node:child_process');
-const { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } = require('node:fs/promises');
-const { tmpdir } = require('node:os');
+const { lstat, mkdir, readdir, readFile, rename, rm, symlink, writeFile } = require('node:fs/promises');
+
 const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { promisify } = require('node:util');
 const { FileAccountVault } = require('../dist/runtime/accounts/vault');
+const { accountLabel } = require('../dist/runtime/accounts/index-store');
 const { accountDiagnostics } = require('../dist/runtime/accounts/diagnostics');
 const { CodexAccountSignIn } = require('../dist/runtime/accounts/codex-sign-in');
 const { importLegacyCodexAccounts } = require('../dist/runtime/accounts/legacy-codex');
@@ -23,8 +25,7 @@ const fakeClaudeToken = 'fixture-claude-access-token';
 const fakeClaudeRefresh = 'fixture-claude-refresh-token';
 
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), 'AgentDeck account vault '));
-  t.after(() => rm(root, { force: true, recursive: true }));
+  const root = await tempDirectory(t, 'AgentDeck account vault ');
   const home = join(root, 'vault');
   const codex = join(root, 'codex');
   const claude = join(root, 'claude');
@@ -53,6 +54,19 @@ function fromCli(result) {
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
+
+test('imported labels reject credentials from the saved sign-in and known token formats', async t => {
+  const { home, codex } = await fixture(t);
+  const vault = new FileAccountVault(new CodexCredentialFile(() => codex), home);
+  await assert.rejects(vault.importSavedCredentials([{
+    content: Buffer.from(codexCredentials()), label: `Work ${workspace}`,
+  }]), /separate from the credential file/);
+  assert.deepEqual((await vault.list()).accounts, []);
+  for (const secret of ['github_pat_' + 'a'.repeat(22), 'AIza' + 'a'.repeat(35), 'AKIA' + 'A'.repeat(16),
+    'Bearer private-fixture-token', 'xoxb-' + 'a'.repeat(16), '-----BEGIN PRIVATE KEY-----']) {
+    assert.throws(() => accountLabel(`Work ${secret}`), /without credentials/);
+  }
+});
 
 test('account diagnostics report storage and legacy conflicts without exposing credential or path data', async t => {
   const { root, home, codex, codexAuth, claudeAuth, run } = await fixture(t);

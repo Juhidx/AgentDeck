@@ -16,6 +16,7 @@ type LiveRow = LiveSession & { dismissibleAt: number };
 type ActivityMessage = { type: 'live'; rows: LiveRow[]; tree: LiveTreeNode[] } | { type: 'alerts'; snapshot: AlertSnapshot } |
   { type: 'alert-settings-saved'; settings: AlertSettings } |
   { type: 'live-error' | 'live-dismiss-error' | 'alerts-error' | 'alert-settings-error' | 'clear-titles' };
+const systemClock = { now: Date.now, set: setTimeout, clear: clearTimeout };
 
 export class ActivityPanel {
   private readonly home = agentDeckHome();
@@ -23,6 +24,8 @@ export class ActivityPanel {
   private showingAlerts = false;
   private showingLive = false;
   private reading = false;
+  private pendingPoll = false;
+  private disposed = false;
   private timer: NodeJS.Timeout | undefined;
   private eventStamp: string | undefined;
   private alertStamp: string | undefined;
@@ -32,7 +35,7 @@ export class ActivityPanel {
   private lastLiveRows: string | undefined;
   private titlesEnabled = true;
   private maskTitleEmails = true;
-  private titleReader: SessionTitleReader;
+  private titleReader: SessionTitleReader | undefined;
   private titleGeneration = 0;
   private nextTitleRead = 0;
   private contextVersion = 0;
@@ -42,14 +45,19 @@ export class ActivityPanel {
   constructor(
     private readonly send: (message: ActivityMessage) => void,
     private readonly antigravityRoots = antigravityTranscriptHomes,
-    private readonly supplemental = new SupplementalSessionReader(new AntigravitySubagentReader(antigravityRoots)),
+    private supplemental: Pick<SupplementalSessionReader, 'read'> | undefined =
+      new SupplementalSessionReader(new AntigravitySubagentReader(antigravityRoots)),
+    private readonly clock = systemClock,
   ) {
     this.titleReader = new SessionTitleReader(true, antigravityRoots);
   }
 
   setVisible(visible: boolean): void {
+    if (this.disposed) return;
     this.watching = visible;
-    clearTimeout(this.timer);
+    this.clock.clear(this.timer);
+    this.timer = undefined;
+    if (!visible) this.pendingPoll = false;
     if (visible) {
       this.eventStamp = undefined;
       this.lastLiveRows = undefined;
@@ -60,6 +68,7 @@ export class ActivityPanel {
   }
 
   selectTab(tab: string): void {
+    if (this.disposed) return;
     this.showingAlerts = tab === 'alerts';
     const live = tab === 'live';
     if (live !== this.showingLive) {
@@ -79,6 +88,7 @@ export class ActivityPanel {
   }
 
   resetTitles(): void {
+    if (this.disposed) return;
     this.titleGeneration++;
     this.titles.clear();
     this.titleReader = new SessionTitleReader(this.maskTitleEmails, this.antigravityRoots);
@@ -90,13 +100,14 @@ export class ActivityPanel {
   }
 
   async readTitles(candidates: readonly TitleCandidate[]): Promise<Map<string, string> | undefined> {
-    if (!this.titlesEnabled) return;
+    if (!this.titlesEnabled || !this.titleReader) return;
     const generation = this.titleGeneration;
     const matches = await this.titleReader.read(candidates);
     if (generation === this.titleGeneration) return matches;
   }
 
   updateContext(snapshot: AntigravityQuotaSnapshot | ClaudeQuotaSnapshot | CodexQuotaSnapshot): void {
+    if (this.disposed) return;
     const context = snapshot.status === 'available' ? snapshot.context : undefined;
     const readings = context ? 'conversations' in context ? context.conversations : [context] : [];
     const next = new Map<string, number>();
@@ -110,17 +121,17 @@ export class ActivityPanel {
     if (this.watching && this.showingLive) void this.poll();
   }
 
-  async saveSettings(update: unknown): Promise<void> {
+  async saveSettings(update: unknown, reply = this.send): Promise<void> {
+    if (this.disposed) return;
     try {
       const settings = await updateAlertSettings(update, this.home);
-      await startQuotaResetWatcher(this.home).catch(() => undefined);
+      if (this.disposed) return;
+      void startQuotaResetWatcher(this.home).catch(() => undefined);
       this.alertStamp = undefined;
-      if (this.watching) {
-        this.send({ type: 'alert-settings-saved', settings });
-        await this.poll();
-      }
+      reply({ type: 'alert-settings-saved', settings });
+      await this.poll();
     } catch {
-      if (this.watching) this.send({ type: 'alert-settings-error' });
+      if (!this.disposed) reply({ type: 'alert-settings-error' });
     }
   }
 
@@ -129,7 +140,7 @@ export class ActivityPanel {
     if (!this.watching || !this.showingLive || typeof provider !== 'string' || typeof sessionId !== 'string') return;
     const row = this.liveRows.get(`${provider}:${sessionId}`);
     if (!row || row.provider !== provider || row.sessionId !== sessionId ||
-        row.last.occurredAt !== lastOccurredAt || row.dismissibleAt > Date.now()) return;
+        row.last.occurredAt !== lastOccurredAt || row.dismissibleAt > this.clock.now()) return;
     try {
       await dismissSession(row, this.home);
       await this.poll();
@@ -138,16 +149,38 @@ export class ActivityPanel {
     }
   }
 
+  dispose(): void {
+    this.setVisible(false);
+    this.disposed = true;
+    this.titleGeneration++;
+    this.titleReader = undefined;
+    this.supplemental = undefined;
+    this.liveRows.clear();
+    this.contexts.clear();
+    this.titles.clear();
+    this.supplementalRows = [];
+    this.lastLiveRows = undefined;
+  }
+
   private async poll(): Promise<void> {
-    if (!this.watching || this.reading) return;
+    if (!this.watching) return;
+    if (this.reading) {
+      this.pendingPoll = true;
+      return;
+    }
     this.reading = true;
-    clearTimeout(this.timer);
+    this.clock.clear(this.timer);
     try {
       await this.updateLive();
       if (this.watching && this.showingAlerts) await this.updateAlerts();
     } finally {
       this.reading = false;
-      if (this.watching) this.timer = setTimeout(() => { void this.poll(); }, 1500);
+      const again = this.pendingPoll;
+      this.pendingPoll = false;
+      if (this.watching) {
+        if (again) void this.poll();
+        else this.timer = this.clock.set(() => { void this.poll(); }, 1500);
+      }
     }
   }
 
@@ -157,7 +190,7 @@ export class ActivityPanel {
       const liveTab = this.showingLive;
       await this.updateSupplemental();
       const showTitles = liveTab && this.titlesEnabled;
-      const readTitles = showTitles && Date.now() >= this.nextTitleRead;
+      const readTitles = showTitles && this.clock.now() >= this.nextTitleRead;
       if (next === this.eventStamp && !readTitles) return;
       const generation = this.titleGeneration;
       const rows = await readSessions(this.home, this.supplementalRows);
@@ -187,9 +220,10 @@ export class ActivityPanel {
   }
 
   private async updateSupplemental(): Promise<void> {
-    if (Date.now() < this.nextSupplementalRead) return;
+    if (!this.supplemental || this.clock.now() < this.nextSupplementalRead) return;
     const rows = await this.supplemental.read();
-    this.nextSupplementalRead = Date.now() + (this.showingLive ? 3000 : 10_000);
+    if (this.disposed) return;
+    this.nextSupplementalRead = this.clock.now() + (this.showingLive ? 3000 : 10_000);
     if (JSON.stringify(this.supplementalRows) === JSON.stringify(rows)) return;
     this.supplementalRows = rows;
     this.eventStamp = undefined;
@@ -201,7 +235,7 @@ export class ActivityPanel {
     if (!matches) return;
     this.titles.clear();
     for (const [key, title] of matches) this.titles.set(key, title);
-    this.nextTitleRead = Date.now() + 5000;
+    this.nextTitleRead = this.clock.now() + 5000;
   }
 
   private async updateAlerts(): Promise<void> {
