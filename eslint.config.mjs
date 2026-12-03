@@ -12,18 +12,22 @@ const unusedOptions = {
 };
 
 export default defineConfig([
+  { ignores: ['dist/**'] },
   {
     files: ['src/**/*.ts'],
     extends: [js.configs.recommended, tseslint.configs.recommended],
     languageOptions: { globals: globals.node },
     rules: {
-      // The standalone runtime loads provider and transport modules on demand.
-      '@typescript-eslint/no-require-imports': 'off',
       '@typescript-eslint/no-unused-vars': ['error', unusedOptions],
     },
   },
   {
-    files: ['scripts/*.cjs', 'test/**/*.cjs'],
+    files: ['src/runtime/**/*.ts'],
+    // The standalone runtime loads provider and transport modules on demand.
+    rules: { '@typescript-eslint/no-require-imports': 'off' },
+  },
+  {
+    files: ['scripts/**/*.cjs', 'test/**/*.cjs'],
     extends: [js.configs.recommended],
     languageOptions: { sourceType: 'commonjs', globals: globals.node },
     rules: { 'no-unused-vars': ['error', unusedOptions] },
