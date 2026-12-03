@@ -1,17 +1,15 @@
 import { execFile } from 'node:child_process';
-import { constants } from 'node:fs';
-import { access, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { delimiter, isAbsolute, join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { validBearer } from '../../shared/validation';
+import { findExecutable, pathDirectories } from '../executables';
 import { object } from '../files';
-import { UsageResponse, readProviderJson, usageRequestTimeoutMs, usageResponseLimit, usageTimestamp, validBearer } from './provider-usage';
+import { providerRequestTimeoutMs, providerResponseLimit } from '../http';
+import { useClaudeKeychain } from '../paths';
+import { UsageResponse, readProviderJson, usageTimestamp } from './provider-usage';
 
 export const claudeUsageUrl = 'https://api.anthropic.com/api/oauth/usage';
 export const claudeGrantUsageUrl = `${claudeUsageUrl}?cedar_ember=1`;
-
-export function useClaudeKeychain(profile: string, platform = process.platform, home = homedir()): boolean {
-  return platform === 'darwin' && resolve(profile).toLowerCase() === resolve(home, '.claude').toLowerCase();
-}
 
 export async function readClaudeCredentials(profile: string, {
   platform = process.platform, home = homedir(), readKeychain = readDefaultKeychain, clock = Date.now,
@@ -28,7 +26,7 @@ export async function readClaudeCredentials(profile: string, {
 async function readDefaultKeychain(): Promise<unknown> {
   const raw = await new Promise<string | undefined>(resolveOutput => {
     execFile('/usr/bin/security', ['find-generic-password', '-s', 'Claude Code-credentials', '-w'], {
-      cwd: homedir(), encoding: 'utf8', timeout: 3000, maxBuffer: usageResponseLimit,
+      cwd: homedir(), encoding: 'utf8', timeout: 3000, maxBuffer: providerResponseLimit,
     }, (error, stdout) => resolveOutput(error ? undefined : stdout));
   });
   try {
@@ -44,10 +42,10 @@ export async function curlClaudeUsage(url: string, headers: Record<string, strin
   if (!executable || signal?.aborted) return { status: 0 };
   const raw = await new Promise<string | undefined>(resolveOutput => {
     const child = execFile(executable, [
-      '--disable', '--silent', '--proto', '=https', '--max-time', '5', '--max-filesize', String(usageResponseLimit),
+      '--disable', '--silent', '--proto', '=https', '--max-time', '5', '--max-filesize', String(providerResponseLimit),
       '--request', 'GET', '--header', '@-', '--write-out', '\n%{http_code}\n%header{retry-after}', '--url', url,
-    ], { cwd: homedir(), encoding: 'utf8', timeout: usageRequestTimeoutMs + 500,
-      maxBuffer: usageResponseLimit + 512, windowsHide: true, ...(signal && { signal }) },
+    ], { cwd: homedir(), encoding: 'utf8', timeout: providerRequestTimeoutMs + 500,
+      maxBuffer: providerResponseLimit + 512, windowsHide: true, ...(signal && { signal }) },
     (error, stdout) => resolveOutput(error ? undefined : stdout));
     child.stdin?.on('error', () => undefined);
     child.stdin?.end(Object.entries(headers).map(([name, value]) => `${name}: ${value}\n`).join(''));
@@ -73,15 +71,5 @@ async function findCurl(): Promise<string | undefined> {
   const windows = process.platform === 'win32';
   const name = windows ? 'curl.exe' : 'curl';
   const fallback = windows ? join(process.env.SystemRoot || 'C:\\Windows', 'System32') : '/usr/bin';
-  const directories = (process.env.PATH ?? '').split(delimiter).map(path => path.replace(/^"(.*)"$/, '$1'));
-  for (const directory of new Set([...directories, fallback].filter(isAbsolute))) {
-    const path = join(directory, name);
-    try {
-      if (!(await stat(path)).isFile()) continue;
-      await access(path, constants.X_OK);
-      return path;
-    } catch {
-      // Check the next installed candidate.
-    }
-  }
+  return findExecutable([...pathDirectories(), fallback], [name]);
 }

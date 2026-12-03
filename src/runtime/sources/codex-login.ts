@@ -1,10 +1,9 @@
 import { spawn } from 'node:child_process';
-import { constants } from 'node:fs';
-import { access, realpath, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { sanitizedChildEnv } from '../child-environment';
+import { executablePath, pathDirectories } from '../executables';
 import { RuntimeError } from '../files';
 
 const loginTimeoutMs = 10 * 60_000;
@@ -53,36 +52,23 @@ function isolatedLoginEnvironment(profile: string): NodeJS.ProcessEnv {
 async function findCodexBinary(): Promise<string | undefined> {
   const windows = process.platform === 'win32';
   const name = windows ? 'codex.exe' : 'codex';
-  const directories = (process.env.PATH ?? '').split(delimiter)
-    .map(directory => windows ? directory.trim().replace(/^"(.*)"$/, '$1') : directory)
-    .filter(directory => isAbsolute(directory));
+  const directories = pathDirectories();
   if (windows) {
     directories.push(join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'Programs', 'OpenAI', 'Codex', 'bin'));
   } else {
     directories.push(join(homedir(), '.local', 'bin'));
   }
   for (const directory of new Set(directories)) {
-    const direct = await executable(join(directory, name));
+    const direct = await executablePath(join(directory, name), true);
     if (direct && basename(direct) === name) return direct;
     // npm points at a JavaScript launcher. Run its native binary directly so cancelling
     // also stops the OAuth callback server, including on Windows.
-    const launcher = windows ? await executable(join(directory, 'node_modules', '@openai', 'codex', 'bin', 'codex.js')) : direct;
+    const launcher = windows ? await executablePath(join(directory, 'node_modules', '@openai', 'codex', 'bin', 'codex.js'), true) : direct;
     if (launcher && basename(launcher).toLowerCase() === 'codex.js') {
       const native = await npmCodexBinary(launcher, name);
       if (native) return native;
     }
     if (direct && basename(direct).toLowerCase() !== 'codex.js') return direct;
-  }
-}
-
-async function executable(path: string): Promise<string | undefined> {
-  try {
-    const target = await realpath(path);
-    if (!(await stat(target)).isFile()) return;
-    if (process.platform !== 'win32') await access(target, constants.X_OK);
-    return target;
-  } catch {
-    // Check the next installed candidate.
   }
 }
 
@@ -101,7 +87,7 @@ async function npmCodexBinary(launcher: string, name: string): Promise<string | 
   }
   for (const root of roots) {
     for (const directory of ['bin', 'codex']) {
-      const native = await executable(join(root, 'vendor', target, directory, name));
+      const native = await executablePath(join(root, 'vendor', target, directory, name), true);
       if (native) return native;
     }
   }

@@ -1,10 +1,12 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { AccountSummary, AutoSwitchPolicy, isDesktopRestartMode, MultiAccountProvider, ProviderAccountsState } from '../../shared/accounts';
+import { AccountSummary, AutoSwitchPolicy, isSavedAccountId, MultiAccountProvider, ProviderAccountsState } from '../../shared/accounts';
 import { json, object, quarantineCorruptFile, RuntimeError, writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
-import { redactCredentials } from '../private-text';
+import { safeAccountLabel } from '../private-text';
+import { isoTimestamp, percentage } from '../../shared/validation';
 import { accountDirectory, readAccountFile } from './private-files';
+import { accountProviderPolicies } from './provider-policy';
 
 const indexLimit = 512 * 1024;
 const keySize = 32;
@@ -111,8 +113,8 @@ export class AccountIndexStore {
 }
 
 export function accountLabel(input: string): string {
-  const clean = input.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim().replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]');
-  if (!clean || Array.from(clean).length > 80 || redactCredentials(clean) !== clean) {
+  const clean = safeAccountLabel(input);
+  if (!clean) {
     throw new RuntimeError('Use an account label of 1 to 80 characters without credentials.');
   }
   return clean;
@@ -127,7 +129,7 @@ export function accountPlan(value: unknown): string | undefined {
 function defaultPolicy(provider: MultiAccountProvider): AutoSwitchPolicy {
   return {
     enabled: false, weeklyRemainingThreshold: 5, lockDurationMinutes: 30,
-    ...(provider === 'codex' && { codexBackgroundTokenRefresh: false, codexDesktopRestart: 'manual' }),
+    ...accountProviderPolicies[provider].defaults,
   };
 }
 
@@ -139,22 +141,9 @@ function parsePolicy(input: unknown, provider: MultiAccountProvider): AutoSwitch
       (policy.fiveHourRemainingThreshold !== undefined && !percentage(policy.fiveHourRemainingThreshold))) return;
   const { enabled, weeklyRemainingThreshold, lockDurationMinutes, fiveHourRemainingThreshold } = policy;
   const result: AutoSwitchPolicy = { enabled, weeklyRemainingThreshold, lockDurationMinutes,
-    ...(fiveHourRemainingThreshold !== undefined && { fiveHourRemainingThreshold }) };
-  if (provider === 'codex') {
-    if (typeof policy.codexBackgroundTokenRefresh === 'boolean') result.codexBackgroundTokenRefresh = policy.codexBackgroundTokenRefresh;
-    if (isDesktopRestartMode(policy.codexDesktopRestart)) result.codexDesktopRestart = policy.codexDesktopRestart;
-  }
+    ...(fiveHourRemainingThreshold !== undefined && { fiveHourRemainingThreshold }),
+    ...accountProviderPolicies[provider].parseFields?.(policy) };
   return result;
-}
-
-function percentage(value: unknown): value is number {
-  return typeof value === 'number' && value >= 0 && value <= 100;
-}
-
-function date(value: unknown): string | undefined {
-  if (typeof value !== 'string') return;
-  const millis = Date.parse(value);
-  if (Number.isFinite(millis)) return new Date(millis).toISOString();
 }
 
 function parseState(value: Record<string, unknown> | undefined, provider: MultiAccountProvider): ProviderAccountsState | undefined {
@@ -164,7 +153,7 @@ function parseState(value: Record<string, unknown> | undefined, provider: MultiA
   if (!policy) return;
   const accounts: AccountSummary[] = [];
   const seen = new Set<string>();
-  const lockUntil = date(value.lockUntil);
+  const lockUntil = isoTimestamp(value.lockUntil);
   for (const item of value.accounts) {
     const account = parseAccount(item, provider);
     if (!account || seen.has(account.accountId)) return;
@@ -179,10 +168,6 @@ function parseState(value: Record<string, unknown> | undefined, provider: MultiA
   };
 }
 
-export function isSavedAccountId(value: unknown): value is string {
-  return typeof value === 'string' && /^acct_[a-z\d_-]{1,90}$/.test(value);
-}
-
 export function identityFor(key: Buffer, identity: string): string {
   return `acct_${createHmac('sha256', key).update(identity).digest('hex').slice(0, 32)}`;
 }
@@ -194,11 +179,10 @@ function parseAccount(input: unknown, provider: MultiAccountProvider): AccountSu
       typeof value.resetGrantCount !== 'number' || !Number.isSafeInteger(value.resetGrantCount) || value.resetGrantCount < 0) return;
   const { accountId, storageMode, authState, resetGrantCount } = value;
   if (storageMode !== 'vault-file' && storageMode !== 'macos-keychain' && storageMode !== 'hub-managed') return;
-  if (provider === 'antigravity' ? storageMode !== 'hub-managed' :
-    storageMode !== 'vault-file' && (provider !== 'claude' || storageMode !== 'macos-keychain')) return;
+  if (!accountProviderPolicies[provider].storageModes.includes(storageMode)) return;
   if (authState !== 'ok' && authState !== 'expired' && authState !== 'missing' && authState !== 'unsupported') return;
   const planTier = accountPlan(value.planTier);
-  const lastObservedAt = date(value.lastObservedAt);
+  const lastObservedAt = isoTimestamp(value.lastObservedAt);
   try {
     return { provider, accountId, label: accountLabel(value.label), storageMode, authState, resetGrantCount, isActive: false,
       ...(planTier && { planTier }), ...(lastObservedAt && { lastObservedAt }) };

@@ -1,4 +1,5 @@
 import { AntigravityQuotaPool, AntigravityQuotaSnapshot, AntigravityQuotaWindow } from '../../shared/quotas';
+import { zonedIsoTimestamp } from '../../shared/validation';
 import { object } from '../files';
 import { AntigravityHubAccount, antigravityIdentity } from '../sources/antigravity-source';
 
@@ -37,7 +38,7 @@ export function normalizeAntigravityQuota(payload: unknown, now = Date.now()): A
       const left = bucket.remainingFraction;
       if (!durationMinutes || typeof left !== 'number' || !Number.isFinite(left) || left < 0 || left > 1) continue;
       windows.push({ pool, kind: durationMinutes === 300 ? 'primary' : 'secondary', durationMinutes,
-        usedPercent: Math.round((1 - left) * 1000) / 10, resetsAt: isoTime(bucket.resetTime) ?? null });
+        usedPercent: Math.round((1 - left) * 1000) / 10, resetsAt: zonedIsoTimestamp(bucket.resetTime) ?? null });
     }
   }
   return quotaSnapshot(windows, new Date(now).toISOString());
@@ -77,12 +78,6 @@ function windowMinutes(value: unknown): 300 | 10_080 | undefined {
   if (value === '604800s' || /\b(?:weekly|7[ -]*d(?:ay)?s?)\b/i.test(value)) return 10_080;
 }
 
-function isoTime(value: unknown): string | undefined {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(value)) return;
-  const time = Date.parse(value);
-  if (Number.isFinite(time)) return new Date(time).toISOString();
-}
-
 function quotaSnapshot(windows: AntigravityQuotaWindow[], observedAt: string): AntigravityQuotaSnapshot {
   const distinct = new Map<string, AntigravityQuotaWindow | null>();
   for (const window of windows) {
@@ -100,7 +95,7 @@ export function parseAntigravitySnapshot(raw: unknown): AntigravityQuotaSnapshot
   const value = object(raw);
   if (value?.provider !== 'antigravity') return;
   if (value.status === 'unavailable') return unavailable;
-  const observedAt = isoTime(value.observedAt);
+  const observedAt = zonedIsoTimestamp(value.observedAt);
   if (value.status !== 'available' || !observedAt || !Array.isArray(value.windows) || value.windows.length > 4) return;
   const windows: AntigravityQuotaWindow[] = [];
   for (const entry of value.windows) {
@@ -108,7 +103,7 @@ export function parseAntigravitySnapshot(raw: unknown): AntigravityQuotaSnapshot
     if (!window) return;
     const { pool, kind, durationMinutes, usedPercent } = window;
     const expectedDuration = kind === 'primary' ? 300 : 10_080;
-    const resetsAt = window.resetsAt === null ? null : isoTime(window.resetsAt);
+    const resetsAt = window.resetsAt === null ? null : zonedIsoTimestamp(window.resetsAt);
     if ((pool !== 'gemini' && pool !== 'claude-gpt') ||
         (kind !== 'primary' && kind !== 'secondary') ||
         durationMinutes !== expectedDuration ||

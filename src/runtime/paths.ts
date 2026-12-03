@@ -1,20 +1,45 @@
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 
 export function codexHome(): string {
-  return resolve(process.env.CODEX_HOME || join(homedir(), '.codex'));
+  return configuredHome(process.env.CODEX_HOME, join(homedir(), '.codex'));
 }
 
 export function claudeHome(): string {
-  return resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'));
+  return claudeHomes()[0];
+}
+
+export function claudeHomes(env = process.env, home = homedir(), platform = process.platform): [string, ...string[]] {
+  const explicit = (env.CLAUDE_CONFIG_DIR ?? '').split(',').map(path => path.trim()).filter(Boolean).map(path => resolve(path));
+  const seen = new Set<string>();
+  const caseInsensitive = platform === 'win32' || platform === 'darwin';
+  const [primary, ...additional] = explicit.filter(path => {
+    const key = caseInsensitive ? path.toLowerCase() : path;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  if (primary) return [primary, ...additional];
+  // Keep the existing default primary for commands that operate on one profile.
+  const override = env.XDG_CONFIG_HOME?.trim() ?? '';
+  const xdg = isAbsolute(override) ? resolve(override) : join(home, '.config');
+  return [resolve(home, '.claude'), join(xdg, 'claude')];
+}
+
+export function useClaudeKeychain(profile: string, platform = process.platform, home = homedir()): boolean {
+  return platform === 'darwin' && resolve(profile).toLowerCase() === resolve(home, '.claude').toLowerCase();
 }
 
 export function cursorHome(): string {
-  return resolve(process.env.CURSOR_HOME || join(homedir(), '.cursor'));
+  return configuredHome(process.env.CURSOR_HOME, join(homedir(), '.cursor'));
 }
 
 export function kimiHome(): string {
-  return resolve(process.env.KIMI_CODE_HOME || join(homedir(), '.kimi-code'));
+  return configuredHome(process.env.KIMI_CODE_HOME, join(homedir(), '.kimi-code'));
+}
+
+export function antigravityConfigDirectory(): string {
+  return configuredHome(process.env.ANTIGRAVITY_CONFIG_DIR, join(homedir(), '.gemini', 'config'));
 }
 
 export function antigravityHomes(override = process.env.ANTIGRAVITY_HOME ?? ''): string[] {
@@ -31,9 +56,13 @@ export function antigravityTranscriptHomes(override = process.env.ANTIGRAVITY_HO
 }
 
 export function agentDeckHome(): string {
-  return resolve(process.env.AGENTDECK_HOME || join(homedir(), '.agentdeck'));
+  return configuredHome(process.env.AGENTDECK_HOME, join(homedir(), '.agentdeck'));
 }
 
 export function fleetDir(): string {
-  return resolve(process.env.FLEET_DIR || join(homedir(), '.fleet'));
+  return configuredHome(process.env.FLEET_DIR, join(homedir(), '.fleet'));
+}
+
+function configuredHome(override: string | undefined, fallback: string): string {
+  return resolve(override?.trim() || fallback);
 }

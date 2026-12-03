@@ -1,19 +1,21 @@
 import * as vscode from 'vscode';
-import { object } from '../runtime/files';
 import { titleKey } from '../runtime/session-titles';
-import { AccountPanelMessage } from '../shared/accounts';
-import { AccountQuotaCardSnapshot, QuotaPace, QuotaSample, SavedQuotasUpdate, UsageQuotaSnapshot,
-  calculateQuotaPace, quotaSeriesKey } from '../shared/quotas';
+import { multiAccountProviders } from '../shared/accounts';
+import { PROVIDER_CATALOG } from '../shared/providers';
+import { AccountQuotaCardSnapshot, QuotaPace, QuotaSample, UsageQuotaSnapshot, calculateQuotaPace, quotaSeriesKey } from '../shared/quotas';
+import { AccountPanelMessage, AccountPanelRequest, ContextTitleProvider, DashboardQuota, ExtensionToWebview,
+  parseWebviewMessage, SavedQuotasUpdate } from '../shared/rpc';
+import { object } from '../shared/validation';
 import { ActivityPanel } from './activity';
-
-type DashboardQuota = UsageQuotaSnapshot & { pace?: Partial<Record<string, QuotaPace>> };
+import { errorFeedback } from './ui-feedback';
 
 export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable {
   private readonly refreshRequested = new vscode.EventEmitter<void>();
   readonly onRefresh = this.refreshRequested.event;
-  private readonly accountActionRequested = new vscode.EventEmitter<unknown>();
+  private readonly accountActionRequested = new vscode.EventEmitter<AccountPanelRequest>();
   readonly onAccountAction = this.accountActionRequested.event;
   private view: vscode.WebviewView | undefined;
+  private viewReady = false;
   private viewDisposables: vscode.Disposable[] = [];
   private readonly quotas = new Map<UsageQuotaSnapshot['provider'], DashboardQuota>();
   private savedQuotas: SavedQuotasUpdate | undefined;
@@ -25,9 +27,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   });
 
   constructor(private readonly extensionUri: vscode.Uri, antigravityRoots: () => string[]) {
-    this.activity = new ActivityPanel(message => {
-      if (this.view) void this.view.webview.postMessage(message);
-    }, antigravityRoots);
+    this.activity = new ActivityPanel(message => this.post(message), antigravityRoots);
     this.loadTitleOptions();
   }
 
@@ -36,31 +36,9 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     this.view = view;
     const media = vscode.Uri.joinPath(this.extensionUri, 'media');
     view.webview.options = { enableScripts: true, localResourceRoots: [media] };
-    let ready = false;
-    const messages = view.webview.onDidReceiveMessage((message: unknown) => {
-      if (message === 'ready') {
-        ready = true;
-        this.sendSnapshot();
-        this.activity.setVisible(view.visible);
-      }
-      if (message === 'copilot-sign-in') void vscode.commands.executeCommand('agentDeck.copilot.signIn');
-      if (message === 'title-settings') void vscode.commands.executeCommand('workbench.action.openSettings', 'agentDeck.live');
-      const request = object(message);
-      if (request?.type === 'quotas:refresh') this.refreshRequested.fire();
-      if (ready && this.view === view &&
-          (request?.type === 'accounts:action' || request?.type === 'accounts:read' || request?.type === 'accounts:patchPolicy')) {
-        this.accountActionRequested.fire(request);
-      }
-      if (request?.type === 'select-tab' && typeof request.tab === 'string') this.activity.selectTab(request.tab);
-      if (ready && this.view === view && request?.type === 'save-alert-settings') {
-        void this.activity.saveSettings(request.settings, reply => {
-          if (this.view === view) void view.webview.postMessage(reply);
-        });
-      }
-      if (ready && this.view === view && request?.type === 'live:dismissSession') void this.activity.dismissRow(request);
-    });
+    const messages = view.webview.onDidReceiveMessage((message: unknown) => this.receive(view, message));
     const visibility = view.onDidChangeVisibility(() => {
-      if (this.view === view && ready) {
+      if (this.view === view && this.viewReady) {
         this.activity.setVisible(view.visible);
         if (view.visible) this.publishContextTitles();
       }
@@ -75,6 +53,70 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     view.webview.html = dashboardHtml(view.webview.cspSource, script.toString(), accounts.toString(), activity.toString(), style.toString());
   }
 
+  private receive(view: vscode.WebviewView, input: unknown): void {
+    if (this.view !== view) return;
+    const request = parseWebviewMessage(input);
+    if (request?.type === 'ready') {
+      this.viewReady = true;
+      this.activity.selectTab(request.tab ?? 'quotas');
+      this.sendSnapshot();
+      this.activity.setVisible(view.visible);
+      return;
+    }
+    if (!this.viewReady) return;
+    if (!request) {
+      this.rejectRequest(object(input)?.type);
+      return;
+    }
+    switch (request.type) {
+      case 'quotas:refresh':
+        this.refreshRequested.fire();
+        break;
+      case 'accounts:action':
+      case 'accounts:read':
+      case 'accounts:patchPolicy':
+        this.accountActionRequested.fire(request);
+        break;
+      case 'tab:select':
+        this.activity.selectTab(request.tab);
+        break;
+      case 'alerts:saveSettings':
+        void this.activity.saveSettings(request.settings, reply => this.post(reply, view));
+        break;
+      case 'live:dismissSession':
+        void this.activity.dismissRow(request);
+        break;
+      case 'copilot:signIn':
+        void Promise.resolve(vscode.commands.executeCommand('agentDeck.copilot.signIn')).catch(error =>
+          this.post(errorFeedback('copilot', 'Could not connect to GitHub.', error), view));
+        break;
+      case 'live:titleSettings':
+        void Promise.resolve(vscode.commands.executeCommand('workbench.action.openSettings', 'agentDeck.live')).catch(error =>
+          this.post(errorFeedback('live', 'Could not open chat title settings.', error), view));
+        break;
+    }
+  }
+
+  private rejectRequest(type: unknown): void {
+    if (type === 'alerts:saveSettings') {
+      this.post(errorFeedback('alerts:settings', 'Could not save invalid alert settings.'));
+    } else if (type === 'accounts:read') {
+      this.post({ type: 'accounts:readRejected' });
+    } else if (type === 'accounts:action' || type === 'accounts:patchPolicy') {
+      this.post(errorFeedback('accounts', 'Invalid account request.'));
+      this.post({ type: 'accounts:busy', busy: this.accountActionBusy });
+    }
+  }
+
+  private post(message: ExtensionToWebview, view = this.view): void {
+    if (!view || view !== this.view || !this.viewReady) return;
+    try {
+      void Promise.resolve(view.webview.postMessage(message)).catch(() => undefined);
+    } catch {
+      // The editor can dispose the backed webview while a message is in flight.
+    }
+  }
+
   updateSavedAccounts(readings: { card: AccountQuotaCardSnapshot; history: QuotaSample[] }[]): void {
     const cards = readings.map(({ card, history }) => {
       const pace: Partial<Record<string, QuotaPace>> = {};
@@ -87,7 +129,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       return { ...card, pace };
     });
     this.savedQuotas = { type: 'quotas:update', cards, updatedAt: new Date().toISOString() };
-    if (this.view) void this.view.webview.postMessage(this.savedQuotas);
+    this.post(this.savedQuotas);
   }
 
   update(snapshot: UsageQuotaSnapshot, history: readonly QuotaSample[] = []): void {
@@ -106,18 +148,18 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     }
     const message = { ...snapshot, pace };
     this.quotas.set(snapshot.provider, message);
-    if (this.view) void this.view.webview.postMessage(message);
+    this.post({ type: 'quotas:profile', snapshot: message });
     if (snapshot.provider !== 'copilot') this.activity.updateContext(snapshot);
     if (snapshot.provider === 'codex' || snapshot.provider === 'antigravity') this.publishContextTitles(snapshot.provider);
   }
 
-  refreshFailed(): void {
-    if (this.view) void this.view.webview.postMessage({ type: 'quota-refresh-failed' });
+  refreshFailed(error: unknown): void {
+    this.post(errorFeedback('quotas', 'Quota refresh failed. Try again.', error));
   }
 
   publishAccountMessage(message: AccountPanelMessage): void {
     if (message.type === 'accounts:busy') this.accountActionBusy = message.busy;
-    if (this.view) void this.view.webview.postMessage(message);
+    this.post(message);
   }
 
   dispose(): void {
@@ -129,6 +171,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   }
 
   private releaseView(): void {
+    this.viewReady = false;
     this.view = undefined;
     for (const listener of this.viewDisposables.splice(0)) listener.dispose();
     this.activity.setVisible(false);
@@ -141,13 +184,13 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   }
 
   private sendSnapshot(): void {
-    if (this.view) for (const snapshot of this.quotas.values()) void this.view.webview.postMessage(snapshot);
-    if (this.view && this.savedQuotas) void this.view.webview.postMessage(this.savedQuotas);
+    for (const snapshot of this.quotas.values()) this.post({ type: 'quotas:profile', snapshot });
+    if (this.savedQuotas) this.post(this.savedQuotas);
     this.publishAccountMessage({ type: 'accounts:busy', busy: this.accountActionBusy });
     this.publishContextTitles();
   }
 
-  private publishContextTitles(provider?: 'codex' | 'antigravity'): void {
+  private publishContextTitles(provider?: ContextTitleProvider): void {
     if (!provider) {
       this.publishContextTitles('codex');
       this.publishContextTitles('antigravity');
@@ -155,7 +198,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     }
     const view = this.view;
     const snapshot = this.quotas.get(provider);
-    if (!view?.visible || !snapshot || (snapshot.provider !== 'codex' && snapshot.provider !== 'antigravity') ||
+    if (!this.viewReady || !view?.visible || !snapshot || (snapshot.provider !== 'codex' && snapshot.provider !== 'antigravity') ||
         snapshot.status !== 'available' || !snapshot.context) return;
     const candidates = snapshot.context.conversations.map(({ sessionId }) => ({ provider, sessionId }));
     void this.activity.readTitles(candidates).then(matches => {
@@ -164,12 +207,17 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         const title = matches.get(titleKey(candidate));
         return title ? [[candidate.sessionId, title]] : [];
       });
-      void view.webview.postMessage({ type: 'context-titles', provider, titles: Object.fromEntries(entries) });
+      this.post({ type: 'quotas:contextTitles', provider, titles: Object.fromEntries(entries) }, view);
     }).catch(() => undefined);
   }
 }
 
 function dashboardHtml(source: string, script: string, accounts: string, activity: string, style: string): string {
+  const providerData = encodeURIComponent(JSON.stringify(PROVIDER_CATALOG));
+  const accountButtons = multiAccountProviders.map((provider, index) =>
+    `<button type="button" data-provider="${provider}" aria-pressed="${index === 0}">${PROVIDER_CATALOG[provider].name}</button>`).join('\n');
+  const liveButtons = Object.values(PROVIDER_CATALOG).map(({ id, name, shortName }) =>
+    `<button type="button" data-provider="${id}" aria-pressed="false">${id === 'copilot' ? shortName : name}</button>`).join('\n');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -182,7 +230,7 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
   <script src="${activity}" defer></script>
   <title>AgentDeck</title>
 </head>
-<body>
+<body data-provider-catalog="${providerData}">
   <nav role="tablist" aria-label="AgentDeck sections">
     <button id="tab-quotas" type="button" role="tab" aria-controls="quotas" aria-selected="true">Quotas</button>
     <button id="tab-live" type="button" role="tab" aria-controls="live" aria-selected="false" tabindex="-1">Live <span id="live-count" class="badge" hidden></span></button>
@@ -197,35 +245,33 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
           <button id="open-accounts" class="account-control" type="button" aria-controls="accounts-panel" aria-expanded="false">Accounts</button>
         </div></header>
         <p id="refresh-feedback" class="muted" role="status" hidden></p>
-        <h3>Codex</h3>
+        <h3>${PROVIDER_CATALOG.codex.name}</h3>
         <div id="codex-saved-quotas" class="saved-quotas"></div>
         <h4 id="codex-profile-heading" hidden>Local profile</h4>
         <div id="quota-reading">Reading local session logs…</div>
-        <h3>Claude Code</h3>
+        <h3>${PROVIDER_CATALOG.claude.name}</h3>
         <div id="claude-saved-quotas" class="saved-quotas"></div>
         <h4 id="claude-profile-heading" hidden>Local profile</h4>
         <div id="claude-quota-reading">Reading local status line data…</div>
         <section id="copilot-quota" aria-labelledby="copilot-heading" hidden>
-          <h3 id="copilot-heading">GitHub Copilot</h3>
+          <h3 id="copilot-heading">${PROVIDER_CATALOG.copilot.name}</h3>
           <div id="copilot-quota-reading"></div>
         </section>
         <section id="antigravity-quota" aria-labelledby="antigravity-heading" hidden>
-          <h3 id="antigravity-heading">Antigravity</h3>
+          <h3 id="antigravity-heading">${PROVIDER_CATALOG.antigravity.name}</h3>
           <div id="antigravity-saved-quotas" class="saved-quotas"></div>
           <h4 id="antigravity-profile-heading" hidden>Local profile</h4>
           <div id="antigravity-quota-reading"></div>
         </section>
-        <h3>Cursor</h3>
-        <p id="cursor-activity" class="muted">Waiting for Cursor hook activity.</p>
-        <h3>Kimi Code</h3>
-        <p id="kimi-activity" class="muted">Waiting for Kimi Code hook activity.</p>
+        <h3>${PROVIDER_CATALOG.cursor.name}</h3>
+        <p id="cursor-activity" class="muted">Waiting for ${PROVIDER_CATALOG.cursor.name} hook activity.</p>
+        <h3>${PROVIDER_CATALOG.kimi.name}</h3>
+        <p id="kimi-activity" class="muted">Waiting for ${PROVIDER_CATALOG.kimi.name} hook activity.</p>
       </div>
       <section id="accounts-panel" aria-labelledby="accounts-heading" hidden>
         <header><h2 id="accounts-heading">Accounts</h2><button id="back-to-quotas" class="account-control" type="button">Back to Quotas</button></header>
         <div id="account-providers" class="filters" role="group" aria-label="Account provider">
-          <button type="button" data-provider="codex" aria-pressed="true">Codex</button>
-          <button type="button" data-provider="claude" aria-pressed="false">Claude Code</button>
-          <button type="button" data-provider="antigravity" aria-pressed="false">Antigravity</button>
+          ${accountButtons}
         </div>
         <div class="account-toolbar">
           <button id="sign-in-codex" class="account-control" type="button">Add via OAuth…</button>
@@ -235,6 +281,7 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
           <button id="accounts-refresh" class="account-control" type="button">Refresh All</button>
         </div>
         <p id="accounts-refresh-feedback" class="muted" role="status"></p>
+        <p id="account-action-feedback" class="muted" role="status" hidden></p>
         <h3 id="saved-accounts-heading">Saved accounts</h3>
         <ul id="managed-accounts" class="session-list" aria-labelledby="saved-accounts-heading"></ul>
         <p id="account-details-feedback" class="muted" role="status"></p>
@@ -277,13 +324,7 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
       <header><h2>Sessions</h2><button type="button" id="title-settings">Chat title settings</button></header>
       <div class="filters" id="live-filter" role="group" aria-label="Filter sessions by provider">
         <button type="button" data-provider="all" aria-pressed="true">All</button>
-        <button type="button" data-provider="codex" aria-pressed="false">Codex</button>
-        <button type="button" data-provider="claude" aria-pressed="false">Claude Code</button>
-        <button type="button" data-provider="antigravity" aria-pressed="false">Antigravity</button>
-        <button type="button" data-provider="copilot" aria-pressed="false">Copilot</button>
-        <button type="button" data-provider="cursor" aria-pressed="false">Cursor</button>
-        <button type="button" data-provider="kimi" aria-pressed="false">Kimi Code</button>
-        <button type="button" data-provider="shell" aria-pressed="false">Shell</button>
+        ${liveButtons}
       </div>
       <div id="live-sessions">Reading local events…</div>
       <p id="live-feedback" class="muted" role="status" hidden></p>

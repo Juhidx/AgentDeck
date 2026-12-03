@@ -1,10 +1,18 @@
 import { randomUUID } from 'node:crypto';
+import { unwatchFile, watchFile } from 'node:fs';
 import { lstat, mkdir, readdir, unlink, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import { errorCode, writeAtomically } from './files';
 import { agentDeckHome } from './paths';
+import { isProcessId, processStatus } from './processes';
 
 const maxFocusAge = 10_000;
+
+export function watchFocusSettings(path: string, onChange: () => void): () => void {
+  // Stat watching follows atomic replacement and detects the first creation.
+  watchFile(path, { persistent: false, interval: 1500 }, onChange);
+  return () => { unwatchFile(path, onChange); };
+}
 
 export class EditorFocusLease {
   private readonly name = `${process.pid}-${randomUUID()}.focus`;
@@ -49,19 +57,16 @@ export async function hasFocusedEditor(home = agentDeckHome(), now = Date.now())
     const match = /^(\d+)-[a-f\d-]{36}\.focus$/.exec(entry.name);
     if (!match) continue;
     const pid = Number(match[1]);
-    if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) continue;
+    if (!isProcessId(pid)) continue;
     const path = join(directory, entry.name);
     const info = await lstat(path).catch(() => undefined);
     if (!info?.isFile()) continue;
-    try {
-      process.kill(pid, 0);
-    } catch (error) {
-      if (errorCode(error) === 'ESRCH') {
-        await unlink(path).catch(() => undefined);
-        continue;
-      }
-      if (errorCode(error) !== 'EPERM') continue;
+    const status = processStatus(pid);
+    if (status === 'exited') {
+      await unlink(path).catch(() => undefined);
+      continue;
     }
+    if (status === 'unknown') continue;
     const age = now - Math.floor(info.mtimeMs);
     if (age >= -2000 && age <= maxFocusAge) focused = true;
   }

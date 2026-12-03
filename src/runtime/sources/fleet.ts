@@ -1,6 +1,7 @@
 import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { AgentEvent, eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
+import { normalizeProviderAlias } from '../../shared/providers';
 import { LiveSession, SessionStatus } from '../../shared/sessions';
 import { localDirectory, object, readBoundedFile } from '../files';
 import { fleetDir } from '../paths';
@@ -10,11 +11,6 @@ import { activityRetentionMs } from '../stored-event';
 const maxMetadataBytes = 64 * 1024;
 const maxRows = 300;
 const jobFile = /^([a-z0-9_-]{1,160})\.json$/i;
-
-const providers = {
-  agy: 'antigravity', antigravity: 'antigravity', claude: 'claude', codex: 'codex',
-  copilot: 'copilot', cursor: 'cursor', kimi: 'kimi', shell: 'shell',
-} as const satisfies Record<string, LiveSession['provider']>;
 
 const states = {
   queued: { status: 'ready', kind: 'agent.idle', sourceEvent: 'FleetQueued' },
@@ -42,10 +38,10 @@ interface FleetSnapshot {
 
 /** Reads published Fleet snapshots and durable job metadata. */
 export class FleetJobReader {
-  constructor(private readonly root = fleetDir(), private readonly clock = Date.now) {}
+  constructor(private readonly root?: string, private readonly clock = Date.now) {}
 
   async read(): Promise<LiveSession[]> {
-    const jobs = join(this.root, 'jobs');
+    const jobs = join(this.root ?? fleetDir(), 'jobs');
     const directory = await lstat(jobs).catch(() => undefined);
     if (!directory?.isDirectory()) return [];
     const entries = await localDirectory(jobs).catch(() => []);
@@ -146,8 +142,7 @@ function durableSnapshot(record: Record<string, unknown> | undefined, id: string
   if (!record || (record.id ?? record.jobId) !== id) return;
   const { agent, status } = record;
   const startedAt = durableTime(record.created_at);
-  if (typeof agent !== 'string' || !Object.hasOwn(providers, agent.toLowerCase()) ||
-      typeof status !== 'string' || !startedAt) return;
+  if (!normalizeProviderAlias(agent) || typeof status !== 'string' || !startedAt) return;
   const state = status === 'completed' ? 'done' : status === 'submitting' ? 'queued' :
     status === 'start_interrupted' ? 'cancelled' : status;
   if (!Object.hasOwn(states, state)) return;
@@ -158,9 +153,8 @@ function durableSnapshot(record: Record<string, unknown> | undefined, id: string
 }
 
 function jobRow(snapshot: FleetSnapshot, id: string, cutoff: number): LiveSession | undefined {
-  const agent = typeof snapshot.agent === 'string' ? snapshot.agent.toLowerCase() : '';
-  if (!Object.hasOwn(providers, agent) || typeof snapshot.state !== 'string' || !Object.hasOwn(states, snapshot.state)) return;
-  const provider = providers[agent as keyof typeof providers];
+  const provider = normalizeProviderAlias(snapshot.agent);
+  if (!provider || typeof snapshot.state !== 'string' || !Object.hasOwn(states, snapshot.state)) return;
   const { status, kind, sourceEvent } = states[snapshot.state as keyof typeof states];
   const { startedAt, heartbeatAt } = snapshot;
   const occurredAt = snapshot.finishedAt ?? heartbeatAt ?? startedAt;

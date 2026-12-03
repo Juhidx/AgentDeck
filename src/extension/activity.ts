@@ -1,21 +1,16 @@
-import { lstat, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { alertPath, readAlerts, updateAlertSettings } from '../runtime/alerts/store';
-import { eventChangePath } from '../runtime/event-store';
-import { dismissSession, readSessions, SupplementalSessionReader } from '../runtime/live';
+import { activityChangeStamp } from '../runtime/event-store';
+import { fileStamp } from '../runtime/files';
+import { dismissSession, readSessions, SupplementalSessionReader, supplementalSessionSources } from '../runtime/live';
 import { agentDeckHome, antigravityTranscriptHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
 import { SessionTitleReader, TitleCandidate, supportsTitle, titleKey } from '../runtime/session-titles';
-import { AntigravitySubagentReader } from '../runtime/sources/antigravity-source';
-import { AlertSettings, AlertSnapshot } from '../shared/alerts';
 import { AntigravityQuotaSnapshot, ClaudeQuotaSnapshot, CodexQuotaSnapshot } from '../shared/quotas';
-import { LiveTreeNode, liveWorkerTree } from '../shared/live-tree';
+import { liveWorkerTree } from '../shared/live-tree';
+import { ActivityMessage, LiveDismissRequest, LiveRow, SidebarTab } from '../shared/rpc';
 import { dismissibleAt, LiveSession } from '../shared/sessions';
+import { errorFeedback } from './ui-feedback';
 
-type LiveRow = LiveSession & { dismissibleAt: number };
-type ActivityMessage = { type: 'live'; rows: LiveRow[]; tree: LiveTreeNode[] } | { type: 'alerts'; snapshot: AlertSnapshot } |
-  { type: 'alert-settings-saved'; settings: AlertSettings } |
-  { type: 'live-error' | 'live-dismiss-error' | 'alerts-error' | 'alert-settings-error' | 'clear-titles' };
 const systemClock = { now: Date.now, set: setTimeout, clear: clearTimeout };
 
 export class ActivityPanel {
@@ -46,7 +41,7 @@ export class ActivityPanel {
     private readonly send: (message: ActivityMessage) => void,
     private readonly antigravityRoots = antigravityTranscriptHomes,
     private supplemental: Pick<SupplementalSessionReader, 'read'> | undefined =
-      new SupplementalSessionReader(new AntigravitySubagentReader(antigravityRoots)),
+      new SupplementalSessionReader(supplementalSessionSources(antigravityRoots)),
     private readonly clock = systemClock,
   ) {
     this.titleReader = new SessionTitleReader(true, antigravityRoots);
@@ -67,7 +62,7 @@ export class ActivityPanel {
     }
   }
 
-  selectTab(tab: string): void {
+  selectTab(tab: SidebarTab): void {
     if (this.disposed) return;
     this.showingAlerts = tab === 'alerts';
     const live = tab === 'live';
@@ -95,7 +90,7 @@ export class ActivityPanel {
     this.nextTitleRead = 0;
     this.eventStamp = undefined;
     this.lastLiveRows = undefined;
-    this.send({ type: 'clear-titles' });
+    this.send({ type: 'live:clearTitles' });
     if (this.watching) void this.poll();
   }
 
@@ -128,24 +123,24 @@ export class ActivityPanel {
       if (this.disposed) return;
       void startQuotaResetWatcher(this.home).catch(() => undefined);
       this.alertStamp = undefined;
-      reply({ type: 'alert-settings-saved', settings });
+      reply({ type: 'alerts:settingsSaved', settings });
       await this.poll();
-    } catch {
-      if (!this.disposed) reply({ type: 'alert-settings-error' });
+    } catch (error) {
+      if (!this.disposed) reply(errorFeedback('alerts:settings', 'Could not save alert settings.', error));
     }
   }
 
-  async dismissRow(request: Record<string, unknown>): Promise<void> {
+  async dismissRow(request: Omit<LiveDismissRequest, 'type'>): Promise<void> {
     const { provider, sessionId, lastOccurredAt } = request;
-    if (!this.watching || !this.showingLive || typeof provider !== 'string' || typeof sessionId !== 'string') return;
+    if (!this.watching || !this.showingLive) return;
     const row = this.liveRows.get(`${provider}:${sessionId}`);
     if (!row || row.provider !== provider || row.sessionId !== sessionId ||
         row.last.occurredAt !== lastOccurredAt || row.dismissibleAt > this.clock.now()) return;
     try {
       await dismissSession(row, this.home);
       await this.poll();
-    } catch {
-      if (this.watching) this.send({ type: 'live-dismiss-error' });
+    } catch (error) {
+      if (this.watching) this.send(errorFeedback('live:dismissSession', 'Could not remove the session row.', error));
     }
   }
 
@@ -186,7 +181,7 @@ export class ActivityPanel {
 
   private async updateLive(): Promise<void> {
     try {
-      const next = `${await eventStamp(this.home)}:${this.contextVersion}`;
+      const next = `${await activityChangeStamp(this.home)}:${this.contextVersion}`;
       const liveTab = this.showingLive;
       await this.updateSupplemental();
       const showTitles = liveTab && this.titlesEnabled;
@@ -208,13 +203,13 @@ export class ActivityPanel {
       const signature = JSON.stringify(liveRows);
       if (signature === this.lastLiveRows) return;
       this.liveRows = new Map(liveRows.map(row => [titleKey(row), row]));
-      this.send({ type: 'live', rows: liveRows, tree: liveWorkerTree(liveRows) });
+      this.send({ type: 'live:update', rows: liveRows, tree: liveWorkerTree(liveRows) });
       this.lastLiveRows = signature;
-    } catch {
+    } catch (error) {
       if (this.watching) {
         this.eventStamp = undefined;
         this.lastLiveRows = undefined;
-        this.send({ type: 'live-error' });
+        this.send(errorFeedback('live', 'Could not read local events.', error));
       }
     }
   }
@@ -240,34 +235,14 @@ export class ActivityPanel {
 
   private async updateAlerts(): Promise<void> {
     try {
-      const next = await stamp(alertPath(this.home));
+      const next = await fileStamp(alertPath(this.home)) ?? 'missing';
       if (next === this.alertStamp) return;
       const snapshot = await readAlerts(this.home);
       if (!this.watching) return;
       this.alertStamp = next;
-      this.send({ type: 'alerts', snapshot });
-    } catch {
-      if (this.watching) this.send({ type: 'alerts-error' });
+      this.send({ type: 'alerts:update', snapshot });
+    } catch (error) {
+      if (this.watching) this.send(errorFeedback('alerts', 'Could not read alert history.', error));
     }
-  }
-}
-
-async function eventStamp(home: string): Promise<string> {
-  try {
-    return await readFile(eventChangePath(home), 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    // Older runtimes have no change token until the first event is published after upgrade.
-    return stamp(join(home, 'events'));
-  }
-}
-
-async function stamp(path: string): Promise<string> {
-  try {
-    const info = await lstat(path);
-    return `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    return 'missing';
   }
 }

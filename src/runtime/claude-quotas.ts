@@ -1,12 +1,12 @@
 import { eventIdentifier } from '../shared/events';
 import { ClaudeContextReading, ClaudeQuotaSnapshot, QuotaWindow } from '../shared/quotas';
+import { isoFromMillis, isoTimestamp, percentage, timestampMillis } from '../shared/validation';
 import { json, object, writeAtomically } from './files';
 import { CorruptJsonStateError, readJsonState } from './json-state';
 import { LockBusyError, withFileLock } from './locks';
 import { agentDeckHome, claudeHome } from './paths';
-import { QuotaHistory } from './quota-history';
-import { checkLowQuota } from './quota-low';
 import { defaultQuotaAccount, quotaSnapshotPath } from './quota-scope';
+import { QuotaObservations } from './quotas/base';
 
 type ClaudeReading = Extract<ClaudeQuotaSnapshot, { status: 'available' }>;
 type ClaudeStatuslineReading = Omit<ClaudeReading, 'context'> & { context?: ClaudeContextReading | null; replaceWindows?: true };
@@ -35,17 +35,13 @@ export function normalizeClaudeStatusline(payload: unknown, now = Date.now()): C
 
 function normalizeLimit(input: unknown, kind: QuotaWindow['kind'], durationMinutes: number): QuotaWindow | undefined {
   const value = object(input);
-  const usedPercent = percentage(value?.used_percentage);
-  if (usedPercent === undefined) return;
+  const usedPercent = value?.used_percentage;
+  if (!percentage(usedPercent)) return;
   const reset = value?.resets_at;
   const numericReset = typeof reset === 'string' && /^\d+$/.test(reset) ? Number(reset) : reset;
-  const date = new Date(typeof numericReset === 'number' && numericReset > 0
-    ? (numericReset < 1e12 ? numericReset * 1000 : numericReset) : typeof numericReset === 'string' ? numericReset : NaN);
-  return { kind, usedPercent, durationMinutes, resetsAt: Number.isFinite(date.getTime()) ? date.toISOString() : null };
-}
-
-function percentage(value: unknown): number | undefined {
-  if (typeof value === 'number' && value >= 0 && value <= 100) return value;
+  const resetsAt = typeof numericReset === 'number' && numericReset > 0
+    ? isoFromMillis(numericReset < 1e12 ? numericReset * 1000 : numericReset) : isoTimestamp(numericReset);
+  return { kind, usedPercent, durationMinutes, resetsAt: resetsAt ?? null };
 }
 
 function capacity(value: unknown): number | null {
@@ -72,15 +68,15 @@ async function readClaudeQuotaFile(path: string, recover = false): Promise<Claud
 function parseQuotaReading(value: unknown): ClaudeQuotaSnapshot | undefined {
   const data = object(value);
   if (data?.provider !== 'claude' || data.status !== 'available' || typeof data.observedAt !== 'string' ||
-      !Number.isFinite(Date.parse(data.observedAt)) || !Array.isArray(data.windows)) return;
+      timestampMillis(data.observedAt) === undefined || !Array.isArray(data.windows)) return;
   const windows = data.windows.flatMap(window => {
     const item = object(window);
     if (item?.kind !== 'primary' && item?.kind !== 'secondary') return [];
-    const usedPercent = percentage(item.usedPercent);
-    if (usedPercent === undefined) return [];
+    const { usedPercent, resetsAt } = item;
+    if (!percentage(usedPercent)) return [];
     const parsed: QuotaWindow = {
       kind: item.kind, usedPercent, durationMinutes: item.kind === 'primary' ? 300 : 10_080,
-      resetsAt: typeof item.resetsAt === 'string' && Number.isFinite(Date.parse(item.resetsAt)) ? item.resetsAt : null,
+      resetsAt: typeof resetsAt === 'string' && timestampMillis(resetsAt) !== undefined ? resetsAt : null,
     };
     return [parsed];
   });
@@ -91,9 +87,9 @@ function parseQuotaReading(value: unknown): ClaudeQuotaSnapshot | undefined {
 
 function parseContext(input: unknown): ClaudeContextReading | undefined {
   const value = object(input);
-  const usedPercent = percentage(value?.usedPercent);
+  const usedPercent = value?.usedPercent;
   const sessionId = eventIdentifier(value?.sessionId);
-  if (usedPercent !== undefined) return { usedPercent, capacityTokens: capacity(value?.capacityTokens), ...(sessionId && { sessionId }) };
+  if (percentage(usedPercent)) return { usedPercent, capacityTokens: capacity(value?.capacityTokens), ...(sessionId && { sessionId }) };
 }
 
 export async function saveClaudeQuotas(reading: ClaudeStatuslineReading, home = agentDeckHome(), profile = claudeHome(), accountId = defaultQuotaAccount): Promise<boolean> {
@@ -113,8 +109,7 @@ export async function saveClaudeQuotas(reading: ClaudeStatuslineReading, home = 
       await writeAtomically(path, json(snapshot));
       if (reading.windows.length) {
         const observed = { ...snapshot, windows: reading.windows };
-        await new QuotaHistory(home).record(observed, profile, accountId).catch(() => undefined);
-        await checkLowQuota(observed, profile, home, accountId).catch(() => undefined);
+        await new QuotaObservations(home).recordObservation(observed, profile, accountId);
       }
       return true;
     }, { retries: 3 });

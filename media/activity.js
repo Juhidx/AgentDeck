@@ -1,4 +1,5 @@
-(() => {
+/* exported dashboardActivity */
+const dashboardActivity = (() => {
   const liveList = document.getElementById('live-sessions');
   const liveFeedback = document.getElementById('live-feedback');
   const liveFilter = document.getElementById('live-filter');
@@ -11,11 +12,6 @@
   const saveButton = document.getElementById('save-alerts');
   const feedback = document.getElementById('alert-feedback');
   const titleSettings = document.getElementById('title-settings');
-  const providerNames = {
-    codex: 'Codex', claude: 'Claude Code', cursor: 'Cursor', kimi: 'Kimi Code',
-    antigravity: 'Antigravity', copilot: 'Copilot', shell: 'Shell',
-  };
-  const providerMonograms = { codex: 'CX', claude: 'CC', cursor: 'CR', kimi: 'KM', antigravity: 'AG', copilot: 'CP', shell: 'SH' };
   const workerOrigins = { relay: 'MCP Relay', subagent: 'Subagent', swarm: 'Swarm' };
   const statusNames = {
     ready: 'Ready', active: 'Active', waiting: 'Needs input', finished: 'Finished',
@@ -148,9 +144,9 @@
   }
 
   function providerPill(provider, count = 1) {
-    const monogram = providerMonograms[provider] ?? provider;
+    const monogram = providerPresentation(provider)?.monogram ?? provider;
     const pill = textElement('span', count > 1 ? `${monogram} ×${count}` : monogram, 'worker-provider');
-    pill.title = providerNames[provider] ?? provider;
+    pill.title = providerDisplayName(provider);
     return pill;
   }
 
@@ -189,7 +185,7 @@
     details.dataset.session = key;
     details.dataset.status = row.status;
     const summary = document.createElement('summary');
-    const provider = providerNames[row.provider] ?? row.provider;
+    const provider = providerDisplayName(row.provider);
     const isJob = row.source === 'fleet' || row.source === 'shell';
     const label = row.relayJobId || isJob ? `${provider} job` : row.origin === 'swarm' ? `${provider} worker` :
       row.parentSessionId || row.isSubagent ? `${provider} subagent` : provider;
@@ -209,7 +205,7 @@
       const origin = workerOrigins[row.origin] ?? (row.relayJobId ? workerOrigins.relay :
         row.parentSessionId || row.isSubagent ? workerOrigins.subagent : undefined);
       if (origin) summary.append(textElement('span', origin, 'worker-tag'));
-      if (viaProvider) summary.append(textElement('span', `via ${providerNames[viaProvider] ?? viaProvider}`, 'worker-tag'));
+      if (viaProvider) summary.append(textElement('span', `via ${providerDisplayName(viaProvider)}`, 'worker-tag'));
       const end = terminalStatuses.has(row.status) ? Date.parse(row.last.occurredAt) : Date.now();
       const started = Date.parse(row.startedAt);
       const elapsed = textElement('time', durationLabel(end - started), 'worker-elapsed');
@@ -218,7 +214,7 @@
     }
     if (row.detachedFromParent) {
       const parent = row.parentProvider ?? row.provider;
-      summary.append(textElement('span', `Detached from ${providerNames[parent] ?? parent}`, 'session-status'));
+      summary.append(textElement('span', `Detached from ${providerDisplayName(parent)}`, 'session-status'));
     }
     if (row.contextPercent !== undefined) {
       const context = textElement('span', `Ctx ${Math.round(row.contextPercent)}%`, 'session-status');
@@ -300,7 +296,7 @@
     }
     if (event.kind === 'quota.reset' || event.kind === 'quota.low') {
       const period = event.window === 'five-hour' ? '5-hour' : 'Weekly';
-      const pool = event.pool === 'gemini' ? 'Gemini' : event.pool === 'claude-gpt' ? 'Claude and GPT' : '';
+      const pool = Object.hasOwn(antigravityPools, event.pool) ? antigravityPools[event.pool] : undefined;
       const window = pool ? `${pool} ${period}` : period;
       if (event.kind === 'quota.reset') return `${window} scheduled reset`;
       const remaining = Math.round((100 - event.usedPercent) * 10) / 10;
@@ -315,7 +311,7 @@
   function showProviderActivity(element, provider) {
     const rows = sessions.filter(row => row.provider === provider);
     const active = rows.filter(row => row.status === 'active' || row.status === 'waiting').length;
-    const name = providerNames[provider];
+    const name = providerDisplayName(provider);
     if (active) element.textContent = `${active} active ${name} ${active === 1 ? 'session' : 'sessions'}`;
     else if (rows.length) element.textContent = `Last activity ${new Date(rows[0].last.occurredAt).toLocaleString()}`;
     else element.textContent = `Waiting for ${name} hook activity.`;
@@ -334,7 +330,7 @@
       const { event } = record;
       const item = document.createElement('li');
       const action = event.kind === 'agent.idle' ? 'Possible idle session' : eventName(event);
-      const name = providerNames[event.provider] ?? event.provider;
+      const name = providerDisplayName(event.provider);
       const account = (event.kind === 'quota.reset' || event.kind === 'quota.low') && event.accountLabel ? ` (${event.accountLabel})` : '';
       item.append(textElement('strong', `${name}${account} · ${action}`));
       const meta = textElement('div', `${outcomeNames[record.delivery] ?? record.delivery} · `, 'muted');
@@ -364,7 +360,7 @@
     for (const button of liveFilter.querySelectorAll('button')) button.setAttribute('aria-pressed', String(button === selected));
     renderLive();
   });
-  titleSettings.addEventListener('click', () => vscode.postMessage('title-settings'));
+  titleSettings.addEventListener('click', () => vscode.postMessage({ type: 'live:titleSettings' }));
   historyFilter.addEventListener('change', renderHistory);
   settingsForm.addEventListener('input', event => {
     if (!settingsLoaded || saving) return;
@@ -383,42 +379,62 @@
     saving = true;
     saveButton.disabled = true;
     for (const field of settingsForm.querySelectorAll('input')) field.disabled = true;
-    vscode.postMessage({ type: 'save-alert-settings', settings });
+    vscode.postMessage({ type: 'alerts:saveSettings', settings });
   });
 
-  window.addEventListener('message', ({ data }) => {
-    if (data?.type === 'live') {
-      liveFeedback.hidden = true;
-      sessions = data.rows;
-      liveTree = data.tree;
-      renderLive();
-      showProviderActivity(cursorActivity, 'cursor');
-      showProviderActivity(kimiActivity, 'kimi');
-    } else if (data?.type === 'live-dismiss-error') {
-      liveFeedback.textContent = 'Could not remove the session row.';
-      liveFeedback.hidden = false;
-    } else if (data?.type === 'clear-titles') {
-      sessions = sessions.map(({ displayTitle, ...row }) => row);
-      renderLive();
-    } else if (data?.type === 'alerts') {
-      history = data.snapshot.history;
-      showSettings(data.snapshot.settings);
-      renderHistory();
-    } else if (data?.type === 'alert-settings-saved' || data?.type === 'alert-settings-error') {
-      saving = false;
-      for (const field of settingsForm.querySelectorAll('input')) field.disabled = false;
-      if (data.type === 'alert-settings-saved') {
-        changedSettings.clear();
-        showSettings(data.settings);
-        feedback.textContent = 'Saved.';
-      } else {
+  function finishSaving() {
+    saving = false;
+    for (const field of settingsForm.querySelectorAll('input')) field.disabled = false;
+  }
+
+  function handleFeedback(message) {
+    switch (message.scope) {
+      case 'live':
+      case 'live:dismissSession':
+        liveFeedback.textContent = feedbackText(message);
+        liveFeedback.hidden = false;
+        break;
+      case 'alerts':
+        historyList.textContent = feedbackText(message);
+        break;
+      case 'alerts:settings':
+        finishSaving();
         saveButton.disabled = false;
-        feedback.textContent = 'Could not save alert settings.';
-      }
-    } else if (data?.type === 'live-error') {
-      liveList.textContent = 'Could not read local events.';
-    } else if (data?.type === 'alerts-error') {
-      historyList.textContent = 'Could not read alert history.';
+        feedback.textContent = feedbackText(message);
+        break;
     }
-  });
+  }
+
+  return {
+    handle(message) {
+      switch (message.type) {
+        case 'live:update':
+          liveFeedback.hidden = true;
+          sessions = message.rows;
+          liveTree = message.tree;
+          renderLive();
+          showProviderActivity(cursorActivity, 'cursor');
+          showProviderActivity(kimiActivity, 'kimi');
+          break;
+        case 'live:clearTitles':
+          sessions = sessions.map(({ displayTitle, ...row }) => row);
+          renderLive();
+          break;
+        case 'alerts:update':
+          history = message.snapshot.history;
+          showSettings(message.snapshot.settings);
+          renderHistory();
+          break;
+        case 'alerts:settingsSaved':
+          finishSaving();
+          changedSettings.clear();
+          showSettings(message.settings);
+          feedback.textContent = 'Saved.';
+          break;
+        case 'ui:feedback':
+          handleFeedback(message);
+          break;
+      }
+    },
+  };
 })();

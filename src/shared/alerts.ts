@@ -1,6 +1,8 @@
 import { MultiAccountProvider } from './accounts';
 import { AgentEvent, Provider } from './events';
 import { AntigravityQuotaPool, QuotaResetWindow, quotaPoolName, quotaWindowName } from './quotas';
+import { PROVIDER_CATALOG } from './providers';
+import { object } from './validation';
 
 export type AlertCategory = 'completion' | 'input' | 'failure' | 'quotaReset' | 'lowQuota' | 'autoSwitch';
 export type AlertDelivery = 'disabled' | 'muted' | 'focused' | 'filtered' | 'short-turn' | 'queued' | 'sending' | 'sent' | 'failed';
@@ -17,6 +19,25 @@ export interface AlertSettings {
   quotaReset: boolean;
   lowQuota: boolean;
   autoSwitch: boolean;
+}
+
+export function parseAlertSettingsPatch(input: unknown, strict = true): { patch: Partial<AlertSettings>; issue?: string } {
+  const patch: Partial<AlertSettings> = {};
+  const values = object(input);
+  if (!values && strict) return { patch, issue: 'Expected an object containing alert settings.' };
+  for (const [key, value] of Object.entries(values ?? {})) {
+    if (key === 'minimumDurationSeconds') {
+      if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 3600) patch[key] = value;
+      else if (strict) return { patch, issue: 'Minimum turn duration must be a whole number from 0 to 3600 seconds.' };
+    } else if (key === 'desktopEnabled' || key === 'muted' || key === 'sound' || key === 'suppressWhenEditorFocused' ||
+      key === 'completion' || key === 'input' || key === 'failure' || key === 'quotaReset' || key === 'lowQuota' || key === 'autoSwitch') {
+      if (typeof value === 'boolean') patch[key] = value;
+      else if (strict) return { patch, issue: 'Alert toggles require a boolean value.' };
+    } else if (strict) {
+      return { patch, issue: 'Unknown alert setting.' };
+    }
+  }
+  return { patch };
 }
 
 export interface QuotaResetEvent {
@@ -62,11 +83,6 @@ export interface AlertSnapshot {
   history: AlertRecord[];
 }
 
-const providerNames: Record<Provider, string> = {
-  antigravity: 'Antigravity', claude: 'Claude Code', codex: 'Codex',
-  copilot: 'GitHub Copilot', cursor: 'Cursor', kimi: 'Kimi Code',
-};
-
 export function alertCategory(kind: AgentEvent['kind']): AlertCategory | undefined {
   if (kind === 'agent.finished') return 'completion';
   if (kind === 'agent.needsInput' || kind === 'agent.idle') return 'input';
@@ -75,7 +91,7 @@ export function alertCategory(kind: AgentEvent['kind']): AlertCategory | undefin
 
 export function alertText(event: AlertEvent): { title: string; body: string } {
   const account = 'accountLabel' in event && event.accountLabel ? ` (${event.accountLabel})` : '';
-  const title = `AgentDeck · ${providerNames[event.provider]}${account}`;
+  const title = `AgentDeck · ${PROVIDER_CATALOG[event.provider].name}${account}`;
   if (event.kind === 'quota.reset') {
     const window = event.pool ? `${quotaPoolName(event.pool)} ${quotaWindowName(event.window)}` : quotaWindowName(event.window);
     return { title, body: `${window} usage window reached its scheduled reset.` };

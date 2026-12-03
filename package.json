@@ -29,16 +29,6 @@
   "bin": {
     "agentdeck": "./dist/runtime/cli.js"
   },
-  "files": [
-    "dist/extension",
-    "dist/runtime",
-    "dist/shared",
-    "media",
-    "docs/SOURCE-BASELINE.md",
-    "docs/HOOK-MIGRATION.md",
-    "LICENSE",
-    "THIRD-PARTY-NOTICES.md"
-  ],
   "activationEvents": [
     "onStartupFinished"
   ],
@@ -162,24 +152,31 @@
   "scripts": {
     "build": "node scripts/clean-build.cjs && tsc -p tsconfig.json && node scripts/bundle-runtime.cjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint --max-warnings 0 src media scripts test",
     "pretest": "npm run build",
     "test": "node scripts/test.cjs",
     "test:fast": "node scripts/test.cjs",
     "vscode:prepublish": "npm run build",
     "package:vsix": "vsce package --no-dependencies --out dist/agentdeck.vsix",
-    "package:runtime": "npm run build && npm pack --pack-destination dist"
+    "package:runtime": "npm run build && node scripts/package-runtime.cjs",
+    "verify:packages": "node scripts/verify-packages.cjs"
   },
   "devDependencies": {
+    "@eslint/js": "10.0.1",
     "@types/node": "20.19.43",
     "@types/vscode": "1.96.0",
     "@vscode/vsce": "3.9.2",
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
     "smol-toml": "1.9.1",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0",
+    "yauzl": "3.4.0"
   },
   "overrides": {
     "@vscode/vsce": {
       "glob": "14.0.7",
-      "minimatch": "11.0.2"
+      "minimatch": "11.0.10"
     }
   }
 }

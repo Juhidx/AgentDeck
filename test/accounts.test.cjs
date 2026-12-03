@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
-const { tempDirectory } = require('./helpers/fixture.cjs');
+const { fixtureEnvironment, tempDirectory } = require('./helpers/fixture.cjs');
 const { execFile, spawnSync } = require('node:child_process');
-const { lstat, mkdir, readdir, readFile, rename, rm, symlink, writeFile } = require('node:fs/promises');
+const { lstat, mkdir, readdir, readFile, rename, rm, symlink, utimes, writeFile } = require('node:fs/promises');
 
 const { dirname, join } = require('node:path');
 const { test } = require('node:test');
@@ -13,7 +13,7 @@ const { CodexAccountSignIn } = require('../dist/runtime/accounts/codex-sign-in')
 const { importLegacyCodexAccounts } = require('../dist/runtime/accounts/legacy-codex');
 const { ClaudeCredentialFile, CodexCredentialFile } = require('../dist/runtime/accounts/credentials');
 const { isInsideWindowsProfile } = require('../dist/runtime/accounts/private-files');
-const claudeTransport = require('../dist/runtime/quotas/claude-transport');
+const paths = require('../dist/runtime/paths');
 const files = require('../dist/runtime/files');
 
 const cli = join(__dirname, '../dist/runtime/cli.js');
@@ -111,7 +111,17 @@ test('Codex browser sign-in saves through the CLI without replacing the active l
   const current = codexCredentials('fixture-active-token', 'current-user');
   await writeFile(codexAuth, current);
   const active = fromCli(run('import', 'codex'));
-  const binary = join(root, process.platform === 'win32' ? 'codex.exe' : 'codex');
+  const directory = accountDir('codex');
+  const abandoned = join(directory, '.codex-login-ABC123');
+  const recent = join(directory, '.codex-login-DEF456');
+  const unrelated = join(directory, '.codex-login-not-a-profile');
+  await Promise.all([abandoned, recent, unrelated].map(path => mkdir(path, { mode: 0o700 })));
+  await writeFile(join(abandoned, 'auth.json'), codexCredentials('fixture-abandoned-token'), { mode: 0o600 });
+  const stale = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  await Promise.all([abandoned, unrelated].map(path => utimes(path, stale, stale)));
+  const bin = join(root, 'fixture-bin');
+  await mkdir(bin);
+  const binary = join(bin, process.platform === 'win32' ? 'codex.exe' : 'codex');
   const launcher = join(root, 'stub-codex-launch.cjs');
   const browser = join(root, 'stub-browser-sign-in.cjs');
   const content = codexCredentials('fixture-browser-access-token', 'browser-user');
@@ -122,7 +132,10 @@ test('Codex browser sign-in saves through the CLI without replacing the active l
     const cp = require('node:child_process');
     const spawn = cp.spawn;
     cp.spawn = (executable, args, options) => {
-      assert.equal(executable.toLowerCase(), fs.realpathSync(process.env.AGENTDECK_FIXTURE_CODEX_BINARY).toLowerCase());
+      const actual = fs.realpathSync.native(executable);
+      const expected = fs.realpathSync.native(process.env.AGENTDECK_FIXTURE_CODEX_BINARY);
+      assert.equal(process.platform === 'win32' ? actual.toLowerCase() : actual,
+        process.platform === 'win32' ? expected.toLowerCase() : expected);
       assert.deepEqual(args, ['login']);
       assert.equal(options.stdio, 'ignore');
       return spawn(process.execPath, [${JSON.stringify(browser)}], options);
@@ -131,7 +144,7 @@ test('Codex browser sign-in saves through the CLI without replacing the active l
   await writeFile(browser, `
     const assert = require('node:assert/strict');
     const fs = require('node:fs');
-    assert.equal(process.cwd(), process.env.CODEX_HOME);
+    assert.equal(fs.realpathSync.native(process.cwd()), fs.realpathSync.native(process.env.CODEX_HOME));
     assert.match(process.cwd(), /[\\\\/]\\.codex-login-[a-z\\d]+$/i);
     assert.equal(process.env.OPENAI_API_KEY, undefined);
     assert.equal(process.env.CODEX_ACCESS_TOKEN, undefined);
@@ -144,11 +157,13 @@ test('Codex browser sign-in saves through the CLI without replacing the active l
     process.exitCode = Number(process.env.AGENTDECK_FIXTURE_LOGIN_FAILURE || 0);
   `);
   const signIn = (fail = false, executable = binary) => spawnSync(process.execPath, [cli, 'accounts', 'sign-in', 'codex', '--label', 'Browser account'], {
-    env: { ...env, PATH: root, NODE_OPTIONS: `--require "${launcher.replaceAll('\\', '/')}"`, ELECTRON_RUN_AS_NODE: '1',
+    env: fixtureEnvironment(root, { AGENTDECK_HOME: env.AGENTDECK_HOME, CODEX_HOME: env.CODEX_HOME,
+      CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR, PATH: bin,
+      NODE_OPTIONS: `--require "${launcher.replaceAll('\\', '/')}"`, ELECTRON_RUN_AS_NODE: '1',
       OPENAI_API_KEY: 'fixture-inherited-api-key', CODEX_ACCESS_TOKEN: 'fixture-inherited-token',
       AGENTDECK_FIXTURE_CODEX_BINARY: executable,
       ...(fail && { AGENTDECK_FIXTURE_LOGIN_FAILURE: '1' }),
-    },
+    }),
     encoding: 'utf8', timeout: 8000,
   });
   const failed = signIn(true);
@@ -164,7 +179,7 @@ test('Codex browser sign-in saves through the CLI without replacing the active l
   assert.equal(result.account.isActive, false);
   let duplicate;
   if (process.platform === 'win32' && ['x64', 'arm64'].includes(process.arch)) {
-    const npm = join(root, 'node_modules', '@openai');
+    const npm = join(bin, 'node_modules', '@openai');
     const packageRoot = join(npm, `codex-win32-${process.arch}`);
     const target = `${process.arch === 'x64' ? 'x86_64' : 'aarch64'}-pc-windows-msvc`;
     const native = join(packageRoot, 'vendor', target, 'bin', 'codex.exe');
@@ -178,17 +193,18 @@ test('Codex browser sign-in saves through the CLI without replacing the active l
     duplicate = signIn();
   }
   assert.deepEqual(fromCli(duplicate), { status: 'already-saved' });
-  const directory = accountDir('codex');
   assert.equal(await readFile(join(directory, 'secrets', result.account.accountId + '.json'), 'utf8'), content);
   assert.equal(await readFile(codexAuth, 'utf8'), current);
   assert.equal(fromCli(run('list', 'codex')).activeAccountId, active.accountId);
   const index = await readFile(join(directory, 'index.json'), 'utf8');
   assert.doesNotMatch(added.stdout + added.stderr + index, /fixture-.*token|browser-user/);
-  assert.deepEqual((await readdir(directory)).filter(name => name.includes('login')), []);
+  assert.deepEqual((await readdir(directory)).filter(name => name.includes('login')).sort(),
+    ['.codex-login-DEF456', '.codex-login-not-a-profile']);
 });
 
 test('cancelling Codex browser onboarding discards credentials and releases the cross-process login lock', async t => {
   const { home, codex, accountDir } = await fixture(t);
+  const { installRuntime, syncInstalledRuntime } = require('../dist/runtime/install');
   const vault = new FileAccountVault(new CodexCredentialFile(() => codex), home);
   const cancellation = new AbortController();
   let markStarted;
@@ -205,13 +221,24 @@ test('cancelling Codex browser onboarding discards credentials and releases the 
   t.after(() => cancellation.abort());
   const pending = service.add(undefined, cancellation.signal);
   await Promise.race([started, pending]);
+  const abandoned = join(accountDir('codex'), '.codex-login-HJK789');
+  const stale = new Date(Date.now() - 48 * 60 * 60 * 1000);
   try {
+    await mkdir(abandoned, { mode: 0o700 });
+    await writeFile(join(abandoned, 'auth.json'), codexCredentials('fixture-orphan-token'), { mode: 0o600 });
+    await utimes(abandoned, stale, stale);
     await assert.rejects(service.add(), /Another AgentDeck window or command is signing in/);
+    await installRuntime(process.execPath, home);
+    assert.ok((await lstat(abandoned)).isDirectory());
   } finally {
     cancellation.abort();
   }
   assert.equal(await pending, undefined);
   assert.deepEqual((await vault.list()).accounts, []);
+  const exited = spawnSync(process.execPath, ['-e', ''], { timeout: 5000 });
+  assert.equal(exited.status, 0);
+  await writeFile(join(accountDir('codex'), 'login.lock'), String(exited.pid));
+  await syncInstalledRuntime(home);
   assert.deepEqual(await readdir(accountDir('codex')), []);
 });
 
@@ -387,7 +414,7 @@ test('a default macOS Claude profile does not import a stale credential file', a
   const { home, claude, claudeAuth, accountDir } = await fixture(t);
   const bytes = JSON.stringify({ claudeAiOauth: { accessToken: fakeClaudeToken, refreshToken: fakeClaudeRefresh } });
   await writeFile(claudeAuth, bytes);
-  t.mock.method(claudeTransport, 'useClaudeKeychain', () => true);
+  t.mock.method(paths, 'useClaudeKeychain', () => true);
   const vault = new FileAccountVault(new ClaudeCredentialFile(() => claude), home);
   await assert.rejects(vault.importCurrent(), /requires Keychain support/);
   assert.equal(await readFile(claudeAuth, 'utf8'), bytes);
@@ -751,6 +778,10 @@ test('restore rejects malformed, missing, and out-of-scope backups before alteri
   assert.equal(await readFile(claudeAuth, 'utf8'), claudeBytes);
   assert.deepEqual(fromCli(run('backup', 'claude', '--list')), [claudeBackup]);
   assert.match(run('backup', 'antigravity').stderr, /managed by its local hub/);
+  assert.deepEqual(fromCli(run('backup', 'antigravity', '--list')), []);
+  const hubRestore = run('restore', 'antigravity', claudeBackup.backupId);
+  assert.equal(hubRestore.status, 1);
+  assert.match(hubRestore.stderr, /managed by its local hub/);
 });
 
 test('a failed restore retains the selected backup even when the rolling set is full', async t => {

@@ -1,8 +1,30 @@
-import { FileAccountProvider } from '../../shared/accounts';
 import { agentDeckHome } from '../paths';
+import type { QuotaCredentialVault } from '../quota-credentials';
 import { AntigravityAccountVault } from './antigravity';
+import type {
+  AccountVault, AutoSwitchCapableVault, BackupCapableVault, CredentialImportVault,
+  DesktopRestartVault, HubAccountVault,
+} from './capabilities';
 import { ClaudeCredentialFile, CodexCredentialFile } from './credentials';
-import { AccountVault, FileAccountVault } from './vault';
+import { FileAccountVault } from './vault';
+
+interface VaultCapabilities {
+  backup: BackupCapableVault;
+  autoSwitch: AutoSwitchCapableVault;
+  quotaCredential: QuotaCredentialVault;
+  credentialImport: CredentialImportVault;
+  desktopRestart: DesktopRestartVault;
+  hub: HubAccountVault;
+}
+
+const capabilityMethods = {
+  backup: ['listBackups', 'backupCurrent', 'restoreBackup'],
+  autoSwitch: ['updateAutoSwitchSettings', 'setAutoSwitchLock', 'switchForQuota'],
+  quotaCredential: ['readQuotaCredential'],
+  credentialImport: ['importSavedCredentials'],
+  desktopRestart: ['desktopRestartMode'],
+  hub: ['observe'],
+} as const satisfies { [K in keyof VaultCapabilities]: readonly (keyof VaultCapabilities[K])[] };
 
 export class AccountVaultRegistry {
   private readonly vaults = new Map<string, AccountVault>();
@@ -15,16 +37,22 @@ export class AccountVaultRegistry {
     return this.vaults.get(provider);
   }
 
-  fileVault(provider: FileAccountProvider): FileAccountVault | undefined {
+  list(): readonly AccountVault[] {
+    return [...this.vaults.values()];
+  }
+
+  capability<K extends keyof VaultCapabilities>(provider: string, key: K): VaultCapabilities[K] | undefined {
     const vault = this.find(provider);
-    return vault instanceof FileAccountVault ? vault : undefined;
+    if (vault && capabilityMethods[key].every(method => typeof Reflect.get(vault, method) === 'function')) {
+      return vault as AccountVault & VaultCapabilities[K];
+    }
   }
 }
 
 export function createAccountVaultRegistry(home = agentDeckHome(), warn?: (message: string) => void,
-  antigravity = new AntigravityAccountVault(home, warn)): AccountVaultRegistry {
+  antigravity = new AntigravityAccountVault(home, warn), allowCodexTokenRefresh?: () => boolean): AccountVaultRegistry {
   return new AccountVaultRegistry([
-    new FileAccountVault(new CodexCredentialFile(), home, warn),
+    new FileAccountVault(new CodexCredentialFile(), home, warn, undefined, allowCodexTokenRefresh),
     new FileAccountVault(new ClaudeCredentialFile(), home, warn),
     antigravity,
   ]);

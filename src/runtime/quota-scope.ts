@@ -1,7 +1,8 @@
 import { join } from 'node:path';
-import { QuotaWindow, UsageQuotaSnapshot } from '../shared/quotas';
-import { accountLabel } from './accounts/index-store';
+import { isQuotaAccountId, QuotaWindow, UsageQuotaSnapshot } from '../shared/quotas';
 import { hash, RuntimeError } from './files';
+import { safeAccountLabel } from './private-text';
+export { isQuotaAccountId } from '../shared/quotas';
 
 export const defaultQuotaAccount = 'default';
 
@@ -15,16 +16,7 @@ export interface ScopedQuotaReading {
 }
 
 export function quotaAccountLabel(value: unknown, accountId: string): string | undefined {
-  if (accountId === defaultQuotaAccount || typeof value !== 'string') return;
-  try {
-    return accountLabel(value);
-  } catch {
-    // Keep valid quota data when a local label fails validation.
-  }
-}
-
-export function isQuotaAccountId(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-z\d_-]{1,100}$/.test(value);
+  if (accountId !== defaultQuotaAccount) return safeAccountLabel(value);
 }
 
 export function quotaSnapshotPath(home: string, provider: string, providerHome: string, accountId: string): string {

@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { tempDirectory } = require('./helpers/fixture.cjs');
+const { tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
 const { spawnSync } = require('node:child_process');
 const { mkdir, readdir, readFile, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
@@ -9,9 +9,40 @@ const { test } = require('node:test');
 const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
 const { processDueQuotaResets } = require('../dist/runtime/quota-reset-watcher');
 const { readQuotaResets } = require('../dist/runtime/quota-resets');
+const { AccountVaultRegistry } = require('../dist/runtime/accounts/registry');
+const { hash } = require('../dist/runtime/files');
+const { CodexQuotaCollector } = require('../dist/runtime/quotas/codex-grants');
+const { createQuotaCollectorRegistry } = require('../dist/runtime/quotas/registry');
 
 const cli = join(__dirname, '../dist/runtime/cli.js');
 const hour = 3600_000;
+
+test('saved quota history follows the configured profile, runtime home, and clock', async t => {
+  const root = await tempDirectory(t, 'AgentDeck quota scope ');
+  const ambient = join(root, 'ambient');
+  const home = join(root, 'configured');
+  const profile = join(root, 'provider');
+  const now = Date.parse('2000-01-01T10:00:00Z');
+  const accountId = 'fixture-account';
+  withEnvOverrides(t, { AGENTDECK_HOME: ambient, CODEX_HOME: join(root, 'other profile') });
+  const vaults = new AccountVaultRegistry([{
+    provider: 'codex',
+    list: async () => ({ accounts: [{ accountId, label: 'Fixture', isActive: false }] }),
+    readQuotaCredential: async () => undefined,
+  }]);
+  const codex = new CodexQuotaCollector({ home, profile, clock: () => now });
+  t.mock.method(codex, 'readSaved', async () => ({
+    source: 'oauth-api',
+    snapshot: { provider: 'codex', status: 'available', observedAt: new Date(now).toISOString(),
+      windows: [{ kind: 'primary', usedPercent: 42, durationMinutes: 300, resetsAt: new Date(now + hour).toISOString() }] },
+  }));
+  const registry = createQuotaCollectorRegistry({ vaults, codex });
+  const card = await registry.savedAccounts('codex').collect(accountId, true);
+  assert.equal(card.profileHash, hash(profile));
+  assert.equal((await registry.readAccountHistory(card))[0]?.usedPercent, 42);
+  assert.equal((await readdir(join(home, 'quotas', 'history'))).length, 1);
+  await assert.rejects(readdir(ambient), { code: 'ENOENT' });
+});
 
 async function fixture(t) {
   const home = await tempDirectory(t, 'AgentDeck saved quota fixtures ');

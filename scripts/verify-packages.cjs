@@ -1,0 +1,99 @@
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const { readFile } = require('node:fs/promises');
+const { join, resolve } = require('node:path');
+const { buffer } = require('node:stream/consumers');
+const { openPromise } = require('yauzl');
+const { name, version, bin, main: extensionMain } = require('../package.json');
+
+const root = resolve(__dirname, '..');
+const dist = join(root, 'dist');
+const vendorLicense = 'dist/runtime/vendor/smol-toml/LICENSE';
+const notices = 'THIRD-PARTY-NOTICES.md';
+const packageDocs = ['docs/HOOK-MIGRATION.md', 'docs/SOURCE-BASELINE.md', notices];
+const runtimeFiles = [bin.agentdeck.slice(2), 'dist/runtime/launcher.js', 'dist/shared/providers.js',
+  'dist/runtime/vendor/smol-toml/index.js', vendorLicense];
+const mediaFiles = ['media/agentdeck.svg', 'media/dashboard.css', 'media/dashboard.js',
+  'media/accounts.js', 'media/activity.js'];
+
+function isRuntimeScript(path) {
+  return /^dist\/(?:runtime|shared)\/(?:[\w-]+\/)*[\w-]+\.js$/.test(path);
+}
+
+async function verifyVsix(expected) {
+  const zip = await openPromise(join(dist, 'agentdeck.vsix'));
+  const pending = new Map([
+    ['extension/LICENSE.txt', expected.license],
+    [`extension/${notices}`, expected.notices],
+    [`extension/${vendorLicense}`, expected.vendor],
+  ]);
+  const seen = new Set();
+  try {
+    for await (const entry of zip.eachEntry()) {
+      assert(!seen.has(entry.fileName), `Duplicate VSIX entry ${entry.fileName}`);
+      seen.add(entry.fileName);
+      if (entry.fileName.startsWith('extension/')) {
+        const path = entry.fileName.slice('extension/'.length);
+        assert(pending.has(entry.fileName) || packageDocs.includes(path) || ['package.json', 'readme.md'].includes(path) ||
+          isRuntimeScript(path) || /^dist\/extension\/[\w-]+\.js$/.test(path) || mediaFiles.includes(path),
+        `Unexpected VSIX file ${entry.fileName}`);
+      } else {
+        assert(['[Content_Types].xml', 'extension.vsixmanifest'].includes(entry.fileName),
+          `Unexpected VSIX entry ${entry.fileName}`);
+      }
+      if (!pending.has(entry.fileName)) continue;
+      const expectedBytes = pending.get(entry.fileName);
+      assert.equal(entry.uncompressedSize, expectedBytes.length, `Unexpected VSIX entry size for ${entry.fileName}`);
+      const actual = await buffer(await zip.openReadStreamPromise(entry));
+      assert(actual.equals(expectedBytes), `Incorrect VSIX contents for ${entry.fileName}`);
+    }
+    const required = ['package.json', 'readme.md', 'LICENSE.txt', extensionMain.slice(2), ...packageDocs, ...runtimeFiles, ...mediaFiles];
+    for (const path of required) {
+      assert(seen.has(`extension/${path}`), `Missing VSIX file ${path}`);
+    }
+  } finally {
+    zip.close();
+  }
+}
+
+function verifyRuntime(expected) {
+  const archive = join(dist, `${name}-${version}.tgz`);
+  const entries = execFileSync('tar', ['-tf', archive], { encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/);
+  const seen = new Set(entries);
+  assert.equal(seen.size, entries.length, 'Duplicate runtime package entry');
+  const packageFiles = ['package.json', 'README.md', 'LICENSE', ...packageDocs, ...runtimeFiles];
+  for (const file of packageFiles) assert(seen.has(`package/${file}`), `Missing runtime package file ${file}`);
+  for (const entry of seen) {
+    const path = entry.slice('package/'.length);
+    assert(entry.startsWith('package/') && (packageFiles.includes(path) || isRuntimeScript(path)),
+      `Unexpected runtime package entry ${entry}`);
+  }
+  const manifest = JSON.parse(execFileSync('tar', ['-xOf', archive, 'package/package.json'], { windowsHide: true }));
+  assert.equal(manifest.name, name);
+  assert.equal(manifest.version, version);
+  assert.deepEqual(manifest.bin, bin);
+  assert.equal(manifest.main, undefined, 'Runtime manifest should omit the VS Code entry point');
+  for (const [file, bytes] of [
+    ['LICENSE', expected.license], [notices, expected.notices], [vendorLicense, expected.vendor],
+  ]) {
+    const actual = execFileSync('tar', ['-xOf', archive, `package/${file}`], { windowsHide: true });
+    assert(actual.equals(bytes), `Incorrect runtime package contents for ${file}`);
+  }
+}
+
+async function main() {
+  const [license, thirdParty, vendor] = await Promise.all([
+    readFile(join(root, 'LICENSE')),
+    readFile(join(root, notices)),
+    readFile(join(root, vendorLicense)),
+  ]);
+  const expected = { license, notices: thirdParty, vendor };
+  await verifyVsix(expected);
+  verifyRuntime(expected);
+  console.log('Verified contents, entry points, licenses, and third-party notices in the VSIX and runtime package.');
+}
+
+main().catch(error => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

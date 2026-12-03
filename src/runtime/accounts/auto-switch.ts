@@ -18,7 +18,7 @@ export class AutoSwitchCoordinator {
   async evaluate(cards: readonly AccountQuotaCardSnapshot[]) {
     const results = await Promise.all(fileAccountProviders.map(async provider => {
       if (!this.allowed(provider)) return;
-      const vault = this.vaults.fileVault(provider);
+      const vault = this.vaults.capability(provider, 'autoSwitch');
       if (!vault) return;
       const scoped = cards.filter(card => card.provider === provider);
       try {

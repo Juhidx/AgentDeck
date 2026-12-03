@@ -1,5 +1,6 @@
 import { json, object } from '../files';
-import { usageResponseLimit, usageRequestTimeoutMs, validBearer } from '../quotas/provider-usage';
+import { providerRequestTimeoutMs, readHttpJson } from '../http';
+import { validBearer } from '../../shared/validation';
 import { codexTokenClaims } from './codex-auth';
 
 const issuer = 'https://auth.openai.com';
@@ -47,7 +48,7 @@ export class CodexTokenRefresh implements TokenRefreshStrategy {
   async exchange(candidate: RefreshCandidate, clock: () => number): Promise<Buffer | undefined> {
     try {
       const response = await this.request(`${issuer}/oauth/token`, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(usageRequestTimeoutMs),
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(providerRequestTimeoutMs),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ grant_type: 'refresh_token', client_id: codexClientId, refresh_token: candidate.refreshToken }),
       });
@@ -55,22 +56,7 @@ export class CodexTokenRefresh implements TokenRefreshStrategy {
         await response.body?.cancel();
         return;
       }
-      const reader = response.body?.getReader();
-      if (!reader) return;
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          size += value.byteLength;
-          if (size > usageResponseLimit) return;
-          chunks.push(value);
-        }
-      } finally {
-        void reader.cancel().catch(() => undefined);
-      }
-      const result = object(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      const result = object(await readHttpJson(response));
       const access = result?.access_token;
       const id = result?.id_token;
       const nextRefresh = result?.refresh_token;

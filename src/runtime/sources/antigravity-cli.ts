@@ -1,9 +1,8 @@
 import { execFile } from 'node:child_process';
-import { constants } from 'node:fs';
-import { access, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { delimiter, isAbsolute, join, win32 } from 'node:path';
+import { isAbsolute, join, win32 } from 'node:path';
 import { sanitizedChildEnv } from '../child-environment';
+import { findExecutable, pathDirectories } from '../executables';
 
 const usageArguments = ['-p', '/usage', '--output-format', 'json'];
 export const antigravityCliTimeoutMs = 8000;
@@ -24,25 +23,13 @@ export class AntigravityCliQuotaSource {
   async findBinary(): Promise<string | undefined> {
     const windows = process.platform === 'win32';
     const home = homedir();
-    const paths = (process.env.PATH ?? '').split(delimiter).map(path => path.replace(/^"(.*)"$/, '$1')).filter(isAbsolute);
+    const paths = pathDirectories();
     if (windows) {
       paths.push(join(process.env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'Programs', 'Antigravity', 'bin'));
     } else {
       paths.push(join(home, '.local', 'bin'), '/Applications/Antigravity.app/Contents/Resources/app/bin');
     }
-    for (const directory of new Set(paths)) {
-      for (const name of windows ? ['agy.exe', 'agy.cmd', 'agy.bat'] : ['agy']) {
-        const path = join(directory, name);
-        if (!agyUsageInvocation(path)) continue;
-        try {
-          if (!(await stat(path)).isFile()) continue;
-          if (!windows) await access(path, constants.X_OK);
-          return path;
-        } catch {
-          // Check the next installed candidate.
-        }
-      }
-    }
+    return findExecutable(paths, windows ? ['agy.exe', 'agy.cmd', 'agy.bat'] : ['agy'], path => !!agyUsageInvocation(path));
   }
 
   async readUsage(binary: string): Promise<unknown> {

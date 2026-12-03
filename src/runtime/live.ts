@@ -1,6 +1,6 @@
 import { LiveSession, sessionRows } from '../shared/sessions';
 import { publishActivityChange, recentEvents } from './event-store';
-import { agentDeckHome } from './paths';
+import { agentDeckHome, antigravityTranscriptHomes } from './paths';
 import { clearSessionDismissal, readStoredSessions, storeSessionDismissal } from './session-store';
 import { AntigravitySubagentReader } from './sources/antigravity-source';
 import { CodexSubagentReader } from './sources/codex-source';
@@ -122,18 +122,21 @@ function dismissalIdentities(row: LiveSession): Pick<LiveSession, 'provider' | '
   return fleetId && fleetId !== row.sessionId ? [row, { provider: row.provider, sessionId: fleetId }] : [row];
 }
 
-export class SupplementalSessionReader {
-  constructor(
-    private readonly antigravity = new AntigravitySubagentReader(),
-    private readonly codex = new CodexSubagentReader(),
-    private readonly fleet = new FleetJobReader(),
-  ) {}
+export interface LiveSessionSource {
+  read(): Promise<readonly LiveSession[]>;
+}
+
+export class SupplementalSessionReader implements LiveSessionSource {
+  constructor(private readonly sources: readonly LiveSessionSource[] = supplementalSessionSources()) {}
 
   async read(): Promise<LiveSession[]> {
-    const [antigravity, rollouts, fleet] = await Promise.all([this.antigravity.read(), this.codex.read(), this.fleet.read()]);
-    // Prefer a provider's transcript to a previously published Fleet projection.
-    return [...fleet, ...rollouts, ...antigravity];
+    return (await Promise.all(this.sources.map(source => source.read()))).flat();
   }
+}
+
+export function supplementalSessionSources(antigravityRoots = antigravityTranscriptHomes): readonly LiveSessionSource[] {
+  // Later sources take precedence for the same session identity.
+  return [new FleetJobReader(), new CodexSubagentReader(), new AntigravitySubagentReader(antigravityRoots)];
 }
 
 function sessionKey(row: Pick<LiveSession, 'provider' | 'sessionId'>): string {

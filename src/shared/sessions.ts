@@ -1,10 +1,11 @@
 import { AgentEvent, Provider, isPromptEvent } from './events';
+import { LiveProvider } from './providers';
 
 export type SessionStatus = 'ready' | 'active' | 'waiting' | 'finished' | 'failed' | 'interrupted' | 'ended';
 export type LiveWorkerOrigin = 'subagent' | 'relay' | 'swarm';
 
 export interface LiveSession {
-  provider: Provider | 'shell';
+  provider: LiveProvider;
   sessionId: string;
   parentSessionId?: string;
   parentProvider?: Provider;

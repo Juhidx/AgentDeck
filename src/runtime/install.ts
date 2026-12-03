@@ -1,9 +1,12 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { maintainCodexLoginProfiles } from './accounts/codex-login-profiles';
+import { atomicTempName, recursiveCleanup, sweepStaleArtifacts } from './artifact-cleanup';
 import { runtimeChildEnv } from './child-environment';
+import { pathDirectories } from './executables';
 import { errorCode, fingerprint, hash, json, readSnapshot, renameWithRetry, RuntimeError, writeAtomically } from './files';
 import { CorruptJsonStateError, readJsonState } from './json-state';
 import { withFileLock } from './locks';
@@ -51,6 +54,7 @@ export async function installRuntime(node: string, home = agentDeckHome(), onlyU
     throw new RuntimeError('Runtime installation requires a standalone Node.js executable.');
   }
   await access(node, constants.X_OK);
+  if (!onlyUpgrade) await maintainCodexLoginProfiles(home);
 
   const version = await bundledVersion();
   const bundle = await readBundle();
@@ -84,6 +88,12 @@ export async function installRuntime(node: string, home = agentDeckHome(), onlyU
     if (active?.release !== release || active.node !== installedNode) {
       await writeAtomically(join(runtime, 'current.json'), json(installation));
     }
+    // The install lock covers release stages and install writes. The event staging
+    // directory can have concurrent publishers, so only sweep long-idle temp files.
+    await Promise.all([
+      sweepStaleArtifacts(releases, /^\.staged-[a-zA-Z0-9]{6}$/, 'directory'),
+      ...[home, runtime, join(home, '.tmp')].map(directory => sweepStaleArtifacts(directory, atomicTempName, 'file')),
+    ].map(cleanup => cleanup.catch(() => undefined)));
     await pruneReleases(releases, new Set([release, active?.release])).catch(() => undefined);
     return installation;
   }, { retries: 5, sweepStaging: true });
@@ -123,7 +133,7 @@ async function publishRelease(destination: string, files: Array<[string, Buffer]
     await writeFile(join(stage, 'package.json'), json({ version }), { mode: 0o600 });
     await renameWithRetry(stage, destination);
   } finally {
-    await rm(stage, { recursive: true, force: true });
+    await rm(stage, recursiveCleanup).catch(() => undefined);
   }
 }
 
@@ -134,7 +144,7 @@ async function pruneReleases(directory: string, keep: Set<string | undefined>): 
     const path = resolve(directory, entry.name);
     if (dirname(path) !== resolve(directory) || path === sourceRoot) continue;
     const info = await lstat(path).catch(() => undefined);
-    if (info?.isDirectory() && info.mtimeMs < cutoff) await rm(path, { recursive: true, force: true }).catch(() => undefined);
+    if (info?.isDirectory() && info.mtimeMs < cutoff) await rm(path, recursiveCleanup).catch(() => undefined);
   }
 }
 
@@ -149,6 +159,7 @@ async function isMissing(path: string): Promise<boolean> {
 }
 
 export async function syncInstalledRuntime(home = agentDeckHome()): Promise<RuntimeInstallation | null> {
+  await maintainCodexLoginProfiles(home);
   const active = await installedRuntime(home).catch(missingOnCorruption);
   // Older editor windows can still activate after another window installed a newer release.
   if (active && compareVersions(await bundledVersion(), active.version) < 0) return active;
@@ -158,8 +169,7 @@ export async function syncInstalledRuntime(home = agentDeckHome()): Promise<Runt
 
 async function findStandaloneNode(home: string): Promise<string | undefined> {
   const names = process.platform === 'win32' ? ['node.exe'] : ['node', 'nodejs'];
-  const folders = (process.env.PATH ?? '').split(delimiter)
-    .map(folder => folder.replace(/^"(.*)"$/, '$1')).filter(isAbsolute);
+  const folders = pathDirectories();
   const candidates = new Set(folders.flatMap(folder => names.map(name => join(folder, name))));
   if (standaloneNodeName.test(basename(process.execPath))) candidates.add(process.execPath);
   const probe = 'process.release.name === "node" && !process.versions.electron && Number(process.versions.node.split(".")[0]) >= 20';

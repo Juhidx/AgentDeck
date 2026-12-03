@@ -1,27 +1,20 @@
 import { AccountQuotaCardSnapshot, QuotaProvider, QuotaProviderSnapshot, QuotaRefreshResult, QuotaSample, QuotaSnapshots,
   UsageQuotaSnapshot } from '../../shared/quotas';
-import { ClaudeCredentialFile, CodexCredentialFile } from '../accounts/credentials';
-import { FileAccountVault } from '../accounts/vault';
-import { agentDeckHome, claudeHome, codexHome } from '../paths';
-import { QuotaHistory } from '../quota-history';
+import { AccountVaultRegistry, createAccountVaultRegistry } from '../accounts/registry';
 import { AntigravityQuotaCollector } from './antigravity';
+import type { ProfileQuotaReading, QuotaCollector } from './base';
 import { ClaudeQuotaCollector } from './claude';
 import { CodexQuotaCollector } from './codex-grants';
 import { CopilotQuotaCollector } from './copilot';
 import { SavedAccountQuotaCollector, SavedAccountQuotas, SavedQuotaRefresh } from './saved-accounts';
 
-interface QuotaCollector<P extends QuotaProvider> {
-  collect(force: boolean, savedActive?: SavedQuotaRefresh['active']): Promise<QuotaProviderSnapshot<P>>;
-  readHistory?(snapshot: QuotaProviderSnapshot<P>): Promise<QuotaSample[]>;
-  saved?: SavedAccountQuotaCollector;
-}
-
-type QuotaCollectors = { [P in QuotaProvider]: QuotaCollector<P> };
+type QuotaCollectors = { [P in QuotaProvider]: Pick<QuotaCollector<P>, 'collect' | 'collectWithHistory'> };
 
 export class QuotaCollectorRegistry {
   constructor(
     private readonly collectors: QuotaCollectors,
     private readonly onFailure: (provider: QuotaProvider) => void = () => undefined,
+    private readonly savedCollectors: Partial<Record<QuotaProvider, SavedAccountQuotaCollector>> = {},
   ) {}
 
   has(provider: string): provider is QuotaProvider {
@@ -40,12 +33,12 @@ export class QuotaCollectorRegistry {
   async collectWithSavedAccounts(force: boolean, onProfile: (snapshot: UsageQuotaSnapshot, history: QuotaSample[]) => void): Promise<QuotaRefreshResult> {
     const providers = Object.keys(this.collectors).filter(provider => this.has(provider));
     const results = await Promise.all(providers.map(async provider => {
-      const saved = await this.collectors[provider].saved?.refreshSet(force).catch(() => {
+      const saved = await this.savedAccounts(provider)?.refreshSet(force).catch(() => {
         this.onFailure(provider);
         return undefined;
       });
-      const snapshot = await this.collect(provider, force, saved?.active);
-      onProfile(snapshot, await this.readHistory(provider, snapshot));
+      const { snapshot, history } = await this.collectProfile(provider, force, saved?.active);
+      onProfile(snapshot, history);
       return { snapshot, accounts: await saved?.accounts ?? [] };
     }));
     return {
@@ -61,18 +54,20 @@ export class QuotaCollectorRegistry {
   }
 
   savedAccounts(provider: QuotaProvider): SavedAccountQuotaCollector | undefined {
-    return this.collectors[provider].saved;
+    return this.savedCollectors[provider];
   }
 
   async readAccountHistory(card: AccountQuotaCardSnapshot): Promise<QuotaSample[]> {
     return await this.savedAccounts(card.provider)?.readHistory(card.accountId) ?? [];
   }
 
-  async readHistory<P extends QuotaProvider>(provider: P, snapshot: QuotaProviderSnapshot<P>): Promise<QuotaSample[]> {
+  private async collectProfile<P extends QuotaProvider>(provider: P, force: boolean,
+    active?: SavedQuotaRefresh['active']): Promise<ProfileQuotaReading<P>> {
     try {
-      return await this.collectors[provider].readHistory?.(snapshot) ?? [];
+      return await this.collectors[provider].collectWithHistory(force, active);
     } catch {
-      return [];
+      this.onFailure(provider);
+      return { snapshot: { provider, status: 'unreadable' } as QuotaProviderSnapshot<P>, history: [] };
     }
   }
 }
@@ -83,26 +78,20 @@ interface RegistryOptions {
   claude?: ClaudeQuotaCollector;
   codex?: CodexQuotaCollector;
   onFailure?: (provider: QuotaProvider) => void;
-  allowCodexTokenRefresh?: () => boolean;
+  vaults?: AccountVaultRegistry;
 }
 
 export function createQuotaCollectorRegistry({
-  copilot = new CopilotQuotaCollector(), antigravity = new AntigravityQuotaCollector(),
-  claude = new ClaudeQuotaCollector(), codex = new CodexQuotaCollector(), onFailure, allowCodexTokenRefresh,
+  vaults = createAccountVaultRegistry(), copilot = new CopilotQuotaCollector(), antigravity,
+  claude = new ClaudeQuotaCollector(), codex = new CodexQuotaCollector(), onFailure,
 }: RegistryOptions = {}): QuotaCollectorRegistry {
-  const home = agentDeckHome();
-  const history = new QuotaHistory(home);
-  return new QuotaCollectorRegistry({
-    codex: {
-      collect: (force, active) => codex.collect(force, active), readHistory: () => history.read('codex', codexHome()),
-      saved: new SavedAccountQuotas(new FileAccountVault(new CodexCredentialFile(), home, undefined, undefined, allowCodexTokenRefresh),
-        codex, codexHome(), history, home),
-    },
-    claude: {
-      collect: (force, active) => claude.collect(force, active), readHistory: () => history.read('claude', claudeHome()),
-      saved: new SavedAccountQuotas(new FileAccountVault(new ClaudeCredentialFile(), home), claude, claudeHome(), history, home),
-    },
-    copilot,
-    antigravity,
-  }, onFailure);
+  const codexVault = vaults.capability('codex', 'quotaCredential');
+  const claudeVault = vaults.capability('claude', 'quotaCredential');
+  const antigravityVault = vaults.capability('antigravity', 'hub');
+  const antigravityCollector = antigravity ?? new AntigravityQuotaCollector(antigravityVault ? { vault: antigravityVault } : {});
+  return new QuotaCollectorRegistry({ codex, claude, copilot, antigravity: antigravityCollector }, onFailure, {
+    ...(codexVault && { codex: new SavedAccountQuotas(codexVault, codex) }),
+    ...(claudeVault && { claude: new SavedAccountQuotas(claudeVault, claude) }),
+    ...(antigravityVault && { antigravity: antigravityCollector.saved }),
+  });
 }

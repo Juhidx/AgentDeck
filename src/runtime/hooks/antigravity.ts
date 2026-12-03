@@ -1,11 +1,10 @@
 import { lstat } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { join, parse, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { AgentEvent, eventIdentifier } from '../../shared/events';
 import { matchesPosixArguments, matchesWindowsShellArguments, posixQuote, windowsShellCommand } from '../command-line';
 import { errorCode, json, object, RuntimeError } from '../files';
-import { agentDeckHome } from '../paths';
+import { agentDeckHome, antigravityConfigDirectory } from '../paths';
 import { workspaceLabel } from '../project-label';
 import { readSessionEvents } from '../session-store';
 import type { readAntigravityStopIdentity } from '../sources/antigravity-source';
@@ -23,7 +22,7 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
   override readonly supportsWorkspace = true;
 
   constructor(
-    private readonly configDirectory = () => resolve(process.env.ANTIGRAVITY_CONFIG_DIR || join(homedir(), '.gemini', 'config')),
+    private readonly configDirectory = antigravityConfigDirectory,
     private readonly legacyMatcher: LegacyHookMatcher = legacyHookMatcher,
     private readonly readStopIdentity?: typeof readAntigravityStopIdentity,
   ) {

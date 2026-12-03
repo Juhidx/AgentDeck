@@ -61,7 +61,12 @@ flowchart TD
 
 ## 3. Typed Webview ↔ Extension RPC Contract (`src/shared/rpc.ts`)
 
-Replace ad-hoc string messages and provider sniffing (`dashboard.ts` / `media/dashboard.js`) with a single discriminated union:
+The Wave 2 sidebar uses a discriminated message union with readiness gating
+and scoped feedback. It hydrates cached profile quotas with
+`quotas:profile`, saved cards with `quotas:update`, and activity with
+`live:update` and `alerts:update`. The current Alerts form sends
+`alerts:saveSettings` and receives `alerts:settingsSaved` or `ui:feedback`.
+The tables below describe the target sidebar contract for later milestones.
 
 ### Extension → Webview (`ExtensionToWebview`)
 | `type` | Payload | Purpose |

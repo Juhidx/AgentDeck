@@ -1,7 +1,8 @@
 import { mkdir, unlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { errorCode, hash, json, object, RuntimeError, writeAtomically } from '../files';
-import { CredentialBackupStore, isAccountBackupId } from './backup-store';
+import { isAccountBackupId, isSavedAccountId } from '../../shared/accounts';
+import { CredentialBackupStore } from './backup-store';
 import { credentialFileLimit } from './credentials';
 import { readAccountFile } from './private-files';
 
@@ -147,7 +148,7 @@ export class CredentialSwitch {
       // Preserve the damaged recovery record for inspection.
     }
     if (value?.schemaVersion !== 1 ||
-        (value.accountId !== null && (typeof value.accountId !== 'string' || !/^acct_[a-z\d_-]{1,90}$/.test(value.accountId))) ||
+        (value.accountId !== null && !isSavedAccountId(value.accountId)) ||
         !digest(value.profileHash) || !digest(value.after) || (value.before !== null && !digest(value.before)) ||
         (value.previousBackupId !== undefined && !isAccountBackupId(value.previousBackupId)) ||
         (value.sourceBackupId !== undefined && !isAccountBackupId(value.sourceBackupId)) ||

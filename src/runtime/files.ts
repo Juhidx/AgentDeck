@@ -4,8 +4,18 @@ import { link, lstat, open, readFile, readdir, rename, unlink } from 'node:fs/pr
 import type { FileHandle } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
+export { object } from '../shared/validation';
 
 export class RuntimeError extends Error {}
+
+export async function fileStamp(path: string): Promise<string | undefined> {
+  try {
+    const info = await lstat(path);
+    return `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+  } catch (error) {
+    if (errorCode(error) !== 'ENOENT') throw error;
+  }
+}
 
 export async function localDirectory(path: string) {
   try {
@@ -31,12 +41,6 @@ export function hash(content: string | Buffer): string {
 
 export function json(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`;
-}
-
-export function object(value: unknown): Record<string, unknown> | undefined {
-  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
 }
 
 export async function openRegularFile(path: string): Promise<{ file: FileHandle; info: Stats }> {

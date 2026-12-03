@@ -6,6 +6,7 @@ import { HookProvider } from './adapter';
 import { defaultHookRegistry, HookProviderRegistry } from './registry';
 
 export interface HookDispatcherDependencies {
+  env?: NodeJS.ProcessEnv;
   writeStdout?: (text: string) => void;
   readInput?: (timeoutMs: number) => Promise<unknown>;
   store?: (event: AgentEvent) => Promise<void>;
@@ -17,6 +18,7 @@ export interface HookDispatcherDependencies {
  * each adapter's neutral stdout contract before reading stdin.
  */
 export class HookDispatcher {
+  private readonly env: NodeJS.ProcessEnv;
   private readonly writeStdout: (text: string) => void;
   private readonly readInput: (timeoutMs: number) => Promise<unknown>;
   private readonly store: (event: AgentEvent) => Promise<void>;
@@ -26,6 +28,7 @@ export class HookDispatcher {
     private readonly registry: HookProviderRegistry = defaultHookRegistry,
     dependencies: HookDispatcherDependencies = {},
   ) {
+    this.env = dependencies.env ?? process.env;
     this.writeStdout = dependencies.writeStdout ?? (text => { process.stdout.write(text); });
     this.readInput = dependencies.readInput ?? (timeoutMs => readStdinJson(undefined, timeoutMs));
     this.store = dependencies.store ?? storeEvent;
@@ -42,7 +45,7 @@ export class HookDispatcher {
       const normalized = adapter.normalizeEvent(eventName, input);
       if (!normalized) return;
       const event = await adapter.resolveEvent(normalized, input);
-      const relayJobId = relayJobIdentifier(process.env.AGENTDECK_RELAY_JOB_ID);
+      const relayJobId = relayJobIdentifier(this.env.AGENTDECK_RELAY_JOB_ID);
       if (relayJobId && !event.parentSessionId) event.relayJobId = relayJobId;
       await this.store(event);
       if (!alertCategory(event.kind)) return;

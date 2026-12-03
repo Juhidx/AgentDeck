@@ -2,13 +2,11 @@ import { ClaudeQuotaSnapshot, QuotaWindow, UsageResetGrant, UsageResetGrantKind 
 import { normalizeClaudeStatusline, readClaudeQuotas } from '../claude-quotas';
 import { hash, json, object } from '../files';
 import { agentDeckHome, claudeHome } from '../paths';
-import { QuotaHistory } from '../quota-history';
-import { checkLowQuota } from '../quota-low';
-import { startQuotaResetWatcher } from '../quota-reset-watcher';
-import { rememberQuotaResets } from '../quota-resets';
 import { defaultQuotaAccount, quotaSnapshotPath } from '../quota-scope';
 import { claudeGrantUsageUrl, claudeUsageUrl, curlClaudeUsage, readClaudeCredentials } from './claude-transport';
-import { UsageResponse, availableGrants, cachedGrants, fetchUsage, usageGrant, usageRetryAt, usageTimestamp, validBearer } from './provider-usage';
+import { validBearer } from '../../shared/validation';
+import { QuotaCollector, QuotaCollectionOptions } from './base';
+import { UsageResponse, availableGrants, cachedGrants, fetchUsage, usageGrant, usageRetryAt, usageTimestamp } from './provider-usage';
 import { ReadQuotaCredential, SavedQuotaReader, SavedQuotaReading, SavedQuotaRefresh } from './saved-accounts';
 import { SharedQuotaCache } from './shared-cache';
 
@@ -16,21 +14,19 @@ const noUsage: ClaudeQuotaSnapshot = { provider: 'claude', status: 'no-data' };
 const claudeAuthRequired: ClaudeQuotaSnapshot = { provider: 'claude', status: 'auth-required' };
 const claudeUnavailable: ClaudeQuotaSnapshot = { provider: 'claude', status: 'unavailable' };
 
-interface ClaudeUsageOptions {
+interface ClaudeUsageOptions extends QuotaCollectionOptions {
   enabled?: () => boolean;
   request?: typeof fetch;
   curl?: typeof curlClaudeUsage;
-  clock?: () => number;
-  home?: string;
   profile?: string;
 }
 
-export class ClaudeQuotaCollector implements SavedQuotaReader {
+export class ClaudeQuotaCollector extends QuotaCollector<'claude'> implements SavedQuotaReader {
   readonly provider = 'claude';
 
-  constructor(private readonly options: ClaudeUsageOptions = {}) {}
+  constructor(private readonly options: ClaudeUsageOptions = {}) { super(options); }
 
-  async collect(force = false, savedActive?: SavedQuotaRefresh['active']): Promise<ClaudeQuotaSnapshot> {
+  override async collect(force = false, savedActive?: SavedQuotaRefresh['active']): Promise<ClaudeQuotaSnapshot> {
     const home = this.options.home ?? agentDeckHome();
     const profile = this.options.profile ?? claudeHome();
     const [local, remote] = await Promise.all([
@@ -47,6 +43,8 @@ export class ClaudeQuotaCollector implements SavedQuotaReader {
     };
   }
 
+  override historyProfile(): string { return this.options.profile ?? claudeHome(); }
+
   private async readProfileUsage(force: boolean, home: string, profile: string,
     savedActive?: SavedQuotaRefresh['active']): Promise<ClaudeQuotaSnapshot> {
     if (!this.enabled()) return noUsage;
@@ -55,7 +53,7 @@ export class ClaudeQuotaCollector implements SavedQuotaReader {
     if (active.source !== 'oauth-api' || active.status !== 'available' || !active.observedAt) return noUsage;
     const snapshot = claudeUsageSnapshot(active.windows, active.resetGrants ?? [], active.observedAt);
     if (snapshot.status === 'available' && snapshot.windows.length && this.enabled()) {
-      await this.recordProfileUsage(snapshot, home, profile);
+      await this.observations.recordHistory(snapshot, profile);
     }
     return snapshot;
   }
@@ -123,27 +121,15 @@ export class ClaudeQuotaCollector implements SavedQuotaReader {
       if (result.status !== 200) return { snapshot: noUsage, ...(retryAt && { retryAt }) };
       const reading = normalizeClaudeUsage(result.data, now);
       if (reading.status === 'available' && reading.windows.length) {
-        await this.recordProfileUsage(reading, home, profile);
-        await checkLowQuota(reading, profile, home, defaultQuotaAccount, clock()).catch(() => undefined);
+        await this.observations.recordObservation(reading, profile);
       }
       return { snapshot: reading };
     }, scope);
     if (!enabled() || snapshot.status !== 'available') return noUsage;
     if (snapshot.windows.length) {
-      await this.scheduleProfileResets(snapshot, home, profile);
+      await this.observations.scheduleResets(snapshot, profile);
     }
     return claudeUsageSnapshot(snapshot.windows, availableGrants(snapshot.resetGrants ?? [], clock()), snapshot.observedAt);
-  }
-
-  private async recordProfileUsage(snapshot: ClaudeQuotaSnapshot, home: string, profile: string): Promise<void> {
-    const clock = this.options.clock ?? Date.now;
-    await new QuotaHistory(home, clock).record(snapshot, profile).catch(() => undefined);
-  }
-
-  private async scheduleProfileResets(snapshot: ClaudeQuotaSnapshot, home: string, profile: string): Promise<void> {
-    const clock = this.options.clock ?? Date.now;
-    await rememberQuotaResets(snapshot, profile, home, clock()).catch(() => undefined);
-    await startQuotaResetWatcher(home).catch(() => undefined);
   }
 
   private enabled(): boolean {

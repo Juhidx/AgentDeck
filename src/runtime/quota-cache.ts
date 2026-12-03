@@ -3,30 +3,26 @@ import { readCodexQuotas } from './codex';
 import { codexConversationContext } from './sources/codex-source';
 import { object } from './files';
 import { agentDeckHome, codexHome } from './paths';
-import { QuotaHistory } from './quota-history';
-import { checkLowQuota } from './quota-low';
-import { startQuotaResetWatcher } from './quota-reset-watcher';
-import { rememberQuotaResets } from './quota-resets';
 import { defaultQuotaAccount, quotaSnapshotPath } from './quota-scope';
+import { QuotaCollectionOptions, QuotaObservations } from './quotas/base';
 import { SharedQuotaCache } from './quotas/shared-cache';
 
-export async function sharedCodexQuotas(refresh = false, accountId = defaultQuotaAccount): Promise<CodexQuotaSnapshot> {
-  const provider = codexHome();
-  const home = agentDeckHome();
-  const file = quotaSnapshotPath(home, 'codex', provider, accountId);
+export async function sharedCodexQuotas(refresh = false, accountId = defaultQuotaAccount,
+  { home = agentDeckHome(), profile = codexHome(), clock = Date.now }: QuotaCollectionOptions & { profile?: string } = {},
+): Promise<CodexQuotaSnapshot> {
+  const observations = new QuotaObservations(home, clock);
+  const file = quotaSnapshotPath(home, 'codex', profile, accountId);
   const cache = new SharedQuotaCache(file, parseCodexSnapshot, {
-    busySnapshot: { provider: 'codex', status: 'unreadable' }, staleOnTimeout: true,
+    busySnapshot: { provider: 'codex', status: 'unreadable' }, staleOnTimeout: true, clock,
   });
   const snapshot = await cache.load(refresh ? 500 : 15_000, async () => {
-    const collected = await readCodexQuotas(provider);
-    await new QuotaHistory(home).record(collected, provider, accountId).catch(() => undefined);
-    await checkLowQuota(collected, provider, home, accountId).catch(() => undefined);
+    const collected = await readCodexQuotas(profile);
+    await observations.recordObservation(collected, profile, accountId);
     return { snapshot: collected };
   });
   if (snapshot.status === 'available') {
-    await rememberQuotaResets(snapshot, provider, home, Date.now(), accountId).catch(() => undefined);
-  }
-  await startQuotaResetWatcher(home).catch(() => undefined);
+    await observations.scheduleResets(snapshot, profile, accountId);
+  } else await observations.wakeWatcher();
   return snapshot;
 }
 

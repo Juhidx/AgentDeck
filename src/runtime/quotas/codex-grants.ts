@@ -5,7 +5,10 @@ import { agentDeckHome, codexHome } from '../paths';
 import { parseCodexSnapshot, sharedCodexQuotas } from '../quota-cache';
 import { defaultQuotaAccount, quotaSnapshotPath } from '../quota-scope';
 import { codexTokenClaims } from '../sources/codex-auth';
-import { availableGrants, cachedGrants, fetchUsage, readProviderJson, usageGrant, usageRequestTimeoutMs, usageRetryAt, usageTimestamp, validBearer } from './provider-usage';
+import { validBearer } from '../../shared/validation';
+import { providerRequestTimeoutMs } from '../http';
+import { QuotaCollector, QuotaCollectionOptions } from './base';
+import { availableGrants, cachedGrants, fetchUsage, readProviderJson, usageGrant, usageRetryAt, usageTimestamp } from './provider-usage';
 import { ReadQuotaCredential, SavedQuotaReader, SavedQuotaReading, SavedQuotaRefresh } from './saved-accounts';
 import { SharedQuotaCache } from './shared-cache';
 
@@ -15,25 +18,28 @@ const noGrants: CodexQuotaSnapshot = { provider: 'codex', status: 'no-data' };
 const codexAuthRequired: CodexQuotaSnapshot = { provider: 'codex', status: 'auth-required' };
 const codexUnavailable: CodexQuotaSnapshot = { provider: 'codex', status: 'unavailable' };
 
-interface CodexGrantOptions {
+interface CodexGrantOptions extends QuotaCollectionOptions {
   enabled?: () => boolean;
   request?: typeof fetch;
-  clock?: () => number;
-  home?: string;
   profile?: string;
 }
 
-export class CodexQuotaCollector implements SavedQuotaReader {
+export class CodexQuotaCollector extends QuotaCollector<'codex'> implements SavedQuotaReader {
   readonly provider = 'codex';
 
-  constructor(private readonly options: CodexGrantOptions = {}) {}
+  constructor(private readonly options: CodexGrantOptions = {}) { super(options); }
 
-  async collect(force = false, savedActive?: SavedQuotaRefresh['active']): Promise<CodexQuotaSnapshot> {
-    const [local, remote] = await Promise.all([sharedCodexQuotas(force), this.readProfileGrants(force, savedActive)]);
+  override async collect(force = false, savedActive?: SavedQuotaRefresh['active']): Promise<CodexQuotaSnapshot> {
+    const [local, remote] = await Promise.all([
+      sharedCodexQuotas(force, defaultQuotaAccount, this.options),
+      this.readProfileGrants(force, savedActive),
+    ]);
     if (remote.status !== 'available' || !remote.resetGrants?.length || !this.enabled()) return local;
     if (local.status !== 'available') return remote;
     return { ...local, resetGrants: remote.resetGrants };
   }
+
+  override historyProfile(): string { return this.options.profile ?? codexHome(); }
 
   private async readProfileGrants(force: boolean, savedActive?: SavedQuotaRefresh['active']): Promise<CodexQuotaSnapshot> {
     if (!this.enabled()) return noGrants;
@@ -59,7 +65,7 @@ export class CodexQuotaCollector implements SavedQuotaReader {
     const signIn = codexSignIn(credential.accessToken, credential.workspaceId);
     const file = quotaSnapshotPath(home, this.provider, json([profile, 'oauth-usage']), accountId);
     const cache = new SharedQuotaCache(file, parseCodexSnapshot, {
-      busySnapshot: codexUnavailable, clock, waitMs: usageRequestTimeoutMs + 500,
+      busySnapshot: codexUnavailable, clock, waitMs: providerRequestTimeoutMs + 500,
     });
     const scope = hash(json([home, signIn.token, signIn.workspaceId]));
     const snapshot = await cache.load(force ? 60_000 : 300_000, async () => {
@@ -88,7 +94,7 @@ export class CodexQuotaCollector implements SavedQuotaReader {
 
     const scope = hash(json([home, signIn.token, signIn.workspaceId]));
     const file = quotaSnapshotPath(home, 'codex', json([profile, 'reset-grants']), accountId);
-    const cache = new SharedQuotaCache(file, parseCachedCodexGrants, { busySnapshot: noGrants, clock, waitMs: usageRequestTimeoutMs + 500 });
+    const cache = new SharedQuotaCache(file, parseCachedCodexGrants, { busySnapshot: noGrants, clock, waitMs: providerRequestTimeoutMs + 500 });
     const snapshot = await cache.load(force ? 60_000 : 300_000, async () => {
       if (!this.enabled()) return;
       const result = await fetchUsage(grantEndpoint, signIn.headers, request);

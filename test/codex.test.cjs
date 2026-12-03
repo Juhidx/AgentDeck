@@ -60,19 +60,26 @@ function quotaEvent(timestamp, limits) {
 
 test('a reset deadline invalidates a freshly cached pre-reset reading', async t => {
   const home = await temporaryHome(t);
-  const { sharedCodexQuotas } = require('../dist/runtime/quota-cache');
-  overrideQuotaHomes(t, home);
+  const { CodexQuotaCollector } = require('../dist/runtime/quotas/codex-grants');
+  const { readQuotaResets } = require('../dist/runtime/quota-resets');
+  const ambient = overrideQuotaHomes(t, join(home, 'ambient'));
+  const profile = join(home, 'injected Codex profile');
+  const state = join(home, 'injected AgentDeck state');
   let now = Date.UTC(2026, 11, 1, 8);
-  t.mock.method(Date, 'now', () => now);
-  const rollout = await writeRollout(home, 'reset-fixture', [quotaEvent(new Date(now).toISOString(), {
+  const collector = new CodexQuotaCollector({ home: state, profile, clock: () => now, enabled: () => false });
+  const rollout = await writeRollout(profile, 'reset-fixture', [quotaEvent(new Date(now).toISOString(), {
     primary: { used_percent: 60, window_minutes: 300, resets_at: now + 50 },
   })]);
-  assert.equal((await sharedCodexQuotas(true)).windows[0].usedPercent, 60);
+  const before = await collector.collectWithHistory(true);
+  assert.equal(before.snapshot.windows[0].usedPercent, 60);
+  assert.deepEqual(before.history.map(sample => sample.usedPercent), [60]);
+  assert.deepEqual((await readQuotaResets(state)).map(reset => reset.resetsAt), [now + 50]);
   now += 100;
   await writeFile(rollout, quotaEvent(new Date(now).toISOString(), {
     primary: { used_percent: 5, window_minutes: 300, resets_at: now + 300 * 60_000 },
   }));
-  assert.equal((await sharedCodexQuotas(true)).windows[0].usedPercent, 5);
+  assert.equal((await collector.collect(true)).windows[0].usedPercent, 5);
+  await assert.rejects(readdir(ambient), { code: 'ENOENT' });
 });
 
 function contextEvent(timestamp, used, capacity = 200_000) {

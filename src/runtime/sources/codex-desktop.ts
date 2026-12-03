@@ -2,7 +2,8 @@ import { execFile } from 'node:child_process';
 import { isAbsolute, win32 } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { errorCode, object } from '../files';
+import { object } from '../files';
+import { isProcessId, processStatus } from '../processes';
 
 export type DesktopRestartOutcome = 'reopen-requested' | 'instance-changed' | 'still-running' | 'reopen-failed' | 'unavailable';
 
@@ -80,7 +81,7 @@ class WindowsCodexDesktop implements CodexDesktopSource {
   }
 
   async restart(instance: RunningDesktop): Promise<DesktopRestartOutcome> {
-    if (!validPid(instance.pid) || !validStart(instance.startedAt)) return 'instance-changed';
+    if (!isProcessId(instance.pid) || !validStart(instance.startedAt)) return 'instance-changed';
     const outcome = await this.run(windowsProbe + `
 if ($window.Id -ne ${instance.pid} -or $startedAt -cne '${instance.startedAt}') { 'instance-changed'; return }
 if (-not $window.CloseMainWindow() -or -not $window.WaitForExit(${quitTimeoutMs})) { 'still-running'; return }
@@ -117,14 +118,13 @@ class MacCodexDesktop implements CodexDesktopSource {
     if (result === 'instance-changed' || result === 'still-running') return result;
     if (result !== 'closing') return 'unavailable';
     for (let elapsed = 0; elapsed < quitTimeoutMs; elapsed += 250) {
-      try {
-        process.kill(instance.pid, 0);
-      } catch (error) {
-        if (errorCode(error) !== 'ESRCH') return 'unavailable';
+      const status = processStatus(instance.pid);
+      if (status === 'exited') {
         if (parseInstance(await this.probe())) return 'instance-changed';
         if (!(await this.signed(instance.path))) return 'reopen-failed';
         return (await command('/usr/bin/open', ['-a', instance.path])) !== undefined ? 'reopen-requested' : 'reopen-failed';
       }
+      if (status !== 'running') return 'unavailable';
       await setTimeout(250);
     }
     return 'still-running';
@@ -135,6 +135,7 @@ class MacCodexDesktop implements CodexDesktopSource {
   }
 
   private async signed(path: string): Promise<boolean> {
+    // eslint-disable-next-line no-control-regex -- Reject control characters in app paths before invoking codesign.
     return isAbsolute(path) && /\.app$/i.test(path) && !/[\x00-\x1f]/.test(path) &&
       (await command('/usr/bin/codesign', ['--verify', '--deep', '--strict', `-R=${macSignature}`, path], 8000)) !== undefined;
   }
@@ -153,15 +154,11 @@ function parseInstance(output: string | undefined): RunningDesktop | undefined {
   if (!output || !output.startsWith('{')) return;
   try {
     const value = object(JSON.parse(output));
-    if (!validPid(value?.pid) || !validStart(value?.startedAt)) return;
+    if (!isProcessId(value?.pid) || !validStart(value?.startedAt)) return;
     return { pid: value.pid, startedAt: value.startedAt, ...(typeof value.path === 'string' && { path: value.path }) };
   } catch {
     // A changed or unavailable app does not supply a restart target.
   }
-}
-
-function validPid(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 0x7fffffff;
 }
 
 function validStart(value: unknown): value is string {

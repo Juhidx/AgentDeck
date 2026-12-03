@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout } from 'node:timers/promises';
 import { errorCode, RuntimeError } from './files';
+import { processStatus } from './processes';
 
 export class LockBusyError extends RuntimeError {}
 
@@ -168,13 +169,9 @@ async function leaseStamp(path: string): Promise<number | undefined> {
 }
 
 async function ownerHasExited(pid: number, acquiredAt: number, verifyOwnerIdentity: boolean, lease?: number): Promise<boolean> {
-  if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false;
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    if (errorCode(error) === 'ESRCH') return true;
-    if (errorCode(error) !== 'EPERM') return false;
-  }
+  const status = processStatus(pid);
+  if (status === 'exited') return true;
+  if (status === 'unknown') return false;
   if (!verifyOwnerIdentity || process.platform !== 'win32' || Date.now() - (lease ?? acquiredAt) < verifyOwnerAfterMs) return false;
   const expiredLease = lease !== undefined && Date.now() - lease >= expiredLeaseAgeMs;
   const systemRoot = process.env.SystemRoot;

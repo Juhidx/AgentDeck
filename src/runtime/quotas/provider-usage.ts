@@ -1,8 +1,8 @@
 import { UsageResetGrant, UsageResetGrantKind } from '../../shared/quotas';
+import { isoFromMillis, zonedIsoTimestamp } from '../../shared/validation';
 import { object, readBoundedFile } from '../files';
+import { providerRequestTimeoutMs, providerResponseLimit, readHttpText, retryAfterDelay } from '../http';
 
-export const usageResponseLimit = 256 * 1024;
-export const usageRequestTimeoutMs = 5000;
 const maxGrants = 32;
 const grantKinds = new Set<UsageResetGrantKind>(['full', 'five-hour', 'weekly', 'fable', 'other']);
 
@@ -15,21 +15,17 @@ export interface UsageResponse {
 
 export async function readProviderJson(path: string): Promise<unknown> {
   try {
-    const { bytes } = await readBoundedFile(path, { maxBytes: usageResponseLimit, whole: true });
+    const { bytes } = await readBoundedFile(path, { maxBytes: providerResponseLimit, whole: true });
     if (bytes.length) return JSON.parse(bytes.toString('utf8'));
   } catch {
     // Missing or unreadable local sign-in leaves local usage collection available.
   }
 }
 
-export function validBearer(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-z\d._~+\/=-]{10,16384}$/i.test(value);
-}
-
 export async function fetchUsage(url: string, headers: Record<string, string>, request = fetch, signal?: AbortSignal): Promise<UsageResponse> {
   try {
     const response = await request(url, {
-      method: 'GET', redirect: 'error', signal: signal ?? AbortSignal.timeout(usageRequestTimeoutMs),
+      method: 'GET', redirect: 'error', signal: signal ?? AbortSignal.timeout(providerRequestTimeoutMs),
       headers: { Accept: 'application/json', 'User-Agent': 'AgentDeck', ...headers },
     });
     const retryAfter = response.headers.get('retry-after');
@@ -38,24 +34,10 @@ export async function fetchUsage(url: string, headers: Record<string, string>, r
       void response.body?.cancel().catch(() => undefined);
       return result;
     }
-    const reader = response.body?.getReader();
-    if (!reader) return result;
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > usageResponseLimit) return result;
-        chunks.push(value);
-      }
-      const text = Buffer.concat(chunks).toString('utf8');
-      if (response.status === 403 && text.trim().toLowerCase() === 'request not allowed') return { ...result, transportRejected: true };
-      return { ...result, data: JSON.parse(text) };
-    } finally {
-      void reader.cancel().catch(() => undefined);
-    }
+    const text = await readHttpText(response);
+    if (text === undefined) return result;
+    if (response.status === 403 && text.trim().toLowerCase() === 'request not allowed') return { ...result, transportRejected: true };
+    return { ...result, data: JSON.parse(text) };
   } catch {
     return { status: 0 };
   }
@@ -63,17 +45,14 @@ export async function fetchUsage(url: string, headers: Record<string, string>, r
 
 export function usageRetryAt(response: UsageResponse, now: number): number | undefined {
   if (response.status !== 429) return;
-  const header = response.retryAfter;
-  const delay = header && /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header ?? '') - now;
-  return now + Math.min(24 * 60 * 60 * 1000, Math.max(60_000, Number.isFinite(delay) ? delay : 0));
+  const delay = retryAfterDelay(response.retryAfter, now) ?? 0;
+  return now + Math.min(24 * 60 * 60 * 1000, Math.max(60_000, delay));
 }
 
 export function usageTimestamp(value: unknown): string | undefined {
   const numeric = typeof value === 'string' && /^\d{1,15}$/.test(value) ? Number(value) : value;
-  const millis = typeof numeric === 'number' && numeric > 0 ? (numeric < 1e12 ? numeric * 1000 : numeric) :
-    typeof numeric === 'string' && /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(numeric) ? Date.parse(numeric) : NaN;
-  const date = new Date(millis);
-  if (Number.isFinite(date.getTime())) return date.toISOString();
+  return typeof numeric === 'number' && numeric > 0
+    ? isoFromMillis(numeric < 1e12 ? numeric * 1000 : numeric) : zonedIsoTimestamp(numeric);
 }
 
 export function usageGrant(kind: UsageResetGrantKind, expiration: unknown, count: unknown): UsageResetGrant | undefined {

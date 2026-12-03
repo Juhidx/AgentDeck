@@ -1,3 +1,4 @@
+/* exported AccountPanel */
 class AccountPanel {
   #panel = document.getElementById('accounts-panel');
   #overview = document.getElementById('quota-overview');
@@ -9,6 +10,8 @@ class AccountPanel {
   #signInAntigravity = document.getElementById('sign-in-antigravity');
   #importLegacy = document.getElementById('import-legacy');
   #detailsFeedback = document.getElementById('account-details-feedback');
+  #actionFeedback = document.getElementById('account-action-feedback');
+  #overviewFeedback = document.getElementById('refresh-feedback');
   #refresh = document.getElementById('accounts-refresh');
   #refreshFeedback = document.getElementById('accounts-refresh-feedback');
   #backups = document.getElementById('account-backups');
@@ -87,15 +90,27 @@ class AccountPanel {
     this.#refreshFeedback.textContent = '';
   }
 
-  refreshFinished(failed = false) {
+  refreshFinished(message = '') {
     const refreshed = this.#refresh.disabled;
     this.#refresh.disabled = false;
-    this.#refreshFeedback.textContent = failed ? 'Quota refresh failed. Try again.' : '';
+    this.#refreshFeedback.textContent = message;
     this.#showLock();
     if (refreshed && !this.#panel.hidden) this.#readDetails();
   }
 
   handle(message) {
+    if (message.type === 'ui:feedback') {
+      const target = this.#panel.hidden ? this.#overviewFeedback : this.#actionFeedback;
+      target.textContent = feedbackText(message);
+      target.hidden = false;
+      return;
+    }
+    if (message.type === 'accounts:readRejected') {
+      if (this.#panel.hidden || !this.#readId) return;
+      this.#readId = undefined;
+      this.#detailsFeedback.textContent = 'Could not read saved accounts. Use Refresh All to try again.';
+      return;
+    }
     if (message.type === 'accounts:policySaved') {
       if (message.provider === this.#provider) this.#policyDirty = false;
       return;
@@ -111,8 +126,9 @@ class AccountPanel {
       return;
     }
     if (message.requestId !== this.#readId || message.provider !== this.#provider || this.#panel.hidden) return;
+    this.#readId = undefined;
     if (message.status !== 'available') {
-      this.#detailsFeedback.textContent = 'Could not read saved accounts. Use Refresh All to try again.';
+      this.#detailsFeedback.textContent = feedbackText(message);
       this.#showAccounts([]);
       this.#showBackups([]);
       this.#showPolicy();
@@ -135,6 +151,7 @@ class AccountPanel {
   #selectProvider(provider) {
     if (provider === this.#provider) return;
     this.#provider = provider;
+    this.#actionFeedback.hidden = true;
     this.#signIn.hidden = provider !== 'codex';
     this.#signInAntigravity.hidden = provider !== 'antigravity';
     this.#importLegacy.hidden = provider !== 'codex';
@@ -168,6 +185,7 @@ class AccountPanel {
 
   #sendAction(request) {
     this.#setBusy(true);
+    (this.#panel.hidden ? this.#overviewFeedback : this.#actionFeedback).hidden = true;
     this.#vscode.postMessage(request);
   }
 

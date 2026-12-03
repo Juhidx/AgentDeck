@@ -3,6 +3,7 @@ import { basename, join } from 'node:path';
 import { eventIdentifier } from '../../shared/events';
 import { QuotaWindow, CodexQuotaSnapshot, CodexConversationContext } from '../../shared/quotas';
 import { LiveSession } from '../../shared/sessions';
+import { isoTimestamp } from '../../shared/validation';
 import { localDirectory, object, openRegularFile, readFileSlice } from '../files';
 import { codexHome } from '../paths';
 import { workspaceLabel } from '../project-label';
@@ -87,10 +88,10 @@ export async function recentCodexRollouts(sessions: string, limit = maxRollouts)
 }
 
 export class CodexSubagentReader {
-  constructor(private readonly sessions = join(codexHome(), 'sessions'), private readonly clock = Date.now) {}
+  constructor(private readonly sessions?: string, private readonly clock = Date.now) {}
 
   async read(): Promise<LiveSession[]> {
-    const paths = await recentCodexRollouts(this.sessions, 64).catch(() => []);
+    const paths = await recentCodexRollouts(this.sessions ?? join(codexHome(), 'sessions'), 64).catch(() => []);
     const cutoff = this.clock() - activityRetentionMs;
     const subagents = new Map<string, LiveSession>();
     for (let index = 0; index < paths.length; index += 8) {
@@ -129,7 +130,7 @@ async function readLiveRollout(path: string, cutoff: number, expectedParentId?: 
       const sessionId = eventIdentifier(meta?.id);
       const parentSessionId = eventIdentifier(spawn?.parent_thread_id) ??
         (meta?.thread_source === 'subagent' ? eventIdentifier(meta.parent_thread_id) : undefined);
-      const startedAt = timestamp(meta?.timestamp) ?? timestamp(header.timestamp);
+      const startedAt = isoTimestamp(meta?.timestamp) ?? isoTimestamp(header.timestamp);
       if (!sessionId || !startedAt) return;
       if (expectedParentId) {
         if (sessionId !== expectedParentId || subagent !== undefined || meta?.thread_source === 'subagent') return;
@@ -152,7 +153,7 @@ async function readLiveRollout(path: string, cutoff: number, expectedParentId?: 
         if (!line.includes('"event_msg"')) continue;
         const entry = rolloutRecord(line);
         if (entry?.type !== 'event_msg') continue;
-        const occurredAt = timestamp(entry.timestamp);
+        const occurredAt = isoTimestamp(entry.timestamp);
         if (!occurredAt || occurredAt < row.last.occurredAt) continue;
         const event = object(entry.payload);
         switch (event?.type) {
@@ -199,11 +200,6 @@ function rolloutRecord(text: string): Record<string, unknown> | undefined {
   } catch {
     // A partially written JSONL record is retried on the next scan.
   }
-}
-
-function timestamp(value: unknown): string | undefined {
-  const parsed = typeof value === 'string' ? Date.parse(value) : NaN;
-  if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
 }
 
 export async function readCodexRollout(path: string): Promise<RolloutReading> {

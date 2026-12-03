@@ -4,7 +4,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs/promises');
 const { basename, dirname, join, resolve } = require('node:path');
 const { test } = require('node:test');
-const { configureHooks } = require('../dist/runtime/hooks/config');
+const { defaultHookMigrationService } = require('../dist/runtime/hooks/config');
 const { installRuntime } = require('../dist/runtime/install');
 const { recentEvents, storeEvent } = require('../dist/runtime/event-store');
 const { createTempHomes, runCli, tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
@@ -302,6 +302,22 @@ test('runtime install and extension sync repair corrupt installation pointers wi
   const runtime = join(env.AGENTDECK_HOME, 'runtime');
   const pointer = join(runtime, 'current.json');
   const initial = success(run(env, 'runtime', 'install'));
+  const releases = join(runtime, 'releases');
+  const staleStage = join(releases, '.staged-A123bc');
+  const freshStage = join(releases, '.staged-B123cd');
+  const linkedStage = join(releases, '.staged-C123de');
+  const linkedTarget = join(env.AGENTDECK_HOME, 'external-stage-target');
+  const staleTemp = join(runtime, '.agentdeck-00000000-0000-4000-8000-000000000001.tmp');
+  const eventTempDir = join(env.AGENTDECK_HOME, '.tmp');
+  const staleEventTemp = join(eventTempDir, basename(staleTemp));
+  const unrelated = join(runtime, '.agentdeck-user.tmp');
+  await Promise.all([staleStage, freshStage, eventTempDir, linkedTarget].map(path => fs.mkdir(path)));
+  const release = join(releases, initial.release);
+  await fs.symlink(linkedTarget, linkedStage, process.platform === 'win32' ? 'junction' : 'dir');
+  await Promise.all([staleTemp, staleEventTemp, unrelated].map(path => fs.writeFile(path, 'fixture')));
+  const stale = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  await Promise.all([staleTemp, staleEventTemp, staleStage, unrelated, linkedTarget].map(path => fs.utimes(path, stale, stale)));
+  if (process.platform !== 'win32') await fs.lutimes(linkedStage, stale, stale);
   const damaged = ['broken JSON', '{"release":"invalid"}', '[]', 'null'];
   for (const [index, content] of damaged.entries()) {
     await fs.writeFile(pointer, content);
@@ -310,6 +326,9 @@ test('runtime install and extension sync repair corrupt installation pointers wi
     assert.deepEqual(await readJson(pointer), initial);
   }
   const copies = (await fs.readdir(runtime)).filter(name => /^current\.json\.corrupt-\d+$/.test(name)).sort();
+  for (const path of [staleTemp, staleEventTemp, staleStage]) await assert.rejects(fs.lstat(path), { code: 'ENOENT' });
+  for (const path of [freshStage, unrelated, linkedStage, linkedTarget, release]) await fs.lstat(path);
+  assert.equal((await fs.lstat(linkedStage)).isSymbolicLink(), true);
   assert.deepEqual(await Promise.all(copies.map(name => fs.readFile(join(runtime, name), 'utf8'))), damaged.slice(1));
   if (process.platform !== 'win32') {
     for (const name of copies) assert.equal((await fs.stat(join(runtime, name))).mode & 0o077, 0);
@@ -494,6 +513,45 @@ test('Claude uninstall preserves permissions, third-party handlers, and matchers
   assert.deepEqual(await readJson(path), { ...source, model: 'user-change' });
 });
 
+test('hook migrations retain the latest 25 backups and keep the latest edit reversible', async t => {
+  const { env } = await temporaryHomes(t);
+  success(run(env, 'runtime', 'install'));
+  const directory = join(env.AGENTDECK_HOME, 'hook-backups');
+  const config = join(env.CLAUDE_CONFIG_DIR, 'settings.json');
+  const original = '{"model":"fixture"}\n';
+  await fs.writeFile(config, original);
+  await fs.mkdir(directory);
+  const ids = Array.from({ length: 26 }, (_, index) =>
+    `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`);
+  const stale = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  const scratch = join(directory, `.agentdeck-${ids[0]}.tmp`);
+  await fs.writeFile(scratch, 'interrupted write');
+  await fs.utimes(scratch, stale, stale);
+  for (const [index, id] of ids.entries()) {
+    const path = join(directory, `${id}.json`);
+    const time = new Date(stale.getTime() + index * 1000);
+    await fs.writeFile(path, '{}');
+    await fs.utimes(path, time, time);
+  }
+  await fs.writeFile(join(directory, 'keep.json'), '{}');
+
+  const applied = success(run(env, 'hooks', 'apply', 'claude'));
+  const retained = (await fs.readdir(directory)).sort();
+  assert.deepEqual(retained, [...ids.slice(2).map(id => `${id}.json`), `${applied.backup}.json`, 'keep.json'].sort());
+  assert.match(run(env, 'hooks', 'rollback', 'claude', ids[0]).stderr, /latest 25/);
+  const backupPath = join(directory, `${applied.backup}.json`);
+  const validBackup = await fs.readFile(backupPath);
+  const installed = await fs.readFile(config);
+  await fs.writeFile(backupPath, '{"truncated":');
+  assert.match(run(env, 'hooks', 'rollback', 'claude', applied.backup).stderr, /backup does not match/);
+  await fs.truncate(backupPath, 17 * 1024 * 1024);
+  assert.match(run(env, 'hooks', 'rollback', 'claude', applied.backup).stderr, /backup does not match/);
+  assert.deepEqual(await fs.readFile(config), installed);
+  await fs.writeFile(backupPath, validBackup);
+  success(run(env, 'hooks', 'rollback', 'claude', applied.backup));
+  assert.equal(await fs.readFile(config, 'utf8'), original);
+});
+
 test('a failed or contended migration leaves the config intact and retains a backup', async t => {
   const { env } = await temporaryHomes(t);
   success(run(env, 'runtime', 'install'));
@@ -514,7 +572,7 @@ test('a failed or contended migration leaves the config intact and retains a bac
     if (to === path) throw Object.assign(new Error('simulated file in use'), { code: 'EPERM' });
     return realRename(from, to);
   });
-  await assert.rejects(configureHooks('claude', 'apply'), /\(EPERM\)\. Backup [a-f0-9-]+/);
+  await assert.rejects(defaultHookMigrationService.configure('claude', 'apply'), /\(EPERM\)\. Backup [a-f0-9-]+/);
   rename.mock.restore();
   assert.equal(await fs.readFile(path, 'utf8'), original);
 
@@ -524,7 +582,7 @@ test('a failed or contended migration leaves the config intact and retains a bac
     if (to.startsWith(join(env.AGENTDECK_HOME, 'hook-backups'))) await fs.writeFile(path, externalEdit);
     await realLink(from, to);
   });
-  await assert.rejects(configureHooks('claude', 'apply'), /Another program changed the hook config/);
+  await assert.rejects(defaultHookMigrationService.configure('claude', 'apply'), /Hook config was changed by another program/);
   link.mock.restore();
   assert.equal(await fs.readFile(path, 'utf8'), externalEdit);
 
@@ -541,7 +599,7 @@ test('restricted hard links fall back for the launcher, backups, configs, and de
   });
   await installRuntime(process.execPath);
   assert.ok((await fs.stat(launcher)).isFile());
-  const applied = await configureHooks('codex', 'apply');
+  const applied = await defaultHookMigrationService.configure('codex', 'apply');
   assert.ok(await readJson(join(env.AGENTDECK_HOME, 'hook-backups', `${applied.backup}.json`)));
   assert.ok((await readJson(join(env.CODEX_HOME, 'hooks.json'))).hooks.Stop);
 
@@ -980,6 +1038,7 @@ test('OOP hook adapters extend dispatch and migration polymorphically through Ho
   const storedEvents = [];
   const alertedEvents = [];
   const dispatcher = new HookDispatcher(registry, {
+    env: { AGENTDECK_RELAY_JOB_ID: '57dc63be721f4a20' },
     writeStdout: text => stdoutChunks.push(text),
     readInput: async () => ({ session_id: 'oop-session' }),
     store: async event => { storedEvents.push(event); },
@@ -989,7 +1048,9 @@ test('OOP hook adapters extend dispatch and migration polymorphically through Ho
   assert.deepEqual(stdoutChunks, ['{"ok":true}\n']);
   assert.equal(storedEvents.length, 1);
   assert.equal(storedEvents[0].sessionId, 'oop-session');
+  assert.equal(storedEvents[0].relayJobId, '57dc63be721f4a20');
   assert.equal(alertedEvents.length, 1);
+  assert.equal(alertedEvents[0].relayJobId, undefined);
 
   await installRuntime(process.execPath);
   const service = new HookMigrationService(registry);
@@ -999,6 +1060,11 @@ test('OOP hook adapters extend dispatch and migration polymorphically through Ho
   assert.deepEqual((await service.configure('codex', 'apply')).changes, []);
   await service.rollback('codex', applied.backup);
   await assert.rejects(fs.stat(customConfig), { code: 'ENOENT' });
+  await service.configure('codex', 'apply');
+  const [removed] = await service.removeAll();
+  assert.equal(removed.path, customConfig);
+  assert.deepEqual(removed.changes, [{ action: 'remove', event: 'Stop', owner: 'AgentDeck' }]);
+  assert.deepEqual(await service.removeAll(), []);
 });
 test('runtime sync bootstraps a clean home with standalone Node on PATH', async t => {
   const { dirname, delimiter } = require('node:path');
