@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
-const { mkdir, writeFile } = require('node:fs/promises');
+const files = require('node:fs/promises');
+const { mkdir, open, realpath, rename, writeFile } = files;
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime, launcherPath } = require('../dist/runtime/install');
@@ -43,6 +44,27 @@ test('Relay status reads are restricted to the requested workspace and provider'
   await assert.rejects(status.run({ job_id: wrongProvider.id }), /No published Relay job/);
   await assert.rejects(status.run({ job_id: '../not-a-job' }), /16 lowercase hexadecimal/);
   await assert.rejects(status.run({ working_directory: 'relative' }), /absolute local directory/);
+});
+
+test('Relay status retries a metadata revision replaced between listing and opening', async t => {
+  const { root, env } = await createTempHomes(t);
+  const workspace = await realpath(root);
+  const job = { id: 'a'.repeat(16), agent: 'claude', status: 'running', created_at: Date.now() };
+  await fixtureJob(env.FLEET_DIR, workspace, job);
+  const meta = join(workspace, '.worker-state', 'durable-jobs', 'runs', job.id, 'meta.json');
+  const revision = meta + '.replacement';
+  await writeFile(revision, JSON.stringify({ ...job, status: 'completed', finished_at: Date.now() }));
+  let replaced = false;
+  t.mock.method(files, 'open', async (path, ...args) => {
+    if (path === meta && !replaced) {
+      replaced = true;
+      await rename(revision, meta);
+    }
+    return open(path, ...args);
+  });
+  const tool = new RelayStatusTool('claude', new FleetJobReader(env.FLEET_DIR), () => workspace);
+  assert.equal((await tool.run({ job_id: job.id })).status, 'completed');
+  assert.equal(replaced, true);
 });
 
 test('the installed launcher negotiates stdio and advertises the status tool for each Relay route', async t => {

@@ -4,7 +4,7 @@ import { AgentEvent, eventIdentifier, isProvider, relayJobIdentifier } from '../
 import { normalizeProviderAlias } from '../../shared/providers';
 import { DurableJobSummary, isRelayProvider, RelayProvider } from '../../shared/relay';
 import { LiveSession, SessionStatus } from '../../shared/sessions';
-import { errorCode, localDirectory, object, readBoundedFile, RuntimeError } from '../files';
+import { errorCode, FileReplacedError, localDirectory, object, readBoundedFile, RuntimeError } from '../files';
 import { fleetDir } from '../paths';
 import { workspaceLabel } from '../project-label';
 import { FileReadCache } from '../read-cache';
@@ -54,11 +54,22 @@ interface FleetJobQuery {
 /** Reads published Fleet snapshots and durable job metadata. */
 export class FleetJobReader {
   private readonly metadata = new FileReadCache<Record<string, unknown> | undefined>(maxRows * 3);
-  private readonly readMetadata = (path: string) => this.metadata.read(path, async () => {
+  private readonly loadMetadata = async (path: string) => {
     const { bytes } = await readBoundedFile(path, { maxBytes: maxMetadataBytes, whole: true });
     const data: unknown = JSON.parse(bytes.toString('utf8'));
     return object(data);
-  }).catch(() => undefined);
+  };
+
+  private readonly readMetadata = async (path: string) => {
+    const read = () => this.metadata.read(path, () => this.loadMetadata(path));
+    try {
+      return await read();
+    } catch (error) {
+      // The runner atomically replaces metadata while status readers poll it.
+      if (error instanceof FileReplacedError) return read().catch(() => undefined);
+      return undefined;
+    }
+  };
 
   constructor(private readonly root?: string, private readonly clock = Date.now) {}
 

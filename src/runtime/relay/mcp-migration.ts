@@ -1,8 +1,8 @@
-import { access } from 'node:fs/promises';
+import { access, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { providerForRoute, type RelayRoute } from '../../shared/relay';
 import { ConfigFileMigrator } from '../config-migrator';
-import { type FileSnapshot, object, readSnapshot, RuntimeError } from '../files';
+import { errorCode, type FileSnapshot, object, readSnapshot, RuntimeError } from '../files';
 import { installedRuntime, launcherPath } from '../install';
 import { agentDeckHome } from '../paths';
 import { CodexMcpConfig } from './mcp-toml';
@@ -27,7 +27,13 @@ export class McpMigrationService {
   async configure(driver: RelayRoute, mode: McpMode, replaceLegacy = false) {
     const adapter = this.config(driver);
     const path = adapter.path();
-    const launcher = launcherPath();
+    const home = agentDeckHome();
+    const canonicalHome = await realpath(home).catch(error => {
+      if (errorCode(error) === 'ENOENT') return home;
+      throw error;
+    });
+    const launcher = launcherPath(canonicalHome);
+    const launcherPaths = [launcher, launcherPath(home)].map(normalizePath);
     const runtime = mode === 'remove' ? null : await installedRuntime();
     if (mode === 'apply') {
       if (!runtime) throw new RuntimeError('Run agentdeck runtime install before applying MCP registrations.');
@@ -42,7 +48,7 @@ export class McpMigrationService {
       const content = adapter.edit(snapshot, servers => {
         for (const route of routes) {
           const entry = servers[route];
-          const owned = ownedServer(entry, launcher, route);
+          const owned = ownedServer(entry, launcherPaths, route);
           if (mode === 'remove') {
             if (owned) {
               delete servers[route];
@@ -102,11 +108,11 @@ function normalizePath(path: string): string {
   return process.platform === 'win32' ? path.replaceAll('\\', '/').toLowerCase() : path;
 }
 
-function ownedServer(entry: unknown, launcher: string, route: RelayRoute) {
+function ownedServer(entry: unknown, launcherPaths: readonly string[], route: RelayRoute) {
   const record = object(entry);
   const args: unknown = record?.args;
   if (typeof record?.command === 'string' && Array.isArray(args) && args.length === 3 && typeof args[0] === 'string' &&
-      normalizePath(args[0]) === normalizePath(launcher) && args[1] === 'mcp' && args[2] === route) return record;
+      launcherPaths.includes(normalizePath(args[0])) && args[1] === 'mcp' && args[2] === route) return record;
 }
 
 function isNode(command: unknown): boolean {

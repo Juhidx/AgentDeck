@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { mkdir, readFile, readdir, writeFile } = require('node:fs/promises');
+const { mkdir, readFile, readdir, realpath, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime, launcherPath } = require('../dist/runtime/install');
@@ -12,6 +12,7 @@ test('Codex MCP cutover preserves user config, backs up exact bytes, and rolls b
   const { root, env } = await createTempHomes(t, 'AgentDeck MCP cutover ');
   const { node } = await installRuntime(process.execPath, env.AGENTDECK_HOME);
   const launcher = launcherPath(env.AGENTDECK_HOME);
+  const canonicalLauncher = launcherPath(await realpath(env.AGENTDECK_HOME));
   const path = join(env.CODEX_HOME, 'config.toml');
   await mkdir(env.CODEX_HOME, { recursive: true });
   const legacy = route => JSON.stringify(join(root, 'frenemy', '2.0.0', 'tools', `ask-${route}-mcp.mjs`));
@@ -44,7 +45,10 @@ test('Codex MCP cutover preserves user config, backs up exact bytes, and rolls b
   assert.match(denied.stderr, /--replace-legacy/);
   assert.equal(await readConfig(), source);
 
-  const applied = successful('apply', 'codex', '--replace-legacy');
+  const appliedResult = runCli(cli, env, ['mcp', 'apply', 'codex', '--replace-legacy']);
+  assert.equal(appliedResult.status, 0, appliedResult.stderr);
+  assert.doesNotMatch(appliedResult.stdout, /private-fixture|fixture-path/);
+  const applied = JSON.parse(appliedResult.stdout);
   assert.deepEqual(applied.changes, [{ name: 'claude', action: 'replace' }, { name: 'copilot', action: 'add' }]);
   const migrated = await readConfig();
   assert.ok(migrated.startsWith('\uFEFF'));
@@ -52,10 +56,10 @@ test('Codex MCP cutover preserves user config, backs up exact bytes, and rolls b
   const { mcp_servers: servers, large } = parse(migrated.slice(1), { integersAsBigInt: true });
   assert.equal(large, 9007199254740993n);
   assert.equal(servers.claude.command, node);
-  assert.deepEqual(servers.claude.args, [launcher, 'mcp', 'claude']);
+  assert.deepEqual(servers.claude.args, [canonicalLauncher, 'mcp', 'claude']);
   assert.equal(servers.claude.enabled, false);
   assert.equal(servers.claude.env.PRIVATE_VALUE, 'private-fixture');
-  assert.deepEqual(servers.copilot.args, [launcher, 'mcp', 'copilot']);
+  assert.deepEqual(servers.copilot.args, [canonicalLauncher, 'mcp', 'copilot']);
   assert.deepEqual(servers.kimi.args, [JSON.parse(legacy('kimi'))]);
   const repeat = successful('apply', 'codex', '--replace-legacy');
   assert.deepEqual(repeat.changes, []);

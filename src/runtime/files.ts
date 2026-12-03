@@ -7,6 +7,7 @@ import { setTimeout } from 'node:timers/promises';
 export { object } from '../shared/validation';
 
 export class RuntimeError extends Error {}
+export class FileReplacedError extends RuntimeError {}
 
 export async function fileStamp(path: string): Promise<string | undefined> {
   try {
@@ -54,7 +55,7 @@ export async function openRegularFile(path: string, mode: 'read' | 'append' = 'r
   try {
     const info = await file.stat();
     if (!info.isFile() || listed.dev !== info.dev || listed.ino !== info.ino) {
-      throw new RuntimeError('The file changed while being opened.');
+      throw new FileReplacedError('The file changed while being opened.');
     }
     return { file, info };
   } catch (error) {
