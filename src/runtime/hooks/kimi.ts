@@ -182,9 +182,13 @@ export class KimiHookAdapter extends HookProviderAdapter {
   private hooksIn(document: Record<string, unknown>): Array<Record<string, unknown>> {
     const entries = document.hooks;
     if (entries === undefined) return [];
-    if (!Array.isArray(entries) || !entries.every(entry => object(entry) !== undefined)) {
-      throw new RuntimeError('Kimi hooks must be an array of tables.');
+    if (!Array.isArray(entries)) throw new RuntimeError('Kimi hooks must be an array of tables.');
+    const hooks: Array<Record<string, unknown>> = [];
+    for (const entry of entries) {
+      const record = object(entry);
+      if (!record) throw new RuntimeError('Kimi hooks must be an array of tables.');
+      hooks.push(record);
     }
-    return entries;
+    return hooks;
   }
 }

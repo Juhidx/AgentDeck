@@ -387,7 +387,8 @@ export async function readAntigravityStopIdentity(
     if (!line.includes('"USER_INPUT"')) continue;
     const record = parseTranscriptLine(line);
     if (record?.type !== 'USER_INPUT') continue;
-    if (recordTime(record) === undefined || typeof record.content !== 'string' || transcriptPrompt(record.content) !== prompt) return;
+    if (typeof record.created_at !== 'string' || recordTime(record) === undefined ||
+        typeof record.content !== 'string' || transcriptPrompt(record.content) !== prompt) return;
     // The timestamp identifies the recorded input. The execution number can
     // restart with each turn and distinguishes continuations of that input.
     return `antigravity-stop:${hash(`${record.created_at}:${execution}`)}`;

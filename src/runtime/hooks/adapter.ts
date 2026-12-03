@@ -242,11 +242,19 @@ export abstract class GroupedJsonHookAdapter extends JsonHookAdapter {
 
   private existingGroups(value: unknown, event: string): Array<Record<string, unknown> & { hooks: Array<Record<string, unknown>> }> {
     if (value === undefined) return [];
-    const valid = Array.isArray(value) && value.every(entry => {
+    if (!Array.isArray(value)) throw new RuntimeError(`Hook groups for ${event} have an unsupported shape.`);
+    const groups: Array<Record<string, unknown> & { hooks: Array<Record<string, unknown>> }> = [];
+    for (const entry of value) {
       const group = object(entry);
-      return group && Array.isArray(group.hooks) && group.hooks.every(handler => object(handler) !== undefined);
-    });
-    if (!valid) throw new RuntimeError(`Hook groups for ${event} have an unsupported shape.`);
-    return value;
+      if (!group || !Array.isArray(group.hooks)) throw new RuntimeError(`Hook groups for ${event} have an unsupported shape.`);
+      const handlers: Array<Record<string, unknown>> = [];
+      for (const handler of group.hooks) {
+        const record = object(handler);
+        if (!record) throw new RuntimeError(`Hook groups for ${event} have an unsupported shape.`);
+        handlers.push(record);
+      }
+      groups.push({ ...group, hooks: handlers });
+    }
+    return groups;
   }
 }

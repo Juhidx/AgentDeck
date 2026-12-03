@@ -95,13 +95,15 @@ remains unverified.
 - `test/` contains tests that run against temporary provider homes.
 
 Run `npm ci` to install the pinned development dependencies. Use
-`npm run typecheck`, `npm test`, and `npm run build` for local checks.
+`npm run typecheck`, `npm run lint`, `npm run check:arch`, `npm test`, and
+`npm run build` for local checks.
 Run `npm test -- test/accounts.test.cjs` to check a single suite. Pass more
 `.test.cjs` paths to check several suites. `npm test` runs the full Node suite.
 Use `npm run test:fast -- test/accounts.test.cjs` against an existing build.
 Use the helpers in `test/helpers/fixture.cjs` for temporary directories,
 provider environments, and bounded cleanup retries.
-Use `npm run package:vsix` and `npm run package:runtime` to produce archives in
+Use `npm run package:vsix`, `npm run package:runtime`, and
+`npm run verify:packages` to produce and verify archives in
 `dist/`. To try the CLI without reading real provider data, set `CODEX_HOME`
 and `AGENTDECK_HOME` to temporary directories before running
 `node dist/runtime/cli.js quotas`. Set `CLAUDE_CONFIG_DIR` as well for hook

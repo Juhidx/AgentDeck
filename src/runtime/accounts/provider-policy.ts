@@ -7,9 +7,9 @@ type PolicyFields = Pick<AutoSwitchPolicy, 'codexBackgroundTokenRefresh' | 'code
 interface AccountProviderPolicy {
   storageModes: readonly AccountSummary['storageMode'][];
   defaults?: PolicyFields;
-  parseFields?(input: Record<string, unknown>): PolicyFields;
-  desktopRestart?(policy: AutoSwitchPolicy): DesktopRestartMode;
-  tokenRefreshEnabled?(policy: AutoSwitchPolicy): boolean;
+  parseFields?: (input: Record<string, unknown>) => PolicyFields;
+  desktopRestart?: (policy: AutoSwitchPolicy) => DesktopRestartMode;
+  tokenRefreshEnabled?: (policy: AutoSwitchPolicy) => boolean;
 }
 
 export const accountProviderPolicies: Readonly<Record<MultiAccountProvider, AccountProviderPolicy>> = {

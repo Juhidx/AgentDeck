@@ -203,11 +203,12 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     const candidates = snapshot.context.conversations.map(({ sessionId }) => ({ provider, sessionId }));
     void this.activity.readTitles(candidates).then(matches => {
       if (!matches || this.view !== view || !view.visible || snapshot !== this.quotas.get(provider)) return;
-      const entries = candidates.flatMap(candidate => {
+      const entries: Array<[string, string]> = candidates.flatMap(candidate => {
         const title = matches.get(titleKey(candidate));
         return title ? [[candidate.sessionId, title]] : [];
       });
-      this.post({ type: 'quotas:contextTitles', provider, titles: Object.fromEntries(entries) }, view);
+      const titles: Record<string, string> = Object.fromEntries(entries);
+      this.post({ type: 'quotas:contextTitles', provider, titles }, view);
     }).catch(() => undefined);
   }
 }
