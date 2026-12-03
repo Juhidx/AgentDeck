@@ -164,6 +164,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "pretest": "npm run build",
     "test": "node scripts/test.cjs",
+    "test:fast": "node scripts/test.cjs",
     "vscode:prepublish": "npm run build",
     "package:vsix": "vsce package --no-dependencies --out dist/agentdeck.vsix",
     "package:runtime": "npm run build && npm pack --pack-destination dist"

@@ -1,13 +1,14 @@
 const { spawnSync } = require('node:child_process');
 const { readdirSync } = require('node:fs');
-const { join } = require('node:path');
+const { join, resolve } = require('node:path');
 
 const requested = process.argv.slice(2);
+const testDirectory = resolve(__dirname, '..', 'test');
 const selectedSuites = requested.some(argument => argument.endsWith('.test.cjs'));
 const defaultSuites = selectedSuites ? [] :
-  readdirSync(join(__dirname, '..', 'test'), { withFileTypes: true })
+  readdirSync(testDirectory, { withFileTypes: true })
     .filter(entry => entry.isFile() && entry.name.endsWith('.test.cjs'))
-    .map(entry => join('test', entry.name))
+    .map(entry => join(testDirectory, entry.name))
     .sort();
 
 if (!selectedSuites && !defaultSuites.length) throw new Error('No Node test suites found.');
