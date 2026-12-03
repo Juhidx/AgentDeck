@@ -2,6 +2,8 @@ import type { AccountBackupSummary, AccountSummary, AutoSwitchPolicy, MultiAccou
 import type { AccountPanelMessage, AccountPanelRequest } from '../shared/rpc.js';
 import { element, feedbackText, type PostMessage } from './dom.js';
 
+import { keyed, patch, patchSelect } from './patch.js';
+
 type AccountAction = Extract<AccountPanelRequest, { type: 'accounts:action' }>;
 
 export class AccountPanel {
@@ -97,12 +99,12 @@ export class AccountPanel {
   wireAction(button: HTMLButtonElement, request: () => AccountAction | false) {
     button.dataset.accountAction = '';
     button.setAttribute('aria-disabled', String(this.#busy));
-    button.addEventListener('click', () => {
-      if (this.#busy || button.disabled) return;
+    button.onclick = event => {
+      const control = event.currentTarget;
+      if (!(control instanceof HTMLButtonElement) || this.#busy || control.disabled) return;
       const action = request();
-      if (!action) return;
-      this.#sendAction(action);
-    });
+      if (action) this.#sendAction(action);
+    };
   }
 
   refreshStarted() {
@@ -122,7 +124,6 @@ export class AccountPanel {
     if (message.type === 'ui:feedback') {
       const target = this.#panel.hidden ? this.#overviewFeedback : this.#actionFeedback;
       target.textContent = feedbackText(message);
-      target.hidden = false;
       return;
     }
     if (message.type === 'accounts:readRejected') {
@@ -171,7 +172,7 @@ export class AccountPanel {
   #selectProvider(provider: MultiAccountProvider) {
     if (provider === this.#provider) return;
     this.#provider = provider;
-    this.#actionFeedback.hidden = true;
+    this.#actionFeedback.textContent = '';
     this.#signIn.hidden = provider !== 'codex';
     this.#signInAntigravity.hidden = provider !== 'antigravity';
     this.#importLegacy.hidden = provider !== 'codex';
@@ -183,7 +184,7 @@ export class AccountPanel {
     for (const button of this.#providerButtons) {
       button.setAttribute('aria-pressed', String(button.dataset.provider === provider));
     }
-    this.#accountList.replaceChildren();
+    patch(this.#accountList, []);
     this.#showBackups([]);
     this.#showPolicy();
     this.#readDetails();
@@ -205,7 +206,7 @@ export class AccountPanel {
 
   #sendAction(request: AccountPanelRequest) {
     this.#setBusy(true);
-    (this.#panel.hidden ? this.#overviewFeedback : this.#actionFeedback).hidden = true;
+    (this.#panel.hidden ? this.#overviewFeedback : this.#actionFeedback).textContent = '';
     this.#postMessage(request);
   }
 
@@ -234,9 +235,8 @@ export class AccountPanel {
   }
 
   #showAccounts(accounts: AccountSummary[]) {
-    const focused = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.switchAccount : undefined;
     const rows = accounts.map(account => {
-      const row = document.createElement('li');
+      const row = keyed(document.createElement('li'), `${account.provider}:${account.accountId}`);
       const label = document.createElement('strong');
       label.textContent = account.label;
       row.append(label);
@@ -251,28 +251,28 @@ export class AccountPanel {
         button.type = 'button';
         button.className = 'account-control';
         button.textContent = 'Switch';
-        button.dataset.switchAccount = account.accountId;
+        button.dataset.focusId = `account-switch:${account.provider}:${account.accountId}`;
         button.setAttribute('aria-label', `Switch to ${account.label}`);
         this.wireAction(button, () => ({ type: 'accounts:action', action: 'switch', provider: account.provider, accountId: account.accountId }));
         row.append(button);
       }
       return row;
     });
-    this.#accountList.replaceChildren(...rows);
-    if (!focused) return;
-    const next = [...this.#accountList.querySelectorAll('button')].find(button => button.dataset.switchAccount === focused);
-    (next ?? this.#providerButtons.find(button => button.dataset.provider === this.#provider))?.focus();
+    patch(this.#accountList, rows, () => this.#providerButtons.find(button => button.dataset.provider === this.#provider));
   }
 
   #showBackups(backups: AccountBackupSummary[]) {
     const selected = this.#backups.value;
-    const options = backups.map(backup => {
+    const next = document.createElement('select');
+    next.append(keyed(new Option(backups.length ? 'Choose a backup' : 'No backups', ''), 'placeholder'));
+    for (const backup of backups) {
       const time = new Date(backup.createdAt).toLocaleString();
-      return new Option(`${time} · ${backup.backupId.slice(-6)}`, backup.backupId);
+      next.append(keyed(new Option(`${time} · ${backup.backupId.slice(-6)}`, backup.backupId), backup.backupId));
+    }
+    if (backups.some(backup => backup.backupId === selected)) next.value = selected;
+    patchSelect(this.#backups, next, () => {
+      this.#backups.disabled = !backups.length;
+      this.#restore.disabled = !this.#backups.value;
     });
-    this.#backups.replaceChildren(new Option(backups.length ? 'Choose a backup' : 'No backups', ''), ...options);
-    if (backups.some(backup => backup.backupId === selected)) this.#backups.value = selected;
-    this.#backups.disabled = !backups.length;
-    this.#restore.disabled = !this.#backups.value;
   }
 }

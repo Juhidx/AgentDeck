@@ -1,0 +1,133 @@
+type Child = HTMLElement | Text | string;
+type MovableParent = HTMLElement & { moveBefore?: (node: Node, anchor: Node | null) => void };
+interface PendingOptions {
+  template: HTMLSelectElement;
+  updated: () => void;
+  initialValue: string;
+}
+
+const pendingOptions = new WeakMap<HTMLSelectElement, PendingOptions>();
+
+export function keyed<T extends HTMLElement>(node: T, key: string): T {
+  node.dataset.patchKey = key;
+  return node;
+}
+
+export function patch(parent: HTMLElement, children: Child[], fallbackFocus?: (id: string) => HTMLElement | null | undefined) {
+  const active = document.activeElement;
+  const focusId = active instanceof HTMLElement && parent.contains(active) ? active.dataset.focusId : undefined;
+  const selection = document.getSelection();
+  const anchor = selection?.anchorNode;
+  const end = selection?.focusNode;
+  const anchorOffset = selection?.anchorOffset ?? 0;
+  const endOffset = selection?.focusOffset ?? 0;
+  const keepSelection = anchor && end && parent.contains(anchor) && parent.contains(end);
+  const scroller = document.scrollingElement;
+  const scrollTop = scroller?.scrollTop;
+
+  patchChildren(parent, children.map(child => typeof child === 'string' ? document.createTextNode(child) : child));
+
+  if (focusId && document.activeElement !== active) {
+    const controls = parent.querySelectorAll<HTMLElement>('[data-focus-id]');
+    const control = [...controls].find(candidate => candidate.dataset.focusId === focusId && !candidate.closest('[hidden]'));
+    control?.focus({ preventScroll: true });
+    if (document.activeElement !== control) fallbackFocus?.(focusId)?.focus({ preventScroll: true });
+  }
+  if (keepSelection && selection && parent.contains(anchor) && parent.contains(end) &&
+      (selection.anchorNode !== anchor || selection.focusNode !== end ||
+        selection.anchorOffset !== anchorOffset || selection.focusOffset !== endOffset)) {
+    selection.setBaseAndExtent(anchor, boundedOffset(anchor, anchorOffset), end, boundedOffset(end, endOffset));
+  }
+  if (scroller && scrollTop !== undefined && scroller.scrollTop !== scrollTop) scroller.scrollTop = scrollTop;
+}
+
+function boundedOffset(node: Node, offset: number): number {
+  return Math.min(offset, node instanceof Text ? node.length : node.childNodes.length);
+}
+
+function signature(node: Node): string {
+  if (!(node instanceof HTMLElement)) return node.nodeName;
+  const key = node.dataset.patchKey ?? node.dataset.focusId;
+  return JSON.stringify([node.tagName, key ?? null, key === undefined ? node.className : null]);
+}
+
+function patchChildren(parent: MovableParent, desired: Node[]) {
+  const available = new Map<string, Node[]>();
+  for (const child of parent.childNodes) {
+    const key = signature(child);
+    const matching = available.get(key);
+    if (matching) matching.push(child);
+    else available.set(key, [child]);
+  }
+
+  const children = desired.map(template => {
+    const match = available.get(signature(template))?.shift();
+    if (!match) return template;
+    patchNode(match, template);
+    return match;
+  });
+  for (const unused of available.values()) {
+    for (const node of unused) parent.removeChild(node);
+  }
+
+  let anchor = parent.firstChild;
+  for (const node of children) {
+    if (node !== anchor) {
+      // Newer Chromium can move a focused subtree without detaching it.
+      if (node.parentNode === parent && parent.moveBefore) parent.moveBefore(node, anchor);
+      else parent.insertBefore(node, anchor);
+    }
+    anchor = node.nextSibling;
+  }
+}
+
+function patchNode(node: Node, template: Node) {
+  if (node instanceof Text && template instanceof Text) {
+    if (node.data !== template.data) node.data = template.data;
+    return;
+  }
+  if (!(node instanceof HTMLElement) || !(template instanceof HTMLElement)) return;
+  for (const name of node.getAttributeNames()) {
+    if (name === 'open' && node instanceof HTMLDetailsElement) continue;
+    if (!template.hasAttribute(name)) node.removeAttribute(name);
+  }
+  for (const { name, value } of template.attributes) {
+    if (name === 'open' && node instanceof HTMLDetailsElement) continue;
+    if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+  }
+  node.onclick = template.onclick;
+  node.onchange = template.onchange;
+  if (node instanceof HTMLSelectElement && template instanceof HTMLSelectElement) {
+    patchSelect(node, template);
+    return;
+  }
+  patchChildren(node, [...template.childNodes]);
+}
+
+export function patchSelect(select: HTMLSelectElement, template: HTMLSelectElement, updated = () => {}) {
+  if (document.activeElement === select) {
+    const previous = pendingOptions.get(select);
+    if (!previous) {
+      select.addEventListener('blur', () => {
+        const pending = pendingOptions.get(select);
+        pendingOptions.delete(select);
+        if (pending) {
+          const value = select.value === pending.initialValue ? pending.template.value : select.value;
+          updateOptions(select, pending.template, value);
+          pending.updated();
+        }
+      }, { once: true });
+    }
+    pendingOptions.set(select, { template, updated, initialValue: previous?.initialValue ?? select.value });
+    return;
+  }
+  updateOptions(select, template, template.value);
+  updated();
+}
+
+function updateOptions(select: HTMLSelectElement, template: HTMLSelectElement, value: string) {
+  const fallback = template.value;
+  patchChildren(select, [...template.childNodes]);
+  const next = [...select.options].some(option => option.value === value) ? value : fallback;
+  if (select.value !== next) select.value = next;
+}

@@ -5,6 +5,9 @@ import type { ActivityFeedbackScope, ActivityMessage, LiveRow, UiFeedback } from
 import type { SessionStatus } from '../shared/sessions.js';
 import { element, feedbackText, type PostMessage } from './dom.js';
 
+import { keyed, patch } from './patch.js';
+import { isAlertFilter, type DashboardState } from './state.js';
+
 interface WorkerSummary {
   running: number;
   waiting: number;
@@ -25,7 +28,7 @@ function providerDisplayName(provider: LiveProvider) {
   return PROVIDER_CATALOG[provider].name;
 }
 
-export function createActivityPanel(postMessage: PostMessage) {
+export function createActivityPanel(postMessage: PostMessage, state: DashboardState) {
   const liveList = element('live-sessions', HTMLElement);
   const liveFeedback = element('live-feedback', HTMLElement);
   const liveFilter = element('live-filter', HTMLElement);
@@ -33,6 +36,7 @@ export function createActivityPanel(postMessage: PostMessage) {
   const cursorActivity = element('cursor-activity', HTMLElement);
   const kimiActivity = element('kimi-activity', HTMLElement);
   const historyList = element('alert-history', HTMLElement);
+  const historyFeedback = element('alert-history-feedback', HTMLElement);
   const historyFilter = element('alert-filter', HTMLSelectElement);
   const settingsForm = element('alert-settings', HTMLFormElement);
   const saveButton = element('save-alerts', HTMLButtonElement);
@@ -60,12 +64,10 @@ export function createActivityPanel(postMessage: PostMessage) {
     queued: 'Queued', sending: 'Sending', sent: 'Sent to desktop', failed: 'Desktop delivery failed',
   };
   const changedSettings = new Set<string>();
-  const disclosures = new Map<string, boolean>();
   const terminalStatuses = new Set<SessionStatus>(['finished', 'failed', 'interrupted', 'ended']);
   let sessions: LiveRow[] = [];
   let liveTree: LiveTreeNode[] = [];
   let history: AlertRecord[] = [];
-  let selectedProvider: LiveProvider | 'all' = 'all';
   let nextDismissibleAt = Infinity;
   let saving = false;
   let settingsLoaded = false;
@@ -85,17 +87,8 @@ export function createActivityPanel(postMessage: PostMessage) {
   }
 
   function renderLive() {
-    const activeElement = document.activeElement;
-    const focusedDisclosure = activeElement && liveList.contains(activeElement) ? activeElement.closest<HTMLDetailsElement>('details[data-disclosure]') : undefined;
-    const focusedKey = focusedDisclosure?.dataset.disclosure;
-    const focusedTag = activeElement?.tagName;
-    for (const item of liveList.querySelectorAll<HTMLDetailsElement>('details[data-disclosure]')) {
-      if (item.dataset.disclosure) disclosures.set(item.dataset.disclosure, item.open);
-    }
-    const rows = new Map(sessions.map(row => [`${row.provider}:${row.sessionId}`, row]));
-    for (const id of disclosures.keys()) {
-      if (!rows.has(id.slice(id.indexOf(':') + 1))) disclosures.delete(id);
-    }
+    const selectedProvider = state.liveFilter;
+    const rows = new Map(sessions.map(row => [row.provider + ':' + row.sessionId, row]));
     function visibleBranch(node: LiveTreeNode, includeChildren = selectedProvider === 'all'): LiveBranch | undefined {
       const row = rows.get(node.key);
       if (!row) return;
@@ -111,18 +104,13 @@ export function createActivityPanel(postMessage: PostMessage) {
     liveCount.hidden = active === 0;
     liveCount.textContent = String(active);
     liveCount.setAttribute('aria-label', `${active} active or waiting sessions`);
-    if (roots.length === 0) {
-      liveList.textContent = selectedProvider === 'all' ? 'No recent agent or job activity.' : 'No recent activity for this provider.';
-    } else {
-      liveList.replaceChildren(sessionList(roots));
-    }
-    if (focusedKey) {
-      const details = [...liveList.querySelectorAll<HTMLDetailsElement>('details[data-disclosure]')]
-        .find(item => item.dataset.disclosure === focusedKey);
-      const control = details && [...details.children].find(child => child instanceof HTMLElement && child.tagName === focusedTag);
-      const target = control ?? details?.querySelector('summary') ?? liveFilter.querySelector('button[aria-pressed="true"]');
-      if (target instanceof HTMLElement) target.focus({ preventScroll: true });
-    }
+    const empty = selectedProvider === 'all' ? 'No recent agent or job activity.' : 'No recent activity for this provider.';
+    patch(liveList, roots.length ? [sessionList(roots)] : [empty], id => {
+      const summaryId = 'summary:' + id.slice(id.indexOf(':') + 1);
+      const summary = [...liveList.querySelectorAll<HTMLElement>('summary[data-focus-id]')]
+        .find(control => control.dataset.focusId === summaryId);
+      return summary ?? liveFilter.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+    });
   }
 
   function isWorking(row: LiveRow) {
@@ -155,7 +143,7 @@ export function createActivityPanel(postMessage: PostMessage) {
     const list = document.createElement('ul');
     list.className = 'session-list';
     for (const branch of branches) {
-      const entry = document.createElement('li');
+      const entry = keyed(document.createElement('li'), branch.key);
       entry.append(sessionCard(branch, nested));
       list.append(entry);
     }
@@ -163,9 +151,9 @@ export function createActivityPanel(postMessage: PostMessage) {
   }
 
   function disclosure(key: string, defaultOpen: boolean, className: string) {
-    const details = document.createElement('details');
+    const details = keyed(document.createElement('details'), key);
     details.className = className;
-    details.open = disclosures.get(key) ?? defaultOpen;
+    details.open = state.isOpen(key, defaultOpen);
     details.dataset.disclosure = key;
     return details;
   }
@@ -187,7 +175,9 @@ export function createActivityPanel(postMessage: PostMessage) {
 
   function workerPanel({ key, workers, summary }: LiveBranch) {
     const group = disclosure(`workers:${key}`, true, 'worker-group');
-    group.append(textElement('summary', `Workers · ${countsLabel(summary)}`));
+    const heading = textElement('summary', `Workers · ${countsLabel(summary)}`);
+    heading.dataset.focusId = 'summary:workers:' + key;
+    group.append(heading);
     const box = document.createElement('div');
     box.className = 'worker-rail';
     const rank = (branch: LiveBranch) => isWorking(branch.row) ? 0
@@ -199,7 +189,9 @@ export function createActivityPanel(postMessage: PostMessage) {
     box.append(sessionList(sorted.slice(0, sorted.length - folded.length), true));
     if (folded.length) {
       const more = disclosure(`completed:${key}`, false, 'completed-workers');
-      more.append(textElement('summary', `Show ${folded.length} more completed`), sessionList(folded, true));
+      const heading = textElement('summary', `Show ${folded.length} more completed`);
+      heading.dataset.focusId = 'summary:completed:' + key;
+      more.append(heading, sessionList(folded, true));
       box.append(more);
     }
     group.append(box);
@@ -212,6 +204,7 @@ export function createActivityPanel(postMessage: PostMessage) {
     details.dataset.session = key;
     details.dataset.status = row.status;
     const summary = document.createElement('summary');
+    summary.dataset.focusId = 'summary:' + key;
     const provider = providerDisplayName(row.provider);
     const isJob = row.source === 'fleet' || row.source === 'shell';
     const label = row.relayJobId || isJob ? `${provider} job` : row.origin === 'swarm' ? `${provider} worker` :
@@ -281,11 +274,12 @@ export function createActivityPanel(postMessage: PostMessage) {
     if (row.dismissibleAt <= Date.now()) {
       const remove = textElement('button', 'Remove this row', 'live-control');
       remove.type = 'button';
-      remove.addEventListener('click', () => {
-        liveFeedback.hidden = true;
+      remove.dataset.focusId = 'remove:' + key;
+      remove.onclick = () => {
+        liveFeedback.textContent = '';
         postMessage({ type: 'live:dismissSession', provider: row.provider, sessionId: row.sessionId,
           lastOccurredAt: row.last.occurredAt });
-      });
+      };
       details.append(remove);
     }
     return details;
@@ -350,14 +344,14 @@ export function createActivityPanel(postMessage: PostMessage) {
     const selected = historyFilter.value;
     const records = history.filter(record => selected === 'all' || selected === record.category);
     if (!records.length) {
-      historyList.textContent = selected === 'all' ? 'No alerts recorded.' : 'No alerts in this category.';
+      patch(historyList, [selected === 'all' ? 'No alerts recorded.' : 'No alerts in this category.']);
       return;
     }
     const list = document.createElement('ul');
     list.className = 'alert-list';
     for (const record of records) {
       const { event } = record;
-      const item = document.createElement('li');
+      const item = keyed(document.createElement('li'), record.id);
       const action = event.kind === 'agent.idle' ? 'Possible idle session' : eventName(event);
       const name = providerDisplayName(event.provider);
       const account = (event.kind === 'quota.reset' || event.kind === 'quota.low') && event.accountLabel ? ` (${event.accountLabel})` : '';
@@ -367,7 +361,7 @@ export function createActivityPanel(postMessage: PostMessage) {
       item.append(meta);
       list.append(item);
     }
-    historyList.replaceChildren(list);
+    patch(historyList, [list]);
   }
 
   function showSettings(settings: AlertSettings) {
@@ -381,17 +375,28 @@ export function createActivityPanel(postMessage: PostMessage) {
     saveButton.disabled = saving || changedSettings.size === 0;
   }
 
+  function updateLiveFilterButtons() {
+    for (const button of liveFilter.querySelectorAll('button')) {
+      button.setAttribute('aria-pressed', String(button.dataset.provider === state.liveFilter));
+    }
+  }
+
+  updateLiveFilterButtons();
+  historyFilter.value = state.alertFilter;
   liveFilter.addEventListener('click', event => {
     const selected = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-provider]') : null;
     const provider = selected?.dataset.provider;
     if (provider !== 'all' && !isLiveProvider(provider)) return;
-    selectedProvider = provider;
-    liveFeedback.hidden = true;
-    for (const button of liveFilter.querySelectorAll('button')) button.setAttribute('aria-pressed', String(button === selected));
+    state.selectLiveFilter(provider);
+    liveFeedback.textContent = '';
+    updateLiveFilterButtons();
     renderLive();
   });
   titleSettings.addEventListener('click', () => postMessage({ type: 'live:titleSettings' }));
-  historyFilter.addEventListener('change', renderHistory);
+  historyFilter.addEventListener('change', () => {
+    if (isAlertFilter(historyFilter.value)) state.selectAlertFilter(historyFilter.value);
+    renderHistory();
+  });
   settingsForm.addEventListener('input', event => {
     if (!settingsLoaded || saving || !(event.target instanceof HTMLInputElement)) return;
     changedSettings.add(event.target.name);
@@ -439,10 +444,9 @@ export function createActivityPanel(postMessage: PostMessage) {
       case 'live':
       case 'live:dismissSession':
         liveFeedback.textContent = feedbackText(message);
-        liveFeedback.hidden = false;
         break;
       case 'alerts':
-        historyList.textContent = feedbackText(message);
+        historyFeedback.textContent = feedbackText(message);
         break;
       case 'alerts:settings':
         finishSaving();
@@ -456,7 +460,7 @@ export function createActivityPanel(postMessage: PostMessage) {
     handle(message: ActivityMessage) {
       switch (message.type) {
         case 'live:update':
-          liveFeedback.hidden = true;
+          liveFeedback.textContent = '';
           sessions = message.rows;
           liveTree = message.tree;
           renderLive();
@@ -468,6 +472,7 @@ export function createActivityPanel(postMessage: PostMessage) {
           renderLive();
           break;
         case 'alerts:update':
+          historyFeedback.textContent = '';
           history = message.snapshot.history;
           showSettings(message.snapshot.settings);
           renderHistory();
