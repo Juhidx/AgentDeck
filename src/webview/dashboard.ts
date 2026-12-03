@@ -255,7 +255,6 @@ function renderSavedQuota(card: SavedQuotaCard) {
   const disclosure = `quota:${accountKey}`;
   const scope = `${providerDisplayName(card.provider)} ${card.accountLabel}`;
   const open = state.isOpen(disclosure, card.isActive);
-  state.setOpen(disclosure, open);
   const group = keyed(document.createElement('div'), accountKey);
   group.className = 'saved-quota-card';
   group.dataset.accountId = card.accountId;
@@ -401,7 +400,8 @@ function renderAntigravityQuota(snapshot: QuotaFor<'antigravity'>) {
     if (!windows.length) continue;
     const heading = keyed(document.createElement('h4'), pool);
     heading.textContent = label;
-    groups.push(heading, ...windows.map(window => renderWindow(window, providerDisplayName(snapshot.provider), snapshot.pace?.[`${pool}:${window.kind}`])));
+    groups.push(heading, ...windows.map(window =>
+      renderWindow(window, `${providerDisplayName(snapshot.provider)} ${label}`, snapshot.pace?.[`${pool}:${window.kind}`])));
   }
   const observed = document.createElement('p');
   observed.className = 'muted';
@@ -549,6 +549,6 @@ document.addEventListener('toggle', event => {
   }
 }, true);
 
-document.addEventListener('DOMContentLoaded', () => {
-  selectTab(state.tab, { initial: true });
-}, { once: true });
+const initialize = () => selectTab(state.tab, { initial: true });
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initialize, { once: true });
+else initialize();

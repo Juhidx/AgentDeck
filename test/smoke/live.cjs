@@ -153,7 +153,7 @@ async function verifyActivity(extension, api, messages) {
   await config.update('showChatTitles', false, target);
   try {
     api.sendRequest({ type: 'tab:select', tab: 'live' });
-    assert.ok(messages.some(message => message.type === 'live:clearTitles'));
+    await eventually(() => messages.some(message => message.type === 'live:clearTitles'));
     await config.update('showChatTitles', undefined, target);
     await eventually(() => messages.findLast(message => message.type === 'live:update')?.rows
       .some(row => row.sessionId === 'view-smoke' && row.displayTitle === 'Summarize the build for [email]'));

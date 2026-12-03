@@ -1,4 +1,5 @@
 const Module = require('node:module');
+const { dirname, sep } = require('node:path');
 
 class EventEmitter {
   listeners = new Set();
@@ -17,15 +18,23 @@ class EventEmitter {
 }
 
 function loadExtensionModule(t, moduleName, vscode = {}) {
+  const entry = require.resolve(`../../dist/extension/${moduleName}.js`);
+  const extension = dirname(require.resolve('../../dist/extension/extension.js')) + sep;
+  const cached = new Map(Object.entries(require.cache).filter(([path]) => path.startsWith(extension)));
+  for (const path of cached.keys()) delete require.cache[path];
   const load = Module._load;
   const shim = t.mock.method(Module, '_load', function (request, ...args) {
     if (request === 'vscode') return { EventEmitter, Uri: { joinPath: (...parts) => parts.join('/') }, ...vscode };
     return load.call(this, request, ...args);
   });
   try {
-    return require(`../../dist/extension/${moduleName}.js`);
+    return require(entry);
   } finally {
     shim.mock.restore();
+    for (const path of Object.keys(require.cache)) {
+      if (path.startsWith(extension)) delete require.cache[path];
+    }
+    for (const [path, module] of cached) require.cache[path] = module;
   }
 }
 

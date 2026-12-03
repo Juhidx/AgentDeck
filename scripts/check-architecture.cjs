@@ -1,6 +1,7 @@
 'use strict';
 
 const { existsSync, readdirSync, readFileSync, statSync } = require('node:fs');
+const { isBuiltin } = require('node:module');
 const { dirname, join, relative, resolve } = require('node:path');
 const ts = require('typescript');
 
@@ -104,6 +105,15 @@ function extractEdges(projectRoot, filePath) {
 function checkBoundaries(from, edges, violations) {
   for (const edge of edges) {
     const { specifier, target, kind, typeOnly } = edge;
+
+    if (from.startsWith('src/webview/') && (specifier === 'vscode' || specifier.startsWith('node:') ||
+        isBuiltin(specifier) || target?.startsWith('src/runtime/') || target?.startsWith('src/extension/'))) {
+      violations.push(`Boundary: ${from} must stay browser-only (forbidden ${kind} dependency on "${specifier}").`);
+    }
+
+    if (/^src\/(shared|runtime|extension)\//.test(from) && target?.startsWith('src/webview/')) {
+      violations.push(`Direction: ${from} cannot depend on src/webview (${target}).`);
+    }
 
     if (from.startsWith('src/shared/')) {
       if (specifier === 'vscode' || specifier.startsWith('node:') ||

@@ -2,6 +2,7 @@ import js from '@eslint/js';
 import { defineConfig } from 'eslint/config';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
+import { builtinModules } from 'node:module';
 
 const unusedOptions = {
   args: 'all',
@@ -36,6 +37,7 @@ const webviewSinkRules = {
     { object: 'document', property: 'writeln', message: 'Do not use document.writeln in webviews.' },
   ],
 };
+const webviewBoundary = { regex: '^(?:\\.\\./)+webview(?:/|$)', message: 'Keep browser code in src/webview.' };
 
 export default defineConfig([
   { ignores: ['dist/**', 'media/modules/**'] },
@@ -73,6 +75,7 @@ export default defineConfig([
           patterns: [
             { group: ['node:*'], message: 'src/shared must remain pure and independent of Node.js APIs.' },
             { group: ['../runtime', '../runtime/*', '../extension', '../extension/*'], message: 'src/shared cannot depend on src/runtime or src/extension.' },
+            webviewBoundary,
           ],
         },
       ],
@@ -92,6 +95,7 @@ export default defineConfig([
           ],
           patterns: [
             { group: ['../extension', '../extension/*', '../../extension', '../../extension/*'], message: 'src/runtime cannot depend on src/extension.' },
+            webviewBoundary,
           ],
         },
       ],
@@ -116,6 +120,7 @@ export default defineConfig([
               allowTypeImports: true,
             },
             { group: ['../../extension', '../../extension/*'], message: 'src/runtime cannot depend on src/extension.' },
+            webviewBoundary,
           ],
         },
       ],
@@ -134,6 +139,7 @@ export default defineConfig([
             { name: 'fs/promises', message: 'Keep direct filesystem access in src/runtime.' },
             ...childProcessRestrictions,
           ],
+          patterns: [webviewBoundary],
         },
       ],
     },
@@ -153,8 +159,11 @@ export default defineConfig([
     rules: {
       ...webviewSinkRules,
       '@typescript-eslint/no-restricted-imports': ['error', {
-        paths: ['vscode'],
-        patterns: ['node:*', '../runtime', '../runtime/*', '../extension', '../extension/*'],
+        paths: ['vscode', ...builtinModules],
+        patterns: [
+          { group: ['node:*'] },
+          { regex: '^(?:\\.\\./)+(?:runtime|extension)(?:/|$)' },
+        ],
       }],
     },
   },

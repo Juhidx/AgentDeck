@@ -25,7 +25,7 @@ async function sidebar(t, initialState) {
     getState: () => state,
     setState: next => { state = structuredClone(next); },
   }) };
-  for (const name of ['Element', 'HTMLElement', 'HTMLButtonElement', 'HTMLDetailsElement', 'HTMLFieldSetElement',
+  for (const name of ['AbortController', 'Element', 'HTMLElement', 'HTMLButtonElement', 'HTMLDetailsElement', 'HTMLFieldSetElement',
     'HTMLFormElement', 'HTMLInputElement', 'HTMLSelectElement', 'MessageEvent', 'Option', 'Text']) globals[name] = window[name];
   const previous = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   t.after(() => {
@@ -47,9 +47,9 @@ async function sidebar(t, initialState) {
     await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
   }
   await import(pathToFileURL(join(directory, 'webview/dashboard.js')).href);
-  document.dispatchEvent(new window.Event('DOMContentLoaded'));
+  const { patchSelect } = await import(pathToFileURL(join(directory, 'webview/patch.js')).href);
   return {
-    document, requests, persisted: () => state,
+    document, requests, patchSelect, persisted: () => state,
     send: data => window.dispatchEvent(new window.MessageEvent('message', { data })),
     click: id => document.getElementById(id).click(),
     change: control => control.dispatchEvent(new window.Event('change', { bubbles: true })),
@@ -66,27 +66,89 @@ test('quota cards render text safely and survive refresh and switch-button remov
   assert.deepEqual(requests, [{ type: 'ready', tab: 'quotas' }]);
   const card = { schemaVersion: 1, provider: 'codex', accountId: 'codex-work', accountLabel: '<img src=x onerror=alert(1)>',
     profileHash: 'fixture', isActive: false, status: 'available', source: 'oauth-api',
-    observedAt, windows: [quotaWindow], resetGrants: [{ kind: 'weekly', expiresAt: resetsAt, count: 1 }] };
+    observedAt, windows: [quotaWindow], pace: { primary: { elapsedPercent: 20 } },
+    resetGrants: [{ kind: 'weekly', expiresAt: resetsAt, count: 1 }] };
   const update = fields => send({ type: 'quotas:update', updatedAt: observedAt, cards: [{ ...card, ...fields }] });
   update({});
   const panel = document.querySelector('.saved-quota-card');
   const toggle = panel.querySelector('.saved-quota-toggle');
   const switchButton = panel.querySelector('.saved-quota-switch');
+  const tick = panel.querySelector('.quota-pace-tick');
   assert.equal(panel.querySelector('img'), null);
   assert.equal(toggle.nextElementSibling, switchButton);
   assert.equal(panel.querySelector('progress').getAttribute('aria-label'), `Codex ${card.accountLabel} 5 hours usage`);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(persisted().disclosures, []);
+  const { Element: WebviewElement } = document.defaultView;
+  const setAttribute = WebviewElement.prototype.setAttribute;
+  t.mock.method(WebviewElement.prototype, 'setAttribute', function (name, value) {
+    assert.notEqual(name, 'style', 'The webview CSP blocks setting the style attribute.');
+    return setAttribute.call(this, name, value);
+  });
+  update({ isActive: true, pace: { primary: { elapsedPercent: 30 } } });
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(panel.querySelector('.quota-pace-tick'), tick);
+  assert.equal(tick.style.left, '30%');
+  update({});
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
   toggle.click();
   const grants = panel.querySelector('details');
   grants.open = true;
-  switchButton.focus();
+  const currentSwitch = panel.querySelector('.saved-quota-switch');
+  currentSwitch.focus();
   update({ planTier: 'Plus' });
-  assert.equal(document.activeElement, switchButton);
+  assert.equal(document.activeElement, currentSwitch);
   assert.equal(grants.isConnected && grants.open, true);
   assert.equal(new Map(persisted().disclosures).get('quota:codex:codex-work'), true);
 
   update({ isActive: true });
   assert.equal(document.activeElement, toggle);
   assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+});
+
+test('conversation changes that revert to the starting option take precedence over a deferred default', async t => {
+  const { document, send, change, persisted } = await sidebar(t);
+  const first = { sessionId: 'first', observedAt, usedPercent: 10, capacityTokens: 100, usedTokens: 10 };
+  const second = { ...first, sessionId: 'second', usedPercent: 30, usedTokens: 30 };
+  const latest = { ...first, sessionId: 'latest', usedPercent: 40, usedTokens: 40 };
+  const update = conversations => send({ type: 'quotas:profile', snapshot: {
+    provider: 'codex', status: 'available', observedAt, windows: [quotaWindow],
+    context: { active: conversations[0], conversations },
+  } });
+  update([first, second]);
+  const select = document.querySelector('#quota-reading select');
+  select.focus();
+  update([latest, first, second]);
+  select.value = 'second';
+  change(select);
+  select.value = 'first';
+  change(select);
+  select.blur();
+  assert.equal(select.options.length, 3);
+  assert.equal(select.value, 'first');
+  assert.equal(select.previousElementSibling.querySelector('progress').value, 10);
+  assert.equal(persisted().conversations.codex, 'first');
+});
+
+test('an unfocused select patch cancels an earlier deferred options update when no blur fired', async t => {
+  const { document, patchSelect } = await sidebar(t);
+  const selectWith = value => {
+    const select = document.createElement('select');
+    select.add(new document.defaultView.Option(value, value));
+    return select;
+  };
+  const select = selectWith('initial');
+  document.body.append(select);
+  select.focus();
+  const deferred = t.mock.fn();
+  patchSelect(select, selectWith('deferred'), deferred);
+  select.remove();
+  patchSelect(select, selectWith('current'));
+  document.body.append(select);
+  select.focus();
+  select.blur();
+  assert.equal(select.value, 'current');
+  assert.equal(deferred.mock.callCount(), 0);
 });
 
 test('conversation changes and sidebar filters persist through refresh while focused selects keep their nodes', async t => {

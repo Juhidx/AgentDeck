@@ -106,9 +106,11 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     liveCount.setAttribute('aria-label', `${active} active or waiting sessions`);
     const empty = selectedProvider === 'all' ? 'No recent agent or job activity.' : 'No recent activity for this provider.';
     patch(liveList, roots.length ? [sessionList(roots)] : [empty], id => {
-      const summaryId = 'summary:' + id.slice(id.indexOf(':') + 1);
-      const summary = [...liveList.querySelectorAll<HTMLElement>('summary[data-focus-id]')]
-        .find(control => control.dataset.focusId === summaryId);
+      const summaries = [...liveList.querySelectorAll<HTMLElement>('summary[data-focus-id]')];
+      const key = id.replace(/^(?:summary:(?:workers:|completed:)?|remove:)/, '');
+      const workers = id.startsWith('summary:completed:') &&
+        summaries.find(control => control.dataset.focusId === 'summary:workers:' + key);
+      const summary = workers || summaries.find(control => control.dataset.focusId === 'summary:' + key);
       return summary ?? liveFilter.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
     });
   }

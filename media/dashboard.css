@@ -46,6 +46,7 @@ main {
 
 header, .quota-label {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: baseline;
   gap: 0.5rem;
@@ -320,6 +321,7 @@ progress {
   border: 1px solid var(--vscode-contrastBorder, var(--vscode-panel-border));
   padding: 0.4rem;
   margin: 0;
+  min-width: 0;
 }
 
 .alert-settings fieldset label { display: block; }
@@ -328,6 +330,7 @@ progress {
   color: var(--vscode-input-foreground);
   border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
   font: inherit;
+  max-width: 100%;
 }
 
 .alert-settings > button { justify-self: start; }

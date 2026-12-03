@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { fileStamp } from './files';
 
 export class LruCache<Key, Value> {
@@ -27,21 +28,31 @@ export class LruCache<Key, Value> {
 
 export class FileReadCache<Value> {
   private readonly entries: LruCache<string, { stamp: string; value: Value }>;
+  private readonly loading = new Map<string, symbol>();
 
   constructor(capacity: number) {
     this.entries = new LruCache(capacity);
   }
 
   async read(path: string, load: () => Promise<Value>, stamp?: string): Promise<Value | undefined> {
+    const absolute = resolve(path);
+    const key = process.platform === 'win32' ? absolute.toLowerCase() : absolute;
     const current = stamp ?? await fileStamp(path);
     if (!current) {
-      this.entries.delete(path);
+      this.entries.delete(key);
+      this.loading.delete(key);
       return;
     }
-    const previous = this.entries.get(path);
+    const previous = this.entries.get(key);
     if (previous?.stamp === current) return previous.value;
-    const value = await load();
-    this.entries.set(path, { stamp: current, value });
-    return value;
+    const request = Symbol();
+    this.loading.set(key, request);
+    try {
+      const value = await load();
+      if (this.loading.get(key) === request) this.entries.set(key, { stamp: current, value });
+      return value;
+    } finally {
+      if (this.loading.get(key) === request) this.loading.delete(key);
+    }
   }
 }

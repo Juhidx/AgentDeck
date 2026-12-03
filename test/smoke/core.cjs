@@ -35,9 +35,13 @@ async function verifyCore(api, messages, root) {
   await writeFile(join(unreadable, 'sessions'), 'Fixture file in place of a directory');
   process.env.CODEX_HOME = unreadable;
   try {
+    const first = messages.length;
     api.sendRequest({ type: 'quotas:refresh' });
-    await eventually(() => messages.some(message => message.type === 'quotas:profile' &&
-      message.snapshot.provider === 'codex' && message.snapshot.status === 'unreadable'));
+    await eventually(() => {
+      const unreadableProfile = messages.findIndex((message, index) => index >= first &&
+        message.type === 'quotas:profile' && message.snapshot.provider === 'codex' && message.snapshot.status === 'unreadable');
+      return unreadableProfile >= 0 && messages.slice(unreadableProfile + 1).some(message => message.type === 'quotas:update');
+    });
   } finally {
     process.env.CODEX_HOME = previous;
   }

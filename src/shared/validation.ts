@@ -39,6 +39,6 @@ export function providerUsageTimestamp(value: unknown): string | undefined {
 }
 
 export function numericField(value: unknown): number | undefined {
-  if (typeof value === 'number') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string' && /^\d{1,10}$/.test(value)) return Number(value);
 }

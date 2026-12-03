@@ -20,8 +20,8 @@ test('one workspace listener classifies related settings changes and disposes wi
     getConfiguration: section => ({ get: (name, fallback) => values.get(`${section}.${name}`) ?? fallback }),
     onDidChangeConfiguration: changes.event,
   };
-  const { ExtensionSettingsService } = loadExtensionModule(t, 'settings');
-  const settings = new ExtensionSettingsService(workspace);
+  const { ExtensionSettingsService } = loadExtensionModule(t, 'settings', { workspace });
+  const settings = new ExtensionSettingsService();
   const received = [];
   settings.onChange(change => received.push(change));
   settings.onChange(() => undefined);
@@ -41,6 +41,14 @@ test('one workspace listener classifies related settings changes and disposes wi
   }]);
   settings.dispose();
   assert.equal(changes.listeners.size, 0);
+
+  const otherChanges = new EventEmitter();
+  const otherWorkspace = { ...workspace, onDidChangeConfiguration: otherChanges.event };
+  const { ExtensionSettingsService: OtherSettingsService } = loadExtensionModule(t, 'settings', { workspace: otherWorkspace });
+  const otherSettings = new OtherSettingsService();
+  assert.equal(changes.listeners.size, 0);
+  assert.equal(otherChanges.listeners.size, 1);
+  otherSettings.dispose();
 });
 
 test('status bar favors live saved readings and excludes expired and cached quota from the active summary', t => {

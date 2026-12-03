@@ -32,6 +32,9 @@ async function main() {
   const unknown = selection.find(name => !Object.hasOwn(scenarios, name));
   assert.equal(unknown, undefined, `Unknown scenario ${unknown}. Use --list to see the available scenarios.`);
   const code = values.code ?? process.env.AGENTDECK_VSCODE ?? (process.platform === 'win32' ? 'Code.exe' : 'code');
+  if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(code)) {
+    throw new Error('Pass the path to Code.exe with --code when running smoke tests on Windows.');
+  }
   const fixture = await mkdtemp(join(tmpdir(), 'AgentDeck VS Code smoke '));
   try {
     const env = fixtureEnvironment(fixture, { AGENTDECK_SMOKE_ROOT: fixture, AGENTDECK_SMOKE_SCENARIOS: selection.join(',') });

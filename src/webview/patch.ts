@@ -3,7 +3,8 @@ type MovableParent = HTMLElement & { moveBefore?: (node: Node, anchor: Node | nu
 interface PendingOptions {
   template: HTMLSelectElement;
   updated: () => void;
-  initialValue: string;
+  changed: boolean;
+  stopListening: () => void;
 }
 
 const pendingOptions = new WeakMap<HTMLSelectElement, PendingOptions>();
@@ -88,13 +89,15 @@ function patchNode(node: Node, template: Node) {
   }
   if (!(node instanceof HTMLElement) || !(template instanceof HTMLElement)) return;
   for (const name of node.getAttributeNames()) {
-    if (name === 'open' && node instanceof HTMLDetailsElement) continue;
+    if (name === 'style' || (name === 'open' && node instanceof HTMLDetailsElement)) continue;
     if (!template.hasAttribute(name)) node.removeAttribute(name);
   }
   for (const { name, value } of template.attributes) {
-    if (name === 'open' && node instanceof HTMLDetailsElement) continue;
+    if (name === 'style' || (name === 'open' && node instanceof HTMLDetailsElement)) continue;
     if (node.getAttribute(name) !== value) node.setAttribute(name, value);
   }
+  // CSSOM changes are allowed by the webview CSP. Setting the style attribute is not.
+  if (node.hasAttribute('style') || template.hasAttribute('style')) patchStyle(node.style, template.style);
   node.onclick = template.onclick;
   node.onchange = template.onchange;
   if (node instanceof HTMLSelectElement && template instanceof HTMLSelectElement) {
@@ -104,23 +107,41 @@ function patchNode(node: Node, template: Node) {
   patchChildren(node, [...template.childNodes]);
 }
 
-export function patchSelect(select: HTMLSelectElement, template: HTMLSelectElement, updated = () => {}) {
-  if (document.activeElement === select) {
-    const previous = pendingOptions.get(select);
-    if (!previous) {
-      select.addEventListener('blur', () => {
-        const pending = pendingOptions.get(select);
-        pendingOptions.delete(select);
-        if (pending) {
-          const value = select.value === pending.initialValue ? pending.template.value : select.value;
-          updateOptions(select, pending.template, value);
-          pending.updated();
-        }
-      }, { once: true });
+function patchStyle(style: CSSStyleDeclaration, template: CSSStyleDeclaration) {
+  for (const name of Array.from(style)) {
+    if (!template.getPropertyValue(name)) style.removeProperty(name);
+  }
+  for (const name of Array.from(template)) {
+    const value = template.getPropertyValue(name);
+    const priority = template.getPropertyPriority(name);
+    if (style.getPropertyValue(name) !== value || style.getPropertyPriority(name) !== priority) {
+      style.setProperty(name, value, priority);
     }
-    pendingOptions.set(select, { template, updated, initialValue: previous?.initialValue ?? select.value });
+  }
+}
+
+export function patchSelect(select: HTMLSelectElement, template: HTMLSelectElement, updated = () => {}) {
+  const pending = pendingOptions.get(select);
+  if (document.activeElement === select) {
+    if (pending) {
+      pending.template = template;
+      pending.updated = updated;
+      return;
+    }
+    const listeners = new AbortController();
+    const deferred: PendingOptions = { template, updated, changed: false, stopListening: () => listeners.abort() };
+    pendingOptions.set(select, deferred);
+    select.addEventListener('change', () => { deferred.changed = true; }, { signal: listeners.signal });
+    select.addEventListener('blur', () => {
+      deferred.stopListening();
+      pendingOptions.delete(select);
+      updateOptions(select, deferred.template, deferred.changed ? select.value : deferred.template.value);
+      deferred.updated();
+    }, { signal: listeners.signal });
     return;
   }
+  pending?.stopListening();
+  pendingOptions.delete(select);
   updateOptions(select, template, template.value);
   updated();
 }

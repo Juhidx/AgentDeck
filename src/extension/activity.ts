@@ -15,7 +15,7 @@ const systemClock = { now: Date.now, set: setTimeout, clear: clearTimeout };
 
 export class ActivityPanel {
   private readonly home = agentDeckHome();
-  private readonly eventFallback = new SessionEventFallback(this.home);
+  private eventFallback: SessionEventFallback | undefined = new SessionEventFallback(this.home);
   private watching = false;
   private showingAlerts = false;
   private showingLive = false;
@@ -148,6 +148,7 @@ export class ActivityPanel {
   dispose(): void {
     this.setVisible(false);
     this.disposed = true;
+    this.eventFallback = undefined;
     this.titleGeneration++;
     this.titleReader = undefined;
     this.supplemental = undefined;

@@ -1,9 +1,10 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { mkdir, readFile, readdir, stat, utimes, writeFile } = require('node:fs/promises');
+const { lstat, mkdir, readFile, readdir, stat, utimes, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
-const { SessionEventFallback, storeEvent } = require('../dist/runtime/event-store');
+const { publishActivityChange, SessionEventFallback, storeEvent } = require('../dist/runtime/event-store');
+const { FileReadCache } = require('../dist/runtime/read-cache');
 const { pruneStoredSessions, readStoredSessions } = require('../dist/runtime/session-store');
 const { tempHome } = require('./helpers/activity.cjs');
 
@@ -31,9 +32,40 @@ test('Live reuses its fallback scan while keeping legacy and interrupted raw eve
   assert.equal(before.find(row => row.sessionId === 'projected').projectLabel, 'Preserved project');
   assert.equal(rawReads.length, 3);
   rawReads.length = 0;
+  assert.deepEqual((await read()).map(row => row.sessionId).sort(), ['legacy', 'projected']);
+  assert.deepEqual(rawReads, []);
   await writeFile(pending, JSON.stringify({ ...event, sessionId: 'interrupted' }));
   assert.deepEqual((await read()).map(row => row.sessionId).sort(), ['interrupted', 'legacy', 'projected']);
   assert.deepEqual(rawReads, [pending]);
+});
+
+test('Live rescans when the activity token changes without a new directory timestamp', async t => {
+  const { home } = await tempHome(t);
+  const events = join(home, 'events');
+  await publishActivityChange(home);
+  const firstStat = await lstat(events);
+  t.mock.method(require('node:fs/promises'), 'lstat', path => path === events ? Promise.resolve(firstStat) : lstat(path));
+  const fallback = new SessionEventFallback(home);
+  assert.deepEqual(await fallback.read(new Set()), []);
+
+  const raw = { provider: 'claude', sourceEvent: 'Stop', kind: 'agent.finished', occurredAt: new Date().toISOString(),
+    sessionId: 'same-tick' };
+  await writeFile(join(events, `${randomUUID()}.json`), JSON.stringify(raw));
+  await publishActivityChange(home);
+  assert.deepEqual(await fallback.read(new Set()), [raw]);
+});
+
+test('file read cache keeps the newer completed load when an older read finishes late', async t => {
+  const { home } = await tempHome(t);
+  const cache = new FileReadCache(2);
+  const path = join(home, 'rollout.jsonl');
+  const alias = process.platform === 'win32' ? path.toUpperCase() : path;
+  let finishOld;
+  const old = cache.read(path, () => new Promise(resolve => { finishOld = resolve; }), 'old');
+  assert.equal(await cache.read(alias, async () => 'new reading', 'new'), 'new reading');
+  finishOld('old reading');
+  assert.equal(await old, 'old reading');
+  assert.equal(await cache.read(path, () => assert.fail('The newer stamp should stay cached.'), 'new'), 'new reading');
 });
 
 test('session retention caps recent projections and removes old files', async t => {
