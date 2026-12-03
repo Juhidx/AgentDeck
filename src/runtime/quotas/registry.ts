@@ -2,18 +2,13 @@ import { AccountQuotaCardSnapshot, QuotaProvider, QuotaProviderSnapshot, QuotaRe
   UsageQuotaSnapshot } from '../../shared/quotas';
 import { AccountVaultRegistry, createAccountVaultRegistry } from '../accounts/registry';
 import { AntigravityQuotaCollector } from './antigravity';
-import { ProfileQuotaReading } from './base';
+import type { ProfileQuotaReading, QuotaCollector } from './base';
 import { ClaudeQuotaCollector } from './claude';
 import { CodexQuotaCollector } from './codex-grants';
 import { CopilotQuotaCollector } from './copilot';
 import { SavedAccountQuotaCollector, SavedAccountQuotas, SavedQuotaRefresh } from './saved-accounts';
 
-interface QuotaCollectorAdapter<P extends QuotaProvider> {
-  collect(force: boolean, savedActive?: SavedQuotaRefresh['active']): Promise<QuotaProviderSnapshot<P>>;
-  collectWithHistory?(force: boolean, savedActive?: SavedQuotaRefresh['active']): Promise<ProfileQuotaReading<P>>;
-}
-
-type QuotaCollectors = { [P in QuotaProvider]: QuotaCollectorAdapter<P> };
+type QuotaCollectors = { [P in QuotaProvider]: Pick<QuotaCollector<P>, 'collect' | 'collectWithHistory'> };
 
 export class QuotaCollectorRegistry {
   constructor(
@@ -69,8 +64,7 @@ export class QuotaCollectorRegistry {
   private async collectProfile<P extends QuotaProvider>(provider: P, force: boolean,
     active?: SavedQuotaRefresh['active']): Promise<ProfileQuotaReading<P>> {
     try {
-      return await this.collectors[provider].collectWithHistory?.(force, active) ??
-        { snapshot: await this.collect(provider, force, active), history: [] };
+      return await this.collectors[provider].collectWithHistory(force, active);
     } catch {
       this.onFailure(provider);
       return { snapshot: { provider, status: 'unreadable' } as QuotaProviderSnapshot<P>, history: [] };

@@ -1,5 +1,5 @@
 import { CopilotQuotaSnapshot } from '../../shared/quotas';
-import { isoFromMillis, isoTimestamp } from '../../shared/validation';
+import { isoFromMillis, isoTimestamp, percentage } from '../../shared/validation';
 import { hash, object } from '../files';
 import { providerRequestTimeoutMs, readHttpJson, retryAfterDelay } from '../http';
 import { agentDeckHome } from '../paths';
@@ -91,13 +91,13 @@ function parseCopilotSnapshot(raw: unknown): CopilotQuotaSnapshot | undefined {
   if (value?.provider !== 'copilot') return;
   if (value.status === 'auth-required') return authRequired;
   if (value.status === 'unavailable') return unavailable;
-  if (value.status !== 'available' || typeof value.observedAt !== 'string' || !Number.isFinite(Date.parse(value.observedAt)) ||
-      !Array.isArray(value.windows) || value.windows.length !== 1) return;
+  if (value.status !== 'available' || !Array.isArray(value.windows) || value.windows.length !== 1) return;
+  const observedAt = isoTimestamp(value.observedAt);
+  if (observedAt === undefined) return;
 
   const window = object(value.windows[0]);
   const usedPercent = window?.usedPercent;
-  if (window?.kind !== 'primary' || window.durationMinutes !== null || typeof usedPercent !== 'number' ||
-      !Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 100) return;
+  if (window?.kind !== 'primary' || window.durationMinutes !== null || !percentage(usedPercent)) return;
   const resetsAt = quotaResetTime(window.resetsAt);
   if (resetsAt === null && window.resetsAt !== null) return;
 
@@ -108,7 +108,7 @@ function parseCopilotSnapshot(raw: unknown): CopilotQuotaSnapshot | undefined {
   if ((unit !== 'requests' && unit !== 'credits') || !limit || used === undefined || (used !== null && used > limit)) return;
   const resetDate = resetsAt === null ? quotaCalendarDate(premium?.resetDate) : undefined;
   return {
-    provider: 'copilot', status: 'available', observedAt: new Date(value.observedAt).toISOString(),
+    provider: 'copilot', status: 'available', observedAt,
     premium: { used, limit, unit, ...(resetDate && { resetDate }) },
     windows: [{ kind: 'primary', usedPercent, durationMinutes: null, resetsAt }],
   };

@@ -56,7 +56,7 @@ export class AccountManager implements vscode.Disposable {
       const vault = this.vault(request.provider);
       const name = PROVIDER_CATALOG[request.provider].shortName;
       if (request.type === 'accounts:patchPolicy') {
-        const blocked = (request.settings.enabled || request.settings.codexBackgroundTokenRefresh) && autoSwitchBlock(request.provider);
+        const blocked = this.adapters[request.provider].policyUpdateBlock?.(request.settings);
         if (blocked) throw new RuntimeError(blocked);
         const policyVault = requireAccountCapability(this.vaults.capability(request.provider, 'autoSwitch'));
         await policyVault.updateAutoSwitchSettings(request.settings);

@@ -67,7 +67,7 @@ export class ConfigFileMigrator {
 
   validateBackupId(id: string): void {
     if (!backupIdFormat.test(id)) {
-      throw new RuntimeError(`Invalid ${this.configKind.toLowerCase()} backup ID.`);
+      throw new RuntimeError(`The ${this.configKind} backup ID is invalid.`);
     }
   }
 
@@ -125,7 +125,7 @@ export class ConfigFileMigrator {
     const confirm = async () => {
       const current = await readSnapshot(path);
       if (fingerprint(current) !== expected || current.mode !== before.mode) {
-        throw new RuntimeError(`Another program changed the ${this.configKind.toLowerCase()} config. Run the preview again.`);
+        throw new RuntimeError(`The ${this.configKind} config was changed by another program. Run the preview again.`);
       }
     };
     if (content === null) {

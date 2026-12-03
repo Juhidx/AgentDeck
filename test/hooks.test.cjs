@@ -582,7 +582,7 @@ test('a failed or contended migration leaves the config intact and retains a bac
     if (to.startsWith(join(env.AGENTDECK_HOME, 'hook-backups'))) await fs.writeFile(path, externalEdit);
     await realLink(from, to);
   });
-  await assert.rejects(defaultHookMigrationService.configure('claude', 'apply'), /Another program changed the hook config/);
+  await assert.rejects(defaultHookMigrationService.configure('claude', 'apply'), /Hook config was changed by another program/);
   link.mock.restore();
   assert.equal(await fs.readFile(path, 'utf8'), externalEdit);
 

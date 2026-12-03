@@ -1,9 +1,15 @@
 import { constants } from 'node:fs';
 import { access, realpath, stat } from 'node:fs/promises';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { delimiter, isAbsolute, join, parse } from 'node:path';
 
 export function pathDirectories(path = process.env.PATH ?? ''): string[] {
-  return path.split(delimiter).map(directory => directory.trim().replace(/^"(.*)"$/, '$1')).filter(isAbsolute);
+  return path.split(delimiter).map(directory => directory.trim().replace(/^"(.*)"$/, '$1').trim())
+    .filter(isFullyQualified);
+}
+
+function isFullyQualified(directory: string): boolean {
+  // Windows treats a leading separator as absolute even though it uses the current drive.
+  return isAbsolute(directory) && (process.platform !== 'win32' || parse(directory).root.length > 1);
 }
 
 export async function executablePath(path: string, canonical = false): Promise<string | undefined> {
@@ -20,7 +26,7 @@ export async function executablePath(path: string, canonical = false): Promise<s
 export async function findExecutable(directories: readonly string[], names: readonly string[],
   accepts: (path: string) => boolean = () => true): Promise<string | undefined> {
   for (const directory of new Set(directories)) {
-    if (!isAbsolute(directory)) continue;
+    if (!isFullyQualified(directory)) continue;
     for (const name of names) {
       const path = join(directory, name);
       if (accepts(path) && await executablePath(path)) return path;

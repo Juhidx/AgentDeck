@@ -100,12 +100,12 @@ export function activate(context: vscode.ExtensionContext): void {
   accountUi.manager = accounts;
 
   context.subscriptions.push(
-    new EditorFocusReporter(),
-    output,
     new vscode.Disposable(() => {
       disposed = true;
       scheduler.dispose();
     }),
+    new EditorFocusReporter(),
+    output,
     accounts,
     vscode.window.onDidChangeWindowState(state => scheduler.setFocus(state.focused)),
     vscode.workspace.onDidChangeConfiguration(event => {

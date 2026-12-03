@@ -192,17 +192,28 @@ test('Copilot bounds stored credential slots and replaces a corrupt cache', asyn
 test('the registry isolates provider failures and refreshes the available providers together', async () => {
   const failures = [];
   const calls = [];
+  const adapter = (collect, history = []) => ({
+    collect,
+    collectWithHistory: async force => ({ snapshot: await collect(force), history }),
+  });
+  const sample = { kind: 'primary', usedPercent: 42, durationMinutes: 300, resetsAt: 600_000, observedAt: 0 };
   const registry = new QuotaCollectorRegistry({
-    codex: { collect: async () => { throw new Error('fixture failure'); } },
-    claude: { collect: async force => { calls.push(force); return { provider: 'claude', status: 'no-data' }; } },
-    copilot: { collect: async () => authRequired },
-    antigravity: { collect: async () => ({ provider: 'antigravity', status: 'unavailable' }) },
+    codex: adapter(async () => { throw new Error('fixture failure'); }),
+    claude: adapter(async force => { calls.push(force); return { provider: 'claude', status: 'no-data' }; }, [sample]),
+    copilot: adapter(async () => authRequired),
+    antigravity: adapter(async () => ({ provider: 'antigravity', status: 'unavailable' })),
   }, provider => failures.push(provider));
   assert.equal(registry.has('toString'), false);
-  assert.deepEqual(await registry.collectAll(true), {
+  const observed = new Map();
+  const { profiles, accounts } = await registry.collectWithSavedAccounts(true,
+    (snapshot, history) => observed.set(snapshot.provider, history));
+  assert.deepEqual(profiles, {
     codex: { provider: 'codex', status: 'unreadable' }, claude: { provider: 'claude', status: 'no-data' }, copilot: authRequired,
     antigravity: { provider: 'antigravity', status: 'unavailable' },
   });
+  assert.deepEqual(accounts, []);
+  assert.deepEqual(observed.get('claude'), [sample]);
+  assert.deepEqual(observed.get('codex'), []);
   assert.deepEqual(failures, ['codex']);
   assert.deepEqual(calls, [true]);
 });

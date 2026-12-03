@@ -9,6 +9,7 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { promisify } = require('node:util');
 const { AntigravityQuotaCollector, normalizeAntigravityQuota } = require('../dist/runtime/quotas/antigravity');
+const { pathDirectories } = require('../dist/runtime/executables');
 const { AntigravityHubSource, readAntigravityStopIdentity } = require('../dist/runtime/sources/antigravity-source');
 const { antigravityHomes, antigravityTranscriptHomes } = require('../dist/runtime/paths');
 const { agyUsageInvocation, AntigravityCliQuotaSource } = require('../dist/runtime/sources/antigravity-cli');
@@ -26,7 +27,9 @@ test('Windows discovers an Antigravity CLI in a quoted PATH directory', { skip: 
   const directory = await tempDirectory(t, 'AgentDeck quoted PATH ');
   const binary = join(directory, 'agy.exe');
   await writeFile(binary, 'fixture');
-  withEnvOverrides(t, { PATH: `"${directory}"` });
+  const path = `\\current-drive;D:relative; " ${directory} " ;`;
+  assert.deepEqual(pathDirectories(path), [directory]);
+  withEnvOverrides(t, { PATH: path });
   assert.equal(await new AntigravityCliQuotaSource().findBinary(), binary);
 });
 

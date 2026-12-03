@@ -6,7 +6,7 @@ import { accountLabel } from '../runtime/accounts/index-store';
 import { importLegacyCodexAccounts } from '../runtime/accounts/legacy-codex';
 import type { AccountVaultRegistry } from '../runtime/accounts/registry';
 import { RuntimeError } from '../runtime/files';
-import type { AccountSwitchResult, MultiAccountProvider } from '../shared/accounts';
+import type { AccountSwitchResult, AutoSwitchSettings, FileAccountProvider, MultiAccountProvider } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
 
 export type AccountDialogs = Pick<typeof vscode.window, 'showInputBox' | 'showOpenDialog' | 'showQuickPick' | 'showInformationMessage' |
@@ -26,11 +26,18 @@ interface AccountUiContext {
 export interface AccountUiAdapter {
   switchAccount(vault: AccountVault, accountId: string): Promise<AccountSwitchResult | undefined>;
   afterCredentialChange?(): void;
+  policyUpdateBlock?(settings: AutoSwitchSettings): string | undefined;
   onboarding?: Partial<Record<AccountOnboardingAction, (vault: AccountVault) => Promise<void>>>;
 }
 
 class FileAccountUiAdapter implements AccountUiAdapter {
-  constructor(protected readonly context: AccountUiContext) {}
+  constructor(protected readonly context: AccountUiContext, private readonly provider: FileAccountProvider) {}
+
+  policyUpdateBlock(settings: AutoSwitchSettings): string | undefined {
+    if (this.enablesAutomation(settings)) return autoSwitchBlock(this.provider);
+  }
+
+  protected enablesAutomation(settings: AutoSwitchSettings): boolean { return settings.enabled; }
 
   async switchAccount(vault: AccountVault, accountId: string): Promise<AccountSwitchResult> {
     const result = await vault.switchTo(accountId);
@@ -50,6 +57,12 @@ class CodexAccountUiAdapter extends FileAccountUiAdapter {
     signIn: () => this.signInToCodex(),
     importLegacy: () => this.importLegacy(),
   };
+
+  constructor(context: AccountUiContext) { super(context, 'codex'); }
+
+  protected override enablesAutomation(settings: AutoSwitchSettings): boolean {
+    return settings.enabled || settings.codexBackgroundTokenRefresh === true;
+  }
 
   override afterCredentialChange(): void {
     const sequence = ++this.desktopRestartSequence;
@@ -173,7 +186,7 @@ class AntigravityAccountUiAdapter implements AccountUiAdapter {
 export function accountUiAdapters(context: AccountUiContext): Readonly<Record<MultiAccountProvider, AccountUiAdapter>> {
   return {
     codex: new CodexAccountUiAdapter(context),
-    claude: new FileAccountUiAdapter(context),
+    claude: new FileAccountUiAdapter(context, 'claude'),
     antigravity: new AntigravityAccountUiAdapter(context),
   };
 }

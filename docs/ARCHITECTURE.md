@@ -57,7 +57,7 @@ flowchart TD
   end
 
   subgraph SH["Pure Shared Domain (src/shared — zero vscode, zero fs)"]
-    SH_TYPES["events.ts · sessions.ts · quotas.ts · alerts.ts · accounts.ts · relay.ts · analytics.ts · rpc.ts"]
+    SH_TYPES["providers.ts · events.ts · sessions.ts · quotas.ts · alerts.ts · accounts.ts · relay.ts · analytics.ts · rpc.ts"]
   end
 
   EX_MAIN --> RT_QUOTA
