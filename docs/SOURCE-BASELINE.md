@@ -18,6 +18,7 @@ AgentDeck code and artwork.
 | Codex Accounts Manager 0.1.22 | MIT, wannanbigpig | Account imports, switching, per-account usage and resets, and backup/restore. |
 | Claude Code Usage 2.5.2 | MIT, GrowthJack | Incremental local log indexing (Claude JSONL, Codex `.jsonl`/`.jsonl.zst`, Antigravity transcripts), provider-truthful token/cache/pricing semantics, multi-scope drill-downs, Project Usage Matrix, content/structural insights, opt-in BYOK advice, non-summing Compare, preview-first SVG/Markdown/CSV/JSON exports, vector milestones, and Local Data Controls (excluding raster PNG artwork and Claude OAuth token write-back). |
 | `smol-toml` 1.9.1 (vendored dependency) | BSD-3-Clause, Cynthia Rey | TOML parsing for Kimi Code hooks and Codex credential-store configuration (`dist/runtime/vendor/smol-toml/`). |
+| `jsonc-parser` 3.3.1 (vendored dependency) | MIT, Microsoft Corporation | Targeted user MCP JSON edits that preserve unrelated literals (`dist/runtime/vendor/jsonc-parser/`). |
 
 ## Modified Frenemy baseline for Relay and Snitch
 

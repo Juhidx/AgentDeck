@@ -98,3 +98,78 @@ test('Codex MCP preserves colliding servers and refuses an unsafe TOML layout', 
   assert.match(unsafe.stderr, /could not be edited safely/);
   assert.equal(await readFile(path, 'utf8'), inline);
 });
+
+test('JSON driver cutover preserves user values and makes reversible edits through the launcher', async t => {
+  const { root, env } = await createTempHomes(t, 'AgentDeck JSON MCP ');
+  env.COPILOT_HOME = join(root, 'copilot profile');
+  await installRuntime(process.execPath, env.AGENTDECK_HOME);
+  const launcher = launcherPath(env.AGENTDECK_HOME);
+  const canonicalLauncher = launcherPath(await realpath(env.AGENTDECK_HOME));
+  const profiles = [
+    { driver: 'claude', home: env.CLAUDE_CONFIG_DIR, filename: '.claude.json', peer: 'copilot', type: 'stdio' },
+    { driver: 'agy', home: env.ANTIGRAVITY_CONFIG_DIR, filename: 'mcp_config.json', peer: 'copilot' },
+    { driver: 'copilot', home: env.COPILOT_HOME, filename: 'mcp-config.json', peer: 'claude', type: 'local' },
+    { driver: 'kimi', home: env.KIMI_CODE_HOME, filename: 'mcp.json', peer: 'copilot' },
+  ];
+  for (const { driver, home, filename, peer, type } of profiles) {
+    const path = join(home, filename);
+    await mkdir(home, { recursive: true });
+    const legacy = JSON.stringify(join(root, 'frenemy', '2.0.0', 'tools', 'ask-codex-mcp.mjs'));
+    const source = '\uFEFF' + [
+      '{', '  "counter": 9007199254740993,', '  "mcpServers": {',
+      `    "codex": {"command":"node","args":[${legacy}],"env":{"TOKEN":"private-fixture"},"limit":9007199254740995,"tools":["ask_codex"]},`,
+      '    "notes": {"url":"https://fixture.invalid/mcp","max":9007199254740997}', '  }', '}', '',
+    ].join('\r\n');
+    await writeFile(path, source);
+    const run = (...args) => runCli(launcher, env, ['mcp', ...args]);
+    const call = (mode, ...args) => {
+      const result = run(mode, driver, ...args);
+      assert.equal(result.status, 0, result.stderr);
+      assert.doesNotMatch(result.stdout, /private-fixture/);
+      return JSON.parse(result.stdout);
+    };
+    const preview = call('plan', '--replace-legacy');
+    assert.deepEqual(preview.legacy, ['codex']);
+    assert.equal(await readFile(path, 'utf8'), source);
+    assert.equal(run('apply', driver).status, 1);
+    assert.equal(await readFile(path, 'utf8'), source);
+    const applied = call('apply', '--replace-legacy');
+    const migrated = await readFile(path, 'utf8');
+    assert.ok(migrated.startsWith('\uFEFF'));
+    for (const digits of ['9007199254740993', '9007199254740995', '9007199254740997']) assert.ok(migrated.includes(digits));
+    const { mcpServers: servers } = JSON.parse(migrated.slice(1));
+    assert.deepEqual(servers.codex.args, [canonicalLauncher, 'mcp', 'codex']);
+    assert.equal(servers.codex.env.TOKEN, 'private-fixture');
+    assert.deepEqual(servers.codex.tools, ['ask_codex']);
+    assert.equal(servers[peer].type, type);
+    if (driver === 'copilot') assert.deepEqual(servers[peer].tools, ['*']);
+    assert.equal(call('apply').backup, undefined);
+    assert.equal(await readFile(path, 'utf8'), migrated);
+    const removed = call('remove');
+    assert.deepEqual(Object.keys(JSON.parse((await readFile(path, 'utf8')).slice(1)).mcpServers), ['notes']);
+    call('rollback', removed.backup);
+    call('rollback', applied.backup);
+    assert.equal(await readFile(path, 'utf8'), source);
+  }
+});
+
+test('JSON MCP migration rejects duplicate entries and preserves same-name remote transports', async t => {
+  const { root, env } = await createTempHomes(t);
+  await installRuntime(process.execPath, env.AGENTDECK_HOME);
+  await mkdir(env.KIMI_CODE_HOME, { recursive: true });
+  const path = join(env.KIMI_CODE_HOME, 'mcp.json');
+  const duplicate = '{"mcpServers":{"notes":{},"notes":{"url":"https://fixture.invalid"}}}';
+  await writeFile(path, duplicate);
+  const apply = () => runCli(cli, env, ['mcp', 'apply', 'kimi', '--replace-legacy']);
+  const denied = apply();
+  assert.equal(denied.status, 1);
+  assert.match(denied.stderr, /duplicate keys/);
+  assert.equal(await readFile(path, 'utf8'), duplicate);
+  const codex = { type: 'http', url: 'https://fixture.invalid', command: 'node',
+    args: [join(root, 'frenemy', '2.0.0', 'tools', 'ask-codex-mcp.mjs')] };
+  await writeFile(path, JSON.stringify({ mcpServers: { codex } }));
+  const result = apply();
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).conflicts, ['codex']);
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')).mcpServers.codex, codex);
+});

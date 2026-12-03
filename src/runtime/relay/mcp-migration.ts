@@ -1,10 +1,12 @@
 import { access, realpath } from 'node:fs/promises';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { providerForRoute, type RelayRoute } from '../../shared/relay';
 import { ConfigFileMigrator } from '../config-migrator';
 import { errorCode, type FileSnapshot, object, readSnapshot, RuntimeError } from '../files';
 import { installedRuntime, launcherPath } from '../install';
-import { agentDeckHome } from '../paths';
+import { agentDeckHome, antigravityConfigDirectory, claudeHome, kimiHome } from '../paths';
+import { JsonMcpConfig } from './mcp-json';
 import { CodexMcpConfig } from './mcp-toml';
 import { relayAdapters } from './provider-adapters';
 
@@ -12,10 +14,19 @@ type McpMode = 'plan' | 'apply' | 'remove';
 
 export interface McpConfigAdapter {
   path(): string;
+  readonly registrationDefaults?: Readonly<Record<string, unknown>>;
   edit(snapshot: FileSnapshot, update: (servers: Record<string, unknown>) => void): string | undefined;
 }
 
-const configs: ReadonlyMap<RelayRoute, McpConfigAdapter> = new Map([['codex', new CodexMcpConfig()]]);
+const configs: ReadonlyMap<RelayRoute, McpConfigAdapter> = new Map<RelayRoute, McpConfigAdapter>([
+  ['codex', new CodexMcpConfig()],
+  ['claude', new JsonMcpConfig(() => join(process.env.CLAUDE_CONFIG_DIR?.trim() ? claudeHome() : homedir(), '.claude.json'),
+    { type: 'stdio' })],
+  ['agy', new JsonMcpConfig(() => join(antigravityConfigDirectory(), 'mcp_config.json'))],
+  ['copilot', new JsonMcpConfig(() => join(resolve(process.env.COPILOT_HOME?.trim() || join(homedir(), '.copilot')), 'mcp-config.json'),
+    { type: 'local', tools: ['*'] })],
+  ['kimi', new JsonMcpConfig(() => join(kimiHome(), 'mcp.json'))],
+]);
 const routes: readonly RelayRoute[] = ['codex', 'claude', 'agy', 'copilot', 'kimi'];
 
 export class McpMigrationService {
@@ -70,6 +81,7 @@ export class McpMigrationService {
             continue;
           }
           servers[route] = {
+            ...adapter.registrationDefaults,
             ...object(entry),
             command: runtime?.node ?? process.execPath,
             args: [launcher, 'mcp', route],
@@ -111,7 +123,8 @@ function normalizePath(path: string): string {
 function ownedServer(entry: unknown, launcherPaths: readonly string[], route: RelayRoute) {
   const record = object(entry);
   const args: unknown = record?.args;
-  if (typeof record?.command === 'string' && Array.isArray(args) && args.length === 3 && typeof args[0] === 'string' &&
+  if (record && isLocalServer(record) && typeof record.command === 'string' && Array.isArray(args) &&
+      args.length === 3 && typeof args[0] === 'string' &&
       launcherPaths.includes(normalizePath(args[0])) && args[1] === 'mcp' && args[2] === route) return record;
 }
 
@@ -122,9 +135,15 @@ function isNode(command: unknown): boolean {
 function isFrenemyServer(entry: unknown, route: RelayRoute): boolean {
   const record = object(entry);
   const args: unknown = record?.args;
-  return isNode(record?.command) && Array.isArray(args) && args.length === 1 && typeof args[0] === 'string' &&
+  return record !== undefined && isLocalServer(record) && isNode(record.command) &&
+    Array.isArray(args) && args.length === 1 && typeof args[0] === 'string' &&
     /^(?:[a-z]:)?\/.*\/frenemy\/[\w.-]+\/tools\/ask-(?:codex|claude|agy|copilot|kimi)-mcp\.mjs$/i.test(normalizePath(args[0])) &&
     normalizePath(args[0]).endsWith(`/ask-${route}-mcp.mjs`);
+}
+
+function isLocalServer(entry: Record<string, unknown>): boolean {
+  return (entry.type === undefined || entry.type === 'stdio' || entry.type === 'local') &&
+    entry.url === undefined && entry.serverUrl === undefined && entry.httpUrl === undefined;
 }
 
 export const defaultMcpMigrationService = new McpMigrationService();
