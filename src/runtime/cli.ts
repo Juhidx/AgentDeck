@@ -31,7 +31,7 @@ function printHelp(): void {
     '       agentdeck accounts switch antigravity <account-id> (verify after sign-in)',
     '       agentdeck accounts backup <codex|claude> [--list]',
     '       agentdeck accounts restore <codex|claude> <backup-id>',
-    '       agentdeck runtime <install|status>',
+    '       agentdeck runtime <install|status|prepare-supervisor> (supervisor preparation is Windows-only)',
     '       agentdeck uninstall [--workspace <path>]',
     '       agentdeck hooks <plan|apply> <codex|claude|antigravity|cursor|kimi> [--replace-legacy]',
     '       agentdeck hooks remove <codex|claude|antigravity|cursor|kimi>',

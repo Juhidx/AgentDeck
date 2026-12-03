@@ -403,6 +403,7 @@ export interface AnalyticsUtcHourIndexV1 {
 | :--- | :--- | :--- |
 | `agentdeck --version` | `[DONE]` | Print bundled/installed runtime version. |
 | `agentdeck runtime <install\|status>` | `[DONE]` | Install/upgrade runtime behind `launcher.cjs` or inspect `current.json`. |
+| `agentdeck runtime prepare-supervisor` | `[DONE]` | Compile or verify the cached Windows Job Object supervisor without launching a worker. |
 | `agentdeck uninstall` | `[EXTEND]` | Cleanly remove AgentDeck-owned hooks (`[DONE]`) & MCP registrations (Milestone E), preserving unrelated entries. |
 | `agentdeck quotas [codex\|claude\|antigravity\|copilot] [--account <id>\|--all-accounts] [--refresh]` | `[EXTEND]` | Bare `quotas [--refresh]` preserves the single-object Codex output. For Codex, Claude, and Antigravity, `--account` returns one redacted card and `--all-accounts` returns `AccountQuotaCardSnapshot[]`. |
 | `agentdeck claude-statusline [config]` | `[DONE]` | Zero-credential Claude Code statusline feed & snippet generator. |

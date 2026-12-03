@@ -1,6 +1,8 @@
 # Third-party notices
 
-The upstream projects below are AgentDeck behavioral references. AgentDeck bundles smol-toml for TOML parsing.
+The upstream projects below are AgentDeck behavioral references. AgentDeck
+bundles smol-toml for TOML parsing and the Frenemy 2.0.0 Windows Job Object
+supervisor source for on-demand compilation on Windows.
 
 ## Quota Nexus 1.2.10
 

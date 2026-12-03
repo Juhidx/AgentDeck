@@ -6,6 +6,8 @@
 !dist/extension/**/*.js
 !dist/runtime/**/*.js
 !dist/runtime/vendor/smol-toml/LICENSE
+!dist/runtime/relay/native/windows-job-supervisor.cs
+!dist/runtime/relay/native/LICENSE
 !dist/shared/**/*.js
 !media/*.css
 !media/modules/webview/*.js

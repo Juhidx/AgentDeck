@@ -17,3 +17,9 @@ mkdirSync(vendor, { recursive: true });
 copyFileSync(parser, vendorIndex);
 copyFileSync(join(packageRoot, 'LICENSE'), join(vendor, 'LICENSE'));
 assert.equal(require(vendorIndex).parse('a = 1').a, 1);
+
+const relayNative = resolve(__dirname, '..', 'dist', 'runtime', 'relay', 'native');
+mkdirSync(relayNative, { recursive: true });
+for (const name of ['windows-job-supervisor.cs', 'LICENSE']) {
+  copyFileSync(resolve(__dirname, '..', 'src', 'runtime', 'relay', 'native', name), join(relayNative, name));
+}

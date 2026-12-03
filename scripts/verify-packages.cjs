@@ -9,10 +9,12 @@ const { name, version, bin, main: extensionMain } = require('../package.json');
 const root = resolve(__dirname, '..');
 const dist = join(root, 'dist');
 const vendorLicense = 'dist/runtime/vendor/smol-toml/LICENSE';
+const supervisorSource = 'dist/runtime/relay/native/windows-job-supervisor.cs';
+const supervisorLicense = 'dist/runtime/relay/native/LICENSE';
 const notices = 'THIRD-PARTY-NOTICES.md';
 const packageDocs = ['docs/HOOK-MIGRATION.md', 'docs/SOURCE-BASELINE.md', notices];
 const runtimeFiles = [bin.agentdeck.slice(2), 'dist/runtime/launcher.js', 'dist/shared/providers.js',
-  'dist/runtime/vendor/smol-toml/index.js', vendorLicense];
+  'dist/runtime/vendor/smol-toml/index.js', vendorLicense, supervisorSource, supervisorLicense];
 const mediaFiles = ['media/agentdeck.svg', 'media/dashboard.css', 'media/modules/shared/providers.js',
   ...['dashboard', 'accounts', 'activity', 'dom', 'patch', 'relay', 'state'].map(name => `media/modules/webview/${name}.js`)];
 
@@ -26,6 +28,8 @@ async function verifyVsix(expected) {
     ['extension/LICENSE.txt', expected.license],
     [`extension/${notices}`, expected.notices],
     [`extension/${vendorLicense}`, expected.vendor],
+    [`extension/${supervisorSource}`, expected.supervisorSource],
+    [`extension/${supervisorLicense}`, expected.supervisorLicense],
   ]);
   const seen = new Set();
   try {
@@ -75,6 +79,7 @@ function verifyRuntime(expected) {
   assert.equal(manifest.main, undefined, 'Runtime manifest should omit the VS Code entry point');
   for (const [file, bytes] of [
     ['LICENSE', expected.license], [notices, expected.notices], [vendorLicense, expected.vendor],
+    [supervisorSource, expected.supervisorSource], [supervisorLicense, expected.supervisorLicense],
   ]) {
     const actual = execFileSync('tar', ['-xOf', archive, `package/${file}`], { windowsHide: true });
     assert(actual.equals(bytes), `Incorrect runtime package contents for ${file}`);
@@ -82,12 +87,14 @@ function verifyRuntime(expected) {
 }
 
 async function main() {
-  const [license, thirdParty, vendor] = await Promise.all([
+  const [license, thirdParty, vendor, nativeSource, nativeLicense] = await Promise.all([
     readFile(join(root, 'LICENSE')),
     readFile(join(root, notices)),
     readFile(join(root, vendorLicense)),
+    readFile(join(root, 'src', 'runtime', 'relay', 'native', 'windows-job-supervisor.cs')),
+    readFile(join(root, 'src', 'runtime', 'relay', 'native', 'LICENSE')),
   ]);
-  const expected = { license, notices: thirdParty, vendor };
+  const expected = { license, notices: thirdParty, vendor, supervisorSource: nativeSource, supervisorLicense: nativeLicense };
   await verifyVsix(expected);
   verifyRuntime(expected);
   console.log('Verified contents, entry points, licenses, and third-party notices in the VSIX and runtime package.');

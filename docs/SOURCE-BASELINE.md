@@ -20,3 +20,8 @@ AgentDeck code and artwork.
 | `smol-toml` 1.9.1 (vendored dependency) | BSD-3-Clause, Cynthia Rey | TOML parsing for Kimi Code hooks and Codex credential-store configuration (`dist/runtime/vendor/smol-toml/`). |
 
 When reusing upstream code or vendored dependencies, preserve each project's full license text and copyright notice in the repository, VSIX, runtime tarball, and staged `~/.agentdeck/runtime/releases/<sha256>/` bundles (`LICENSE` + `THIRD-PARTY-NOTICES.md`). Carry over applicable Frenemy third-party notices and check media rights before including any assets.
+
+The Windows Job Object helper in `src/runtime/relay/native/` comes from
+Frenemy 2.0.0. Its source and upstream MIT license ship together in both
+packages and installed releases. AgentDeck compiles it on demand through
+`agentdeck runtime prepare-supervisor` and caches it by build hash.

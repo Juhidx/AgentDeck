@@ -80,6 +80,10 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
   }],
   ['runtime', async options => {
     if (options.length !== 1) return false;
+    if (options[0] === 'prepare-supervisor') {
+      const { WindowsJobSupervisor } = require('../relay/windows-supervisor') as typeof import('../relay/windows-supervisor');
+      return print({ supervisor: 'windows-job-object', path: await new WindowsJobSupervisor().prepare() });
+    }
     const { installedRuntime, installRuntime } = require('../install') as typeof import('../install');
     if (options[0] === 'status') return print(await installedRuntime());
     if (options[0] === 'install') {
