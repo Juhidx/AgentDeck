@@ -1,7 +1,9 @@
 import { UsageResetGrant, UsageResetGrantKind } from '../../shared/quotas';
-import { isoFromMillis, zonedIsoTimestamp } from '../../shared/validation';
-import { object, readBoundedFile } from '../files';
-import { providerRequestTimeoutMs, providerResponseLimit, readHttpText, retryAfterDelay } from '../http';
+import { providerUsageTimestamp as usageTimestamp } from '../../shared/validation';
+import { object } from '../files';
+import { providerRequestTimeoutMs, readHttpText, retryAfterDelay } from '../http';
+
+export { providerUsageTimestamp as usageTimestamp } from '../../shared/validation';
 
 const maxGrants = 32;
 const grantKinds = new Set<UsageResetGrantKind>(['full', 'five-hour', 'weekly', 'fable', 'other']);
@@ -11,15 +13,6 @@ export interface UsageResponse {
   data?: unknown;
   transportRejected?: true;
   retryAfter?: string;
-}
-
-export async function readProviderJson(path: string): Promise<unknown> {
-  try {
-    const { bytes } = await readBoundedFile(path, { maxBytes: providerResponseLimit, whole: true });
-    if (bytes.length) return JSON.parse(bytes.toString('utf8'));
-  } catch {
-    // Missing or unreadable local sign-in leaves local usage collection available.
-  }
 }
 
 export async function fetchUsage(url: string, headers: Record<string, string>, request = fetch, signal?: AbortSignal): Promise<UsageResponse> {
@@ -47,12 +40,6 @@ export function usageRetryAt(response: UsageResponse, now: number): number | und
   if (response.status !== 429) return;
   const delay = retryAfterDelay(response.retryAfter, now) ?? 0;
   return now + Math.min(24 * 60 * 60 * 1000, Math.max(60_000, delay));
-}
-
-export function usageTimestamp(value: unknown): string | undefined {
-  const numeric = typeof value === 'string' && /^\d{1,15}$/.test(value) ? Number(value) : value;
-  return typeof numeric === 'number' && numeric > 0
-    ? isoFromMillis(numeric < 1e12 ? numeric * 1000 : numeric) : zonedIsoTimestamp(numeric);
 }
 
 export function usageGrant(kind: UsageResetGrantKind, expiration: unknown, count: unknown): UsageResetGrant | undefined {

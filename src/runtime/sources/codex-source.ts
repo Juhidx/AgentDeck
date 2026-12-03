@@ -4,10 +4,12 @@ import { eventIdentifier } from '../../shared/events';
 import { QuotaWindow, CodexQuotaSnapshot, CodexConversationContext } from '../../shared/quotas';
 import { LiveSession } from '../../shared/sessions';
 import { isoTimestamp } from '../../shared/validation';
-import { localDirectory, object, openRegularFile, readFileSlice } from '../files';
+import { localDirectory, object, openRegularFile, readFileSlice, statStamp } from '../files';
 import { codexHome } from '../paths';
 import { workspaceLabel } from '../project-label';
+import { FileReadCache } from '../read-cache';
 import { activityRetentionMs } from '../stored-event';
+import { promptContent, readTranscriptPrompt } from './transcript-prompt';
 
 const maxRollouts = 16;
 const maxDayFolders = 7;
@@ -24,28 +26,55 @@ export function rolloutSessionId(path: string): string | undefined {
   return eventIdentifier(/^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl$/.exec(basename(path))?.[1]);
 }
 
+const threadIndexes = new FileReadCache<Map<string, string>>(4);
+
 export async function readCodexThreadNames(ids: ReadonlySet<string>, home = codexHome()): Promise<Map<string, string>> {
   const names = new Map<string, string>();
   if (!ids.size) return names;
   const path = join(home, 'session_index.jsonl');
-  try {
-    const { file, info } = await openRegularFile(path);
-    try {
-      const tail = await readTail(file, info.size, 2 * 1024 * 1024);
-      for (const line of tail.split('\n').reverse()) {
-        const record = rolloutRecord(line);
-        const id = eventIdentifier(record?.id);
-        if (!id || !ids.has(id) || names.has(id) || typeof record?.thread_name !== 'string') continue;
-        names.set(id, record.thread_name);
-        if (names.size === ids.size) break;
-      }
-    } finally {
-      await file.close();
-    }
-  } catch {
-    // The index is optional and can rotate while Codex is running.
+  const index = await threadIndexes.read(path, () => readThreadIndex(path)).catch(() => undefined);
+  for (const id of ids) {
+    const name = index?.get(id);
+    if (name !== undefined) names.set(id, name);
   }
   return names;
+}
+
+async function readThreadIndex(path: string): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  const { file, info } = await openRegularFile(path);
+  try {
+    const tail = await readTail(file, info.size, 2 * 1024 * 1024);
+    for (const line of tail.split('\n').reverse()) {
+      const record = rolloutRecord(line);
+      const id = eventIdentifier(record?.id);
+      if (id && !names.has(id) && typeof record?.thread_name === 'string') names.set(id, record.thread_name);
+    }
+    return names;
+  } finally {
+    await file.close();
+  }
+}
+
+export async function findCodexTranscripts(ids: ReadonlySet<string>, home = codexHome()): Promise<Map<string, string>> {
+  const matches = new Map<string, string>();
+  const remaining = new Set(ids);
+  for (const path of await listCodexRollouts(join(home, 'sessions'), 30)) {
+    const id = rolloutSessionId(path);
+    if (id && remaining.delete(id)) matches.set(id, path);
+    if (!remaining.size) break;
+  }
+  return matches;
+}
+
+export function readCodexTranscriptPrompt(path: string): Promise<string | undefined> {
+  return readTranscriptPrompt(path, record => {
+    const payload = object(record?.payload);
+    if (record?.type === 'event_msg' && payload?.type === 'user_message' && typeof payload.message === 'string') return payload.message;
+    if (record?.type === 'response_item' && payload?.type === 'message' && payload.role === 'user') {
+      return promptContent(payload.content, 'input_text');
+    }
+  });
 }
 
 export async function listCodexRollouts(sessionsDirectory: string, dayLimit: number): Promise<string[]> {
@@ -74,28 +103,37 @@ async function datedFolders(path: string, pattern: RegExp): Promise<string[]> {
 }
 
 export async function recentCodexRollouts(sessions: string, limit = maxRollouts): Promise<string[]> {
+  return (await recentRolloutFiles(sessions, limit)).map(candidate => candidate.path);
+}
+
+async function recentRolloutFiles(sessions: string, limit: number) {
   const paths = await listCodexRollouts(sessions, maxDayFolders);
-  const candidates: Array<{ path: string; modifiedAt: number }> = [];
+  const candidates: Array<{ path: string; modifiedAt: number; stamp: string }> = [];
   for (let index = 0; index < paths.length; index += 32) {
     const batch = await Promise.all(paths.slice(index, index + 32).map(async path => {
       const info = await lstat(path).catch(() => undefined);
-      if (info?.isFile()) return { path, modifiedAt: info.mtimeMs };
+      if (info?.isFile()) return { path, modifiedAt: info.mtimeMs, stamp: statStamp(info) };
     }));
     candidates.push(...batch.filter(candidate => candidate !== undefined));
   }
   return candidates.sort((left, right) => right.modifiedAt - left.modifiedAt)
-    .slice(0, limit).map(candidate => candidate.path);
+    .slice(0, limit);
 }
 
 export class CodexSubagentReader {
+  private readonly subagentRollouts = new FileReadCache<LiveSession | undefined>(64);
+  private readonly parentRollouts = new FileReadCache<LiveSession | undefined>(64);
+
   constructor(private readonly sessions?: string, private readonly clock = Date.now) {}
 
   async read(): Promise<LiveSession[]> {
-    const paths = await recentCodexRollouts(this.sessions ?? join(codexHome(), 'sessions'), 64).catch(() => []);
     const cutoff = this.clock() - activityRetentionMs;
+    const paths = (await recentRolloutFiles(this.sessions ?? join(codexHome(), 'sessions'), 64).catch(() => []))
+      .filter(file => file.modifiedAt >= cutoff);
     const subagents = new Map<string, LiveSession>();
     for (let index = 0; index < paths.length; index += 8) {
-      const batch = await Promise.all(paths.slice(index, index + 8).map(path => readLiveRollout(path, cutoff)));
+      const batch = await Promise.all(paths.slice(index, index + 8).map(({ path, stamp }) =>
+        this.subagentRollouts.read(path, () => readLiveRollout(path), stamp).catch(() => undefined)));
       for (const row of batch) {
         if (!row) continue;
         const previous = subagents.get(row.sessionId);
@@ -107,81 +145,76 @@ export class CodexSubagentReader {
       row.parentSessionId && !subagents.has(row.parentSessionId) ? [row.parentSessionId] : []));
     // A copied parent header inside a fork does not establish a parent card.
     // Read a parent only from its own rollout, within the same bounded scan.
-    for (const path of paths) {
+    for (const { path, stamp } of paths) {
       const id = rolloutSessionId(path);
       if (!id || !parentIds.has(id) || parents.has(id)) continue;
-      const parent = await readLiveRollout(path, cutoff, id);
+      const parent = await this.parentRollouts.read(path, () => readLiveRollout(path, id), stamp).catch(() => undefined);
       if (parent) parents.set(id, parent);
     }
     return [...subagents.values(), ...parents.values()];
   }
 }
 
-async function readLiveRollout(path: string, cutoff: number, expectedParentId?: string): Promise<LiveSession | undefined> {
+async function readLiveRollout(path: string, expectedParentId?: string): Promise<LiveSession | undefined> {
+  const { file, info } = await openRegularFile(path);
   try {
-    const { file, info } = await openRegularFile(path);
-    try {
-      if (info.mtimeMs < cutoff) return;
-      const header = await readRolloutHeader(file, info.size);
-      if (header?.type !== 'session_meta' || (header.ordinal !== undefined && header.ordinal !== 0)) return;
-      const meta = object(header.payload);
-      const subagent = object(meta?.source)?.subagent;
-      const spawn = object(object(subagent)?.thread_spawn);
-      const sessionId = eventIdentifier(meta?.id);
-      const parentSessionId = eventIdentifier(spawn?.parent_thread_id) ??
-        (meta?.thread_source === 'subagent' ? eventIdentifier(meta.parent_thread_id) : undefined);
-      const startedAt = isoTimestamp(meta?.timestamp) ?? isoTimestamp(header.timestamp);
-      if (!sessionId || !startedAt) return;
-      if (expectedParentId) {
-        if (sessionId !== expectedParentId || subagent !== undefined || meta?.thread_source === 'subagent') return;
-      } else if (!parentSessionId || sessionId === parentSessionId) {
-        return;
-      }
-      const stopEvent = parentSessionId ? 'SubagentStop' : 'Stop';
-      const row: LiveSession = {
-        provider: 'codex', source: 'rollout', sessionId,
-        ...(parentSessionId && { parentSessionId, origin: 'subagent' as const }),
-        startedAt, turnStartedAt: startedAt, status: 'active',
-        last: { kind: 'session.started', sourceEvent: parentSessionId ? 'SubagentStart' : 'SessionStart', occurredAt: startedAt },
-      };
-      const projectLabel = workspaceLabel(meta?.cwd);
-      if (projectLabel) row.projectLabel = projectLabel;
-      // The first meta record belongs to the child. Copied records from the
-      // parent are present in older inline forks and must not drive child state.
-      const tail = await readTail(file, info.size, initialTailBytes);
-      for (const line of tail.split('\n')) {
-        if (!line.includes('"event_msg"')) continue;
-        const entry = rolloutRecord(line);
-        if (entry?.type !== 'event_msg') continue;
-        const occurredAt = isoTimestamp(entry.timestamp);
-        if (!occurredAt || occurredAt < row.last.occurredAt) continue;
-        const event = object(entry.payload);
-        switch (event?.type) {
-          case 'task_started': case 'turn_started':
-            row.status = 'active';
-            row.turnStartedAt = occurredAt;
-            row.last = { kind: 'agent.active', sourceEvent: 'TurnStarted', occurredAt };
-            break;
-          case 'task_complete': case 'turn_complete':
-            row.status = object(event.error) ? 'failed' : 'finished';
-            row.last = { kind: row.status === 'failed' ? 'agent.failed' : 'agent.finished', sourceEvent: stopEvent, occurredAt };
-            break;
-          case 'turn_aborted':
-            row.status = 'interrupted';
-            row.last = { kind: 'agent.interrupted', sourceEvent: stopEvent, occurredAt };
-            break;
-          case 'turn_failed':
-            row.status = 'failed';
-            row.last = { kind: 'agent.failed', sourceEvent: stopEvent, occurredAt };
-            break;
-        }
-      }
-      return row;
-    } finally {
-      await file.close();
+    const header = await readRolloutHeader(file, info.size);
+    if (header?.type !== 'session_meta' || (header.ordinal !== undefined && header.ordinal !== 0)) return;
+    const meta = object(header.payload);
+    const subagent = object(meta?.source)?.subagent;
+    const spawn = object(object(subagent)?.thread_spawn);
+    const sessionId = eventIdentifier(meta?.id);
+    const parentSessionId = eventIdentifier(spawn?.parent_thread_id) ??
+      (meta?.thread_source === 'subagent' ? eventIdentifier(meta.parent_thread_id) : undefined);
+    const startedAt = isoTimestamp(meta?.timestamp) ?? isoTimestamp(header.timestamp);
+    if (!sessionId || !startedAt) return;
+    if (expectedParentId) {
+      if (sessionId !== expectedParentId || subagent !== undefined || meta?.thread_source === 'subagent') return;
+    } else if (!parentSessionId || sessionId === parentSessionId) {
+      return;
     }
-  } catch {
-    // The rollout may be rotated or still be written by Codex.
+    const stopEvent = parentSessionId ? 'SubagentStop' : 'Stop';
+    const row: LiveSession = {
+      provider: 'codex', source: 'rollout', sessionId,
+      ...(parentSessionId && { parentSessionId, origin: 'subagent' as const }),
+      startedAt, turnStartedAt: startedAt, status: 'active',
+      last: { kind: 'session.started', sourceEvent: parentSessionId ? 'SubagentStart' : 'SessionStart', occurredAt: startedAt },
+    };
+    const projectLabel = workspaceLabel(meta?.cwd);
+    if (projectLabel) row.projectLabel = projectLabel;
+    // The first meta record belongs to the child. Copied records from the
+    // parent are present in older inline forks and must not drive child state.
+    const tail = await readTail(file, info.size, initialTailBytes);
+    for (const line of tail.split('\n')) {
+      if (!line.includes('"event_msg"')) continue;
+      const entry = rolloutRecord(line);
+      if (entry?.type !== 'event_msg') continue;
+      const occurredAt = isoTimestamp(entry.timestamp);
+      if (!occurredAt || occurredAt < row.last.occurredAt) continue;
+      const event = object(entry.payload);
+      switch (event?.type) {
+        case 'task_started': case 'turn_started':
+          row.status = 'active';
+          row.turnStartedAt = occurredAt;
+          row.last = { kind: 'agent.active', sourceEvent: 'TurnStarted', occurredAt };
+          break;
+        case 'task_complete': case 'turn_complete':
+          row.status = object(event.error) ? 'failed' : 'finished';
+          row.last = { kind: row.status === 'failed' ? 'agent.failed' : 'agent.finished', sourceEvent: stopEvent, occurredAt };
+          break;
+        case 'turn_aborted':
+          row.status = 'interrupted';
+          row.last = { kind: 'agent.interrupted', sourceEvent: stopEvent, occurredAt };
+          break;
+        case 'turn_failed':
+          row.status = 'failed';
+          row.last = { kind: 'agent.failed', sourceEvent: stopEvent, occurredAt };
+          break;
+      }
+    }
+    return row;
+  } finally {
+    await file.close();
   }
 }
 

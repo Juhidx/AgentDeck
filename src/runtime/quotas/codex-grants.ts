@@ -8,7 +8,8 @@ import { codexTokenClaims } from '../sources/codex-auth';
 import { validBearer } from '../../shared/validation';
 import { providerRequestTimeoutMs } from '../http';
 import { QuotaCollector, QuotaCollectionOptions } from './base';
-import { availableGrants, cachedGrants, fetchUsage, readProviderJson, usageGrant, usageRetryAt, usageTimestamp } from './provider-usage';
+import { readProviderJson } from '../quota-credentials';
+import { availableGrants, cachedGrants, fetchUsage, usageGrant, usageRetryAt, usageTimestamp } from './provider-usage';
 import { ReadQuotaCredential, SavedQuotaReader, SavedQuotaReading, SavedQuotaRefresh } from './saved-accounts';
 import { SharedQuotaCache } from './shared-cache';
 

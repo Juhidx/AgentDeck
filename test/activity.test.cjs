@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { mkdir, readFile, readdir, rm, stat, symlink, writeFile } = require('node:fs/promises');
+const { mkdir, readFile, readdir, rm, stat, symlink, utimes, writeFile } = require('node:fs/promises');
 
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
@@ -11,7 +11,8 @@ const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/stor
 const { claimAlert, routeAgentEvent } = require('../dist/runtime/alerts/router');
 const { EditorFocusLease, hasFocusedEditor } = require('../dist/runtime/focus');
 const { ActivityPanel } = require('../dist/extension/activity');
-const { eventChangePath, recentEvents, storeEvent } = require('../dist/runtime/event-store');
+const { eventChangePath, recentEvents, SessionEventFallback, storeEvent } = require('../dist/runtime/event-store');
+const { pruneStoredSessions, readStoredSessions } = require('../dist/runtime/session-store');
 const { createTempHomes, eventually, preloadLauncher, withEnvOverrides } = require('./helpers/fixture.cjs');
 
 const cli = resolve(__dirname, '../dist/runtime/cli.js');
@@ -20,6 +21,62 @@ async function tempHome(t) {
   const { root: home, env } = await createTempHomes(t, 'AgentDeck activity ');
   return { home, env: { ...env, AGENTDECK_HOME: home } };
 }
+
+test('Live reuses its fallback scan while keeping legacy and interrupted raw events visible', async t => {
+  const { home } = await tempHome(t);
+  const { readSessions } = require('../dist/runtime/live');
+  const events = join(home, 'events');
+  const occurredAt = new Date().toISOString();
+  const event = { provider: 'claude', sourceEvent: 'Stop', kind: 'agent.finished', occurredAt };
+  await storeEvent({ ...event, sessionId: 'projected', projectLabel: 'Preserved project' }, home);
+  await writeFile(join(events, `${randomUUID()}.json`), JSON.stringify({ ...event, sessionId: 'legacy' }));
+  const pending = join(events, `${randomUUID()}.json`);
+  await writeFile(pending, '{');
+
+  const files = require('node:fs/promises');
+  const rawReads = [];
+  t.mock.method(files, 'readFile', (path, ...args) => {
+    if (typeof path === 'string' && path.startsWith(events) && path.endsWith('.json')) rawReads.push(path);
+    return readFile(path, ...args);
+  });
+  const fallback = new SessionEventFallback(home);
+  const read = () => readSessions(home, [], fallback);
+  const before = await read();
+  assert.deepEqual(before.map(row => row.sessionId).sort(), ['legacy', 'projected']);
+  assert.equal(before.find(row => row.sessionId === 'projected').projectLabel, 'Preserved project');
+  assert.equal(rawReads.length, 3);
+  rawReads.length = 0;
+  await writeFile(pending, JSON.stringify({ ...event, sessionId: 'interrupted' }));
+  assert.deepEqual((await read()).map(row => row.sessionId).sort(), ['interrupted', 'legacy', 'projected']);
+  assert.deepEqual(rawReads, [pending]);
+});
+
+test('session retention caps recent projections and removes old files', async t => {
+  const { home } = await tempHome(t);
+  const directory = join(home, 'sessions');
+  await mkdir(directory);
+  const now = new Date();
+  const stale = new Date(now.getTime() - 8 * 24 * 60 * 60_000);
+  const filenames = Array.from({ length: 1002 }, (_, index) => index.toString(16).padStart(64, '0') + '.json');
+  for (let index = 0; index < filenames.length; index += 32) {
+    await Promise.all(filenames.slice(index, index + 32).map(async (filename, offset) => {
+      const path = join(directory, filename);
+      await writeFile(path, JSON.stringify([{ provider: 'claude', sourceEvent: 'Stop', kind: 'agent.finished',
+        occurredAt: now.toISOString(), sessionId: `session-${index + offset}` }]));
+      if (index + offset <= 1) {
+        const time = index + offset === 0 ? stale : new Date(now.getTime() - 60_000);
+        await utimes(path, time, time);
+      }
+    }));
+  }
+  const { events } = await readStoredSessions(home);
+  assert.equal(events.length, 1000);
+  assert.ok(events.every(event => event.sessionId !== 'session-0' && event.sessionId !== 'session-1'));
+  await pruneStoredSessions(home, now.getTime() - 7 * 24 * 60 * 60_000);
+  assert.equal((await readdir(directory)).length, 1000);
+  await assert.rejects(stat(join(directory, filenames[0])), { code: 'ENOENT' });
+  await assert.rejects(stat(join(directory, filenames[1])), { code: 'ENOENT' });
+});
 
 function runCli(env, ...args) {
   const child = spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8', timeout: 8000 });
@@ -411,9 +468,12 @@ test('Live follows durable Fleet pointers to in-workspace job metadata and ignor
 
   const finished = created + 1000;
   const finalBytes = JSON.stringify({ ...record, status: 'completed', finished_at: finished });
+  const { FleetJobReader } = require('../dist/runtime/sources/fleet');
+  const reader = new FleetJobReader(env.FLEET_DIR);
+  assert.deepEqual(await reader.read(), rows);
   await rm(legacyMeta);
   await writeFile(join(run, 'meta.json'), finalBytes);
-  const completed = runCli(env, 'sessions');
+  const completed = await reader.read();
   assert.deepEqual(completed.map(row => [row.sessionId, row.status]), [[`fleet:${id}`, 'finished']]);
   assert.equal(completed[0].last.occurredAt, new Date(finished).toISOString());
   assert.equal(await readFile(pointerPath, 'utf8'), pointer());

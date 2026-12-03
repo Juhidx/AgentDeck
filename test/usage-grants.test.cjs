@@ -7,8 +7,9 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { ClaudeQuotaCollector, normalizeClaudeUsage } = require('../dist/runtime/quotas/claude');
 const { CodexQuotaCollector, normalizeCodexGrants } = require('../dist/runtime/quotas/codex-grants');
-const { claudeUsageUrl, curlClaudeUsage, parseCurlUsage, readClaudeCredentials } =
+const { claudeUsageUrl, curlClaudeUsage, parseCurlUsage } =
   require('../dist/runtime/quotas/claude-transport');
+const { readClaudeCredentials } = require('../dist/runtime/sources/claude-source');
 const { claudeHome, claudeHomes, useClaudeKeychain } = require('../dist/runtime/paths');
 const { readHttpJson, readHttpText, retryAfterDelay } = require('../dist/runtime/http');
 const { withEnvOverrides } = require('./helpers/fixture.cjs');

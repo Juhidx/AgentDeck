@@ -1,4 +1,5 @@
 import { lstat } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { join, parse, resolve } from 'node:path';
 import { AgentEvent, eventIdentifier } from '../../shared/events';
 import { matchesPosixArguments, matchesWindowsShellArguments, posixQuote, windowsShellCommand } from '../command-line';
@@ -129,7 +130,7 @@ export class CursorHookAdapter extends JsonHookAdapter {
       else delete hooks[event];
     }
 
-    if (json(hooks) !== json(original)) {
+    if (!isDeepStrictEqual(hooks, original)) {
       return { changes, legacy, content: json({ ...document, version: 1, hooks }) };
     }
     return { changes: [], legacy };

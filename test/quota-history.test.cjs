@@ -85,8 +85,8 @@ test('recent detail compaction preserves completed cycles before and after the e
   const completedResets = [reset - 7 * day, reset - 2 * day];
   const completed = completedResets.flatMap(cycleReset => [60, 30, 1].map((offset, index) =>
     quotaSample(primary((index + 1) * 10, cycleReset), iso(cycleReset - offset * minute))));
-  const detailed = Array.from({ length: 270 }, (_, index) =>
-    quotaSample(primary(55), iso(reset - (280 - index) * minute)));
+  const detailed = Array.from({ length: 330 }, (_, index) =>
+    quotaSample(primary(55), iso(reset - (400 - index) * minute / 2)));
   await record(primary(10, completedResets[0]), completed[0].observedAt);
   const directory = join(home, 'quotas', 'history');
   const [file] = await readdir(directory);
@@ -105,6 +105,24 @@ test('recent detail compaction preserves completed cycles before and after the e
   assert.deepEqual(compacted.filter(sample => sample.resetsAt === reset), [
     detailed[0], quotaSample(primary(60), iso(reset - minute)),
   ]);
+});
+
+test('ordinary history samples append to a legacy JSONL file without rewriting previous lines', async t => {
+  const home = await tempDirectory(t, 'AgentDeck quota append ');
+  const history = new QuotaHistory(home, () => reset - minute);
+  const record = (usedPercent, observedAt) => history.record({
+    provider: 'codex', status: 'available', observedAt: iso(observedAt), windows: [primary(usedPercent)],
+  }, home);
+  await record(40, reset - 2 * minute);
+  const directory = join(home, 'quotas', 'history');
+  const [filename] = await readdir(directory);
+  const path = join(directory, filename);
+  const previous = '  ' + (await readFile(path, 'utf8')).trimEnd();
+  await writeFile(path, previous);
+
+  await record(41, reset - minute);
+  assert.ok((await readFile(path, 'utf8')).startsWith(previous + '\n'));
+  assert.deepEqual((await history.read('codex', home)).map(sample => sample.usedPercent), [40, 41]);
 });
 
 test('older quota history retains both cycle boundaries and keeps model pools separate', async t => {

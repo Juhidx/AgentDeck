@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { AgentEvent, subagentLifecycleEvent } from '../shared/events';
-import { errorCode, fileStamp, hash, json, writeAtomically } from './files';
+import { errorCode, fileStamp, hash, json, statStamp, writeAtomically } from './files';
 import { withFileLock } from './locks';
 import { agentDeckHome } from './paths';
 import { pruneStoredSessions, storeSessionEvent } from './session-store';
@@ -14,6 +14,57 @@ const cleanupInterval = 30_000;
 interface EventFile {
   path: string;
   modifiedAt: number;
+  stamp: string;
+}
+
+export class SessionEventFallback {
+  private readonly directory: string;
+  private listedStamp: string | undefined;
+  private files: EventFile[] = [];
+  private readonly decoded = new Map<string, { event: AgentEvent; stamp: string }>();
+
+  constructor(home: string) {
+    this.directory = join(home, 'events');
+  }
+
+  async read(projected: ReadonlySet<string>): Promise<AgentEvent[]> {
+    const cutoff = Date.now() - activityRetentionMs;
+    const stamp = await fileStamp(this.directory);
+    if (stamp !== this.listedStamp) {
+      // Event filenames are immutable while present. Only stat new arrivals
+      // and read each complete record once across Live polls.
+      const known = new Map(this.files.filter(file => file.modifiedAt >= cutoff).map(file => [file.path, file]));
+      const files = await eventFiles(this.directory, known);
+      if (files.length) await maintainEvents(this.directory).catch(() => undefined);
+      this.files = files.slice(0, maxStoredEvents);
+      this.listedStamp = stamp;
+      const retained = new Set(this.files.map(file => file.path));
+      for (const path of this.decoded.keys()) {
+        if (!retained.has(path)) this.decoded.delete(path);
+      }
+    }
+
+    const fallback: AgentEvent[] = [];
+    let read = 0;
+    for (const file of this.files) {
+      if (file.modifiedAt < cutoff || read >= 300) break;
+      const cached = this.decoded.get(file.path);
+      const currentStamp = cached && !projected.has(eventSessionKey(cached.event))
+        ? await lstat(file.path).then(info => info.isFile() ? statStamp(info) : undefined).catch(() => undefined)
+        : file.stamp;
+      if (!currentStamp) continue;
+      const event = cached?.stamp === currentStamp ? cached.event : await readEvent(file.path);
+      if (!event) continue;
+      read++;
+      this.decoded.set(file.path, { event, stamp: currentStamp });
+      if (!projected.has(eventSessionKey(event))) fallback.push(event);
+    }
+    return fallback;
+  }
+}
+
+function eventSessionKey(event: AgentEvent): string {
+  return `${event.provider}:${event.sessionId}`;
 }
 
 export function eventChangePath(home = agentDeckHome()): string {
@@ -79,7 +130,7 @@ export async function recentEvents(home = agentDeckHome(), limit = 50, { maintai
   return recent.sort((left, right) => right.occurredAt.localeCompare(left.occurredAt));
 }
 
-async function eventFiles(directory: string): Promise<EventFile[]> {
+async function eventFiles(directory: string, known?: ReadonlyMap<string, EventFile>): Promise<EventFile[]> {
   const entries = await readdir(directory, { withFileTypes: true }).catch(error => {
     if (errorCode(error) === 'ENOENT') return [];
     throw error;
@@ -89,8 +140,10 @@ async function eventFiles(directory: string): Promise<EventFile[]> {
   for (let index = 0; index < names.length; index += 32) {
     const batch = await Promise.all(names.slice(index, index + 32).map(async entry => {
       const path = join(directory, entry.name);
+      const previous = known?.get(path);
+      if (previous) return previous;
       const info = await lstat(path).catch(() => undefined);
-      if (info?.isFile()) return { path, modifiedAt: info.mtimeMs };
+      if (info?.isFile()) return { path, modifiedAt: info.mtimeMs, stamp: statStamp(info) };
     }));
     files.push(...batch.filter(file => file !== undefined));
   }

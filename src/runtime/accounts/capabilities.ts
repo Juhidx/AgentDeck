@@ -3,7 +3,7 @@ import type {
   DesktopRestartMode, FileAccountProvider, MultiAccountProvider, ProviderAccountsState,
 } from '../../shared/accounts';
 import type { AccountQuotaCardSnapshot } from '../../shared/quotas';
-import type { AntigravityHubAccount } from '../sources/antigravity-source';
+import type { AntigravityHubAccount } from '../sources/antigravity-hub';
 
 export type CredentialStore = 'file' | 'unsupported-or-unreadable' | 'keychain-unsupported' | 'hub-managed';
 

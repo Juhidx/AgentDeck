@@ -2,12 +2,13 @@ import { lstat, readFile, readdir, unlink } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { AgentEvent, isPromptEvent } from '../shared/events';
 import { LiveSession } from '../shared/sessions';
-import { errorCode, hash, json, object, writeAtomically } from './files';
+import { errorCode, hash, json, object, statStamp, writeAtomically } from './files';
 import { withFileLock } from './locks';
 import { activityRetentionMs, parseStoredEvent } from './stored-event';
 
 const controlHistoryLimit = 48;
 const toolHistoryLimit = 16;
+const maxStoredSessions = 1000;
 
 type SessionIdentity = Pick<LiveSession, 'provider' | 'sessionId'>;
 
@@ -79,14 +80,12 @@ export async function readStoredSessions(home: string): Promise<{
   events: AgentEvent[];
   dismissalFor: (row: SessionIdentity) => Dismissal | undefined;
 }> {
-  const paths = await sessionFiles(home);
+  const cutoff = Date.now() - activityRetentionMs;
+  const files = (await sessionFiles(home)).filter(file => file.modifiedAt >= cutoff).slice(0, maxStoredSessions);
   const events: AgentEvent[] = [];
   const dismissals = new Map<string, Dismissal>();
-  const cutoff = Date.now() - activityRetentionMs;
-  for (let index = 0; index < paths.length; index += 32) {
-    const batch = await Promise.all(paths.slice(index, index + 32).map(async path => {
-      const info = await lstat(path).catch(() => undefined);
-      if (!info?.isFile() || info.mtimeMs < cutoff) return;
+  for (let index = 0; index < files.length; index += 32) {
+    const batch = await Promise.all(files.slice(index, index + 32).map(async ({ path }) => {
       const state = await readSessionFile(path).catch(() => undefined);
       if (state) return { filename: basename(path), state };
     }));
@@ -103,21 +102,29 @@ export async function readStoredSessions(home: string): Promise<{
 }
 
 export async function pruneStoredSessions(home: string, cutoff: number): Promise<void> {
-  for (const path of await sessionFiles(home)) {
-    const info = await lstat(path).catch(() => undefined);
-    if (!info?.isFile() || info.mtimeMs >= cutoff) continue;
+  for (const [index, { path, modifiedAt, stamp }] of (await sessionFiles(home)).entries()) {
+    if (index < maxStoredSessions && modifiedAt >= cutoff) continue;
     await withFileLock(`${path}.lock`, async () => {
       const current = await lstat(path).catch(() => undefined);
-      if (current?.isFile() && current.mtimeMs < cutoff) await unlink(path);
+      if (current?.isFile() && statStamp(current) === stamp) await unlink(path);
     }).catch(() => undefined);
   }
 }
 
-async function sessionFiles(home: string): Promise<string[]> {
+async function sessionFiles(home: string): Promise<{ path: string; modifiedAt: number; stamp: string }[]> {
   const directory = join(home, 'sessions');
   try {
-    return (await readdir(directory, { withFileTypes: true })).filter(entry => entry.isFile() && /^[a-f0-9]{64}\.json$/.test(entry.name))
-      .map(entry => join(directory, entry.name));
+    const entries = (await readdir(directory, { withFileTypes: true })).filter(entry => entry.isFile() && /^[a-f0-9]{64}\.json$/.test(entry.name));
+    const files: { path: string; modifiedAt: number; stamp: string }[] = [];
+    for (let index = 0; index < entries.length; index += 32) {
+      const batch = await Promise.all(entries.slice(index, index + 32).map(async entry => {
+        const path = join(directory, entry.name);
+        const info = await lstat(path).catch(() => undefined);
+        if (info?.isFile()) return { path, modifiedAt: info.mtimeMs, stamp: statStamp(info) };
+      }));
+      files.push(...batch.filter(file => file !== undefined));
+    }
+    return files.sort((left, right) => right.modifiedAt - left.modifiedAt || left.path.localeCompare(right.path));
   } catch (error) {
     if (errorCode(error) === 'ENOENT') return [];
     throw error;

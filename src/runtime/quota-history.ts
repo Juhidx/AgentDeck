@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { QuotaSample, UsageQuotaSnapshot, parseQuotaSample, quotaSample, quotaSeriesKey, sameQuotaReset } from '../shared/quotas';
-import { errorCode, object, writeAtomically } from './files';
+import { errorCode, object, openRegularFile, writeAtomically } from './files';
 import { LockBusyError, withFileLock } from './locks';
 import { agentDeckHome } from './paths';
 import { defaultQuotaAccount, quotaSnapshotPath } from './quota-scope';
@@ -9,22 +9,15 @@ import { defaultQuotaAccount, quotaSnapshotPath } from './quota-scope';
 const dayMs = 24 * 60 * 60 * 1000;
 const maxSampleAgeMs = 180 * dayMs;
 const recentSampleLimit = 256;
+const compactionBatch = 64;
 type QuotaProvider = UsageQuotaSnapshot['provider'];
 
 export class QuotaHistory {
   constructor(private readonly home = agentDeckHome(), private readonly clock = Date.now) {}
 
   async read(provider: QuotaProvider, providerHome: string, accountId = defaultQuotaAccount): Promise<QuotaSample[]> {
-    const path = this.path(provider, providerHome, accountId);
-    try {
-      return this.retain((await readFile(path, 'utf8')).split('\n').flatMap(line => {
-        const sample = parseSample(line);
-        return sample ? [sample] : [];
-      }));
-    } catch (error) {
-      if (errorCode(error) === 'ENOENT') return [];
-      throw error;
-    }
+    const stored = await readHistory(this.path(provider, providerHome, accountId));
+    return this.retain(stored?.samples ?? [], this.clock());
   }
 
   async record(snapshot: UsageQuotaSnapshot, providerHome: string, accountId = defaultQuotaAccount): Promise<void> {
@@ -37,11 +30,28 @@ export class QuotaHistory {
     const path = this.path(snapshot.provider, providerHome, accountId);
     try {
       await withFileLock(`${path}.lock`, async () => {
-        const previous = await this.read(snapshot.provider, providerHome, accountId);
+        const stored = await readHistory(path);
+        const previous = stored?.samples ?? [];
         const fresh = samples.filter(sample => !previous.some(entry => sameObservation(entry, sample)));
         if (!fresh.length) return;
-        const retained = this.retain([...previous, ...fresh]);
-        await writeAtomically(path, retained.map(sample => `${JSON.stringify(sample)}\n`).join(''));
+        const now = this.clock();
+        const combined = [...previous, ...fresh];
+        const retained = this.retain(combined, now);
+        const keep = new Set(retained);
+        const additions = fresh.filter(sample => keep.has(sample));
+        if (!additions.length) return;
+        if (!stored || stored.malformed || combined.length - retained.length >= compactionBatch ||
+            previous.some(sample => sample.observedAt < now - maxSampleAgeMs)) {
+          await writeAtomically(path, serializeSamples(retained));
+          return;
+        }
+        // The lock serializes writers. Readers can ignore a partial final line after interruption.
+        const { file } = await openRegularFile(path, 'append');
+        try {
+          await file.appendFile(`${stored.endsWithNewline ? '' : '\n'}${serializeSamples(additions)}`);
+        } finally {
+          await file.close();
+        }
       }, { retries: 3 });
     } catch (error) {
       // Another window or statusline process can already be recording this observation.
@@ -54,8 +64,7 @@ export class QuotaHistory {
     return join(this.home, 'quotas', 'history', `${stem}.jsonl`);
   }
 
-  private retain(samples: QuotaSample[]): QuotaSample[] {
-    const now = this.clock();
+  private retain(samples: QuotaSample[], now: number): QuotaSample[] {
     const cutoff = now - maxSampleAgeMs;
     const recent = samples.filter(sample => sample.observedAt >= cutoff)
       .sort((left, right) => left.observedAt - right.observedAt);
@@ -68,6 +77,26 @@ export class QuotaHistory {
     }
     return [...series.values()].flatMap(rows => retainSeries(rows, now));
   }
+}
+
+async function readHistory(path: string): Promise<{ samples: QuotaSample[]; malformed: boolean; endsWithNewline: boolean } | undefined> {
+  const content = await readFile(path, 'utf8').catch(error => {
+    if (errorCode(error) !== 'ENOENT') throw error;
+  });
+  if (content === undefined) return;
+  const samples: QuotaSample[] = [];
+  let malformed = false;
+  for (const line of content.split('\n')) {
+    if (!line.trim()) continue;
+    const sample = parseSample(line);
+    if (sample) samples.push(sample);
+    else malformed = true;
+  }
+  return { samples, malformed, endsWithNewline: content.endsWith('\n') };
+}
+
+function serializeSamples(samples: readonly QuotaSample[]): string {
+  return samples.map(sample => `${JSON.stringify(sample)}\n`).join('');
 }
 
 function retainSeries(rows: QuotaSample[], now: number): QuotaSample[] {

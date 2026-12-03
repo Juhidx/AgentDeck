@@ -232,7 +232,7 @@ export abstract class GroupedJsonHookAdapter extends JsonHookAdapter {
       else delete hooks[event];
     }
 
-    const changed = json(hooks) !== json(oldHooks);
+    const changed = !isDeepStrictEqual(hooks, oldHooks);
     const notice = this.planNotice(mode, changed);
     const result: HookConfigUpdate = { changes: changed ? changes : [], legacy };
     if (changed) result.content = json({ ...document, hooks });

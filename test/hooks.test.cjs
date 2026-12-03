@@ -71,7 +71,8 @@ test('ordinary beats and Antigravity Stop without a prompt skip transcript and H
         ['codex', 'PostToolUse'], ['claude', 'PostToolUse'], ['antigravity', 'PostToolUse'], ['antigravity', 'Stop'],
       ]);
       assert.equal(requested.includes('node:http'), false);
-      assert.equal(Object.keys(require.cache).some(path => path.endsWith('antigravity-source.js')), false);
+      assert.equal(Object.keys(require.cache).some(path =>
+        ['source', 'hub', 'transcripts'].some(name => path.endsWith('antigravity-' + name + '.js'))), false);
     })().catch(error => { console.error(error); process.exitCode = 1; });
   `;
   const result = spawnSync(process.execPath, ['-e', program, dispatchPath], { encoding: 'utf8', timeout: 5000 });
