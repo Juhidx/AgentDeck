@@ -118,7 +118,8 @@ Before implementing new features or modifying cross-cutting contracts, consult:
 - `docs/ARCHITECTURE.md` — target module map, OOP subsystem contracts, `~/.agentdeck/` & `~/.fleet/` schemas, CLI/settings/command tables, privacy & licensing rules.
 - `docs/FLOWS.md` — Mermaid flowcharts and state machines (hooks, live sessions, quotas/resets, multi-account, durable no-kill relay, deep usage analytics & sealed advice/export flows).
 - `docs/UI-DESIGN.md` & `docs/mockups/` — Option B simple sidebar (1 independent collapsible card per saved account), Main Editor Deep Usage Explorer (`agentDeck.usageAnalytics`), scoped typed RPC contracts, theme tokens, status bar tooltip, and visual layout references.
-- `docs/ACCEPTANCE.md` — current codebase audit fixes (Milestone A) and pass/fail acceptance gates (Milestones B–H).
+- `docs/ACCEPTANCE.md` — completed milestone regression gates (Milestones A–D) and pass/fail acceptance gates (Milestones E–H).
+- `docs/DEBT-PAYDOWN.md` — scoped pre-Milestone E/F/H software debt paydown waves (`D1`–`D25`), contracts, non-goals, and verification gates.
 - `research/` — archival analysis of `growthjack.claude-code-usage` v2.5.2 and Critic/Examiner synthesis (`REQUIREMENTS.md` and `docs/*.md` are authoritative wherever they supersede earlier research drafts).
 
 ## Git workflow
