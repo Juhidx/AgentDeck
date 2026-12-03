@@ -147,6 +147,11 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
 - **Pass criteria**: Webview DOM/RPC tests cover all 4 tabs, every error/empty/opt-in-off/reset-due state, instant alert toggle revert-on-error, Markdown escaping on untrusted account labels, ARIA/keyboard navigation, and VS Code extension-host smoke test (`test/vscode-smoke.cjs`) passes.
 
 ### Milestone G — CI, Hook Latency, Reliability & Release Verification
+
+- **Final cutover**: In an isolated profile, verify that AgentDeck operates
+  after retiring the original extensions and Frenemy runtime. Confirm that
+  no hook or MCP entry still points to a retired component and that unrelated
+  registrations remain intact.
 - **Hook Latency Check**: Benchmark hook dispatcher (`codex`, `claude`, `cursor`, `kimi`, `antigravity` beat events) on Windows & POSIX targeting `<150ms` median.
 - **Release Reliability Check**: Verify corrupt derived JSON quarantine & graceful recovery (`{file}.corrupt-{epochMs}` capped at 3), bounded external timeouts & exponential backoff on failing endpoints, deterministic `Disposable` teardown of timers/watchers/workers, zero unhandled promise rejections, and redacted `agentDeck.showDiagnostics` report.
 - **CI Pipeline**: Runs clean `npm run typecheck`, `npm test`, `npm run package:vsix`, `npm run package:runtime`, and asserts `LICENSE`, `THIRD-PARTY-NOTICES.md`, and `dist/runtime/vendor/smol-toml/LICENSE` exist in repo, VSIX, runtime tarball, and staged `~/.agentdeck/runtime/releases/{sha256}/`.
