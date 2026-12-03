@@ -15,7 +15,7 @@ test('Codex Relay validates overrides and rejects missing binaries before submis
   const start = new RelayStartTool('codex', new CodexRelayAdapter(async () => undefined), jobs);
   await assert.rejects(start.run({ prompt: 'fixture', model: '--unsafe' }), /Invalid Relay model/);
   await assert.rejects(start.run({ prompt: 'fixture', reasoning_effort: 'unrecognized' }), /Invalid Relay model/);
-  await assert.rejects(start.run({ prompt: 'é'.repeat(16_385) }), /32 KiB/);
+  await assert.rejects(start.run({ prompt: 'é'.repeat(100_000) + 'x' }), /200000 UTF-8 bytes/);
   await assert.rejects(start.run({ prompt: 'fixture', timeout_seconds: -1 }), /Invalid Relay timeout/);
   await assert.rejects(start.run({ prompt: 'fixture' }), /Install the Codex CLI/);
 });
@@ -38,7 +38,8 @@ test('Codex Relay deduplicates fixture launches and scopes cancellation and resu
   const runtime = join(env.AGENTDECK_HOME, 'runtime', 'releases', install.release, 'dist', 'runtime', 'relay');
   const submitter = join(root, 'submit Codex job.cjs');
   const report = join(workspace, 'worker.json');
-  const prompt = 'Keep "-literal", & and | on stdin.\nSecond line.';
+  const prompt = 'é'.repeat(99_995) + '\n&|-flags\n';
+  assert.equal(Buffer.byteLength(prompt), 200_000);
   // Node treats the adapter's first argument, exec, as a fixture script in its working directory.
   await writeFile(join(workspace, 'exec'), [
     'const { writeFileSync } = require("node:fs");',
@@ -55,14 +56,16 @@ test('Codex Relay deduplicates fixture launches and scopes cancellation and resu
     `const { DurableRelayJobs } = require(${JSON.stringify(join(runtime, 'durable-jobs.js'))});`,
     `const { RelayStartTool } = require(${JSON.stringify(join(runtime, 'job-tools.js'))});`,
     `const { CodexRelayAdapter } = require(${JSON.stringify(join(runtime, 'provider-adapters.js'))});`,
-    'const [workspace, prompt, key] = process.argv.slice(2);',
+    'const [workspace, key] = process.argv.slice(2);',
+    'const prompt = require("node:fs").readFileSync(0, "utf8");',
     'const start = new RelayStartTool("codex", new CodexRelayAdapter(async () => process.execPath), new DurableRelayJobs());',
     'const request = { prompt, working_directory: workspace, model: "fixture-model", reasoning_effort: "high", idempotency_key: key ?? "retry-1" };',
     'Promise.all([start.run(request), start.run(request)]).then(ids => console.log(JSON.stringify(ids)))',
     '  .catch(error => { console.error(error.message); process.exitCode = 1; });',
   ].join('\n'));
 
-  const submitted = runCli(submitter, { ...env, AGENTDECK_PARENT_SESSION_ID: 'fixture-parent' }, [workspace, prompt]);
+  const submitterEnv = { ...env, AGENTDECK_PARENT_SESSION_ID: 'fixture-parent' };
+  const submitted = runCli(submitter, submitterEnv, [workspace], { input: prompt });
   assert.equal(submitted.status, 0, submitted.stderr);
   const [first, repeated] = JSON.parse(submitted.stdout);
   assert.deepEqual(repeated, first);
@@ -85,7 +88,7 @@ test('Codex Relay deduplicates fixture launches and scopes cancellation and resu
       '--ephemeral', '--skip-git-repo-check', '--color', 'never', '-c', 'approval_policy="never"',
       '--model', 'fixture-model', '-c', 'model_reasoning_effort="high"', '-']);
     await eventually(async () => (await reader.run({ job_id: id })).status === 'running');
-    const conflict = runCli(submitter, { ...env, AGENTDECK_PARENT_SESSION_ID: 'fixture-parent' }, [workspace, 'changed prompt']);
+    const conflict = runCli(submitter, submitterEnv, [workspace], { input: 'changed prompt' });
     assert.notEqual(conflict.status, 0);
     assert.match(conflict.stderr, /already used for a different request/);
     assert.deepEqual(await readdir(join(env.FLEET_DIR, 'jobs')), [`${id}.json`]);
@@ -103,7 +106,7 @@ test('Codex Relay deduplicates fixture launches and scopes cancellation and resu
 
   const sensitive = 'sk-fixture_creds_123456789';
   await writeFile(join(workspace, 'exec'), `console.log("\\x1b[32mFixture answer ${sensitive}\\x1b[0m");`);
-  const completed = runCli(submitter, env, [workspace, prompt, 'result-2']);
+  const completed = runCli(submitter, env, [workspace, 'result-2'], { input: prompt });
   assert.equal(completed.status, 0, completed.stderr);
   const resultId = JSON.parse(completed.stdout)[0].job_id;
   await eventually(async () => (await reader.run({ job_id: resultId })).status === 'completed');

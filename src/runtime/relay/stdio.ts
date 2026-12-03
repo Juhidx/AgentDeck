@@ -1,4 +1,5 @@
 import { TextDecoder } from 'node:util';
+import { maxRelayPromptBytes } from '../../shared/relay';
 import { object, RuntimeError } from '../files';
 import { RelayStatusTool } from './status';
 import { DurableRelayJobs } from './durable-jobs';
@@ -7,7 +8,9 @@ import { relayAdapters } from './provider-adapters';
 import { isRelayRoute, providerForRoute } from './routes';
 
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
-const maxFrameBytes = 64 * 1024;
+// A one-byte character can become a six-byte JSON escape. Reserve room for
+// the request envelope, workspace path, and optional arguments separately.
+const maxFrameBytes = maxRelayPromptBytes * 6 + 64 * 1024;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
 type RequestId = string | number;

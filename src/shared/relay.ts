@@ -1,5 +1,8 @@
 import type { Provider } from './providers';
 
+// The modified Frenemy Codex wrapper accepts this many UTF-8 bytes over stdin.
+export const maxRelayPromptBytes = 200_000;
+
 const relayProviders = ['codex', 'claude', 'antigravity', 'copilot', 'kimi'] as const;
 export type RelayProvider = typeof relayProviders[number];
 

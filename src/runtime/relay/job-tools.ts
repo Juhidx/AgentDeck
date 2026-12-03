@@ -1,12 +1,11 @@
 import { eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
-import type { RelayProvider } from '../../shared/relay';
+import { maxRelayPromptBytes, type RelayProvider } from '../../shared/relay';
 import { object, RuntimeError } from '../files';
 import { DurableRelayJobs, maxRelayTimeoutSeconds, relayIdempotencyKeyPattern } from './durable-jobs';
 import type { RelayProviderAdapter } from './provider-adapters';
 import type { RelayRoute } from './routes';
 
 const workspaceProperty = { type: 'string', description: 'Absolute workspace directory. Defaults to the server working directory.' };
-const maxPromptBytes = 32 * 1024;
 const modelPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
 export class RelayStartTool {
@@ -25,7 +24,10 @@ export class RelayStartTool {
       inputSchema: {
         type: 'object',
         properties: {
-          prompt: { type: 'string', minLength: 1, maxLength: maxPromptBytes },
+          prompt: {
+            type: 'string', minLength: 1, maxLength: maxRelayPromptBytes,
+            description: 'A non-empty prompt of at most 200,000 UTF-8 bytes.',
+          },
           working_directory: workspaceProperty,
           model: { type: 'string', pattern: modelPattern.source },
           reasoning_effort: { type: 'string', enum: adapter.reasoningEfforts },
@@ -44,8 +46,8 @@ export class RelayStartTool {
       throw new RuntimeError('Invalid Relay start arguments.');
     }
     const { prompt, model, reasoning_effort: effort, timeout_seconds: timeout, idempotency_key: key } = args;
-    if (typeof prompt !== 'string' || !prompt.trim() || prompt.includes('\0') || Buffer.byteLength(prompt) > maxPromptBytes) {
-      throw new RuntimeError('Relay requires a non-empty prompt of at most 32 KiB.');
+    if (typeof prompt !== 'string' || !prompt.trim() || prompt.includes('\0') || Buffer.byteLength(prompt) > maxRelayPromptBytes) {
+      throw new RuntimeError(`Relay requires a non-empty prompt of at most ${maxRelayPromptBytes} UTF-8 bytes.`);
     }
     if ((model !== undefined && (typeof model !== 'string' || !modelPattern.test(model))) ||
         (effort !== undefined && (typeof effort !== 'string' || !this.adapter.reasoningEfforts.includes(effort)))) {

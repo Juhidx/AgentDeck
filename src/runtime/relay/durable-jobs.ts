@@ -5,7 +5,7 @@ import { lstat, mkdir, realpath, rm, unlink } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
 import type { Provider } from '../../shared/providers';
-import { isRelayProvider, type RelayProvider } from '../../shared/relay';
+import { isRelayProvider, maxRelayPromptBytes, type RelayProvider } from '../../shared/relay';
 import { recursiveCleanup } from '../artifact-cleanup';
 import { runtimeChildEnv } from '../child-environment';
 import { errorCode, hash, json, object, readBoundedFile, RuntimeError, writeAtomically } from '../files';
@@ -77,7 +77,7 @@ export class DurableRelayJobs {
     const command = parseCommand({ ...job, timeoutSeconds: job.timeoutSeconds ?? 0 });
     if (!command || !isRelayProvider(job.provider)) throw new RuntimeError('Invalid Relay worker command.');
     const input = job.input ?? '';
-    if (Buffer.byteLength(input) > maxLaunchBytes) throw new RuntimeError('Relay worker input exceeds the supported size.');
+    if (Buffer.byteLength(input) > maxRelayPromptBytes) throw new RuntimeError('Relay worker input exceeds the supported size.');
     const workspace = await canonicalDirectory(job.workspace);
     const runs = await jobDirectory(workspace, runParts, true);
     const lineage = jobLineage(job);

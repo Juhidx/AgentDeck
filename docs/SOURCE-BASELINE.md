@@ -39,9 +39,9 @@ The Codex Relay adapter was compared against the locally modified
 read-only sandbox, stdin prompt, `CODEX_BIN` override, and model and effort
 flags. AgentDeck uses ephemeral sessions, sets approval to never, skips the
 Codex user configuration, and disables Apps. Windows overrides must resolve to
-a native executable. AgentDeck currently limits Relay prompts to 32 KiB and
-returns opted-in, bounded completed stdout instead of Frenemy's broader
-output and log-tail response.
+a native executable. AgentDeck accepts the same 200,000 UTF-8 prompt bytes
+for Codex stdin. It returns opted-in, bounded completed stdout instead of
+Frenemy's broader output and log-tail response.
 
 When reusing upstream code or vendored dependencies, preserve each project's full license text and copyright notice in the repository, VSIX, runtime tarball, and staged `~/.agentdeck/runtime/releases/<sha256>/` bundles (`LICENSE` + `THIRD-PARTY-NOTICES.md`). Carry over applicable Frenemy third-party notices and check media rights before including any assets.
 

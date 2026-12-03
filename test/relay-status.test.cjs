@@ -72,10 +72,12 @@ test('the installed launcher negotiates stdio and advertises the status tool for
     assert.equal(listed.result.tools[0].annotations.readOnlyHint, true);
     assert.deepEqual(unexpected, []);
   }
-  const malformed = '{invalid}\n' + 'x'.repeat(65_537) + '\n' +
-    JSON.stringify(request(3, 'ping')) + '\n';
-  const result = runCli(launcher, env, ['mcp', 'codex'], { input: malformed });
+  const escaped = length => JSON.stringify(request(length, 'ping', { _meta: { fixture: '\u0001'.repeat(length) } }));
+  const framesInput = ['{invalid}', escaped(200_000), escaped(220_000), JSON.stringify(request(3, 'ping')), ''].join('\n');
+  const result = runCli(launcher, env, ['mcp', 'codex'], { input: framesInput });
   assert.equal(result.status, 0, result.stderr);
   const frames = result.stdout.trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(frames.map(frame => [frame.id, frame.error?.code]), [[null, -32700], [null, -32700], [3, undefined]]);
+  assert.deepEqual(frames.map(frame => [frame.id, frame.error?.code]),
+    [[null, -32700], [200_000, undefined], [null, -32700], [3, undefined]]);
+  assert.match(frames[2].error.message, /exceeds the supported size/);
 });
