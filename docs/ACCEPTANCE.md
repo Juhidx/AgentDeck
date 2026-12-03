@@ -102,6 +102,10 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   and idempotency key refer to one job. Cancellation requires matching
   AgentDeck ownership, workspace, and provider. Completed stdout is returned
   on request, with a size bound and credential redaction.
+- **Claude read-only adapter**: Verify stdin, the read-tool allowlist, model
+  and effort overrides, native Windows npm discovery, and the scoped job
+  lifecycle. A completed answer exposes only the redacted result. An error
+  or malformed envelope must fail the job even after a zero exit code.
 - **All 5 CLI Adapters**: Stdio MCP servers via `launcher.cjs mcp {codex|claude|agy|copilot|kimi}` with per-call `model` and `reasoning_effort` overrides, Copilot piped-stdin support + best-effort MCP `notify` tool, and Kimi upgraded to full durable async parity.
 - **No-Kill Supervision Contract**:
   - `*_start` / `*_write_start` default to `timeout_seconds = 0` (no watchdog kill) and `maxSilenceS = 86400` (24h).

@@ -43,6 +43,14 @@ a native executable. AgentDeck accepts the same 200,000 UTF-8 prompt bytes
 for Codex stdin. It returns opted-in, bounded completed stdout instead of
 Frenemy's broader output and log-tail response.
 
+The Claude consult route uses the locally modified `tools/ask-claude-mcp.mjs`
+and `tools/ask-claude-wrapper.mjs` as its comparison. It retains
+`CLAUDE_BIN`, stdin, model and effort overrides, safe mode, and JSON
+answer validation. AgentDeck restricts the available built-in tools to Read,
+Glob, and Grep, explicitly denies MCP tools, and appends the local
+no-delegation instruction as a system instruction. It stores a bounded,
+redacted completed answer separately from the private provider envelope.
+
 When reusing upstream code or vendored dependencies, preserve each project's full license text and copyright notice in the repository, VSIX, runtime tarball, and staged `~/.agentdeck/runtime/releases/<sha256>/` bundles (`LICENSE` + `THIRD-PARTY-NOTICES.md`). Carry over applicable Frenemy third-party notices and check media rights before including any assets.
 
 The Windows Job Object helper in `src/runtime/relay/native/` matches

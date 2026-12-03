@@ -16,6 +16,7 @@ import { WindowsJobSupervisor } from './windows-supervisor';
 import { WindowsWorkerSupervisor } from './windows-worker';
 import { PosixWorkerSupervisor } from './posix-worker';
 import type { ProcessSupervisor, WorkerActivity, WorkerResult } from './process-supervisor';
+import { relayAdapters, type RelayProviderAdapter } from './provider-adapters';
 
 interface WorkerCommand {
   executable: string;
@@ -52,6 +53,7 @@ type JobStatus = 'queued' | 'running' | WorkerResult['status'];
 
 const runParts = ['.worker-state', 'durable-jobs', 'runs'];
 const maxLaunchBytes = 64 * 1024;
+const maxProviderEnvelopeBytes = 2 * 1024 * 1024;
 const tokenFormat = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const jobOwner = 'agentdeck-relay-v1';
 const ansiControlSequence = new RegExp(`${String.fromCharCode(27)}\\[[0-?]*[ -/]*[@-~]`, 'g');
@@ -113,13 +115,17 @@ export class DurableRelayJobs {
     const directory = await existingJobDirectory(workspacePath, jobId);
     const job = await ownedJob(directory, jobId, provider);
     if (job.status !== 'completed') return;
+    if (relayAdapters.get(provider)?.completedAnswer) {
+      const { bytes } = await readBoundedFile(join(directory, 'result.json'), { maxBytes: 128 * 1024, whole: true, stable: true });
+      const result = object(JSON.parse(bytes.toString('utf8')));
+      if (typeof result?.output !== 'string' || typeof result.output_truncated !== 'boolean') {
+        throw new RuntimeError('The completed Relay answer could not be read.');
+      }
+      const answer = formatWorkerOutput(result.output);
+      return { ...answer, output_truncated: answer.output_truncated || result.output_truncated };
+    }
     const { bytes } = await readBoundedFile(join(directory, 'stdout.log'), { maxBytes: 64 * 1024, whole: true, stable: true });
-    const output = redactCredentials(bytes.toString('utf8')
-      .replace(ansiControlSequence, '')
-      .replace(/[\p{Cc}\p{Cf}]/gu, char => /[\n\r\t]/.test(char) ? char : '')).trim();
-    const characters = Array.from(output);
-    const limit = 16_384;
-    return { output: characters.slice(0, limit).join(''), output_truncated: characters.length > limit };
+    return formatWorkerOutput(bytes.toString('utf8'));
   }
 
   async requestCancellation(workspacePath: string, jobId: string, provider: RelayProvider) {
@@ -194,6 +200,7 @@ export class DurableRelayJobs {
       };
       const meta = join(directory, 'meta.json');
       let status: JobStatus = 'queued';
+      let outputIssue: 'unusable_provider_answer' | undefined;
       let heartbeatAt = 0;
       let activity: WorkerActivity | undefined;
       const publish = (next: JobStatus, result?: WorkerResult) => {
@@ -206,7 +213,7 @@ export class DurableRelayJobs {
             quiescence: { state: 'active', containment: this.supervisor.containment },
           }),
           ...(result && {
-            finished_at: heartbeatAt, exit_code: result.exitCode,
+            finished_at: heartbeatAt, exit_code: result.exitCode, result_issue: outputIssue,
             quiescence: {
               state: result.quiescence, containment: result.containment,
               ...(result.quiescence === 'verified_stopped' && result.containment === 'posix_process_group' &&
@@ -229,9 +236,34 @@ export class DurableRelayJobs {
       } finally {
         await unlink(join(directory, 'stdin')).catch(() => undefined);
       }
+      const adapter = relayAdapters.get(spec.provider);
+      if (result.status === 'completed' && adapter?.completedAnswer) {
+        try {
+          await publishProviderAnswer(directory, adapter);
+        } catch {
+          outputIssue = 'unusable_provider_answer';
+          result = { ...result, status: 'failed' };
+        }
+      }
       await publish(result.status, result);
     });
   }
+}
+
+async function publishProviderAnswer(directory: string, adapter: RelayProviderAdapter): Promise<void> {
+  const { bytes } = await readBoundedFile(join(directory, 'stdout.log'),
+    { maxBytes: maxProviderEnvelopeBytes, whole: true, stable: true });
+  const answer = adapter.completedAnswer?.(bytes.toString('utf8'));
+  if (!answer) throw new RuntimeError('The provider did not return a usable Relay answer.');
+  await writeAtomically(join(directory, 'result.json'), json(formatWorkerOutput(answer)), { createOnly: true });
+}
+
+function formatWorkerOutput(text: string) {
+  const output = redactCredentials(text.replace(ansiControlSequence, '')
+    .replace(/[\p{Cc}\p{Cf}]/gu, char => /[\n\r\t]/.test(char) ? char : '')).trim();
+  const characters = Array.from(output);
+  const limit = 16_384;
+  return { output: characters.slice(0, limit).join(''), output_truncated: characters.length > limit };
 }
 
 function jobLineage(input: JobLineage): JobLineage {
