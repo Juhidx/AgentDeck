@@ -3,6 +3,7 @@ const { mkdir, readFile, realpath, writeFile } = require('node:fs/promises');
 const { delimiter, join } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime } = require('../dist/runtime/install');
+const { RelayConsultTool } = require('../dist/runtime/relay/consult');
 const { RelayCancelTool, RelayStartTool } = require('../dist/runtime/relay/job-tools');
 const { CopilotRelayAdapter } = require('../dist/runtime/relay/provider-adapters');
 const { RelayStatusTool } = require('../dist/runtime/relay/status');
@@ -64,6 +65,7 @@ test('Copilot durable consults frame stdin, enforce the byte cap, and return a b
   };
   const start = new RelayStartTool('copilot', adapter, jobs, () => root, env);
   const status = new RelayStatusTool('copilot', new FleetJobReader(env.FLEET_DIR), () => root, jobs);
+  const consult = new RelayConsultTool('copilot', start, status, () => root);
   const finished = id => eventually(async () => {
     const job = await status.run({ job_id: id });
     return job.finishedAt && job;
@@ -72,8 +74,10 @@ test('Copilot durable consults frame stdin, enforce the byte cap, and return a b
   const prompt = lead.padEnd(copilot.maxPromptBytes, 'x');
   assert.equal(Buffer.byteLength(copilot.framePrompt(prompt)), 200_000);
   await assert.rejects(start.run({ prompt: prompt + 'x' }), /UTF-8 bytes/);
-  const { job_id: completed } = await start.run({ prompt, model: 'auto', reasoning_effort: 'high' });
-  assert.equal((await finished(completed)).status, 'completed');
+  const answer = await consult.run({ prompt, model: 'auto', reasoning_effort: 'high', working_directory: root },
+    new AbortController().signal);
+  assert.equal(answer.status, 'completed');
+  assert.equal(answer.output, 'Copilot answer [redacted]');
   const invocation = JSON.parse(await readFile(join(root, 'invocation.json'), 'utf8'));
   assert.equal(invocation.input, `${guard}\n\n---\n${prompt}\n---\n\n${guard}`);
   assert.deepEqual(invocation.args, ['--silent', '--no-color', '--no-ask-user', '--stream', 'off', '--no-auto-update',
@@ -81,21 +85,26 @@ test('Copilot durable consults frame stdin, enforce the byte cap, and return a b
     '--deny-tool=write', '--deny-tool=shell', '--deny-tool=url', '--deny-tool=memory',
     '--disable-mcp-server', 'agy', '--disable-mcp-server', 'codex', '--disable-mcp-server', 'claude',
     '--disable-mcp-server', 'copilot', '--disable-mcp-server', 'kimi', '--model', 'auto', '--reasoning-effort', 'high']);
-  const answer = await status.run({ job_id: completed, include_output: true });
-  assert.equal(answer.output, 'Copilot answer [redacted]');
-
   const { job_id: empty } = await start.run({ prompt: 'fixture no answer' });
   assert.equal((await finished(empty)).status, 'failed');
   assert.equal(Object.hasOwn(await status.run({ job_id: empty, include_output: true }), 'output'), false);
 
   const cancel = new RelayCancelTool('copilot', 'copilot', jobs, () => root);
-  const { job_id: pending } = await start.run({ prompt: 'fixture hold' });
+  const request = { prompt: 'fixture hold', idempotency_key: 'wait-fixture' };
+  const { job_id: pending } = await start.run(request);
+  const controller = new AbortController();
+  const waiting = assert.rejects(consult.run(request, controller.signal), { name: 'AbortError' });
   try {
     await eventually(() => readFile(join(root, 'ready'), 'utf8').catch(() => undefined));
+    controller.abort();
+    await waiting;
+    await eventually(async () => (await status.run({ job_id: pending })).status === 'running');
     assert.deepEqual(await cancel.run({ job_id: pending }), { job_id: pending, cancellation_requested: true });
     assert.equal((await finished(pending)).status, 'cancelled');
   } finally {
+    controller.abort();
     await cancel.run({ job_id: pending });
     await finished(pending);
+    await waiting;
   }
 });

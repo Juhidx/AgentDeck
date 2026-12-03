@@ -1,6 +1,7 @@
 import { TextDecoder } from 'node:util';
 import { isRelayRoute, maxRelayPromptBytes, providerForRoute } from '../../shared/relay';
 import { object, RuntimeError } from '../files';
+import { RelayConsultTool } from './consult';
 import { RelayStatusTool } from './status';
 import { DurableRelayJobs } from './durable-jobs';
 import { RelayCancelTool, RelayStartTool } from './job-tools';
@@ -10,10 +11,11 @@ const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'
 // A one-byte character can become a six-byte JSON escape. Reserve room for
 // the request envelope, workspace path, and optional arguments separately.
 const maxFrameBytes = maxRelayPromptBytes * 6 + 64 * 1024;
+const maxPendingResponses = 32;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
 type RequestId = string | number;
-type RelayTool = RelayStatusTool | RelayStartTool | RelayCancelTool;
+type RelayTool = RelayStatusTool | RelayStartTool | RelayCancelTool | RelayConsultTool;
 
 function rpcError(id: RequestId | null, code: number, message: string) {
   return { jsonrpc: '2.0', id, error: { code, message } };
@@ -26,9 +28,14 @@ function rpcResult(id: RequestId, result: object) {
 class RelayStdioSession {
   private phase: 'new' | 'initializing' | 'ready' = 'new';
   private readonly tools: Map<string, RelayTool>;
+  private readonly consultations = new Map<RequestId, AbortController>();
 
   constructor(tools: RelayTool[], private readonly version: string) {
     this.tools = new Map(tools.map(tool => [tool.definition.name, tool]));
+  }
+
+  disconnect() {
+    for (const controller of this.consultations.values()) controller.abort();
   }
 
   async receive(frame: Buffer | null) {
@@ -49,8 +56,13 @@ class RelayStdioSession {
     }
     if (id === undefined) {
       if (request.method === 'notifications/initialized' && this.phase === 'initializing') this.phase = 'ready';
+      if (request.method === 'notifications/cancelled') {
+        const requestId = object(request.params)?.requestId;
+        if (typeof requestId === 'string' || typeof requestId === 'number') this.consultations.get(requestId)?.abort();
+      }
       return;
     }
+    if (this.consultations.has(id)) return rpcError(null, -32600, 'This request ID is already in use.');
     if (request.params !== undefined && !object(request.params)) return rpcError(id, -32602, 'Invalid parameters.');
     if (request.method === 'ping') return rpcResult(id, {});
     if (request.method === 'initialize') return this.initialize(id, object(request.params));
@@ -60,15 +72,26 @@ class RelayStdioSession {
       const params = object(request.params);
       const tool = typeof params?.name === 'string' ? this.tools.get(params.name) : undefined;
       if (!tool) return rpcError(id, -32602, 'Unknown tool.');
-      try {
-        const result = await tool.run(params?.arguments);
-        return rpcResult(id, { content: [{ type: 'text', text: JSON.stringify(result) }] });
-      } catch (error) {
-        const message = error instanceof RuntimeError ? error.message : 'Could not complete the Relay request.';
-        return rpcResult(id, { isError: true, content: [{ type: 'text', text: message }] });
-      }
+      return this.callTool(id, tool, params?.arguments);
     }
     return rpcError(id, -32601, 'Unknown method.');
+  }
+
+  private async callTool(id: RequestId, tool: RelayTool, args: unknown) {
+    const controller = new AbortController();
+    const waiting = tool instanceof RelayConsultTool;
+    if (waiting) this.consultations.set(id, controller);
+    try {
+      const result = await tool.run(args, controller.signal);
+      if (controller.signal.aborted) return;
+      return rpcResult(id, { content: [{ type: 'text', text: JSON.stringify(result) }] });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const message = error instanceof RuntimeError ? error.message : 'Could not complete the Relay request.';
+      return rpcResult(id, { isError: true, content: [{ type: 'text', text: message }] });
+    } finally {
+      if (waiting) this.consultations.delete(id);
+    }
   }
 
   private initialize(id: RequestId, params: Record<string, unknown> | undefined) {
@@ -115,17 +138,39 @@ export async function runRelayStdio(route: string | undefined): Promise<void | f
   const provider = providerForRoute(route);
   const adapter = relayAdapters.get(provider);
   const jobs = adapter && new DurableRelayJobs();
-  const tools: RelayTool[] = [new RelayStatusTool(route, undefined, undefined, jobs)];
+  const status = new RelayStatusTool(route, undefined, undefined, jobs);
+  const tools: RelayTool[] = [status];
   if (adapter && jobs) {
-    tools.push(new RelayStartTool(route, adapter, jobs), new RelayCancelTool(route, provider, jobs));
+    const start = new RelayStartTool(route, adapter, jobs);
+    tools.push(start, new RelayCancelTool(route, provider, jobs), new RelayConsultTool(route, start, status));
   }
   const session = new RelayStdioSession(tools, version);
-  for await (const frame of readFrames(process.stdin)) {
-    const response = await session.receive(frame);
-    if (response) {
-      await new Promise<void>((resolve, reject) => {
-        process.stdout.write(`${JSON.stringify(response)}\n`, error => error ? reject(error) : resolve());
-      });
+  const pending = new Set<Promise<void>>();
+  let writeError: Error | undefined;
+  const stopTransport = (error: unknown) => {
+    writeError = error instanceof Error ? error : new RuntimeError('The Relay transport could not write a response.');
+    process.stdin.destroy();
+  };
+  process.stdout.on('error', stopTransport);
+  try {
+    for await (const frame of readFrames(process.stdin)) {
+      // Only a subset of slots may wait on workers, leaving room for job controls.
+      if (pending.size >= maxPendingResponses) await Promise.race(pending);
+      if (writeError) throw writeError;
+      const work = session.receive(frame).then(response => response && writeFrame(response)).then(() => undefined)
+        .catch(stopTransport).finally(() => pending.delete(work));
+      pending.add(work);
     }
+  } finally {
+    session.disconnect();
+    await Promise.all(pending);
+    process.stdout.off('error', stopTransport);
   }
+  if (writeError) throw writeError;
+}
+
+function writeFrame(response: object): Promise<void> {
+  return new Promise((resolve, reject) => {
+    process.stdout.write(`${JSON.stringify(response)}\n`, error => error ? reject(error) : resolve());
+  });
 }

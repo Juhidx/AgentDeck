@@ -67,7 +67,8 @@ test('the installed launcher negotiates stdio and advertises the status tool for
       protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'agentdeck-relay', version },
     });
     assert.equal(listed.id, 2);
-    const execution = ['codex', 'claude', 'copilot'].includes(route) ? [`ask_${route}_start`, `ask_${route}_job_cancel`] : [];
+    const execution = ['codex', 'claude', 'copilot'].includes(route) ?
+      [`ask_${route}_start`, `ask_${route}_job_cancel`, `ask_${route}`] : [];
     assert.deepEqual(listed.result.tools.map(tool => tool.name), [`ask_${route}_job_status`, ...execution]);
     assert.equal(listed.result.tools[0].annotations.readOnlyHint, true);
     assert.deepEqual(unexpected, []);
@@ -80,4 +81,11 @@ test('the installed launcher negotiates stdio and advertises the status tool for
   assert.deepEqual(frames.map(frame => [frame.id, frame.error?.code]),
     [[null, -32700], [200_000, undefined], [null, -32700], [3, undefined]]);
   assert.match(frames[2].error.message, /exceeds the supported size/);
+
+  const ids = Array.from({ length: 64 }, (_, index) => index);
+  const pipeline = ids.map(id => JSON.stringify(request(id, 'ping'))).join('\n') + '\n';
+  const pipelined = runCli(launcher, env, ['mcp', 'codex'], { input: pipeline });
+  assert.equal(pipelined.status, 0, pipelined.stderr);
+  const replies = pipelined.stdout.trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(replies, ids.map(id => ({ jsonrpc: '2.0', id, result: {} })));
 });

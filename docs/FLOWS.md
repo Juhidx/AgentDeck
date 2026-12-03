@@ -246,6 +246,11 @@ Opt-in Codex token renewal runs during saved-account quota collection. It requir
 
 All 5 CLI adapters (**`codex`**, **`claude`**, **`agy`**, **`copilot`**, **`kimi`**) expose synchronous tools (`ask_{agent}`, `ask_{agent}_write`) and durable async tools (`ask_{agent}_start`, `ask_{agent}_write_start`, `ask_{agent}_job_status`, `ask_{agent}_job_cancel`, `crew_job_status`, `crew_job_apply`, `crew_job_abandon`, `crew_job_recover`) via `launcher.cjs mcp {agent}`.
 
+The read-only synchronous tool waits on the same detached job and returns its
+status and bounded result. Cancelling the MCP request or closing the transport
+ends the wait. The job still runs under its configured timeout and can be
+found in Relay or stopped with the job cancellation tool.
+
 ```mermaid
 sequenceDiagram
   autonumber

@@ -109,6 +109,11 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
 - **Copilot read-only adapter**: Verify framed stdin, the byte limit including
   the consult guard, the read-tool allowlist, native Windows npm discovery,
   cancellation, and redacted results. An empty answer fails the job.
+- **Synchronous read-only consults**: Codex, Claude, and Copilot advertise
+  `ask_{agent}` alongside the durable start tool. Verify that a consult waits
+  for the redacted answer, and that stopping the wait leaves the job running
+  until the caller explicitly requests job cancellation or it reaches a
+  terminal outcome.
 - **Relay outcomes**: Verify that the detached runner records completed, failed,
   cancelled, and timed-out jobs in alert history with only job metadata.
   Concurrent routing of the same job status produces one history entry and

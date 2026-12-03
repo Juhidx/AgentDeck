@@ -41,17 +41,19 @@ export class RelayStatusTool {
     if (output !== undefined && (typeof output !== 'boolean' || (output && !jobId))) {
       throw new RuntimeError('Relay output requires a job ID and a boolean include_output value.');
     }
-    const provider = providerForRoute(this.route);
     const directory = workspace ?? this.currentDirectory();
-    const jobs = await this.fleet.readRelayJobs({ provider, workspace: directory, ...(jobId && { jobId }) });
-    if (jobId) {
-      const job = jobs[0];
-      if (!job) throw new RuntimeError('No published Relay job matches this ID, workspace, and provider.');
-      if (output === true && job.status === 'completed') {
-        return { ...job, ...await this.results?.readOutput(directory, jobId, provider) };
-      }
-      return job;
+    if (jobId) return this.readJob(directory, jobId, output === true);
+    const provider = providerForRoute(this.route);
+    return { provider, jobs: await this.fleet.readRelayJobs({ provider, workspace: directory }) };
+  }
+
+  async readJob(directory: string, jobId: string, includeOutput = false) {
+    const provider = providerForRoute(this.route);
+    const [job] = await this.fleet.readRelayJobs({ provider, workspace: directory, jobId });
+    if (!job) throw new RuntimeError('No published Relay job matches this ID, workspace, and provider.');
+    if (includeOutput && job.status === 'completed') {
+      return { ...job, ...await this.results?.readOutput(directory, jobId, provider) };
     }
-    return { provider, jobs };
+    return job;
   }
 }
