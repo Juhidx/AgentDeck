@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
-import type { RelayProvider } from '../../shared/relay';
+import { basename, join, resolve } from 'node:path';
+import { maxRelayPromptBytes, type RelayProvider } from '../../shared/relay';
 import { executablePath, findExecutable, pathDirectories } from '../executables';
 import { object, RuntimeError } from '../files';
 import { findCodexBinary } from '../sources/codex-login';
@@ -13,7 +13,9 @@ export interface RelayModelOverrides {
 export interface RelayProviderAdapter {
   readonly provider: RelayProvider;
   readonly reasoningEfforts: readonly string[];
+  readonly maxPromptBytes?: number;
   prepare(overrides: RelayModelOverrides): Promise<{ executable: string; args: string[] }>;
+  framePrompt?(prompt: string): string;
   completedAnswer?(stdout: string): string | undefined;
 }
 
@@ -74,6 +76,41 @@ function claudeReportedError(value: unknown): boolean {
   return record ? Object.keys(record).length > 0 : Boolean(value);
 }
 
+const copilotConsultGuard = 'Complete only the assigned task using your own tools. Respect the caller\'s file scope. ' +
+  'Do not delegate to another agent or invoke MCP tools. Report changed files and verification honestly.';
+const copilotPromptPrefix = copilotConsultGuard + '\n\n---\n';
+const copilotPromptSuffix = '\n---\n\n' + copilotConsultGuard;
+
+/** Uses the native Copilot CLI in stdin mode with only local reading tools available. */
+export class CopilotRelayAdapter implements RelayProviderAdapter {
+  readonly provider = 'copilot';
+  readonly reasoningEfforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+  readonly maxPromptBytes = maxRelayPromptBytes - Buffer.byteLength(copilotPromptPrefix + copilotPromptSuffix);
+
+  constructor(private readonly resolveBinary = () => resolveRelayBinary('COPILOT_BIN', findCopilotBinary)) {}
+
+  async prepare({ model, reasoningEffort }: RelayModelOverrides) {
+    const executable = await this.resolveBinary();
+    if (!executable) throw new RuntimeError('Install the standalone GitHub Copilot CLI or set COPILOT_BIN to its executable.');
+    const args = ['--silent', '--no-color', '--no-ask-user', '--stream', 'off', '--no-auto-update',
+      '--no-custom-instructions', '--disable-builtin-mcps', '--available-tools=view,glob,grep',
+      '--deny-tool=write', '--deny-tool=shell', '--deny-tool=url', '--deny-tool=memory'];
+    // Keep the installed Frenemy consult settings for the legacy Relay server names.
+    for (const server of ['agy', 'codex', 'claude', 'copilot', 'kimi']) args.push('--disable-mcp-server', server);
+    if (model) args.push('--model', model);
+    if (reasoningEffort) args.push('--reasoning-effort', reasoningEffort);
+    return { executable, args };
+  }
+
+  framePrompt(prompt: string): string {
+    return copilotPromptPrefix + prompt + copilotPromptSuffix;
+  }
+
+  completedAnswer(stdout: string): string | undefined {
+    return stdout.trim() || undefined;
+  }
+}
+
 async function findClaudeBinary(): Promise<string | undefined> {
   const windows = process.platform === 'win32';
   const name = windows ? 'claude.exe' : 'claude';
@@ -89,13 +126,33 @@ async function findClaudeBinary(): Promise<string | undefined> {
   return findExecutable([join(homedir(), '.local', 'bin')], [name]);
 }
 
-async function resolveRelayBinary(variable: 'CODEX_BIN' | 'CLAUDE_BIN',
+async function findCopilotBinary(): Promise<string | undefined> {
+  const directories = pathDirectories();
+  if (process.platform !== 'win32') {
+    return findExecutable([...directories, join(homedir(), '.local', 'bin')], ['copilot']);
+  }
+  const standalone = directories.filter(directory => basename(directory).toLowerCase() !== 'copilot-shim');
+  if (process.env.LOCALAPPDATA) standalone.push(join(process.env.LOCALAPPDATA, 'GitHubCopilotCLI'));
+  const native = await findExecutable(standalone, ['copilot.exe']);
+  if (native) return native;
+  if (process.arch !== 'x64' && process.arch !== 'arm64') return;
+  const packageName = `copilot-win32-${process.arch}`;
+  const packages = directories.flatMap(directory => [
+    join(directory, 'node_modules', '@github', packageName),
+    join(directory, 'node_modules', '@github', 'copilot', 'node_modules', '@github', packageName),
+  ]);
+  return findExecutable(packages, ['copilot.exe']);
+}
+
+const relayExecutableNames = { CODEX_BIN: 'Codex', CLAUDE_BIN: 'Claude', COPILOT_BIN: 'Copilot' } as const;
+
+async function resolveRelayBinary(variable: keyof typeof relayExecutableNames,
   discover: () => Promise<string | undefined>): Promise<string | undefined> {
   const override = process.env[variable];
   if (!override) return discover();
   const native = await executablePath(resolve(override), true);
   if (!native || (process.platform === 'win32' && !/\.exe$/i.test(native))) {
-    const provider = variable === 'CODEX_BIN' ? 'Codex' : 'Claude';
+    const provider = relayExecutableNames[variable];
     throw new RuntimeError(`${variable} must point to an executable ${provider} binary.`);
   }
   return native;
@@ -105,4 +162,5 @@ export const relayAdapters: ReadonlyMap<RelayProvider, RelayProviderAdapter> =
   new Map<RelayProvider, RelayProviderAdapter>([
     ['codex', new CodexRelayAdapter()],
     ['claude', new ClaudeRelayAdapter()],
+    ['copilot', new CopilotRelayAdapter()],
   ]);

@@ -255,7 +255,9 @@ async function publishProviderAnswer(directory: string, adapter: RelayProviderAd
     { maxBytes: maxProviderEnvelopeBytes, whole: true, stable: true });
   const answer = adapter.completedAnswer?.(bytes.toString('utf8'));
   if (!answer) throw new RuntimeError('The provider did not return a usable Relay answer.');
-  await writeAtomically(join(directory, 'result.json'), json(formatWorkerOutput(answer)), { createOnly: true });
+  const result = formatWorkerOutput(answer);
+  if (!result.output) throw new RuntimeError('The provider did not return a usable Relay answer.');
+  await writeAtomically(join(directory, 'result.json'), json(result), { createOnly: true });
 }
 
 function formatWorkerOutput(text: string) {

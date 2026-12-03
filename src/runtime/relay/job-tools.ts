@@ -10,6 +10,7 @@ const modelPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
 export class RelayStartTool {
   readonly definition;
+  private readonly maxPromptBytes: number;
 
   constructor(
     route: RelayRoute,
@@ -18,6 +19,7 @@ export class RelayStartTool {
     private readonly currentDirectory = () => process.cwd(),
     private readonly env = process.env,
   ) {
+    this.maxPromptBytes = adapter.maxPromptBytes ?? maxRelayPromptBytes;
     this.definition = {
       name: `ask_${route}_start`,
       description: 'Start a durable read-only Relay consultation. Returns the job ID for status and cancellation.',
@@ -25,8 +27,8 @@ export class RelayStartTool {
         type: 'object',
         properties: {
           prompt: {
-            type: 'string', minLength: 1, maxLength: maxRelayPromptBytes,
-            description: 'A non-empty prompt of at most 200,000 UTF-8 bytes.',
+            type: 'string', minLength: 1, maxLength: this.maxPromptBytes,
+            description: `A non-empty prompt of at most ${this.maxPromptBytes} UTF-8 bytes.`,
           },
           working_directory: workspaceProperty,
           model: { type: 'string', pattern: modelPattern.source },
@@ -46,8 +48,8 @@ export class RelayStartTool {
       throw new RuntimeError('Invalid Relay start arguments.');
     }
     const { prompt, model, reasoning_effort: effort, timeout_seconds: timeout, idempotency_key: key } = args;
-    if (typeof prompt !== 'string' || !prompt.trim() || prompt.includes('\0') || Buffer.byteLength(prompt) > maxRelayPromptBytes) {
-      throw new RuntimeError(`Relay requires a non-empty prompt of at most ${maxRelayPromptBytes} UTF-8 bytes.`);
+    if (typeof prompt !== 'string' || !prompt.trim() || prompt.includes('\0') || Buffer.byteLength(prompt) > this.maxPromptBytes) {
+      throw new RuntimeError(`Relay requires a non-empty prompt of at most ${this.maxPromptBytes} UTF-8 bytes.`);
     }
     if ((model !== undefined && (typeof model !== 'string' || !modelPattern.test(model))) ||
         (effort !== undefined && (typeof effort !== 'string' || !this.adapter.reasoningEfforts.includes(effort)))) {
@@ -65,7 +67,8 @@ export class RelayStartTool {
     const parentSessionId = eventIdentifier(this.env.AGENTDECK_PARENT_SESSION_ID);
     const parentJobId = relayJobIdentifier(this.env.AGENTDECK_RELAY_JOB_ID ?? this.env.AGENTDECK_PARENT_JOB_ID);
     const jobId = await this.jobs.submit({
-      workspace, provider: this.adapter.provider, ...command, input: prompt, timeoutSeconds: timeout ?? 0,
+      workspace, provider: this.adapter.provider, ...command, input: this.adapter.framePrompt?.(prompt) ?? prompt,
+      timeoutSeconds: timeout ?? 0,
       ...(key && { idempotencyKey: key }), ...(parentProvider && { parentProvider }),
       ...(parentSessionId && { parentSessionId }), ...(parentJobId && { parentJobId }),
     });

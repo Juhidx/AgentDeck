@@ -51,6 +51,13 @@ Glob, and Grep, explicitly denies MCP tools, and appends the local
 no-delegation instruction as a system instruction. It stores a bounded,
 redacted completed answer separately from the private provider envelope.
 
+The Copilot consult route follows the locally modified
+`tools/ask-copilot-mcp.mjs` and `tools/ask-copilot-wrapper.mjs` for
+`COPILOT_BIN`, piped stdin, model and effort flags, and the guard text before
+and after the request. The 200,000-byte stdin budget includes that guard
+text. AgentDeck restricts the available tools to view, glob, and grep and
+resolves the standalone Windows or native npm executable directly.
+
 When reusing upstream code or vendored dependencies, preserve each project's full license text and copyright notice in the repository, VSIX, runtime tarball, and staged `~/.agentdeck/runtime/releases/<sha256>/` bundles (`LICENSE` + `THIRD-PARTY-NOTICES.md`). Carry over applicable Frenemy third-party notices and check media rights before including any assets.
 
 The Windows Job Object helper in `src/runtime/relay/native/` matches
