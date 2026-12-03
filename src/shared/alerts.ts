@@ -1,6 +1,7 @@
 import { MultiAccountProvider } from './accounts';
 import { AgentEvent, Provider } from './events';
 import { AntigravityQuotaPool, QuotaResetWindow, quotaPoolName, quotaWindowName } from './quotas';
+import { PROVIDER_CATALOG } from './providers';
 
 export type AlertCategory = 'completion' | 'input' | 'failure' | 'quotaReset' | 'lowQuota' | 'autoSwitch';
 export type AlertDelivery = 'disabled' | 'muted' | 'focused' | 'filtered' | 'short-turn' | 'queued' | 'sending' | 'sent' | 'failed';
@@ -62,11 +63,6 @@ export interface AlertSnapshot {
   history: AlertRecord[];
 }
 
-const providerNames: Record<Provider, string> = {
-  antigravity: 'Antigravity', claude: 'Claude Code', codex: 'Codex',
-  copilot: 'GitHub Copilot', cursor: 'Cursor', kimi: 'Kimi Code',
-};
-
 export function alertCategory(kind: AgentEvent['kind']): AlertCategory | undefined {
   if (kind === 'agent.finished') return 'completion';
   if (kind === 'agent.needsInput' || kind === 'agent.idle') return 'input';
@@ -75,7 +71,7 @@ export function alertCategory(kind: AgentEvent['kind']): AlertCategory | undefin
 
 export function alertText(event: AlertEvent): { title: string; body: string } {
   const account = 'accountLabel' in event && event.accountLabel ? ` (${event.accountLabel})` : '';
-  const title = `AgentDeck · ${providerNames[event.provider]}${account}`;
+  const title = `AgentDeck · ${PROVIDER_CATALOG[event.provider].name}${account}`;
   if (event.kind === 'quota.reset') {
     const window = event.pool ? `${quotaPoolName(event.pool)} ${quotaWindowName(event.window)}` : quotaWindowName(event.window);
     return { title, body: `${window} usage window reached its scheduled reset.` };

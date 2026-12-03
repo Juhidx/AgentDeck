@@ -325,7 +325,7 @@ test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook 
   const bytes = JSON.stringify(build);
   await Promise.all([
     writeFile(path, bytes),
-    writeFile(join(jobs, 'relay.json'), JSON.stringify({ ...build, id: 'relay', agent: 'agy', state: 'failed',
+    writeFile(join(jobs, 'relay.json'), JSON.stringify({ ...build, id: 'relay', agent: 'AGY', state: 'failed',
       cwd: 'https://example.test/Private' })),
     writeFile(join(jobs, 'retired.json'), JSON.stringify({ ...build, id: 'retired', state: 'done', started: 100, beat: 101 })),
     writeFile(join(jobs, 'broken.json'), '{'),

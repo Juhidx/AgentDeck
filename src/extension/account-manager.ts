@@ -10,7 +10,7 @@ import { AccountVault } from '../runtime/accounts/vault';
 import { object, RuntimeError } from '../runtime/files';
 import { AccountPanelMessage, AccountPanelRequest, AccountSwitchRequest, AccountSwitchResult,
   FileAccountProvider, MultiAccountProvider, multiAccountProviders } from '../shared/accounts';
-import { quotaProviderNames } from '../shared/quotas';
+import { PROVIDER_CATALOG } from '../shared/providers';
 
 type AccountDialogs = Pick<typeof vscode.window, 'showInputBox' | 'showOpenDialog' | 'showQuickPick' | 'showInformationMessage' |
   'showWarningMessage' | 'showErrorMessage' | 'withProgress'>;
@@ -53,7 +53,7 @@ export class AccountManager implements vscode.Disposable {
     }
     await this.perform('complete the account action', async () => {
       const vault = this.vault(request.provider);
-      const name = quotaProviderNames[request.provider];
+      const name = PROVIDER_CATALOG[request.provider].shortName;
       if (request.type === 'accounts:patchPolicy') {
         const blocked = (request.settings.enabled || request.settings.codexBackgroundTokenRefresh) && autoSwitchBlock(request.provider);
         if (blocked) throw new RuntimeError(blocked);
@@ -123,7 +123,7 @@ export class AccountManager implements vscode.Disposable {
       const vault = this.vault(provider);
       if (provider === 'antigravity') return this.switchAntigravity(vault, accountId);
       const result = await vault.switchTo(accountId);
-      const label = `${quotaProviderNames[provider]} · ${result.account.label}`;
+      const label = `${PROVIDER_CATALOG[provider].shortName} · ${result.account.label}`;
       void this.dialogs.showInformationMessage(result.changed ? `Switched to ${label}.` : `${label} is already active.`);
       if (provider === 'codex' && result.changed) this.afterCodexChange();
       await this.refreshAfterChange();
@@ -295,7 +295,7 @@ export class AccountManager implements vscode.Disposable {
       const state = await this.vaults.find(provider)?.list();
       return (state?.accounts ?? []).filter(account => !account.isActive).map(account => ({
         label: account.label,
-        description: quotaProviderNames[provider],
+        description: PROVIDER_CATALOG[provider].shortName,
         target: { provider, accountId: account.accountId },
       }));
     }));

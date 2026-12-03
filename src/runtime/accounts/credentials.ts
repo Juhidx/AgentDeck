@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { AccountSummary } from '../../shared/accounts';
+import { PROVIDER_CATALOG } from '../../shared/providers';
 import { json, object, RuntimeError } from '../files';
 import { claudeHome, codexHome } from '../paths';
 import { useClaudeKeychain } from '../quotas/claude-transport';
@@ -59,7 +60,7 @@ abstract class ProviderCredentialFile implements CredentialFileSource {
 
 export class CodexCredentialFile extends ProviderCredentialFile {
   readonly provider = 'codex';
-  readonly name = 'Codex';
+  readonly name = PROVIDER_CATALOG.codex.name;
 
   constructor(private readonly profile = codexHome, readonly tokenRefresh: TokenRefreshStrategy = new CodexTokenRefresh()) { super(); }
 
@@ -127,7 +128,7 @@ export class CodexCredentialFile extends ProviderCredentialFile {
 
 export class ClaudeCredentialFile extends ProviderCredentialFile {
   readonly provider = 'claude';
-  readonly name = 'Claude Code';
+  readonly name = PROVIDER_CATALOG.claude.name;
 
   constructor(private readonly profile = claudeHome) { super(); }
 

@@ -11,11 +11,6 @@
   const saveButton = document.getElementById('save-alerts');
   const feedback = document.getElementById('alert-feedback');
   const titleSettings = document.getElementById('title-settings');
-  const providerNames = {
-    codex: 'Codex', claude: 'Claude Code', cursor: 'Cursor', kimi: 'Kimi Code',
-    antigravity: 'Antigravity', copilot: 'Copilot', shell: 'Shell',
-  };
-  const providerMonograms = { codex: 'CX', claude: 'CC', cursor: 'CR', kimi: 'KM', antigravity: 'AG', copilot: 'CP', shell: 'SH' };
   const workerOrigins = { relay: 'MCP Relay', subagent: 'Subagent', swarm: 'Swarm' };
   const statusNames = {
     ready: 'Ready', active: 'Active', waiting: 'Needs input', finished: 'Finished',
@@ -148,9 +143,9 @@
   }
 
   function providerPill(provider, count = 1) {
-    const monogram = providerMonograms[provider] ?? provider;
+    const monogram = providerPresentation(provider)?.monogram ?? provider;
     const pill = textElement('span', count > 1 ? `${monogram} ×${count}` : monogram, 'worker-provider');
-    pill.title = providerNames[provider] ?? provider;
+    pill.title = providerDisplayName(provider);
     return pill;
   }
 
@@ -189,7 +184,7 @@
     details.dataset.session = key;
     details.dataset.status = row.status;
     const summary = document.createElement('summary');
-    const provider = providerNames[row.provider] ?? row.provider;
+    const provider = providerDisplayName(row.provider);
     const isJob = row.source === 'fleet' || row.source === 'shell';
     const label = row.relayJobId || isJob ? `${provider} job` : row.origin === 'swarm' ? `${provider} worker` :
       row.parentSessionId || row.isSubagent ? `${provider} subagent` : provider;
@@ -209,7 +204,7 @@
       const origin = workerOrigins[row.origin] ?? (row.relayJobId ? workerOrigins.relay :
         row.parentSessionId || row.isSubagent ? workerOrigins.subagent : undefined);
       if (origin) summary.append(textElement('span', origin, 'worker-tag'));
-      if (viaProvider) summary.append(textElement('span', `via ${providerNames[viaProvider] ?? viaProvider}`, 'worker-tag'));
+      if (viaProvider) summary.append(textElement('span', `via ${providerDisplayName(viaProvider)}`, 'worker-tag'));
       const end = terminalStatuses.has(row.status) ? Date.parse(row.last.occurredAt) : Date.now();
       const started = Date.parse(row.startedAt);
       const elapsed = textElement('time', durationLabel(end - started), 'worker-elapsed');
@@ -218,7 +213,7 @@
     }
     if (row.detachedFromParent) {
       const parent = row.parentProvider ?? row.provider;
-      summary.append(textElement('span', `Detached from ${providerNames[parent] ?? parent}`, 'session-status'));
+      summary.append(textElement('span', `Detached from ${providerDisplayName(parent)}`, 'session-status'));
     }
     if (row.contextPercent !== undefined) {
       const context = textElement('span', `Ctx ${Math.round(row.contextPercent)}%`, 'session-status');
@@ -300,7 +295,7 @@
     }
     if (event.kind === 'quota.reset' || event.kind === 'quota.low') {
       const period = event.window === 'five-hour' ? '5-hour' : 'Weekly';
-      const pool = event.pool === 'gemini' ? 'Gemini' : event.pool === 'claude-gpt' ? 'Claude and GPT' : '';
+      const pool = Object.hasOwn(antigravityPools, event.pool) ? antigravityPools[event.pool] : undefined;
       const window = pool ? `${pool} ${period}` : period;
       if (event.kind === 'quota.reset') return `${window} scheduled reset`;
       const remaining = Math.round((100 - event.usedPercent) * 10) / 10;
@@ -315,7 +310,7 @@
   function showProviderActivity(element, provider) {
     const rows = sessions.filter(row => row.provider === provider);
     const active = rows.filter(row => row.status === 'active' || row.status === 'waiting').length;
-    const name = providerNames[provider];
+    const name = providerDisplayName(provider);
     if (active) element.textContent = `${active} active ${name} ${active === 1 ? 'session' : 'sessions'}`;
     else if (rows.length) element.textContent = `Last activity ${new Date(rows[0].last.occurredAt).toLocaleString()}`;
     else element.textContent = `Waiting for ${name} hook activity.`;
@@ -334,7 +329,7 @@
       const { event } = record;
       const item = document.createElement('li');
       const action = event.kind === 'agent.idle' ? 'Possible idle session' : eventName(event);
-      const name = providerNames[event.provider] ?? event.provider;
+      const name = providerDisplayName(event.provider);
       const account = (event.kind === 'quota.reset' || event.kind === 'quota.low') && event.accountLabel ? ` (${event.accountLabel})` : '';
       item.append(textElement('strong', `${name}${account} · ${action}`));
       const meta = textElement('div', `${outcomeNames[record.delivery] ?? record.delivery} · `, 'muted');

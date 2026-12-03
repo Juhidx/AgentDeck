@@ -14,8 +14,8 @@ import { CopilotAuth, readGhToken, readLocalCopilotToken } from '../runtime/quot
 import { CopilotQuotaCollector } from '../runtime/quotas/copilot';
 import { createQuotaCollectorRegistry } from '../runtime/quotas/registry';
 import { AntigravityHubSource } from '../runtime/sources/antigravity-source';
-import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult, quotaProviderNames,
-  summarizeQuotaWindows } from '../shared/quotas';
+import { PROVIDER_CATALOG } from '../shared/providers';
+import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult, summarizeQuotaWindows } from '../shared/quotas';
 import { AccountManager, autoSwitchBlock, claudeUsageEnabled, codexAccountsManagerStatus } from './account-manager';
 import { readEditorGitHubToken, signInToGitHub } from './copilot-auth';
 import { Dashboard } from './dashboard';
@@ -54,13 +54,13 @@ export function activate(context: vscode.ExtensionContext): void {
     codex: new CodexQuotaCollector({ enabled: () => vscode.workspace.getConfiguration('agentDeck.codex').get('fetchResetGrants', false) }),
     claude: new ClaudeQuotaCollector({ enabled: claudeUsageEnabled }),
     onFailure: provider => {
-      if (!disposed) output.appendLine(`${quotaProviderNames[provider]} quota refresh failed.`);
+      if (!disposed) output.appendLine(`${PROVIDER_CATALOG[provider].shortName} quota refresh failed.`);
     },
   });
   const vaults = createAccountVaultRegistry(undefined, warnAccountVault, antigravityVault);
   const runtimeSync = syncInstalledRuntime();
   const autoSwitch = new AutoSwitchCoordinator(vaults, provider => !disposed && !accounts.isBusy() && !autoSwitchBlock(provider),
-    provider => { if (!disposed) output.appendLine(`${quotaProviderNames[provider]} automatic account switch could not finish.`); });
+    provider => { if (!disposed) output.appendLine(`${PROVIDER_CATALOG[provider].shortName} automatic account switch could not finish.`); });
   const collectQuotas = (force: boolean) =>
     registry.collectWithSavedAccounts(force, (snapshot, history) => {
       if (!disposed) dashboard.update(snapshot, history);
@@ -75,7 +75,7 @@ export function activate(context: vscode.ExtensionContext): void {
         await runtimeSync.catch(() => null);
         await publishAutoSwitchAlert(event);
       } catch {
-        if (!disposed) output.appendLine(`${quotaProviderNames[provider]} automatic account switch alert could not be recorded.`);
+        if (!disposed) output.appendLine(`${PROVIDER_CATALOG[provider].shortName} automatic account switch alert could not be recorded.`);
       }
     }));
     const result = switched.length && !disposed ? await collectQuotas(false) : observed;
@@ -209,7 +209,7 @@ function quotaCards(result: QuotaRefreshResult): (ProfileQuotaCardSnapshot | Acc
     const accounts = result.accounts.filter(card => card.provider === snapshot.provider);
     if (accounts.some(card => card.isActive)) return accounts;
     return [
-      { ...snapshot, schemaVersion: 1, accountId: 'default', accountLabel: quotaProviderNames[snapshot.provider], isActive: true },
+      { ...snapshot, schemaVersion: 1, accountId: 'default', accountLabel: PROVIDER_CATALOG[snapshot.provider].shortName, isActive: true },
       ...accounts,
     ];
   });
@@ -219,7 +219,7 @@ function updateStatus(status: vscode.StatusBarItem, result: QuotaRefreshResult):
   const labels: string[] = [];
   const details: string[] = [];
   for (const snapshot of Object.values(result.profiles)) {
-    const name = quotaProviderNames[snapshot.provider];
+    const name = PROVIDER_CATALOG[snapshot.provider].shortName;
     const active = result.accounts.find(card => card.provider === snapshot.provider && card.isActive &&
       card.status === 'available' && card.source !== 'cached-inactive' && card.windows.length > 0);
     const windows = active?.windows ?? (snapshot.status === 'available' ? snapshot.windows : []);
@@ -235,7 +235,7 @@ function updateStatus(status: vscode.StatusBarItem, result: QuotaRefreshResult):
     }
   }
   for (const card of result.accounts) {
-    const label = `${quotaProviderNames[card.provider]} (${card.accountLabel})${card.isActive ? ' · Active' : ''}`;
+    const label = `${PROVIDER_CATALOG[card.provider].shortName} (${card.accountLabel})${card.isActive ? ' · Active' : ''}`;
     const summary = summarizeQuotaWindows(card.windows);
     const usage = summary.usedPercent !== null ? `${Math.round(summary.usedPercent)}% used` : card.windows.length ? 'Reset due' : 'Quota unavailable';
     const received = card.observedAt ? ` · ${new Date(card.observedAt).toLocaleString()}` : '';

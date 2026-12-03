@@ -1,9 +1,6 @@
-export type Provider = 'antigravity' | 'claude' | 'codex' | 'copilot' | 'cursor' | 'kimi';
-
-export function isProvider(value: unknown): value is Provider {
-  return value === 'antigravity' || value === 'claude' || value === 'codex' ||
-    value === 'copilot' || value === 'cursor' || value === 'kimi';
-}
+import { Provider } from './providers';
+export { isProvider } from './providers';
+export type { Provider } from './providers';
 
 export function relayJobIdentifier(value: unknown): string | undefined {
   if (typeof value === 'string' && /^[a-f0-9]{16}$/.test(value)) return value;

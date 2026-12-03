@@ -1,4 +1,6 @@
-export type AntigravityQuotaPool = 'gemini' | 'claude-gpt';
+import { AntigravityQuotaPool, isAntigravityQuotaPool, QuotaProvider } from './providers';
+export { isAntigravityQuotaPool, quotaPoolName } from './providers';
+export type { AntigravityQuotaPool, QuotaProvider } from './providers';
 
 export interface QuotaWindow {
   kind: 'primary' | 'secondary';
@@ -6,14 +8,6 @@ export interface QuotaWindow {
   durationMinutes: number | null;
   resetsAt: string | null;
   pool?: AntigravityQuotaPool;
-}
-
-export function isAntigravityQuotaPool(value: unknown): value is AntigravityQuotaPool {
-  return value === 'gemini' || value === 'claude-gpt';
-}
-
-export function quotaPoolName(pool: AntigravityQuotaPool): string {
-  return pool === 'gemini' ? 'Gemini' : 'Claude and GPT';
 }
 
 export function quotaSeriesKey(window: Pick<QuotaWindow, 'kind' | 'pool'>): string {
@@ -98,7 +92,6 @@ export type AntigravityQuotaSnapshot =
   | { provider: 'antigravity'; status: 'unavailable' | 'unreadable'; disabled?: true };
 
 export type UsageQuotaSnapshot = CodexQuotaSnapshot | ClaudeQuotaSnapshot | CopilotQuotaSnapshot | AntigravityQuotaSnapshot;
-export type QuotaProvider = UsageQuotaSnapshot['provider'];
 export type QuotaProviderSnapshot<P extends QuotaProvider> = Extract<UsageQuotaSnapshot, { provider: P }>;
 export type QuotaSnapshots = { [P in QuotaProvider]: QuotaProviderSnapshot<P> };
 
@@ -135,10 +128,6 @@ export interface SavedQuotasUpdate {
   cards: (AccountQuotaCardSnapshot & { pace?: Partial<Record<string, QuotaPace>> })[];
   updatedAt: string;
 }
-
-export const quotaProviderNames = {
-  codex: 'Codex', claude: 'Claude', copilot: 'Copilot', antigravity: 'Antigravity',
-} satisfies Record<QuotaProvider, string>;
 
 export interface QuotaSample {
   kind: QuotaWindow['kind'];

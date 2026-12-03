@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import { object } from '../runtime/files';
 import { titleKey } from '../runtime/session-titles';
-import { AccountPanelMessage } from '../shared/accounts';
+import { AccountPanelMessage, multiAccountProviders } from '../shared/accounts';
+import { PROVIDER_CATALOG } from '../shared/providers';
 import { AccountQuotaCardSnapshot, QuotaPace, QuotaSample, SavedQuotasUpdate, UsageQuotaSnapshot,
   calculateQuotaPace, quotaSeriesKey } from '../shared/quotas';
 import { ActivityPanel } from './activity';
@@ -170,6 +171,11 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
 }
 
 function dashboardHtml(source: string, script: string, accounts: string, activity: string, style: string): string {
+  const providerData = encodeURIComponent(JSON.stringify(PROVIDER_CATALOG));
+  const accountButtons = multiAccountProviders.map((provider, index) =>
+    `<button type="button" data-provider="${provider}" aria-pressed="${index === 0}">${PROVIDER_CATALOG[provider].name}</button>`).join('\n');
+  const liveButtons = Object.values(PROVIDER_CATALOG).map(({ id, name, shortName }) =>
+    `<button type="button" data-provider="${id}" aria-pressed="false">${id === 'copilot' ? shortName : name}</button>`).join('\n');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -182,7 +188,7 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
   <script src="${activity}" defer></script>
   <title>AgentDeck</title>
 </head>
-<body>
+<body data-provider-catalog="${providerData}">
   <nav role="tablist" aria-label="AgentDeck sections">
     <button id="tab-quotas" type="button" role="tab" aria-controls="quotas" aria-selected="true">Quotas</button>
     <button id="tab-live" type="button" role="tab" aria-controls="live" aria-selected="false" tabindex="-1">Live <span id="live-count" class="badge" hidden></span></button>
@@ -197,35 +203,33 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
           <button id="open-accounts" class="account-control" type="button" aria-controls="accounts-panel" aria-expanded="false">Accounts</button>
         </div></header>
         <p id="refresh-feedback" class="muted" role="status" hidden></p>
-        <h3>Codex</h3>
+        <h3>${PROVIDER_CATALOG.codex.name}</h3>
         <div id="codex-saved-quotas" class="saved-quotas"></div>
         <h4 id="codex-profile-heading" hidden>Local profile</h4>
         <div id="quota-reading">Reading local session logs…</div>
-        <h3>Claude Code</h3>
+        <h3>${PROVIDER_CATALOG.claude.name}</h3>
         <div id="claude-saved-quotas" class="saved-quotas"></div>
         <h4 id="claude-profile-heading" hidden>Local profile</h4>
         <div id="claude-quota-reading">Reading local status line data…</div>
         <section id="copilot-quota" aria-labelledby="copilot-heading" hidden>
-          <h3 id="copilot-heading">GitHub Copilot</h3>
+          <h3 id="copilot-heading">${PROVIDER_CATALOG.copilot.name}</h3>
           <div id="copilot-quota-reading"></div>
         </section>
         <section id="antigravity-quota" aria-labelledby="antigravity-heading" hidden>
-          <h3 id="antigravity-heading">Antigravity</h3>
+          <h3 id="antigravity-heading">${PROVIDER_CATALOG.antigravity.name}</h3>
           <div id="antigravity-saved-quotas" class="saved-quotas"></div>
           <h4 id="antigravity-profile-heading" hidden>Local profile</h4>
           <div id="antigravity-quota-reading"></div>
         </section>
-        <h3>Cursor</h3>
-        <p id="cursor-activity" class="muted">Waiting for Cursor hook activity.</p>
-        <h3>Kimi Code</h3>
-        <p id="kimi-activity" class="muted">Waiting for Kimi Code hook activity.</p>
+        <h3>${PROVIDER_CATALOG.cursor.name}</h3>
+        <p id="cursor-activity" class="muted">Waiting for ${PROVIDER_CATALOG.cursor.name} hook activity.</p>
+        <h3>${PROVIDER_CATALOG.kimi.name}</h3>
+        <p id="kimi-activity" class="muted">Waiting for ${PROVIDER_CATALOG.kimi.name} hook activity.</p>
       </div>
       <section id="accounts-panel" aria-labelledby="accounts-heading" hidden>
         <header><h2 id="accounts-heading">Accounts</h2><button id="back-to-quotas" class="account-control" type="button">Back to Quotas</button></header>
         <div id="account-providers" class="filters" role="group" aria-label="Account provider">
-          <button type="button" data-provider="codex" aria-pressed="true">Codex</button>
-          <button type="button" data-provider="claude" aria-pressed="false">Claude Code</button>
-          <button type="button" data-provider="antigravity" aria-pressed="false">Antigravity</button>
+          ${accountButtons}
         </div>
         <div class="account-toolbar">
           <button id="sign-in-codex" class="account-control" type="button">Add via OAuth…</button>
@@ -277,13 +281,7 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
       <header><h2>Sessions</h2><button type="button" id="title-settings">Chat title settings</button></header>
       <div class="filters" id="live-filter" role="group" aria-label="Filter sessions by provider">
         <button type="button" data-provider="all" aria-pressed="true">All</button>
-        <button type="button" data-provider="codex" aria-pressed="false">Codex</button>
-        <button type="button" data-provider="claude" aria-pressed="false">Claude Code</button>
-        <button type="button" data-provider="antigravity" aria-pressed="false">Antigravity</button>
-        <button type="button" data-provider="copilot" aria-pressed="false">Copilot</button>
-        <button type="button" data-provider="cursor" aria-pressed="false">Cursor</button>
-        <button type="button" data-provider="kimi" aria-pressed="false">Kimi Code</button>
-        <button type="button" data-provider="shell" aria-pressed="false">Shell</button>
+        ${liveButtons}
       </div>
       <div id="live-sessions">Reading local events…</div>
       <p id="live-feedback" class="muted" role="status" hidden></p>

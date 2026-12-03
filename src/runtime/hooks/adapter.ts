@@ -1,10 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
 import { AgentEvent, eventIdentifier } from '../../shared/events';
+import { NativeHookProvider } from '../../shared/providers';
 import { FileSnapshot, json, object, RuntimeError } from '../files';
 import { workspaceLabel } from '../project-label';
 
 export type GroupedHookProvider = 'codex' | 'claude';
-export type HookProvider = GroupedHookProvider | 'antigravity' | 'cursor' | 'kimi';
+export type HookProvider = NativeHookProvider;
 export type HookMode = 'plan' | 'apply' | 'remove';
 export type LegacyHookOwner = 'Frenemy' | 'Notifier';
 export type HookOwner = 'AgentDeck' | LegacyHookOwner;

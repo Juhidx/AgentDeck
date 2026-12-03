@@ -1,4 +1,5 @@
 const vscode = acquireVsCodeApi();
+const dashboardProviders = JSON.parse(decodeURIComponent(document.body.dataset.providerCatalog));
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 const quotaReading = document.getElementById('quota-reading');
 const claudeReading = document.getElementById('claude-quota-reading');
@@ -14,13 +15,21 @@ const savedQuotaProviders = [
   { provider: 'claude', container: document.getElementById('claude-saved-quotas'), heading: document.getElementById('claude-profile-heading') },
   { provider: 'antigravity', container: document.getElementById('antigravity-saved-quotas'), heading: antigravityProfileHeading },
 ];
-const antigravityPools = { gemini: 'Gemini', 'claude-gpt': 'Claude and GPT' };
+const antigravityPools = dashboardProviders.antigravity.pools;
 let antigravityAccountCount = 0;
 let antigravityHasActiveAccount = false;
 const selectedConversations = new Map();
 const contextSnapshots = new Map();
 const contextTitles = new Map();
 const accountPanel = new AccountPanel(vscode, requestQuotaRefresh);
+
+function providerPresentation(id) {
+  if (Object.hasOwn(dashboardProviders, id)) return dashboardProviders[id];
+}
+
+function providerDisplayName(id) {
+  return providerPresentation(id)?.name ?? id;
+}
 
 function selectTab(selected, focus = false) {
   for (const tab of tabs) {
@@ -305,7 +314,7 @@ function renderAntigravityQuota(snapshot) {
   }
   const restoreFocus = antigravityReading.contains(document.activeElement) && document.activeElement?.matches('.conversation-context select');
   if (antigravityHasActiveAccount && snapshot.context) {
-    antigravityReading.replaceChildren(renderConversationContext(snapshot.context, 'antigravity', 'Antigravity'));
+    antigravityReading.replaceChildren(renderConversationContext(snapshot.context, 'antigravity', providerDisplayName('antigravity')));
     if (restoreFocus) antigravityReading.querySelector('.conversation-context select')?.focus();
     return;
   }
@@ -322,7 +331,7 @@ function renderAntigravityQuota(snapshot) {
   const source = snapshot.source === 'cli' ? ' from Antigravity CLI' : '';
   observed.textContent = `Last received${source} ${new Date(snapshot.observedAt).toLocaleString()}`;
   if (!groups.length) groups.push('Quota usage is unavailable from the local Antigravity hub.');
-  if (snapshot.context) groups.push(renderConversationContext(snapshot.context, 'antigravity', 'Antigravity'));
+  if (snapshot.context) groups.push(renderConversationContext(snapshot.context, 'antigravity', providerDisplayName('antigravity')));
   antigravityReading.replaceChildren(...groups, observed);
   if (restoreFocus) antigravityReading.querySelector('.conversation-context select')?.focus();
 }
@@ -351,7 +360,8 @@ function renderQuotaSnapshot(snapshot) {
       message.textContent = 'Subscription limit readings are unavailable.';
       sections.push(message);
     }
-    sections.push(codex ? renderConversationContext(snapshot.context, 'codex', 'Codex') : renderContext(snapshot.context, 'Claude Code'));
+    const name = providerDisplayName(snapshot.provider);
+    sections.push(codex ? renderConversationContext(snapshot.context, 'codex', name) : renderContext(snapshot.context, name));
   }
   container.replaceChildren(...sections, observed);
   if (restoreFocus) container.querySelector('.conversation-context select')?.focus();

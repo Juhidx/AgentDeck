@@ -1,11 +1,13 @@
+import { PROVIDER_CATALOG } from './providers';
+
 export type DesktopRestartMode = 'off' | 'manual' | 'auto';
 
 export function isDesktopRestartMode(value: unknown): value is DesktopRestartMode {
   return value === 'off' || value === 'manual' || value === 'auto';
 }
-export const fileAccountProviders = ['codex', 'claude'] as const;
+export const fileAccountProviders = Object.values(PROVIDER_CATALOG).filter(provider => provider.accounts === 'file').map(provider => provider.id);
 export type FileAccountProvider = typeof fileAccountProviders[number];
-export const multiAccountProviders = [...fileAccountProviders, 'antigravity'] as const;
+export const multiAccountProviders = Object.values(PROVIDER_CATALOG).filter(provider => provider.accounts !== false).map(provider => provider.id);
 export type MultiAccountProvider = typeof multiAccountProviders[number];
 
 export interface AutoSwitchPolicy {
