@@ -302,6 +302,20 @@ test('runtime install and extension sync repair corrupt installation pointers wi
   const runtime = join(env.AGENTDECK_HOME, 'runtime');
   const pointer = join(runtime, 'current.json');
   const initial = success(run(env, 'runtime', 'install'));
+  const releases = join(runtime, 'releases');
+  const staleStage = join(releases, '.staged-A123bc');
+  const freshStage = join(releases, '.staged-B123cd');
+  const linkedStage = join(releases, '.staged-C123de');
+  const staleTemp = join(runtime, '.agentdeck-00000000-0000-4000-8000-000000000001.tmp');
+  const eventTempDir = join(env.AGENTDECK_HOME, '.tmp');
+  const staleEventTemp = join(eventTempDir, basename(staleTemp));
+  const unrelated = join(runtime, '.agentdeck-user.tmp');
+  await Promise.all([staleStage, freshStage, eventTempDir].map(path => fs.mkdir(path)));
+  const release = join(releases, initial.release);
+  await fs.symlink(release, linkedStage, process.platform === 'win32' ? 'junction' : 'dir');
+  await Promise.all([staleTemp, staleEventTemp, unrelated].map(path => fs.writeFile(path, 'fixture')));
+  const stale = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  await Promise.all([staleTemp, staleEventTemp, staleStage, unrelated].map(path => fs.utimes(path, stale, stale)));
   const damaged = ['broken JSON', '{"release":"invalid"}', '[]', 'null'];
   for (const [index, content] of damaged.entries()) {
     await fs.writeFile(pointer, content);
@@ -310,6 +324,8 @@ test('runtime install and extension sync repair corrupt installation pointers wi
     assert.deepEqual(await readJson(pointer), initial);
   }
   const copies = (await fs.readdir(runtime)).filter(name => /^current\.json\.corrupt-\d+$/.test(name)).sort();
+  for (const path of [staleTemp, staleEventTemp, staleStage]) await assert.rejects(fs.lstat(path), { code: 'ENOENT' });
+  for (const path of [freshStage, unrelated, linkedStage, release]) await fs.lstat(path);
   assert.deepEqual(await Promise.all(copies.map(name => fs.readFile(join(runtime, name), 'utf8'))), damaged.slice(1));
   if (process.platform !== 'win32') {
     for (const name of copies) assert.equal((await fs.stat(join(runtime, name))).mode & 0o077, 0);
@@ -492,6 +508,36 @@ test('Claude uninstall preserves permissions, third-party handlers, and matchers
   assert.match(run(env, 'hooks', 'rollback', 'claude', applied.backup).stderr, /changed after this backup/);
   success(run(env, 'hooks', 'remove', 'claude'));
   assert.deepEqual(await readJson(path), { ...source, model: 'user-change' });
+});
+
+test('hook migrations retain the latest 25 backups and keep the latest edit reversible', async t => {
+  const { env } = await temporaryHomes(t);
+  success(run(env, 'runtime', 'install'));
+  const directory = join(env.AGENTDECK_HOME, 'hook-backups');
+  const config = join(env.CLAUDE_CONFIG_DIR, 'settings.json');
+  const original = '{"model":"fixture"}\n';
+  await fs.writeFile(config, original);
+  await fs.mkdir(directory);
+  const ids = Array.from({ length: 26 }, (_, index) =>
+    `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`);
+  const stale = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  const scratch = join(directory, `.agentdeck-${ids[0]}.tmp`);
+  await fs.writeFile(scratch, 'interrupted write');
+  await fs.utimes(scratch, stale, stale);
+  for (const [index, id] of ids.entries()) {
+    const path = join(directory, `${id}.json`);
+    const time = new Date(stale.getTime() + index * 1000);
+    await fs.writeFile(path, '{}');
+    await fs.utimes(path, time, time);
+  }
+  await fs.writeFile(join(directory, 'keep.json'), '{}');
+
+  const applied = success(run(env, 'hooks', 'apply', 'claude'));
+  const retained = (await fs.readdir(directory)).sort();
+  assert.deepEqual(retained, [...ids.slice(2).map(id => `${id}.json`), `${applied.backup}.json`, 'keep.json'].sort());
+  assert.match(run(env, 'hooks', 'rollback', 'claude', ids[0]).stderr, /latest 25/);
+  success(run(env, 'hooks', 'rollback', 'claude', applied.backup));
+  assert.equal(await fs.readFile(config, 'utf8'), original);
 });
 
 test('a failed or contended migration leaves the config intact and retains a backup', async t => {

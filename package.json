@@ -29,16 +29,6 @@
   "bin": {
     "agentdeck": "./dist/runtime/cli.js"
   },
-  "files": [
-    "dist/extension",
-    "dist/runtime",
-    "dist/shared",
-    "media",
-    "docs/SOURCE-BASELINE.md",
-    "docs/HOOK-MIGRATION.md",
-    "LICENSE",
-    "THIRD-PARTY-NOTICES.md"
-  ],
   "activationEvents": [
     "onStartupFinished"
   ],
@@ -168,7 +158,7 @@
     "test:fast": "node scripts/test.cjs",
     "vscode:prepublish": "npm run build",
     "package:vsix": "vsce package --no-dependencies --out dist/agentdeck.vsix",
-    "package:runtime": "npm run build && npm pack --pack-destination dist",
+    "package:runtime": "npm run build && node scripts/package-runtime.cjs",
     "verify:packages": "node scripts/verify-packages.cjs"
   },
   "devDependencies": {

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { tempDirectory } = require('./helpers/fixture.cjs');
 const { execFile, spawnSync } = require('node:child_process');
-const { lstat, mkdir, readdir, readFile, rename, rm, symlink, writeFile } = require('node:fs/promises');
+const { lstat, mkdir, readdir, readFile, rename, rm, symlink, utimes, writeFile } = require('node:fs/promises');
 
 const { dirname, join } = require('node:path');
 const { test } = require('node:test');
@@ -111,6 +111,14 @@ test('Codex browser sign-in saves through the CLI without replacing the active l
   const current = codexCredentials('fixture-active-token', 'current-user');
   await writeFile(codexAuth, current);
   const active = fromCli(run('import', 'codex'));
+  const directory = accountDir('codex');
+  const abandoned = join(directory, '.codex-login-ABC123');
+  const recent = join(directory, '.codex-login-DEF456');
+  const unrelated = join(directory, '.codex-login-not-a-profile');
+  await Promise.all([abandoned, recent, unrelated].map(path => mkdir(path, { mode: 0o700 })));
+  await writeFile(join(abandoned, 'auth.json'), codexCredentials('fixture-abandoned-token'), { mode: 0o600 });
+  const stale = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  await Promise.all([abandoned, unrelated].map(path => utimes(path, stale, stale)));
   const binary = join(root, process.platform === 'win32' ? 'codex.exe' : 'codex');
   const launcher = join(root, 'stub-codex-launch.cjs');
   const browser = join(root, 'stub-browser-sign-in.cjs');
@@ -178,13 +186,13 @@ test('Codex browser sign-in saves through the CLI without replacing the active l
     duplicate = signIn();
   }
   assert.deepEqual(fromCli(duplicate), { status: 'already-saved' });
-  const directory = accountDir('codex');
   assert.equal(await readFile(join(directory, 'secrets', result.account.accountId + '.json'), 'utf8'), content);
   assert.equal(await readFile(codexAuth, 'utf8'), current);
   assert.equal(fromCli(run('list', 'codex')).activeAccountId, active.accountId);
   const index = await readFile(join(directory, 'index.json'), 'utf8');
   assert.doesNotMatch(added.stdout + added.stderr + index, /fixture-.*token|browser-user/);
-  assert.deepEqual((await readdir(directory)).filter(name => name.includes('login')), []);
+  assert.deepEqual((await readdir(directory)).filter(name => name.includes('login')).sort(),
+    ['.codex-login-DEF456', '.codex-login-not-a-profile']);
 });
 
 test('cancelling Codex browser onboarding discards credentials and releases the cross-process login lock', async t => {

@@ -1,0 +1,12 @@
+**
+!LICENSE
+!THIRD-PARTY-NOTICES.md
+!docs/HOOK-MIGRATION.md
+!docs/SOURCE-BASELINE.md
+!dist/extension/**/*.js
+!dist/runtime/**/*.js
+!dist/runtime/vendor/smol-toml/LICENSE
+!dist/shared/**/*.js
+!media/*.css
+!media/*.js
+!media/*.svg

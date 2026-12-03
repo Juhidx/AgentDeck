@@ -50,7 +50,8 @@ Remove deletes AgentDeck entries. Rollback restores the previous bytes using
 the backup ID returned by apply or remove. It skips restoration if the current
 file differs from the result of that operation. Backups live under
 `AGENTDECK_HOME/hook-backups` and contain the original config, which may hold
-private settings. Keep them local. AgentDeck reclaims locks from processes it
+private settings. AgentDeck retains the latest 25 hook backups across providers.
+Keep them local. AgentDeck reclaims locks from processes it
 can verify have exited. For an unreadable lock, check its owner before clearing it.
 
 ## Local state

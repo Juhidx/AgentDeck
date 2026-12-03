@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { access, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { atomicTempName, recursiveCleanup, sweepStaleArtifacts } from './artifact-cleanup';
 import { runtimeChildEnv } from './child-environment';
 import { pathDirectories } from './executables';
 import { errorCode, fingerprint, hash, json, readSnapshot, renameWithRetry, RuntimeError, writeAtomically } from './files';
@@ -85,6 +86,12 @@ export async function installRuntime(node: string, home = agentDeckHome(), onlyU
     if (active?.release !== release || active.node !== installedNode) {
       await writeAtomically(join(runtime, 'current.json'), json(installation));
     }
+    // The install lock covers release stages and install writes. The event staging
+    // directory can have concurrent publishers, so only sweep long-idle temp files.
+    await Promise.all([
+      sweepStaleArtifacts(releases, /^\.staged-[a-zA-Z0-9]{6}$/, 'directory'),
+      ...[home, runtime, join(home, '.tmp')].map(directory => sweepStaleArtifacts(directory, atomicTempName, 'file')),
+    ].map(cleanup => cleanup.catch(() => undefined)));
     await pruneReleases(releases, new Set([release, active?.release])).catch(() => undefined);
     return installation;
   }, { retries: 5, sweepStaging: true });
@@ -124,7 +131,7 @@ async function publishRelease(destination: string, files: Array<[string, Buffer]
     await writeFile(join(stage, 'package.json'), json({ version }), { mode: 0o600 });
     await renameWithRetry(stage, destination);
   } finally {
-    await rm(stage, { recursive: true, force: true });
+    await rm(stage, recursiveCleanup);
   }
 }
 

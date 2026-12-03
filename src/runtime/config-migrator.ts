@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, unlink } from 'node:fs/promises';
+import { lstat, mkdir, readFile, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { atomicTempName, sweepStaleArtifacts } from './artifact-cleanup';
 import {
-  errorCodeSuffix, FileSnapshot, fingerprint, hash, json, object, readSnapshot, RuntimeError, writeAtomically,
+  errorCode, errorCodeSuffix, FileSnapshot, fingerprint, hash, json, localDirectory, object,
+  readSnapshot, RuntimeError, writeAtomically,
 } from './files';
 import { withFileLock } from './locks';
 
@@ -10,6 +12,9 @@ interface ConfigUpdate<T> {
   result: T;
   content?: string | Buffer;
 }
+
+const backupIdFormat = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const retainedBackups = 25;
 
 /** Publishes a planned config revision under a lock and preserves the previous bytes for rollback. */
 export class ConfigFileMigrator {
@@ -30,33 +35,44 @@ export class ConfigFileMigrator {
       const backup = randomUUID();
       const directory = this.backupDirectory();
       await mkdir(directory, { recursive: true, mode: 0o700 });
-      await writeAtomically(join(directory, `${backup}.json`), json({
-        path,
-        before: before.content?.toString('base64') ?? null,
-        mode: before.mode,
-        after: hash(content),
-      }), { createOnly: true });
+      // Configs can have different write locks but share the same backup directory.
+      // Serialize backup publication and retention so pruning cannot race another update.
+      return withFileLock(join(directory, '.retention.lock'), async () => {
+        await writeAtomically(join(directory, `${backup}.json`), json({
+          path,
+          before: before.content?.toString('base64') ?? null,
+          mode: before.mode,
+          after: hash(content),
+        }), { createOnly: true });
 
-      try {
-        await this.replaceConfig(path, before, content, before.mode);
-      } catch (error) {
-        // Keep the backup for inspection if publishing fails.
-        const detail = error instanceof RuntimeError ? ` ${error.message}` : '';
-        throw new RuntimeError(`${this.configKind} config could not be updated${errorCodeSuffix(error)}. Backup ${backup}.${detail}`);
-      }
-      return { result, backup };
+        try {
+          await this.replaceConfig(path, before, content, before.mode);
+        } catch (error) {
+          // Keep the backup for inspection if publishing fails.
+          const detail = error instanceof RuntimeError ? ` ${error.message}` : '';
+          throw new RuntimeError(`${this.configKind} config could not be updated${errorCodeSuffix(error)}. Backup ${backup}.${detail}`);
+        } finally {
+          await this.pruneBackups(directory, backup).catch(() => undefined);
+          await sweepStaleArtifacts(directory, atomicTempName, 'file').catch(() => undefined);
+        }
+        return { result, backup };
+      }, { waitMs: 2000, verifyOwnerIdentity: true });
     }, { retries: 5 });
   }
 
   validateBackupId(id: string): void {
-    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) {
+    if (!backupIdFormat.test(id)) {
       throw new RuntimeError(`Invalid ${this.configKind.toLowerCase()} backup ID.`);
     }
   }
 
   async rollback(path: string, id: string): Promise<void> {
     this.validateBackupId(id);
-    const record = object(JSON.parse(await readFile(join(this.backupDirectory(), `${id}.json`), 'utf8')));
+    const bytes = await readFile(join(this.backupDirectory(), `${id}.json`), 'utf8').catch(error => {
+      if (errorCode(error) === 'ENOENT') throw new RuntimeError(`${this.configKind} backup was not found. Only the latest ${retainedBackups} are retained.`);
+      throw error;
+    });
+    const record = object(JSON.parse(bytes));
     if (record?.path !== path || (record.before !== null && typeof record.before !== 'string') ||
         typeof record.after !== 'string' || typeof record.mode !== 'number' || !Number.isInteger(record.mode) ||
         record.mode < 0 || record.mode > 0o777) {
@@ -71,6 +87,23 @@ export class ConfigFileMigrator {
       }
       await this.replaceConfig(path, current, content, mode);
     }, { retries: 5 });
+  }
+
+  private async pruneBackups(directory: string, newest: string): Promise<void> {
+    if (!(await lstat(directory)).isDirectory()) return;
+    const backups: Array<{ path: string; createdAt: number }> = [];
+    for (const entry of await localDirectory(directory)) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const id = entry.name.slice(0, -5);
+      if (id === newest || !backupIdFormat.test(id)) continue;
+      const path = join(directory, entry.name);
+      const info = await lstat(path).catch(() => undefined);
+      if (info?.isFile()) backups.push({ path, createdAt: info.mtimeMs });
+    }
+    backups.sort((left, right) => right.createdAt - left.createdAt || left.path.localeCompare(right.path));
+    for (const { path } of backups.slice(retainedBackups - 1)) {
+      await unlink(path).catch(() => undefined);
+    }
   }
 
   private async replaceConfig(path: string, before: FileSnapshot, content: string | Buffer | null, mode: number): Promise<void> {
