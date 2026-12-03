@@ -759,7 +759,8 @@ async function verifyAccountPanel(extension, provider, authPath) {
   let importFile;
   let confirmation;
   let refreshes = 0;
-  const manager = new AccountManager(createAccountVaultRegistry(), async () => {
+  const vaults = createAccountVaultRegistry();
+  const manager = new AccountManager(vaults, async () => {
     await vscode.commands.executeCommand('agentDeck.refreshAll');
     refreshes++;
   }, message => dashboard.publishAccountMessage(message), {
@@ -838,6 +839,23 @@ async function verifyAccountPanel(extension, provider, authPath) {
     };
     const original = await readFile(authPath, 'utf8');
     const initial = await read();
+    await send({ type: 'accounts:read', requestId: 'invalid' });
+    assert.deepEqual(updates.at(-1), { type: 'accounts:readRejected' });
+    const vault = vaults.find(provider);
+    const list = vault.list;
+    const requestId = randomUUID();
+    const beforeFailure = updates.length;
+    try {
+      vault.list = async () => { throw Object.assign(new Error('private-fixture-path'), { code: 'EACCES' }); };
+      await send({ type: 'accounts:read', requestId });
+    } finally {
+      vault.list = list;
+    }
+    assert.deepEqual(updates.slice(beforeFailure), [{
+      type: 'accounts:details', status: 'unavailable', provider, requestId,
+      message: 'Could not read saved accounts. Use Refresh All to try again.', code: 'EACCES',
+    }]);
+    assert.deepEqual((await read()).accounts, initial.accounts);
     await action('restore', { backupId: '../invalid' });
     assert.deepEqual(updates.at(-1), { type: 'accounts:busy', busy: false });
     assert.deepEqual(updates.at(-2), { type: 'ui:feedback', scope: 'accounts', level: 'error', message: 'Invalid account request.' });

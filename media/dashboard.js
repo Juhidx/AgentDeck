@@ -133,6 +133,7 @@ window.addEventListener('message', ({ data: message }) => {
   switch (message?.type) {
     case 'accounts:busy':
     case 'accounts:details':
+    case 'accounts:readRejected':
     case 'accounts:changed':
     case 'accounts:policySaved':
       accountPanel.handle(message);

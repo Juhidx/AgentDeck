@@ -100,10 +100,15 @@ class AccountPanel {
 
   handle(message) {
     if (message.type === 'ui:feedback') {
-      if (message.requestId && (message.requestId !== this.#readId || this.#panel.hidden)) return;
       const target = this.#panel.hidden ? this.#overviewFeedback : this.#actionFeedback;
       target.textContent = feedbackText(message);
       target.hidden = false;
+      return;
+    }
+    if (message.type === 'accounts:readRejected') {
+      if (this.#panel.hidden || !this.#readId) return;
+      this.#readId = undefined;
+      this.#detailsFeedback.textContent = 'Could not read saved accounts. Use Refresh All to try again.';
       return;
     }
     if (message.type === 'accounts:policySaved') {
@@ -121,8 +126,9 @@ class AccountPanel {
       return;
     }
     if (message.requestId !== this.#readId || message.provider !== this.#provider || this.#panel.hidden) return;
+    this.#readId = undefined;
     if (message.status !== 'available') {
-      this.#detailsFeedback.textContent = 'Could not read saved accounts. Use Refresh All to try again.';
+      this.#detailsFeedback.textContent = feedbackText(message);
       this.#showAccounts([]);
       this.#showBackups([]);
       this.#showPolicy();

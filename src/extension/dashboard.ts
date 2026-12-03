@@ -58,7 +58,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     const request = parseWebviewMessage(input);
     if (request?.type === 'ready') {
       this.viewReady = true;
-      if (request.tab) this.activity.selectTab(request.tab);
+      this.activity.selectTab(request.tab ?? 'quotas');
       this.sendSnapshot();
       this.activity.setVisible(view.visible);
       return;
@@ -100,7 +100,9 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private rejectRequest(type: unknown): void {
     if (type === 'alerts:saveSettings') {
       this.post(errorFeedback('alerts:settings', 'Could not save invalid alert settings.'));
-    } else if (type === 'accounts:action' || type === 'accounts:patchPolicy' || type === 'accounts:read') {
+    } else if (type === 'accounts:read') {
+      this.post({ type: 'accounts:readRejected' });
+    } else if (type === 'accounts:action' || type === 'accounts:patchPolicy') {
       this.post(errorFeedback('accounts', 'Invalid account request.'));
       this.post({ type: 'accounts:busy', busy: this.accountActionBusy });
     }

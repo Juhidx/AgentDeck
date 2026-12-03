@@ -144,8 +144,8 @@ export class AccountManager implements vscode.Disposable {
         ...(state.lockUntil && { lockUntil: state.lockUntil }), ...(block && { autoSwitchBlock: block }),
       });
     } catch (error) {
-      this.publish({ ...identified, status: 'unavailable' });
-      this.publish({ ...errorFeedback('accounts', 'Could not read saved accounts.', error), requestId });
+      const { message, code } = errorFeedback('accounts', 'Could not read saved accounts. Use Refresh All to try again.', error);
+      this.publish({ ...identified, status: 'unavailable', message, ...(code && { code }) });
     }
   }
 

@@ -63,11 +63,12 @@ export type AccountPanelMessage =
   | ({ type: 'accounts:details'; provider: MultiAccountProvider; requestId: string } & (
     { status: 'available'; accounts: AccountSummary[]; backups: AccountBackupSummary[];
       policy: AutoSwitchPolicy; lockUntil?: string; autoSwitchBlock?: string } |
-    { status: 'unavailable' }
+    { status: 'unavailable'; message: string; code?: string }
   ))
+  | { type: 'accounts:readRejected' }
   | { type: 'accounts:busy'; busy: boolean }
   | { type: 'accounts:changed' | 'accounts:policySaved'; provider: FileAccountProvider }
-  | (UiFeedback<'accounts'> & { requestId?: string });
+  | UiFeedback<'accounts'>;
 
 export interface SavedQuotasUpdate {
   type: 'quotas:update';
