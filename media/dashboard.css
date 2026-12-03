@@ -51,7 +51,7 @@ h2 {
   margin: 0 0 0.7rem;
 }
 
-#refresh, #save-alerts, #title-settings, .filters button, .account-control {
+#refresh, #save-alerts, #title-settings, .filters button, .account-control, .live-control {
   background: var(--vscode-button-secondaryBackground);
   color: var(--vscode-button-secondaryForeground);
   border: 1px solid var(--vscode-button-border, transparent);
@@ -59,7 +59,7 @@ h2 {
 }
 
 #refresh:not(:disabled):hover, #save-alerts:not(:disabled):hover, #title-settings:hover, .filters button:hover,
-.account-control:hover:not(:disabled):not([aria-disabled="true"]) {
+.account-control:hover:not(:disabled):not([aria-disabled="true"]), .live-control:hover {
   background: var(--vscode-button-secondaryHoverBackground);
 }
 
@@ -286,6 +286,7 @@ progress {
   border-inline-start: 2px solid var(--vscode-focusBorder, var(--vscode-panel-border));
 }
 .worker-card { padding: 0.3rem 0; }
+.worker-rail > .session-list > li:first-child > .worker-card { border-top: 0; }
 .worker-card > summary > .worker-provider { margin-inline-end: 0.3rem; }
 .worker-card > summary > :is(.worker-tag, .worker-elapsed, .worker-action) { margin-inline-start: 0.35rem; }
 .worker-card > summary > .session-id { display: none; }

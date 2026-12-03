@@ -6,7 +6,7 @@ const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout } = require('node:timers/promises');
-const { sessionRows } = require('../dist/shared/sessions');
+const { dismissibleAt, sessionRows } = require('../dist/shared/sessions');
 const { liveWorkerTree } = require('../dist/shared/live-tree');
 const { readAlerts } = require('../dist/runtime/alerts/store');
 const { claimAlert, routeAgentEvent } = require('../dist/runtime/alerts/router');
@@ -32,6 +32,21 @@ function runCli(env, ...args) {
   assert.ifError(child.error);
   assert.equal(child.status, 0, child.stderr);
   return JSON.parse(child.stdout);
+}
+
+function activityPanel(t, env, ...args) {
+  const keys = ['AGENTDECK_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'ANTIGRAVITY_HOME', 'FLEET_DIR'];
+  const original = keys.map(key => [key, process.env[key]]);
+  for (const key of keys) process.env[key] = env[key];
+  const panel = new ActivityPanel(...args);
+  t.after(() => {
+    panel.setVisible(false);
+    for (const [key, value] of original) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  return panel;
 }
 
 function hook(program, env, provider, input) {
@@ -170,15 +185,8 @@ test('launcher applies alert policy and starts exactly one detached delivery wit
 
 test('dashboard activity refreshes on new events and persists only changed alert settings', async t => {
   const { home, env } = await tempHome(t);
-  const previous = process.env.AGENTDECK_HOME;
-  process.env.AGENTDECK_HOME = home;
   const messages = [];
-  const panel = new ActivityPanel(message => messages.push(message));
-  t.after(() => {
-    panel.setVisible(false);
-    if (previous === undefined) delete process.env.AGENTDECK_HOME;
-    else process.env.AGENTDECK_HOME = previous;
-  });
+  const panel = activityPanel(t, env, message => messages.push(message));
   panel.setVisible(true);
   panel.selectTab('alerts');
   await eventually(() => messages.find(message => message.type === 'alerts'));
@@ -199,15 +207,8 @@ test('dashboard activity refreshes on new events and persists only changed alert
 
 test('Live dismisses a completed row until a new turn and preserves the hook timeline', async t => {
   const { home, env } = await tempHome(t);
-  const previous = process.env.AGENTDECK_HOME;
-  process.env.AGENTDECK_HOME = home;
   const messages = [];
-  const panel = new ActivityPanel(message => messages.push(message), () => [env.ANTIGRAVITY_HOME], { read: async () => [] });
-  t.after(() => {
-    panel.setVisible(false);
-    if (previous === undefined) delete process.env.AGENTDECK_HOME;
-    else process.env.AGENTDECK_HOME = previous;
-  });
+  const panel = activityPanel(t, env, message => messages.push(message), () => [env.ANTIGRAVITY_HOME], { read: async () => [] });
   const { readSessionEvents } = require('../dist/runtime/session-store');
   const base = { provider: 'codex', sessionId: 'dismissed-chat' };
   const start = Date.now() - 10_000;
@@ -246,17 +247,8 @@ test('Live dismisses a completed row until a new turn and preserves the hook tim
 
 test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook event', async t => {
   const { home, env } = await tempHome(t);
-  const original = Object.fromEntries(['AGENTDECK_HOME', 'CODEX_HOME', 'FLEET_DIR', 'ANTIGRAVITY_HOME'].map(key => [key, process.env[key]]));
-  for (const key of Object.keys(original)) process.env[key] = env[key];
   const messages = [];
-  const panel = new ActivityPanel(message => messages.push(message));
-  t.after(() => {
-    panel.setVisible(false);
-    for (const [key, value] of Object.entries(original)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  });
+  const panel = activityPanel(t, env, message => messages.push(message));
   const jobs = join(env.FLEET_DIR, 'jobs');
   await mkdir(jobs, { recursive: true });
   const path = join(jobs, 'build.json');
@@ -266,7 +258,8 @@ test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook 
   const bytes = JSON.stringify(build);
   await Promise.all([
     writeFile(path, bytes),
-    writeFile(join(jobs, 'relay.json'), JSON.stringify({ ...build, id: 'relay', agent: 'agy', state: 'failed' })),
+    writeFile(join(jobs, 'relay.json'), JSON.stringify({ ...build, id: 'relay', agent: 'agy', state: 'failed',
+      cwd: 'https://example.test/Private' })),
     writeFile(join(jobs, 'retired.json'), JSON.stringify({ ...build, id: 'retired', state: 'done', started: 100, beat: 101 })),
     writeFile(join(jobs, 'broken.json'), '{'),
     writeFile(join(jobs, 'wrong-id.json'), bytes),
@@ -276,8 +269,12 @@ test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook 
     ['fleet:build', 'shell', 'shell', 'active'], ['fleet:relay', 'antigravity', 'fleet', 'failed'],
   ]);
   assert.equal(rows[0].projectLabel, 'Dashboard');
+  assert.equal(rows[1].projectLabel, undefined);
   assert.deepEqual(rows[0].progress, { step: 2, total: 4 });
   assert.equal(rows[0].heartbeatAt, new Date(build.beat * 1000).toISOString());
+  const day = 24 * 60 * 60 * 1000;
+  assert.equal(dismissibleAt({ ...rows[0], last: { ...rows[0].last, occurredAt: new Date(Date.now() - 2 * day).toISOString() } }),
+    Date.parse(rows[0].heartbeatAt) + day);
   assert.doesNotMatch(JSON.stringify(rows), /private/);
   assert.equal(await readFile(path, 'utf8'), bytes);
   panel.selectTab('live');
@@ -286,10 +283,13 @@ test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook 
   const tokenPath = eventChangePath(home);
   await assert.rejects(stat(tokenPath), { code: 'ENOENT' });
   const finished = JSON.stringify({ ...build, state: 'done', step: 4, beat: started + 21 });
+  panel.selectTab('alerts');
   await writeFile(path, finished);
+  panel.nextSupplementalRead = 0;
   await eventually(() => messages.find(message => message.type === 'live' && message.rows[0]?.status === 'finished'));
   await assert.rejects(stat(tokenPath), { code: 'ENOENT' });
   assert.equal(await readFile(path, 'utf8'), finished);
+  panel.selectTab('live');
   const completed = messages.findLast(message => message.type === 'live').rows[0];
   await panel.dismissRow({ provider: completed.provider, sessionId: completed.sessionId,
     lastOccurredAt: completed.last.occurredAt });
@@ -419,6 +419,11 @@ test('Live merges verified Relay jobs with hook sessions and detaches ongoing wo
   await dismissSession(complete, home);
   const survivor = get(sessions(), `fleet:${chainedId}`);
   assert.equal(survivor.detachedFromParent, true);
+  await rm(join(jobs, `${workerId}.json`));
+  assert.equal(get(sessions(), 'agy-worker'), undefined);
+  await storeEvent({ provider: 'antigravity', sessionId: 'agy-worker', sourceEvent: 'PreInvocation',
+    kind: 'agent.active', startsTurn: true, occurredAt: new Date(Date.parse(complete.last.occurredAt) + 10_000).toISOString() }, home);
+  assert.equal(get(sessions(), 'agy-worker').status, 'active');
 });
 
 test('Codex forks preserve child identity, recover verified parents and reconcile hook rows', async t => {
@@ -508,8 +513,18 @@ test('Antigravity transcript subagents reconcile with hooks and existing Snitch 
       { type: 'PLANNER_RESPONSE', created_at: time(1000), tool_calls: [{ name: 'invoke_subagent' }] },
       { type: 'GENERIC', created_at: time(1100), content: `Spawned ${standalone}` },
     ])),
+    writeTranscript(makeId('9'), [
+      userInput('USER_EXPLICIT', 0),
+      { type: 'PLANNER_RESPONSE', created_at: time(1000), tool_calls: [{ name: 'invoke_subagent' }] },
+      { type: 'GENERIC', created_at: time(1050), content: 'a'.repeat(1_200_000) },
+      { type: 'GENERIC', created_at: time(1100), content: `Unrelated record with ${child}` },
+    ]),
     writeFile(join(jobs, `${snitchId}.json`), snitch),
+    writeFile(join(jobs, 'older-snitch.json'), JSON.stringify({ ...JSON.parse(snitch), id: 'older-snitch',
+      state: 'failed', beat: Math.floor(now / 1000) })),
   ]);
+  const { FleetJobReader } = require('../dist/runtime/sources/fleet');
+  assert.deepEqual((await new FleetJobReader(env.FLEET_DIR).read()).map(row => [row.sessionId, row.status]), [[child, 'active']]);
   const common = { provider: 'antigravity', sourceEvent: 'PostToolUse', kind: 'agent.active' };
   await storeEvent({ ...common, sessionId: child, occurredAt: time(2000) }, home);
   await storeEvent({ ...common, sessionId: standalone, occurredAt: time(2200) }, home);
@@ -664,18 +679,8 @@ test('Antigravity completion timing and Live dismissal use the first invocation'
 
 test('Live correlates titles, projects, and context by session and keeps sensitive input out of persisted activity', async t => {
   const { home, env } = await tempHome(t);
-  const original = Object.fromEntries(['AGENTDECK_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'ANTIGRAVITY_HOME', 'FLEET_DIR']
-    .map(key => [key, process.env[key]]));
-  for (const key of Object.keys(original)) process.env[key] = env[key];
   const messages = [];
-  const panel = new ActivityPanel(message => messages.push(message));
-  t.after(() => {
-    panel.setVisible(false);
-    for (const [key, value] of Object.entries(original)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  });
+  const panel = activityPanel(t, env, message => messages.push(message));
 
   const codexDirectory = join(env.CODEX_HOME, 'sessions', '2026', '11', '30');
   const claudeDirectory = join(env.CLAUDE_CONFIG_DIR, 'projects', 'fixture project');
@@ -709,6 +714,12 @@ test('Live correlates titles, projects, and context by session and keeps sensiti
   assert.equal(withTitles.find(row => row.provider === 'codex').displayTitle, 'Review the build for [email] and summarize the differences');
   const contextCandidates = [{ provider: 'codex', sessionId: 'codex-title' }];
   assert.equal((await panel.readTitles(contextCandidates)).get('codex:codex-title'), 'Review the build for [email] and summarize the differences');
+  await eventually(() => !panel.reading);
+  const published = messages.filter(message => message.type === 'live').length;
+  panel.nextTitleRead = 0;
+  await panel.poll();
+  assert.ok(panel.nextTitleRead > Date.now());
+  assert.equal(messages.filter(message => message.type === 'live').length, published);
   const claudeTitle = withTitles.find(row => row.provider === 'claude').displayTitle;
   assert.ok(claudeTitle.startsWith('Investigate [redacted]') && claudeTitle.endsWith('…'));
   assert.equal(claudeTitle.length, 80);

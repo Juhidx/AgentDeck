@@ -39,13 +39,14 @@ export async function storeSessionEvent(event: AgentEvent, home: string): Promis
     // Keep the session start even after many turns. Tool chatter has a separate budget.
     const sessionStart = controls.filter(entry => entry.kind === 'session.started').at(-1);
     if (sessionStart && !latestControls.includes(sessionStart)) latestControls.unshift(sessionStart);
-    return { ...state, events: [...latestControls, ...tools] };
+    return { ...state, events: [...latestControls, ...tools]
+      .sort((left, right) => left.occurredAt.localeCompare(right.occurredAt)) };
   });
 }
 
 export async function storeSessionDismissal(row: LiveSession, home: string): Promise<void> {
   await updateSession(sessionPath(row, home), state => {
-    const through = row.last.occurredAt;
+    const through = row.turnStartedAt && row.turnStartedAt > row.last.occurredAt ? row.turnStartedAt : row.last.occurredAt;
     if (state.dismissal && state.dismissal.through >= through) return;
     return { ...state, dismissal: { dismissedAt: new Date().toISOString(), through } };
   });

@@ -29,6 +29,7 @@ export class ActivityPanel {
   private nextSupplementalRead = 0;
   private supplementalRows: LiveSession[] = [];
   private liveRows = new Map<string, LiveRow>();
+  private lastLiveRows: string | undefined;
   private titlesEnabled = true;
   private maskTitleEmails = true;
   private titleReader: SessionTitleReader;
@@ -51,6 +52,7 @@ export class ActivityPanel {
     clearTimeout(this.timer);
     if (visible) {
       this.eventStamp = undefined;
+      this.lastLiveRows = undefined;
       this.alertStamp = undefined;
       this.nextSupplementalRead = 0;
       void this.poll();
@@ -82,6 +84,7 @@ export class ActivityPanel {
     this.titleReader = new SessionTitleReader(this.maskTitleEmails, this.antigravityRoots);
     this.nextTitleRead = 0;
     this.eventStamp = undefined;
+    this.lastLiveRows = undefined;
     this.send({ type: 'clear-titles' });
     if (this.watching) void this.poll();
   }
@@ -152,7 +155,7 @@ export class ActivityPanel {
     try {
       const next = `${await eventStamp(this.home)}:${this.contextVersion}`;
       const liveTab = this.showingLive;
-      if (liveTab) await this.updateSupplemental();
+      await this.updateSupplemental();
       const showTitles = liveTab && this.titlesEnabled;
       const readTitles = showTitles && Date.now() >= this.nextTitleRead;
       if (next === this.eventStamp && !readTitles) return;
@@ -169,17 +172,24 @@ export class ActivityPanel {
         const liveRow = { ...row, dismissibleAt: dismissibleAt(row), ...(contextPercent !== undefined && { contextPercent }) };
         return displayTitle ? { ...liveRow, displayTitle } : liveRow;
       });
+      const signature = JSON.stringify(liveRows);
+      if (signature === this.lastLiveRows) return;
       this.liveRows = new Map(liveRows.map(row => [titleKey(row), row]));
       this.send({ type: 'live', rows: liveRows, tree: liveWorkerTree(liveRows) });
+      this.lastLiveRows = signature;
     } catch {
-      if (this.watching) this.send({ type: 'live-error' });
+      if (this.watching) {
+        this.eventStamp = undefined;
+        this.lastLiveRows = undefined;
+        this.send({ type: 'live-error' });
+      }
     }
   }
 
   private async updateSupplemental(): Promise<void> {
     if (Date.now() < this.nextSupplementalRead) return;
     const rows = await this.supplemental.read();
-    this.nextSupplementalRead = Date.now() + 3000;
+    this.nextSupplementalRead = Date.now() + (this.showingLive ? 3000 : 10_000);
     if (JSON.stringify(this.supplementalRows) === JSON.stringify(rows)) return;
     this.supplementalRows = rows;
     this.eventStamp = undefined;

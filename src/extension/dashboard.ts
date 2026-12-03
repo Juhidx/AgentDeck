@@ -270,7 +270,7 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
     </section>
     <section id="live" role="tabpanel" aria-labelledby="tab-live" hidden>
       <header><h2>Sessions</h2><button type="button" id="title-settings">Chat title settings</button></header>
-      <div class="filters" id="live-filter" aria-label="Filter sessions by provider">
+      <div class="filters" id="live-filter" role="group" aria-label="Filter sessions by provider">
         <button type="button" data-provider="all" aria-pressed="true">All</button>
         <button type="button" data-provider="codex" aria-pressed="false">Codex</button>
         <button type="button" data-provider="claude" aria-pressed="false">Claude Code</button>

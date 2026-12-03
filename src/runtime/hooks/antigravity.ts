@@ -47,9 +47,12 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
     // A newer model invocation can precede a transcript flush when the user
     // resubmits the same prompt. Include the observed invocation when available.
     const history = await readSessionEvents(event, agentDeckHome()).catch(() => []);
-    const invocation = history.reverse().find(entry => entry.sourceEvent === 'PreInvocation' &&
-      entry.occurredAt <= event.occurredAt && entry.toolCallId)?.toolCallId;
-    return { ...event, dedupeId: invocation ? `${identity}:${invocation}` : identity };
+    let invocation: AgentEvent | undefined;
+    for (const entry of history) {
+      if (entry.sourceEvent === 'PreInvocation' && entry.toolCallId && entry.occurredAt <= event.occurredAt &&
+          (!invocation || entry.occurredAt >= invocation.occurredAt)) invocation = entry;
+    }
+    return { ...event, dedupeId: invocation ? `${identity}:${invocation.toolCallId}` : identity };
   }
 
   override configPath(workspace?: string): string {
@@ -130,15 +133,15 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
       const desired = { type: 'command', command, timeout: 5 };
       let found = false;
       const entries = this.entriesFor(agentdeck[event], event);
-      const next = this.rewrite(entries, event, (handler, matcher) => {
+      const next = this.rewrite(entries, event, (handler, matcher, grouped) => {
         const command = handler.command;
         if (handler.args !== undefined || (handler.type !== undefined && handler.type !== 'command') ||
             typeof command !== 'string' || !(matchesPosixArguments(command, args) || matchesWindowsShellArguments(command, args))) {
           return handler;
         }
-        const correctMatcher = matcher === (groupedEvents.has(event) ? '*' : undefined);
+        const correctShape = groupedEvents.has(event) ? grouped && matcher === '*' : !grouped;
         const change = { event, owner: 'AgentDeck' as const, ...(matcher === undefined ? {} : { matcher }) };
-        if (mode !== 'remove' && !found && correctMatcher) {
+        if (mode !== 'remove' && !found && correctShape) {
           found = true;
           if (!isDeepStrictEqual(handler, desired)) changes.push({ ...change, action: 'remove' }, { ...change, action: 'add' });
           return desired;
@@ -205,14 +208,14 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
 
   private rewrite(
     entries: unknown[], event: string,
-    visit: (handler: HookEntry, matcher?: string) => HookEntry | undefined,
+    visit: (handler: HookEntry, matcher: string | undefined, grouped: boolean) => HookEntry | undefined,
   ): unknown[] {
     return entries.flatMap(entry => {
       const record = object(entry);
       if (!record) return [entry];
       if (Array.isArray(record.hooks) && record.hooks.every(handler => object(handler) !== undefined)) {
         const matcher = typeof record.matcher === 'string' ? record.matcher : undefined;
-        const handlers = record.hooks.flatMap(handler => visit(handler, matcher) ?? []);
+        const handlers = record.hooks.flatMap(handler => visit(handler, matcher, true) ?? []);
         if (isDeepStrictEqual(handlers, record.hooks)) return [entry];
         if (!handlers.length && Object.keys(record).every(key => key === 'hooks' || key === 'matcher')) return [];
         return [{ ...record, hooks: handlers }];
@@ -220,7 +223,7 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
       // Some legacy releases represented Stop as a group, while native tool
       // handlers require groups. Preserve unrecognized entries in either form.
       if (groupedEvents.has(event) && record.hooks !== undefined) return [entry];
-      return visit(record) ?? [];
+      return visit(record, undefined, false) ?? [];
     });
   }
 

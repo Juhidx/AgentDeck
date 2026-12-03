@@ -15,7 +15,7 @@
     codex: 'Codex', claude: 'Claude Code', cursor: 'Cursor', kimi: 'Kimi Code',
     antigravity: 'Antigravity', copilot: 'Copilot', shell: 'Shell',
   };
-  const providerMonograms = { codex: 'CX', claude: 'CC', cursor: 'CU', kimi: 'KM', antigravity: 'AG', copilot: 'CP', shell: 'SH' };
+  const providerMonograms = { codex: 'CX', claude: 'CC', cursor: 'CR', kimi: 'KM', antigravity: 'AG', copilot: 'CP', shell: 'SH' };
   const workerOrigins = { relay: 'MCP Relay', subagent: 'Subagent', swarm: 'Swarm' };
   const statusNames = {
     ready: 'Ready', active: 'Active', waiting: 'Needs input', finished: 'Finished',
@@ -44,6 +44,7 @@
   let liveTree = [];
   let history = [];
   let selectedProvider = 'all';
+  let nextDismissibleAt = Infinity;
   let saving = false;
   let settingsLoaded = false;
 
@@ -62,6 +63,10 @@
   }
 
   function renderLive() {
+    const activeElement = document.activeElement;
+    const focusedDisclosure = liveList.contains(activeElement) ? activeElement.closest('details[data-disclosure]') : undefined;
+    const focusedKey = focusedDisclosure?.dataset.disclosure;
+    const focusedTag = activeElement?.tagName;
     for (const item of liveList.querySelectorAll('details[data-disclosure]')) {
       disclosures.set(item.dataset.disclosure, item.open);
     }
@@ -77,6 +82,8 @@
       if (matches || workers.length) return { ...node, row, workers, summary: workerSummary(workers) };
     }
     const roots = liveTree.map(node => visibleBranch(node)).filter(Boolean);
+    const now = Date.now();
+    nextDismissibleAt = sessions.reduce((next, row) => row.dismissibleAt > now ? Math.min(next, row.dismissibleAt) : next, Infinity);
 
     const active = sessions.filter(isWorking).length;
     liveCount.hidden = active === 0;
@@ -84,9 +91,15 @@
     liveCount.setAttribute('aria-label', `${active} active or waiting sessions`);
     if (roots.length === 0) {
       liveList.textContent = selectedProvider === 'all' ? 'No recent agent or job activity.' : 'No recent activity for this provider.';
-      return;
+    } else {
+      liveList.replaceChildren(sessionList(roots));
     }
-    liveList.replaceChildren(sessionList(roots));
+    if (focusedKey) {
+      const details = [...liveList.querySelectorAll('details[data-disclosure]')]
+        .find(item => item.dataset.disclosure === focusedKey);
+      const control = details && [...details.children].find(child => child.tagName === focusedTag);
+      (control ?? details?.firstElementChild ?? liveFilter.querySelector('[aria-pressed="true"]'))?.focus({ preventScroll: true });
+    }
   }
 
   function isWorking(row) {
@@ -204,8 +217,8 @@
       summary.append(elapsed, textElement('span', eventName(row.last), 'worker-action'));
     }
     if (row.detachedFromParent) {
-      const parent = providerNames[row.parentProvider ?? row.provider];
-      summary.append(textElement('span', `Detached from ${parent}`, 'session-status'));
+      const parent = row.parentProvider ?? row.provider;
+      summary.append(textElement('span', `Detached from ${providerNames[parent] ?? parent}`, 'session-status'));
     }
     if (row.contextPercent !== undefined) {
       const context = textElement('span', `Ctx ${Math.round(row.contextPercent)}%`, 'session-status');
@@ -243,7 +256,7 @@
     details.append(timeline);
     if (workers.length) details.append(workerPanel(branch));
     if (row.dismissibleAt <= Date.now()) {
-      const remove = textElement('button', 'Remove this row');
+      const remove = textElement('button', 'Remove this row', 'live-control');
       remove.type = 'button';
       remove.addEventListener('click', () => {
         liveFeedback.hidden = true;
@@ -265,6 +278,7 @@
 
   window.setInterval(() => {
     if (document.hidden || liveList.closest('[hidden]')) return;
+    if (Date.now() >= nextDismissibleAt) renderLive();
     for (const elapsed of liveList.querySelectorAll('time[data-running-since]')) {
       elapsed.textContent = durationLabel(Date.now() - Number(elapsed.dataset.runningSince));
     }
@@ -346,6 +360,7 @@
     const selected = event.target.closest('button[data-provider]');
     if (!selected) return;
     selectedProvider = selected.dataset.provider;
+    liveFeedback.hidden = true;
     for (const button of liveFilter.querySelectorAll('button')) button.setAttribute('aria-pressed', String(button === selected));
     renderLive();
   });
@@ -373,6 +388,7 @@
 
   window.addEventListener('message', ({ data }) => {
     if (data?.type === 'live') {
+      liveFeedback.hidden = true;
       sessions = data.rows;
       liveTree = data.tree;
       renderLive();

@@ -5,6 +5,7 @@ import { AgentEvent, eventIdentifier, isProvider, relayJobIdentifier } from '../
 import { LiveSession, SessionStatus } from '../../shared/sessions';
 import { localDirectory, object } from '../files';
 import { fleetDir } from '../paths';
+import { workspaceLabel } from '../project-label';
 import { activityRetentionMs } from '../stored-event';
 
 const maxMetadataBytes = 64 * 1024;
@@ -60,8 +61,14 @@ export class FleetJobReader {
       }));
       for (const row of batch) if (row) rows.push(row);
     }
-    return rows.sort((a, b) => b.last.occurredAt.localeCompare(a.last.occurredAt) ||
-      a.sessionId.localeCompare(b.sessionId)).slice(0, maxRows);
+    rows.sort((a, b) => b.last.occurredAt.localeCompare(a.last.occurredAt) || a.sessionId.localeCompare(b.sessionId));
+    const newest = new Map<string, LiveSession>();
+    for (const row of rows) {
+      const key = `${row.provider}:${row.sessionId}`;
+      if (!newest.has(key)) newest.set(key, row);
+      if (newest.size >= maxRows) break;
+    }
+    return [...newest.values()];
   }
 
   private async readRow(path: string, id: string, cutoff: number): Promise<LiveSession | undefined> {
@@ -191,7 +198,7 @@ function jobRow(snapshot: FleetSnapshot, id: string, cutoff: number): LiveSessio
     }
   }
   if (heartbeatAt) row.heartbeatAt = heartbeatAt;
-  const projectLabel = projectName(snapshot.workdir);
+  const projectLabel = workspaceLabel(snapshot.workdir);
   if (projectLabel) row.projectLabel = projectLabel;
   const step = unsignedInteger(snapshot.step);
   const total = unsignedInteger(snapshot.total);
@@ -213,11 +220,4 @@ function durableTime(value: unknown): string | undefined {
 function unsignedInteger(value: unknown): number | undefined {
   if (typeof value === 'string' && /^\d{1,16}$/.test(value)) value = Number(value);
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value;
-}
-
-function projectName(path: unknown): string | undefined {
-  if (typeof path !== 'string') return;
-  const name = path.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1)?.trim();
-  // A restricted label keeps shell commands, URLs and arbitrary path text out of Live messages.
-  if (name && /^[\p{L}\p{M}\p{N}_. -]{1,80}$/u.test(name) && name !== '.' && name !== '..') return name;
 }

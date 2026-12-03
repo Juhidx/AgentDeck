@@ -209,6 +209,13 @@ test('Antigravity adds the IDE transcript root and binds Stop evidence to the ca
   assert.ok(await readAntigravityStopIdentity(id, 0, 'IDE request', ideTranscript, roots));
   assert.equal(await readAntigravityStopIdentity(id, 0, 'IDE request', appTranscript, roots), undefined);
   assert.equal(await readAntigravityStopIdentity(id, 0, 'App request', join(home, 'external.jsonl'), roots), undefined);
+  const alias = join(home, 'linked-ide');
+  await symlink(ide, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const linkedTranscript = join(alias, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl');
+  assert.ok(await readAntigravityStopIdentity(id, 0, 'IDE request', linkedTranscript, [alias]));
+  if (process.platform === 'win32') {
+    assert.ok(await readAntigravityStopIdentity(id.toUpperCase(), 0, 'IDE request', linkedTranscript.toUpperCase(), [alias]));
+  }
 });
 
 test('Windows usage shims quote absolute paths and reject shell metacharacters', () => {

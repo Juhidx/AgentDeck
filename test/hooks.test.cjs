@@ -80,6 +80,14 @@ test('Antigravity cutover isolates scopes, preserves user hooks, and rolls back 
   assert.equal(active.agentdeck.PreInvocation[0].timeout, 5);
   assert.equal(active.agentdeck.PostToolUse[0].matcher, '*');
   assert.equal(active.agentdeck.Stop[0].type, 'command');
+  await fs.writeFile(global, JSON.stringify({ ...active, agentdeck: {
+    ...active.agentdeck, Stop: [{ hooks: [...active.agentdeck.Stop, userHook] }],
+  } }));
+  success(run(env, 'hooks', 'apply', 'antigravity'));
+  const normalized = await readJson(global);
+  assert.deepEqual(normalized.agentdeck.Stop, [{ hooks: [userHook] }, ...active.agentdeck.Stop]);
+  // Restore the exact managed revision for the rollback checks below.
+  await fs.writeFile(global, JSON.stringify(active, null, 2) + '\n');
   assert.deepEqual(success(run(env, 'hooks', 'apply', 'antigravity', '--replace-legacy')).changes, []);
   const appliedLocal = success(run(env, 'hooks', 'apply', 'antigravity', '--replace-legacy', ...workspaceArgs));
   assert.equal(appliedLocal.legacy.length, 3);
@@ -187,7 +195,7 @@ test('Antigravity Stop commands from both scopes merge ID-less callbacks only wi
   const start = Date.now() - 10_000;
   const line = (offset, content = privatePrompt) => JSON.stringify({
     type: 'USER_INPUT', created_at: new Date(start + offset).toISOString(),
-    content: `<USER_REQUEST>\r\n${content}\r\n</USER_REQUEST>\r\n<ADDITIONAL_METADATA>private fixture path</ADDITIONAL_METADATA>`,
+    content: `<USER_REQUEST>${content}</USER_REQUEST>\r\n<ADDITIONAL_METADATA>private fixture path</ADDITIONAL_METADATA>`,
   }) + '\n';
   const send = (scope, event, overrides = {}) => new Promise((resolve, reject) => {
     const { command } = scope.agentdeck[event][0];
@@ -215,10 +223,23 @@ test('Antigravity Stop commands from both scopes merge ID-less callbacks only wi
   // A continuation and a later submission of the same text are independent.
   await stop({ executionNum: 1 });
   await fs.appendFile(transcript, line(2000));
+  await send(project, 'PreInvocation', { initialNumSteps: 4, invocationNum: 0 });
+  await send(project, 'PreInvocation', { initialNumSteps: 6, invocationNum: 1 });
   await stopFromBothScopes();
   // An observed new model call also separates two executions when the same
   // prompt was resubmitted and the transcript still contains the prior copy.
   await send(project, 'PreInvocation', { initialNumSteps: 10, invocationNum: 0 });
+  const sessionFiles = join(env.AGENTDECK_HOME, 'sessions');
+  const [sessionFile] = (await fs.readdir(sessionFiles)).filter(name => name.endsWith('.json'));
+  const sessionPath = join(sessionFiles, sessionFile);
+  const timeline = await readJson(sessionPath);
+  const times = timeline.map(entry => entry.occurredAt);
+  assert.deepEqual(times, [...times].sort());
+  // Simulate older on-disk files that put all follow-up invocations last.
+  await fs.writeFile(sessionPath, JSON.stringify([
+    ...timeline.filter(entry => entry.startsTurn !== false),
+    ...timeline.filter(entry => entry.startsTurn === false),
+  ]));
   await stopFromBothScopes();
   // A stale local transcript cannot confirm a callback with a different prompt.
   await stop({ lastUserInput: 'different private prompt' });
@@ -229,7 +250,7 @@ test('Antigravity Stop commands from both scopes merge ID-less callbacks only wi
 
   const events = await recentEvents(env.AGENTDECK_HOME, 20);
   const alerts = success(run(env, 'alerts')).history;
-  assert.equal(events.length, 9);
+  assert.equal(events.length, 11);
   assert.equal(alerts.length, 8);
   const identities = events.flatMap(event => event.dedupeId ? [event.dedupeId] : []);
   assert.equal(identities.length, 4);

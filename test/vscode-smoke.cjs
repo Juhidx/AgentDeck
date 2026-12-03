@@ -279,9 +279,7 @@ async function verifyLiveSources(extension, codexContext) {
   const hook = { provider: 'antigravity', sourceEvent: 'PostToolUse', kind: 'agent.active', occurredAt: time(2000) };
   await storeEvent({ ...hook, sessionId: child }, runtime);
   const indexedTitle = 'Review fixture in D:\\Private workspace\\Repo';
-  await writeFile(join(codex, 'session_index.jsonl'), JSON.stringify({
-    id: codexContext.sessionId, thread_name: indexedTitle,
-  }) + '\n', { flag: 'wx' });
+  const codexIndex = join(codex, 'session_index.jsonl');
   await storeEvent({
     provider: 'codex', sessionId: codexContext.sessionId, sourceEvent: 'UserPromptSubmit', kind: 'agent.active',
     occurredAt: time(1000), projectLabel: 'Repo',
@@ -320,7 +318,10 @@ async function verifyLiveSources(extension, codexContext) {
     setVisible.call(this, visible);
     if (visible) this.selectTab('live');
   };
+  let createdIndex = false;
   try {
+    await writeFile(codexIndex, JSON.stringify({ id: codexContext.sessionId, thread_name: indexedTitle }) + '\n', { flag: 'wx' });
+    createdIndex = true;
     await vscode.commands.executeCommand('agentDeck.open');
     for (let attempt = 0; attempt < 40 && !live?.some(row => row.sessionId === 'fleet:smoke-build'); attempt++) await setTimeout(150);
     const children = live?.filter(row => row.sessionId === child) ?? [];
@@ -363,6 +364,8 @@ async function verifyLiveSources(extension, codexContext) {
     console.log('AgentDeck removed a dismissed Fleet row from the Live webview payload.');
   } finally {
     ActivityPanel.prototype.setVisible = setVisible;
+    if (createdIndex) await rm(codexIndex);
+    panel?.resetTitles();
   }
 }
 

@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import { IncomingMessage, request } from 'node:http';
 import { homedir } from 'node:os';
-import { basename, isAbsolute, join, relative } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { eventIdentifier } from '../../shared/events';
 import { AntigravityContextSnapshot, AntigravityConversationContext } from '../../shared/quotas';
 import { LiveSession, LiveWorkerOrigin } from '../../shared/sessions';
@@ -184,14 +184,16 @@ export async function listAntigravityTranscripts(
     : 'transcript.jsonl';
   for (const root of roots) {
     try {
-      const brain = join(await realpath(root), 'brain');
+      const logicalBrain = join(resolve(root), 'brain');
+      const brain = join(await realpath(resolve(root)), 'brain');
       if (!(await lstat(brain)).isDirectory()) continue;
       const ids = wanted ? [...wanted] : await transcriptDirectories(brain);
       for (let offset = 0; offset < ids.length; offset += 8) {
         const group = await Promise.all(ids.slice(offset, offset + 8).map(id => transcriptFile(brain, id, filename)));
         for (const file of group) {
           if (!file) continue;
-          if (expectedPath && relative(expectedPath, file.path) !== '') continue;
+          if (expectedPath && relative(expectedPath, file.path) !== '' &&
+              relative(expectedPath, join(logicalBrain, relative(brain, file.path))) !== '') continue;
           const previous = files.get(file.sessionId);
           if (!previous || file.modifiedAt > previous.modifiedAt) files.set(file.sessionId, file);
         }
@@ -220,7 +222,7 @@ async function transcriptFile(
   try {
     const path = join(brain, sessionId, '.system_generated', 'logs', filename);
     const resolved = await realpath(path);
-    if (path !== resolved) return;
+    if (relative(path, resolved) !== '') return;
     const info = await lstat(path);
     if (info.isFile() && info.size > 0) return { sessionId, path, modifiedAt: info.mtimeMs, size: info.size };
   } catch {
@@ -229,50 +231,54 @@ async function transcriptFile(
 }
 
 async function readTranscriptActivity(file: TranscriptFile): Promise<TranscriptActivity> {
-  const head = await readTranscriptLines(file.path, maxTitleBytes, false);
+  const entireFile = file.size <= maxContextBytes;
+  const head = await readTranscriptLines(file.path, entireFile ? maxContextBytes : maxTitleBytes, false);
   const input = head.filter(line => line.includes('"USER_INPUT"')).map(parseTranscriptLine)
     .find(record => record?.type === 'USER_INPUT');
   const start = recordTime(input);
   const subagent = isNonUserInput(input);
   const explicitParent = input?.source === 'USER_EXPLICIT';
-  const tail = file.size > maxTitleBytes ? await readTranscriptLines(file.path, maxContextBytes, true) : [];
+  const tail = entireFile ? [] : await readTranscriptLines(file.path, maxContextBytes, true);
   const activity: TranscriptActivity = { spawned: new Map() };
-  let spawn: { at: number; origin: NativeWorkerOrigin } | undefined;
   let status: LiveSession['status'] = 'active';
   let lastAt = start;
   let turnStartedAt = start;
   let latestAction = 'PreInvocation';
-  for (const line of [...head, ...tail]) {
-    if (!/"(?:USER_INPUT|PLANNER_RESPONSE|GENERIC)"/.test(line)) continue;
-    const record = parseTranscriptLine(line);
-    const time = recordTime(record);
-    if (time === undefined) continue;
-    if (record?.type === 'PLANNER_RESPONSE') {
-      const calls = Array.isArray(record.tool_calls) ? record.tool_calls : [];
-      const origin = calls.length === 1 ? spawnedWorkerOrigin(calls[0]) : undefined;
-      spawn = origin ? { at: time, origin } : undefined;
-      if (lastAt === undefined || time >= lastAt) {
-        status = calls.length > 0 ? 'active' : 'finished';
-        lastAt = time;
-        latestAction = status === 'finished' ? 'Stop' : 'PostInvocation';
+  for (const segment of [head, tail]) {
+    // An unread gap can contain another planner response or spawn result.
+    let spawn: { at: number; origin: NativeWorkerOrigin } | undefined;
+    for (const line of segment) {
+      if (!/"(?:USER_INPUT|PLANNER_RESPONSE|GENERIC)"/.test(line)) continue;
+      const record = parseTranscriptLine(line);
+      const time = recordTime(record);
+      if (time === undefined) continue;
+      if (record?.type === 'PLANNER_RESPONSE') {
+        const calls = Array.isArray(record.tool_calls) ? record.tool_calls : [];
+        const origin = calls.length === 1 ? spawnedWorkerOrigin(calls[0]) : undefined;
+        spawn = origin ? { at: time, origin } : undefined;
+        if (lastAt === undefined || time >= lastAt) {
+          status = calls.length > 0 ? 'active' : 'finished';
+          lastAt = time;
+          latestAction = status === 'finished' ? 'Stop' : 'PostInvocation';
+        }
+      } else if (record?.type === 'USER_INPUT') {
+        spawn = undefined;
+        if (turnStartedAt === undefined || time > turnStartedAt) turnStartedAt = time;
+        if (lastAt === undefined || time >= lastAt) {
+          status = 'active';
+          lastAt = time;
+          latestAction = 'PreInvocation';
+        }
+      } else if (record?.type === 'GENERIC' && spawn) {
+        if (time >= spawn.at && time - spawn.at <= spawnResultWindowMs && typeof record.content === 'string') {
+          const ids = new Set(record.content.toLowerCase().match(/\b[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}\b/g));
+          ids.delete(file.sessionId.toLowerCase());
+          const [child] = ids;
+          if (ids.size === 1 && child) activity.spawned.set(child, spawn.origin);
+        }
+        // Only the first result after a spawn can establish the link.
+        spawn = undefined;
       }
-    } else if (record?.type === 'USER_INPUT') {
-      spawn = undefined;
-      if (turnStartedAt === undefined || time > turnStartedAt) turnStartedAt = time;
-      if (lastAt === undefined || time >= lastAt) {
-        status = 'active';
-        lastAt = time;
-        latestAction = 'PreInvocation';
-      }
-    } else if (record?.type === 'GENERIC' && spawn) {
-      if (time >= spawn.at && time - spawn.at <= spawnResultWindowMs && typeof record.content === 'string') {
-        const ids = new Set(record.content.toLowerCase().match(/\b[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}\b/g));
-        ids.delete(file.sessionId.toLowerCase());
-        const [child] = ids;
-        if (ids.size === 1 && child) activity.spawned.set(child, spawn.origin);
-      }
-      // Only the first result after a spawn can establish the link.
-      spawn = undefined;
     }
   }
   if ((subagent || (explicitParent && activity.spawned.size)) &&
@@ -391,11 +397,11 @@ export async function readAntigravityStopIdentity(
 function transcriptPrompt(content: string): string {
   const prompt = content.replace(/<ADDITIONAL_METADATA>[\s\S]*$/i, '').replace(/\r\n/g, '\n').trim();
   // AGY wraps USER_INPUT in transcripts, but sends the bare request in Stop.
-  return /^<USER_REQUEST>\n([\s\S]*)\n<\/USER_REQUEST>$/i.exec(prompt)?.[1]?.trim() ?? prompt;
+  return /^<USER_REQUEST>([\s\S]*)<\/USER_REQUEST>$/i.exec(prompt)?.[1]?.trim() ?? prompt;
 }
 
 async function readTranscriptLines(path: string, maximumBytes: number, tail: boolean): Promise<string[]> {
-  if ((await realpath(path)) !== path) return [];
+  if (relative(path, await realpath(path)) !== '' || !(await lstat(path)).isFile()) return [];
   const file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
   try {
     const info = await file.stat();

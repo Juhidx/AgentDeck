@@ -30,7 +30,8 @@ export interface LiveSession {
 
 export function dismissibleAt(row: LiveSession): number {
   const last = Date.parse(row.last.occurredAt);
-  return row.status === 'active' || row.status === 'waiting' ? last + 24 * 60 * 60 * 1000 : last;
+  if (row.status !== 'active' && row.status !== 'waiting') return last;
+  return Math.max(last, row.heartbeatAt ? Date.parse(row.heartbeatAt) : last) + 24 * 60 * 60 * 1000;
 }
 
 interface Timeline {

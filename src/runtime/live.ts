@@ -42,9 +42,9 @@ export async function readSessions(home = agentDeckHome(), supplementalRows?: re
   const hidden = new Set<string>();
   const clearing: Promise<void>[] = [];
   for (const [key, row] of rows) {
-    const identity = dismissalIdentity(row);
-    const dismissal = stored.dismissalFor(identity);
-    if (dismissal) {
+    for (const identity of dismissalIdentities(row)) {
+      const dismissal = stored.dismissalFor(identity);
+      if (!dismissal) continue;
       // Tools, late completion callbacks, and heartbeat updates cannot revive a row.
       if (!row.turnStartedAt || row.turnStartedAt <= dismissal.through) hidden.add(key);
       else clearing.push(clearSessionDismissal(identity, dismissal, home).catch(() => undefined));
@@ -64,7 +64,7 @@ export async function readSessions(home = agentDeckHome(), supplementalRows?: re
 }
 
 export async function dismissSession(row: LiveSession, home: string): Promise<void> {
-  await storeSessionDismissal({ ...row, ...dismissalIdentity(row) }, home);
+  await Promise.all(dismissalIdentities(row).map(identity => storeSessionDismissal({ ...row, ...identity }, home)));
   await publishActivityChange(home);
 }
 
@@ -116,8 +116,10 @@ function terminalJob(row: LiveSession): boolean {
   return row.status === 'finished' || row.status === 'failed' || row.status === 'interrupted' || row.status === 'ended';
 }
 
-function dismissalIdentity(row: LiveSession): Pick<LiveSession, 'provider' | 'sessionId'> {
-  return row.relayJobId ? { provider: row.provider, sessionId: `fleet:${row.relayJobId}` } : row;
+function dismissalIdentities(row: LiveSession): Pick<LiveSession, 'provider' | 'sessionId'>[] {
+  const fleetId = row.relayJobId && `fleet:${row.relayJobId}`;
+  // Either projection can outlive the other when hook or Fleet data expires.
+  return fleetId && fleetId !== row.sessionId ? [row, { provider: row.provider, sessionId: fleetId }] : [row];
 }
 
 export class SupplementalSessionReader {
