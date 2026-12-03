@@ -9,7 +9,7 @@ export function percentage(value: unknown): value is number {
 }
 
 export function validBearer(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-z\d._~+\/=-]{10,16384}$/i.test(value);
+  return typeof value === 'string' && /^[a-z\d._~+/=-]{10,16384}$/i.test(value);
 }
 
 export function timestampMillis(value: unknown): number | undefined {

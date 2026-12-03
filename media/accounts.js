@@ -1,3 +1,4 @@
+/* exported AccountPanel */
 class AccountPanel {
   #panel = document.getElementById('accounts-panel');
   #overview = document.getElementById('quota-overview');

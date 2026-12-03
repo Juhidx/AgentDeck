@@ -34,9 +34,9 @@ export function activate(context: vscode.ExtensionContext): void {
   status.show();
 
   let disposed = false;
-  let accountActions: AccountManager | undefined;
+  const accountUi: { manager?: AccountManager } = {};
   const mayChangeAccount = (provider: FileAccountProvider) =>
-    !disposed && accountActions?.isBusy() === false && !autoSwitchBlock(provider);
+    !disposed && accountUi.manager?.isBusy() === false && !autoSwitchBlock(provider);
   const warnAccountVault = (message: string) => {
     if (!disposed) output.appendLine(message);
   };
@@ -75,7 +75,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const switched = await autoSwitch.evaluate(observed.accounts);
     await Promise.all(switched.map(async ({ provider, event }) => {
       if (!disposed) dashboard.publishAccountMessage({ type: 'accounts:changed', provider });
-      if (!disposed) accountActions?.afterAccountChange(provider);
+      if (!disposed) accountUi.manager?.afterAccountChange(provider);
       try {
         await runtimeSync.catch(() => null);
         await publishAutoSwitchAlert(event);
@@ -97,7 +97,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const accounts = new AccountManager(vaults, () => scheduler.refreshAfterCurrent(), message => {
     if (!disposed) dashboard.publishAccountMessage(message);
   }, undefined, warnAccountVault);
-  accountActions = accounts;
+  accountUi.manager = accounts;
 
   context.subscriptions.push(
     new EditorFocusReporter(),

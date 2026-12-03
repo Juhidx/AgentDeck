@@ -169,7 +169,7 @@ function parseCredential(content: Buffer, name: string): Record<string, unknown>
 }
 
 export function localIdentifier(value: unknown): string | undefined {
-  if (typeof value === 'string' && /^[a-z\d_.:@|\-]{1,256}$/i.test(value)) return value;
+  if (typeof value === 'string' && /^[a-z\d_.:@|-]{1,256}$/i.test(value)) return value;
 }
 
 function expireAt(value: unknown, scale: number): number | undefined {

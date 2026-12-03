@@ -1,3 +1,4 @@
+/* exported dashboardActivity */
 const dashboardActivity = (() => {
   const liveList = document.getElementById('live-sessions');
   const liveFeedback = document.getElementById('live-feedback');

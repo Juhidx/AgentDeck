@@ -135,6 +135,7 @@ class MacCodexDesktop implements CodexDesktopSource {
   }
 
   private async signed(path: string): Promise<boolean> {
+    // eslint-disable-next-line no-control-regex -- Reject control characters in app paths before invoking codesign.
     return isAbsolute(path) && /\.app$/i.test(path) && !/[\x00-\x1f]/.test(path) &&
       (await command('/usr/bin/codesign', ['--verify', '--deep', '--strict', `-R=${macSignature}`, path], 8000)) !== undefined;
   }
