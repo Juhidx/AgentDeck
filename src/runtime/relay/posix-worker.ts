@@ -85,9 +85,9 @@ function signalGroup(pid: number, signal: 0 | 'SIGTERM' | 'SIGKILL'): GroupObser
 
 async function terminateGroup(pid: number): Promise<boolean> {
   const term = signalGroup(pid, 'SIGTERM');
-  if (term !== 'observed') return term === 'absent';
+  if (term === 'absent') return true;
   const afterTerm = await waitForGroupExit(pid, terminateGraceMs);
-  if (afterTerm !== 'observed') return afterTerm === 'absent';
+  if (term !== 'observed' || afterTerm !== 'observed') return afterTerm === 'absent';
   const kill = signalGroup(pid, 'SIGKILL');
   if (kill !== 'observed') return kill === 'absent';
   return (await waitForGroupExit(pid, killGraceMs)) === 'absent';
@@ -97,7 +97,9 @@ async function waitForGroupExit(pid: number, grace: number): Promise<GroupObserv
   const deadline = performance.now() + grace;
   while (true) {
     const state = signalGroup(pid, 0);
-    if (state !== 'observed') return state;
+    if (state === 'absent') return state;
+    // macOS may report EPERM while the last member is exiting. Only a
+    // subsequent ESRCH confirms the group is absent.
     const remaining = deadline - performance.now();
     if (remaining <= 0) return state;
     await delay(Math.min(monitorInterval, remaining));

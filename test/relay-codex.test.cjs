@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { mkdir, readFile, readdir, writeFile } = require('node:fs/promises');
+const { mkdir, readFile, readdir, realpath, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime } = require('../dist/runtime/install');
@@ -8,7 +8,7 @@ const { CodexRelayAdapter } = require('../dist/runtime/relay/provider-adapters')
 const { DurableRelayJobs } = require('../dist/runtime/relay/durable-jobs');
 const { RelayStatusTool } = require('../dist/runtime/relay/status');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
-const { createTempHomes, eventually, runCli } = require('./helpers/fixture.cjs');
+const { createTempHomes, eventually, runCli, withEnvOverrides } = require('./helpers/fixture.cjs');
 
 test('Codex Relay validates overrides and rejects missing binaries before submission', async () => {
   const jobs = { submit: () => assert.fail('An invalid request must never be submitted.') };
@@ -18,6 +18,15 @@ test('Codex Relay validates overrides and rejects missing binaries before submis
   await assert.rejects(start.run({ prompt: 'é'.repeat(16_385) }), /32 KiB/);
   await assert.rejects(start.run({ prompt: 'fixture', timeout_seconds: -1 }), /Invalid Relay timeout/);
   await assert.rejects(start.run({ prompt: 'fixture' }), /Install the Codex CLI/);
+});
+
+test('Codex Relay honors the local CODEX_BIN override without launching it', async t => {
+  const { root } = await createTempHomes(t);
+  withEnvOverrides(t, { CODEX_BIN: process.execPath });
+  const adapter = new CodexRelayAdapter();
+  assert.equal((await adapter.prepare({})).executable, await realpath(process.execPath));
+  process.env.CODEX_BIN = join(root, 'missing codex');
+  await assert.rejects(adapter.prepare({}), /CODEX_BIN must point to an executable Codex binary/);
 });
 
 test('Codex Relay deduplicates fixture launches and scopes cancellation and result output', async t => {

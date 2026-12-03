@@ -3,8 +3,30 @@ const { readFile, writeFile } = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime } = require('../dist/runtime/install');
+const { PosixWorkerSupervisor } = require('../dist/runtime/relay/posix-worker');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
 const { createTempHomes, eventually, runCli } = require('./helpers/fixture.cjs');
+
+test('POSIX teardown rechecks a transient permissions response before declaring the group stopped',
+  { skip: process.platform === 'win32' }, async t => {
+    const { env, root } = await createTempHomes(t);
+    await writeFile(join(root, 'stdin'), '');
+    const kill = process.kill;
+    let injected = false;
+    t.mock.method(process, 'kill', (pid, signal) => {
+      if (pid < 0 && signal === 0 && !injected) {
+        injected = true;
+        throw Object.assign(new Error('Fixture transient process-group check'), { code: 'EPERM' });
+      }
+      return kill.call(process, pid, signal);
+    });
+    const outcome = await new PosixWorkerSupervisor().run({
+      jobId: 'd'.repeat(16), token: 'fixture-token', executable: process.execPath,
+      args: ['-e', 'setInterval(() => {}, 1000)'], workspace: root, directory: root, env, timeoutSeconds: 0,
+    }, async () => writeFile(join(root, 'stop'), ''));
+    assert.equal(injected, true);
+    assert.deepEqual([outcome.status, outcome.quiescence], ['cancelled', 'verified_stopped']);
+  });
 
 test('a detached Relay worker survives its caller and publishes the verified result', async t => {
   const { env, root } = await createTempHomes(t, 'AgentDeck durable fixture ');

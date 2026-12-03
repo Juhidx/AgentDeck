@@ -19,9 +19,34 @@ AgentDeck code and artwork.
 | Claude Code Usage 2.5.2 | MIT, GrowthJack | Incremental local log indexing (Claude JSONL, Codex `.jsonl`/`.jsonl.zst`, Antigravity transcripts), provider-truthful token/cache/pricing semantics, multi-scope drill-downs, Project Usage Matrix, content/structural insights, opt-in BYOK advice, non-summing Compare, preview-first SVG/Markdown/CSV/JSON exports, vector milestones, and Local Data Controls (excluding raster PNG artwork and Claude OAuth token write-back). |
 | `smol-toml` 1.9.1 (vendored dependency) | BSD-3-Clause, Cynthia Rey | TOML parsing for Kimi Code hooks and Codex credential-store configuration (`dist/runtime/vendor/smol-toml/`). |
 
+## Modified Frenemy baseline for Relay and Snitch
+
+Use the files in the modified local `~/.local/share/frenemy/2.0.0`
+installation as the primary comparison. The upstream release and
+`MANIFEST.json` identify the install but do not replace its modified files.
+The SHA-256 comparison on 2026-12-03 found all 109 manifest entries present,
+with 17 differing from the manifest.
+
+| Area | Compare against the installed files |
+| --- | --- |
+| Provider command lines and environment | `tools/ask-*-mcp.mjs`, `tools/ask-*-wrapper.mjs`, `tools/platform.mjs`, `tools/wrapper-common.mjs`, `ask-agy.mjs`, `ask-kimi.mjs` |
+| Tool contracts, retries, and cancellation | `tools/relay-core.mjs`, `tools/durable-jobs.mjs`, `tools/durable-runner.mjs` |
+| Live projection and native hooks | `snitch/extension/extension.js`, `snitch/extension/lib/`, `snitch/hooks/beat-lib.mjs` |
+
+The Codex Relay adapter was compared against the locally modified
+`tools/ask-codex-mcp.mjs`, `tools/ask-codex-wrapper.mjs`,
+`tools/relay-core.mjs`, and `tools/durable-jobs.mjs`. It retains the
+read-only sandbox, stdin prompt, `CODEX_BIN` override, and model and effort
+flags. AgentDeck uses ephemeral sessions, sets approval to never, skips the
+Codex user configuration, and disables Apps. Windows overrides must resolve to
+a native executable. AgentDeck currently limits Relay prompts to 32 KiB and
+returns opted-in, bounded completed stdout instead of Frenemy's broader
+output and log-tail response.
+
 When reusing upstream code or vendored dependencies, preserve each project's full license text and copyright notice in the repository, VSIX, runtime tarball, and staged `~/.agentdeck/runtime/releases/<sha256>/` bundles (`LICENSE` + `THIRD-PARTY-NOTICES.md`). Carry over applicable Frenemy third-party notices and check media rights before including any assets.
 
-The Windows Job Object helper in `src/runtime/relay/native/` comes from
-Frenemy 2.0.0. Its source and upstream MIT license ship together in both
+The Windows Job Object helper in `src/runtime/relay/native/` matches
+`tools/windows-job-supervisor.cs` in the modified installation byte for byte.
+Its source and upstream MIT license ship together in both
 packages and installed releases. AgentDeck compiles it on demand through
 `agentdeck runtime prepare-supervisor` and caches it by build hash.
