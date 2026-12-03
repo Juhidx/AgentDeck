@@ -5,8 +5,10 @@ import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { eventIdentifier } from '../../shared/events';
 import { AntigravityContextSnapshot, AntigravityConversationContext } from '../../shared/quotas';
 import { LiveSession, LiveWorkerOrigin } from '../../shared/sessions';
-import { errorCode, hash, object, readBoundedFile, RuntimeError } from '../files';
+import { hash, object, readBoundedFile, RuntimeError } from '../files';
+import { timestampMillis } from '../../shared/validation';
 import { antigravityTranscriptHomes } from '../paths';
+import { isPidAlive } from '../processes';
 import { activityRetentionMs } from '../stored-event';
 
 const maxHubBytes = 16 * 1024;
@@ -310,8 +312,7 @@ function isNonUserInput(record: Record<string, unknown> | undefined): boolean {
 }
 
 function recordTime(record: Record<string, unknown> | undefined): number | undefined {
-  const time = typeof record?.created_at === 'string' ? Date.parse(record.created_at) : NaN;
-  if (Number.isFinite(time)) return time;
+  return timestampMillis(record?.created_at);
 }
 
 export async function readAntigravityContext(roots: readonly string[]): Promise<AntigravityContextSnapshot | undefined> {
@@ -447,7 +448,7 @@ async function readHub(path: string, port: number): Promise<AntigravityHub | und
   if (!bytes.length) return;
   const record = object(JSON.parse(bytes.toString('utf8')));
   const pid = numericField(record?.pid);
-  if (numericField(record?.httpPort) !== port || !pid || !pidIsAlive(pid) ||
+  if (numericField(record?.httpPort) !== port || !pid || !isPidAlive(pid) ||
       typeof record?.csrfToken !== 'string' || !/^[\x21-\x7e]{1,512}$/.test(record.csrfToken)) return;
   return { pid, port, token: record.csrfToken, modifiedAt: info.mtimeMs };
 }
@@ -455,14 +456,4 @@ async function readHub(path: string, port: number): Promise<AntigravityHub | und
 function numericField(value: unknown): number | undefined {
   if (typeof value === 'number') return value;
   if (typeof value === 'string' && /^\d{1,10}$/.test(value)) return Number(value);
-}
-
-function pidIsAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return errorCode(error) === 'EPERM';
-  }
 }

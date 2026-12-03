@@ -2,9 +2,8 @@ import { join } from 'node:path';
 import { AccountSummary } from '../../shared/accounts';
 import { PROVIDER_CATALOG } from '../../shared/providers';
 import { json, object, RuntimeError } from '../files';
-import { claudeHome, codexHome } from '../paths';
-import { useClaudeKeychain } from '../quotas/claude-transport';
-import { validBearer } from '../quotas/provider-usage';
+import { validBearer } from '../../shared/validation';
+import { claudeHome, codexHome, useClaudeKeychain } from '../paths';
 import { codexTokenClaims } from '../sources/codex-auth';
 import { CodexTokenRefresh, TokenRefreshStrategy } from '../sources/codex-refresh';
 import { accountPlan } from './index-store';
@@ -23,8 +22,6 @@ export interface CapturedCredential {
   refreshedAt?: number;
   privateLabelValues?: readonly unknown[];
 }
-
-export type QuotaCredential = Pick<CapturedCredential, 'accessToken' | 'workspaceId' | 'authState'>;
 
 export interface CredentialFileSource {
   readonly provider: 'codex' | 'claude';

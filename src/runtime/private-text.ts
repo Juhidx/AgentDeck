@@ -6,3 +6,9 @@ export function redactCredentials(text: string): string {
   return text.replace(privateKey, '[redacted]').replace(bearer, (match, token: string) =>
     token.length >= 24 || /[^a-z]/i.test(token) ? '[redacted]' : match).replace(credential, '[redacted]');
 }
+
+export function safeAccountLabel(value: unknown): string | undefined {
+  if (typeof value !== 'string') return;
+  const clean = value.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim().replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]');
+  if (clean && Array.from(clean).length <= 80 && redactCredentials(clean) === clean) return clean;
+}

@@ -1,9 +1,8 @@
 import { AccountSummary, FileAccountProvider } from '../../shared/accounts';
 import { AccountQuotaCardSnapshot, ClaudeQuotaSnapshot, CodexQuotaSnapshot, QuotaSample } from '../../shared/quotas';
-import { QuotaCredential } from '../accounts/credentials';
-import { FileAccountVault } from '../accounts/vault';
 import { hash, RuntimeError } from '../files';
 import { agentDeckHome } from '../paths';
+import { QuotaCredential, SavedAccountCredentialProvider } from '../quota-credentials';
 import { QuotaHistory } from '../quota-history';
 import { checkLowQuotaReadings } from '../quota-low';
 import { startQuotaResetWatcher } from '../quota-reset-watcher';
@@ -38,7 +37,7 @@ const collectionConcurrency = 4;
 
 export class SavedAccountQuotas implements SavedAccountQuotaCollector {
   constructor(
-    private readonly vault: Pick<FileAccountVault, 'list' | 'readQuotaCredential'>,
+    private readonly vault: SavedAccountCredentialProvider,
     private readonly reader: SavedQuotaReader,
     private readonly profile: string,
     private readonly history: QuotaHistory,

@@ -1,6 +1,5 @@
 import { homedir } from 'node:os';
-import { agentDeckHome, claudeHome } from '../paths';
-import { useClaudeKeychain } from '../quotas/claude-transport';
+import { agentDeckHome, claudeHome, useClaudeKeychain } from '../paths';
 import { CodexCredentialFile } from './credentials';
 import { windowsVaultLocation } from './private-files';
 

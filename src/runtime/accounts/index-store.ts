@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { AccountSummary, AutoSwitchPolicy, isDesktopRestartMode, isSavedAccountId, MultiAccountProvider, ProviderAccountsState } from '../../shared/accounts';
 import { json, object, quarantineCorruptFile, RuntimeError, writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
-import { redactCredentials } from '../private-text';
+import { safeAccountLabel } from '../private-text';
+import { isoTimestamp, percentage } from '../../shared/validation';
 import { accountDirectory, readAccountFile } from './private-files';
 
 const indexLimit = 512 * 1024;
@@ -111,8 +112,8 @@ export class AccountIndexStore {
 }
 
 export function accountLabel(input: string): string {
-  const clean = input.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim().replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]');
-  if (!clean || Array.from(clean).length > 80 || redactCredentials(clean) !== clean) {
+  const clean = safeAccountLabel(input);
+  if (!clean) {
     throw new RuntimeError('Use an account label of 1 to 80 characters without credentials.');
   }
   return clean;
@@ -147,16 +148,6 @@ function parsePolicy(input: unknown, provider: MultiAccountProvider): AutoSwitch
   return result;
 }
 
-function percentage(value: unknown): value is number {
-  return typeof value === 'number' && value >= 0 && value <= 100;
-}
-
-function date(value: unknown): string | undefined {
-  if (typeof value !== 'string') return;
-  const millis = Date.parse(value);
-  if (Number.isFinite(millis)) return new Date(millis).toISOString();
-}
-
 function parseState(value: Record<string, unknown> | undefined, provider: MultiAccountProvider): ProviderAccountsState | undefined {
   if (value?.schemaVersion !== 1 || value.provider !== provider || !Array.isArray(value.accounts) ||
       value.accounts.length > maxSavedAccounts) return;
@@ -164,7 +155,7 @@ function parseState(value: Record<string, unknown> | undefined, provider: MultiA
   if (!policy) return;
   const accounts: AccountSummary[] = [];
   const seen = new Set<string>();
-  const lockUntil = date(value.lockUntil);
+  const lockUntil = isoTimestamp(value.lockUntil);
   for (const item of value.accounts) {
     const account = parseAccount(item, provider);
     if (!account || seen.has(account.accountId)) return;
@@ -194,7 +185,7 @@ function parseAccount(input: unknown, provider: MultiAccountProvider): AccountSu
     storageMode !== 'vault-file' && (provider !== 'claude' || storageMode !== 'macos-keychain')) return;
   if (authState !== 'ok' && authState !== 'expired' && authState !== 'missing' && authState !== 'unsupported') return;
   const planTier = accountPlan(value.planTier);
-  const lastObservedAt = date(value.lastObservedAt);
+  const lastObservedAt = isoTimestamp(value.lastObservedAt);
   try {
     return { provider, accountId, label: accountLabel(value.label), storageMode, authState, resetGrantCount, isActive: false,
       ...(planTier && { planTier }), ...(lastObservedAt && { lastObservedAt }) };

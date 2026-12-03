@@ -13,7 +13,7 @@ const { CodexAccountSignIn } = require('../dist/runtime/accounts/codex-sign-in')
 const { importLegacyCodexAccounts } = require('../dist/runtime/accounts/legacy-codex');
 const { ClaudeCredentialFile, CodexCredentialFile } = require('../dist/runtime/accounts/credentials');
 const { isInsideWindowsProfile } = require('../dist/runtime/accounts/private-files');
-const claudeTransport = require('../dist/runtime/quotas/claude-transport');
+const paths = require('../dist/runtime/paths');
 const files = require('../dist/runtime/files');
 
 const cli = join(__dirname, '../dist/runtime/cli.js');
@@ -387,7 +387,7 @@ test('a default macOS Claude profile does not import a stale credential file', a
   const { home, claude, claudeAuth, accountDir } = await fixture(t);
   const bytes = JSON.stringify({ claudeAiOauth: { accessToken: fakeClaudeToken, refreshToken: fakeClaudeRefresh } });
   await writeFile(claudeAuth, bytes);
-  t.mock.method(claudeTransport, 'useClaudeKeychain', () => true);
+  t.mock.method(paths, 'useClaudeKeychain', () => true);
   const vault = new FileAccountVault(new ClaudeCredentialFile(() => claude), home);
   await assert.rejects(vault.importCurrent(), /requires Keychain support/);
   assert.equal(await readFile(claudeAuth, 'utf8'), bytes);

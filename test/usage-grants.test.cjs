@@ -7,14 +7,44 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { ClaudeQuotaCollector, normalizeClaudeUsage } = require('../dist/runtime/quotas/claude');
 const { CodexQuotaCollector, normalizeCodexGrants } = require('../dist/runtime/quotas/codex-grants');
-const { claudeUsageUrl, curlClaudeUsage, parseCurlUsage, readClaudeCredentials, useClaudeKeychain } =
+const { claudeUsageUrl, curlClaudeUsage, parseCurlUsage, readClaudeCredentials } =
   require('../dist/runtime/quotas/claude-transport');
+const { claudeHome, claudeHomes, useClaudeKeychain } = require('../dist/runtime/paths');
+const { readHttpJson, readHttpText, retryAfterDelay } = require('../dist/runtime/http');
+const { withEnvOverrides } = require('./helpers/fixture.cjs');
 
 const now = Date.parse('2026-12-01T10:00:00Z');
 const hour = 3600_000;
 const iso = value => new Date(value).toISOString();
 const codexToken = 'fixture-chatgpt-access';
 const claudeToken = 'fixture-claude-access';
+
+test('Claude profile discovery trims overrides and keeps the existing default primary', async t => {
+  const home = await tempDirectory(t, 'AgentDeck Claude homes ');
+  const first = join(home, 'first profile');
+  const second = join(home, 'second profile');
+  const xdg = join(home, 'xdg config');
+  const override = ` ${first} , , ${second} , ${first} `;
+  assert.deepEqual(claudeHomes({ CLAUDE_CONFIG_DIR: override }, home), [first, second]);
+  assert.deepEqual(claudeHomes({ CLAUDE_CONFIG_DIR: '  ', XDG_CONFIG_HOME: ` ${xdg} ` }, home),
+    [join(home, '.claude'), join(xdg, 'claude')]);
+  withEnvOverrides(t, { CLAUDE_CONFIG_DIR: override });
+  assert.equal(claudeHome(), first);
+});
+
+test('the common HTTP reader cancels oversized responses and parses Retry-After formats', async () => {
+  let cancelled = false;
+  const response = new Response(new ReadableStream({
+    start(controller) { controller.enqueue(Buffer.from('12345')); },
+    cancel() { cancelled = true; },
+  }));
+  assert.equal(await readHttpText(response, 4), undefined);
+  assert.equal(cancelled, true);
+  assert.deepEqual(await readHttpJson(Response.json({ fixture: 42 })), { fixture: 42 });
+  assert.equal(retryAfterDelay('45', now), 45_000);
+  assert.equal(retryAfterDelay(new Date(now + 90_000).toUTCString(), now), 90_000);
+  assert.equal(retryAfterDelay('invalid', now), undefined);
+});
 
 async function fixture(t) {
   const home = await tempDirectory(t, 'agentdeck-usage-grants-');

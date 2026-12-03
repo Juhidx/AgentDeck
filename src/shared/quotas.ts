@@ -2,6 +2,10 @@ import { AntigravityQuotaPool, isAntigravityQuotaPool, QuotaProvider } from './p
 export { isAntigravityQuotaPool, quotaPoolName } from './providers';
 export type { AntigravityQuotaPool, QuotaProvider } from './providers';
 
+export function isQuotaAccountId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z\d_-]{1,100}$/.test(value);
+}
+
 export interface QuotaWindow {
   kind: 'primary' | 'secondary';
   usedPercent: number;

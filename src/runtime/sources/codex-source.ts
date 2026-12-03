@@ -3,6 +3,7 @@ import { basename, join } from 'node:path';
 import { eventIdentifier } from '../../shared/events';
 import { QuotaWindow, CodexQuotaSnapshot, CodexConversationContext } from '../../shared/quotas';
 import { LiveSession } from '../../shared/sessions';
+import { isoTimestamp } from '../../shared/validation';
 import { localDirectory, object, openRegularFile, readFileSlice } from '../files';
 import { codexHome } from '../paths';
 import { workspaceLabel } from '../project-label';
@@ -129,7 +130,7 @@ async function readLiveRollout(path: string, cutoff: number, expectedParentId?: 
       const sessionId = eventIdentifier(meta?.id);
       const parentSessionId = eventIdentifier(spawn?.parent_thread_id) ??
         (meta?.thread_source === 'subagent' ? eventIdentifier(meta.parent_thread_id) : undefined);
-      const startedAt = timestamp(meta?.timestamp) ?? timestamp(header.timestamp);
+      const startedAt = isoTimestamp(meta?.timestamp) ?? isoTimestamp(header.timestamp);
       if (!sessionId || !startedAt) return;
       if (expectedParentId) {
         if (sessionId !== expectedParentId || subagent !== undefined || meta?.thread_source === 'subagent') return;
@@ -152,7 +153,7 @@ async function readLiveRollout(path: string, cutoff: number, expectedParentId?: 
         if (!line.includes('"event_msg"')) continue;
         const entry = rolloutRecord(line);
         if (entry?.type !== 'event_msg') continue;
-        const occurredAt = timestamp(entry.timestamp);
+        const occurredAt = isoTimestamp(entry.timestamp);
         if (!occurredAt || occurredAt < row.last.occurredAt) continue;
         const event = object(entry.payload);
         switch (event?.type) {
@@ -199,11 +200,6 @@ function rolloutRecord(text: string): Record<string, unknown> | undefined {
   } catch {
     // A partially written JSONL record is retried on the next scan.
   }
-}
-
-function timestamp(value: unknown): string | undefined {
-  const parsed = typeof value === 'string' ? Date.parse(value) : NaN;
-  if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
 }
 
 export async function readCodexRollout(path: string): Promise<RolloutReading> {

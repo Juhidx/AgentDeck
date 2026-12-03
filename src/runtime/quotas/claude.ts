@@ -8,7 +8,8 @@ import { startQuotaResetWatcher } from '../quota-reset-watcher';
 import { rememberQuotaResets } from '../quota-resets';
 import { defaultQuotaAccount, quotaSnapshotPath } from '../quota-scope';
 import { claudeGrantUsageUrl, claudeUsageUrl, curlClaudeUsage, readClaudeCredentials } from './claude-transport';
-import { UsageResponse, availableGrants, cachedGrants, fetchUsage, usageGrant, usageRetryAt, usageTimestamp, validBearer } from './provider-usage';
+import { validBearer } from '../../shared/validation';
+import { UsageResponse, availableGrants, cachedGrants, fetchUsage, usageGrant, usageRetryAt, usageTimestamp } from './provider-usage';
 import { ReadQuotaCredential, SavedQuotaReader, SavedQuotaReading, SavedQuotaRefresh } from './saved-accounts';
 import { SharedQuotaCache } from './shared-cache';
 

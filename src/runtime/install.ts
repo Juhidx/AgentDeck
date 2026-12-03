@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { runtimeChildEnv } from './child-environment';
+import { pathDirectories } from './executables';
 import { errorCode, fingerprint, hash, json, readSnapshot, renameWithRetry, RuntimeError, writeAtomically } from './files';
 import { CorruptJsonStateError, readJsonState } from './json-state';
 import { withFileLock } from './locks';
@@ -158,8 +159,7 @@ export async function syncInstalledRuntime(home = agentDeckHome()): Promise<Runt
 
 async function findStandaloneNode(home: string): Promise<string | undefined> {
   const names = process.platform === 'win32' ? ['node.exe'] : ['node', 'nodejs'];
-  const folders = (process.env.PATH ?? '').split(delimiter)
-    .map(folder => folder.replace(/^"(.*)"$/, '$1')).filter(isAbsolute);
+  const folders = pathDirectories();
   const candidates = new Set(folders.flatMap(folder => names.map(name => join(folder, name))));
   if (standaloneNodeName.test(basename(process.execPath))) candidates.add(process.execPath);
   const probe = 'process.release.name === "node" && !process.versions.electron && Number(process.versions.node.split(".")[0]) >= 20';

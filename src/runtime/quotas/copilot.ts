@@ -1,5 +1,7 @@
 import { CopilotQuotaSnapshot } from '../../shared/quotas';
+import { isoFromMillis, isoTimestamp } from '../../shared/validation';
 import { hash, object } from '../files';
+import { providerRequestTimeoutMs, readHttpJson, retryAfterDelay } from '../http';
 import { agentDeckHome } from '../paths';
 import { defaultQuotaAccount, quotaSnapshotPath } from '../quota-scope';
 import { CopilotAuth } from './copilot-auth';
@@ -8,7 +10,6 @@ import { QuotaCollection, SharedQuotaCache } from './shared-cache';
 const entitlementUrl = 'https://api.github.com/copilot_internal/user';
 const regularTtlMs = 45_000;
 const manualTtlMs = 500;
-const requestTimeoutMs = 5000;
 const maxRateLimitMs = 24 * 60 * 60 * 1000;
 const unavailable: CopilotQuotaSnapshot = { provider: 'copilot', status: 'unavailable' };
 const authRequired: CopilotQuotaSnapshot = { provider: 'copilot', status: 'auth-required' };
@@ -39,7 +40,7 @@ export class CopilotQuotaCollector {
     this.enabled = enabled;
     this.home = home;
     this.cache = new SharedQuotaCache(quotaSnapshotPath(home, 'copilot', 'github.com', defaultQuotaAccount), parseCopilotSnapshot, {
-      busySnapshot: unavailable, waitMs: requestTimeoutMs + 500, clock,
+      busySnapshot: unavailable, waitMs: providerRequestTimeoutMs + 500, clock,
     });
   }
 
@@ -64,17 +65,17 @@ export class CopilotQuotaCollector {
       // VS Code uses this entitlement endpoint. GitHub does not expose it as a stable public REST contract.
       const response = await this.request(entitlementUrl, {
         headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'User-Agent': 'AgentDeck' },
-        redirect: 'error', signal: AbortSignal.timeout(requestTimeoutMs),
+        redirect: 'error', signal: AbortSignal.timeout(providerRequestTimeoutMs),
       });
-      if (response.ok) return { snapshot: normalizeCopilotQuota(await readQuotaJson(response), this.clock()) };
+      if (response.ok) return { snapshot: normalizeCopilotQuota(await readHttpJson(response), this.clock()) };
       void response.body?.cancel().catch(() => undefined);
       const retryAfter = response.headers.get('retry-after');
       if (response.status === 429 || (response.status === 403 &&
           (retryAfter !== null || response.headers.get('x-ratelimit-remaining') === '0'))) {
         const now = this.clock();
-        const retrySeconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter ?? '') - now;
+        const retryDelay = retryAfterDelay(retryAfter, now) ?? 0;
         const resetDelay = Number(response.headers.get('x-ratelimit-reset')) * 1000 - now;
-        const delay = Math.min(maxRateLimitMs, Math.max(regularTtlMs, Number.isFinite(retrySeconds) ? retrySeconds : 0,
+        const delay = Math.min(maxRateLimitMs, Math.max(regularTtlMs, retryDelay,
           Number.isFinite(resetDelay) ? resetDelay : 0));
         return { snapshot: unavailable, retryAt: now + delay };
       }
@@ -141,34 +142,14 @@ function quotaNumber(value: unknown): number | undefined {
 }
 
 function quotaResetTime(value: unknown): string | null {
-  const time = typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value * 1000 :
-    typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? Date.parse(value) : NaN;
-  const date = new Date(time);
-  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return isoFromMillis(value * 1000) ?? null;
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) {
+    return isoTimestamp(value) ?? null;
+  }
+  return null;
 }
 
 function quotaCalendarDate(value: unknown): string | undefined {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
-  const date = new Date(value);
-  if (Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value) return value;
-}
-
-async function readQuotaJson(response: Response): Promise<unknown> {
-  const maxBytes = 256 * 1024;
-  const reader = response.body?.getReader();
-  if (!reader) return;
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > maxBytes) return;
-      chunks.push(value);
-    }
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } finally {
-    void reader.cancel().catch(() => undefined);
-  }
+  if (isoTimestamp(value)?.slice(0, 10) === value) return value;
 }

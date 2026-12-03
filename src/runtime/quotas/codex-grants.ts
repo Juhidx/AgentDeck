@@ -5,7 +5,9 @@ import { agentDeckHome, codexHome } from '../paths';
 import { parseCodexSnapshot, sharedCodexQuotas } from '../quota-cache';
 import { defaultQuotaAccount, quotaSnapshotPath } from '../quota-scope';
 import { codexTokenClaims } from '../sources/codex-auth';
-import { availableGrants, cachedGrants, fetchUsage, readProviderJson, usageGrant, usageRequestTimeoutMs, usageRetryAt, usageTimestamp, validBearer } from './provider-usage';
+import { validBearer } from '../../shared/validation';
+import { providerRequestTimeoutMs } from '../http';
+import { availableGrants, cachedGrants, fetchUsage, readProviderJson, usageGrant, usageRetryAt, usageTimestamp } from './provider-usage';
 import { ReadQuotaCredential, SavedQuotaReader, SavedQuotaReading, SavedQuotaRefresh } from './saved-accounts';
 import { SharedQuotaCache } from './shared-cache';
 
@@ -59,7 +61,7 @@ export class CodexQuotaCollector implements SavedQuotaReader {
     const signIn = codexSignIn(credential.accessToken, credential.workspaceId);
     const file = quotaSnapshotPath(home, this.provider, json([profile, 'oauth-usage']), accountId);
     const cache = new SharedQuotaCache(file, parseCodexSnapshot, {
-      busySnapshot: codexUnavailable, clock, waitMs: usageRequestTimeoutMs + 500,
+      busySnapshot: codexUnavailable, clock, waitMs: providerRequestTimeoutMs + 500,
     });
     const scope = hash(json([home, signIn.token, signIn.workspaceId]));
     const snapshot = await cache.load(force ? 60_000 : 300_000, async () => {
@@ -88,7 +90,7 @@ export class CodexQuotaCollector implements SavedQuotaReader {
 
     const scope = hash(json([home, signIn.token, signIn.workspaceId]));
     const file = quotaSnapshotPath(home, 'codex', json([profile, 'reset-grants']), accountId);
-    const cache = new SharedQuotaCache(file, parseCachedCodexGrants, { busySnapshot: noGrants, clock, waitMs: usageRequestTimeoutMs + 500 });
+    const cache = new SharedQuotaCache(file, parseCachedCodexGrants, { busySnapshot: noGrants, clock, waitMs: providerRequestTimeoutMs + 500 });
     const snapshot = await cache.load(force ? 60_000 : 300_000, async () => {
       if (!this.enabled()) return;
       const result = await fetchUsage(grantEndpoint, signIn.headers, request);

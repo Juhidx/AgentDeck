@@ -1,6 +1,6 @@
 import { LegacyCodexImportResult } from '../../shared/accounts';
 import { json, object, RuntimeError } from '../files';
-import { validBearer } from '../quotas/provider-usage';
+import { validBearer } from '../../shared/validation';
 import { codexTokenClaims } from '../sources/codex-auth';
 import { localIdentifier } from './credentials';
 import { accountLabel, maxSavedAccounts } from './index-store';
