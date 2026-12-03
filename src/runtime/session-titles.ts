@@ -3,12 +3,12 @@ import { join } from 'node:path';
 import { eventIdentifier } from '../shared/events';
 import { LiveSession } from '../shared/sessions';
 import { localDirectory, object } from './files';
-import { antigravityHomes, claudeHome, codexHome } from './paths';
+import { antigravityTranscriptHomes, claudeHome, codexHome } from './paths';
 import { listAntigravityTranscripts, readAntigravityTranscriptPrompt } from './sources/antigravity-source';
-import { listCodexRollouts, rolloutSessionId } from './sources/codex-source';
+import { listCodexRollouts, readCodexThreadNames, rolloutSessionId } from './sources/codex-source';
 
 type TitleProvider = 'codex' | 'claude' | 'antigravity';
-export type TitleCandidate = Pick<LiveSession, 'provider' | 'sessionId' | 'parentSessionId'>;
+export type TitleCandidate = Pick<LiveSession, 'provider' | 'sessionId' | 'parentSessionId' | 'source' | 'isSubagent'>;
 const maxTranscriptBytes = 512 * 1024;
 const maxTitleCharacters = 80;
 
@@ -17,7 +17,8 @@ export function titleKey(row: Pick<LiveSession, 'provider' | 'sessionId'>): stri
 }
 
 export function supportsTitle(row: TitleCandidate): row is TitleCandidate & { provider: TitleProvider } {
-  return !row.parentSessionId && (row.provider === 'codex' || row.provider === 'claude' || row.provider === 'antigravity') &&
+  return row.source !== 'fleet' && !row.parentSessionId && !row.isSubagent &&
+    (row.provider === 'codex' || row.provider === 'claude' || row.provider === 'antigravity') &&
     eventIdentifier(row.sessionId) !== undefined;
 }
 
@@ -25,17 +26,24 @@ export class SessionTitleReader {
   private readonly transcripts = new Map<string, { path: string; mtime: number; title: string | undefined }>();
   private readonly missingRetryAt = new Map<string, number>();
 
-  constructor(private readonly maskEmails: boolean, private readonly antigravityRoots = antigravityHomes) {}
+  constructor(private readonly maskEmails: boolean, private readonly antigravityRoots = antigravityTranscriptHomes) {}
 
   async read(rows: readonly TitleCandidate[]): Promise<Map<string, string>> {
     const candidates = rows.filter(supportsTitle);
     const titles = new Map<string, string>();
+    const indexed = await readCodexThreadNames(new Set(candidates.filter(row => row.provider === 'codex').map(row => row.sessionId)));
+    for (const [id, name] of indexed) {
+      const text = userText(name);
+      const title = text && displayTitle(text, this.maskEmails);
+      if (title) titles.set(`codex:${id}`, title);
+    }
+    const transcriptCandidates = candidates.filter(row => !titles.has(titleKey(row)));
     const antigravityFiles = async (ids: Set<string>) => new Map(
       (await listAntigravityTranscripts(this.antigravityRoots(), ids)).map(file => [file.sessionId, file.path]),
     );
     for (const [provider, find] of [['codex', codexFiles], ['claude', claudeFiles], ['antigravity', antigravityFiles]] as const) {
       const now = Date.now();
-      const missing = candidates.filter(row => row.provider === provider && !this.transcripts.has(titleKey(row)) &&
+      const missing = transcriptCandidates.filter(row => row.provider === provider && !this.transcripts.has(titleKey(row)) &&
         now >= (this.missingRetryAt.get(titleKey(row)) ?? 0));
       if (!missing.length) continue;
       for (const row of missing) this.missingRetryAt.set(titleKey(row), now + 30_000);
@@ -54,7 +62,7 @@ export class SessionTitleReader {
       if (this.missingRetryAt.size <= 200) break;
       this.missingRetryAt.delete(key);
     }
-    for (const row of candidates) {
+    for (const row of transcriptCandidates) {
       const key = titleKey(row);
       const transcript = this.transcripts.get(key);
       if (!transcript) continue;
@@ -169,6 +177,8 @@ function displayTitle(text: string, maskEmails: boolean): string {
   let title = text.replace(/-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|$)/gi, '[redacted]');
   title = title.replace(/\b(?:sk-[\w-]{16,}|gh[pousr]_[\w]{16,}|github_pat_[\w]{20,}|Bearer\s+[\w.-]{12,}|eyJ[\w-]+\.[\w-]+\.[\w-]+|AIza[\w-]{30,}|AKIA[A-Z\d]{16}|xox[a-z]-[\w-]{12,})\b/gi, '[redacted]');
   if (maskEmails) title = title.replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]');
+  // An unquoted path can include spaces, so its ending cannot be inferred safely.
+  title = title.replace(/(^|[\s`"'(=])(?:[a-z]:[\\/]|\\\\|~?[\\/]|[\w.-]+[\\/])\S[\s\S]*/i, '$1[path]');
   const characters = Array.from(title.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim());
   return characters.length > maxTitleCharacters ? `${characters.slice(0, maxTitleCharacters - 1).join('')}…` : characters.join('');
 }

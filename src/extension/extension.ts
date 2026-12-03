@@ -5,7 +5,7 @@ import { accountDiagnostics } from '../runtime/accounts/diagnostics';
 import { createAccountVaultRegistry } from '../runtime/accounts/registry';
 import { removeInstalledHooks } from '../runtime/hooks/config';
 import { syncInstalledRuntime } from '../runtime/install';
-import { antigravityHomes } from '../runtime/paths';
+import { antigravityHomes, antigravityTranscriptHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
 import { AntigravityQuotaCollector } from '../runtime/quotas/antigravity';
 import { ClaudeQuotaCollector } from '../runtime/quotas/claude';
@@ -23,7 +23,7 @@ import { EditorFocusReporter } from './focus';
 import { QuotaRefreshScheduler, QuotaRefreshSettings } from './quota-refresh';
 
 export function activate(context: vscode.ExtensionContext): void {
-  const dashboard = new Dashboard(context.extensionUri, antigravityDataRoots);
+  const dashboard = new Dashboard(context.extensionUri, antigravityContextRoots);
   const output = vscode.window.createOutputChannel('AgentDeck');
   const status = vscode.window.createStatusBarItem('agentDeck.quotas', vscode.StatusBarAlignment.Right);
   status.name = 'AgentDeck';
@@ -44,6 +44,7 @@ export function activate(context: vscode.ExtensionContext): void {
     enabled: antigravityEnabled,
     cliFallback: () => vscode.workspace.getConfiguration('agentDeck.antigravity').get('cliFallback', false),
     roots: antigravityDataRoots,
+    contextRoots: antigravityContextRoots,
     source: antigravitySource,
     vault: antigravityVault,
   });
@@ -178,8 +179,15 @@ function copilotEnabled(): boolean {
 }
 
 function antigravityDataRoots(): string[] {
-  const root = vscode.workspace.getConfiguration('agentDeck.antigravity').get('dataDirectory', '').trim();
-  return antigravityHomes(root || undefined);
+  return antigravityHomes(antigravityDataDirectory());
+}
+
+function antigravityContextRoots(): string[] {
+  return antigravityTranscriptHomes(antigravityDataDirectory());
+}
+
+function antigravityDataDirectory(): string | undefined {
+  return vscode.workspace.getConfiguration('agentDeck.antigravity').get('dataDirectory', '').trim() || undefined;
 }
 
 function refreshSettings(): QuotaRefreshSettings {

@@ -8,7 +8,8 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { promisify } = require('node:util');
 const { AntigravityQuotaCollector, normalizeAntigravityQuota } = require('../dist/runtime/quotas/antigravity');
-const { AntigravityHubSource } = require('../dist/runtime/sources/antigravity-source');
+const { AntigravityHubSource, readAntigravityStopIdentity } = require('../dist/runtime/sources/antigravity-source');
+const { antigravityHomes, antigravityTranscriptHomes } = require('../dist/runtime/paths');
 const { agyUsageInvocation } = require('../dist/runtime/sources/antigravity-cli');
 const { SessionTitleReader } = require('../dist/runtime/session-titles');
 const { readQuotaResets } = require('../dist/runtime/quota-resets');
@@ -171,7 +172,7 @@ test('Antigravity context caps recent transcripts and publishes only normalized 
   await writeFile(join(outside, 'logs', 'transcript.jsonl'), '{"type":"PLANNER_RESPONSE","input_tokens":12345}');
   await mkdir(escaped);
   await symlink(outside, join(escaped, '.system_generated'), process.platform === 'win32' ? 'junction' : 'dir');
-  const collector = new AntigravityQuotaCollector({ home, roots: () => [provider], cliFallback: () => false });
+  const collector = new AntigravityQuotaCollector({ home, roots: () => [join(home, 'quota-hub')], contextRoots: () => [provider], cliFallback: () => false });
   const snapshot = await collector.collect();
   assert.equal(snapshot.status, 'available');
   assert.deepEqual(snapshot.windows, []);
@@ -185,6 +186,36 @@ test('Antigravity context caps recent transcripts and publishes only normalized 
   assert.doesNotMatch(JSON.stringify(snapshot), /reader@example|private|transcript/);
   const titles = await new SessionTitleReader(true, () => [provider]).read([{ provider: 'antigravity', sessionId: 'session-11' }]);
   assert.equal(titles.get('antigravity:session-11'), 'Review mail for [email]');
+});
+
+test('Antigravity adds the IDE transcript root and binds Stop evidence to the callback path', async t => {
+  const quotaRoots = antigravityHomes('');
+  assert.equal(quotaRoots.length, 2);
+  assert.deepEqual(antigravityTranscriptHomes(''), [...quotaRoots, join(quotaRoots[0], '..', 'antigravity-ide')]);
+  const home = await temporaryFixture(t);
+  const app = join(home, 'antigravity');
+  const ide = join(home, 'antigravity-ide');
+  assert.deepEqual(antigravityTranscriptHomes(ide), [ide]);
+  const id = 'shared-session';
+  const paths = [app, ide].map(root => join(root, 'brain', id, '.system_generated', 'logs'));
+  await Promise.all(paths.map(dir => mkdir(dir, { recursive: true })));
+  const [appTranscript, ideTranscript] = paths.map(dir => join(dir, 'transcript.jsonl'));
+  const record = (content, at) => JSON.stringify({ type: 'USER_INPUT', created_at: new Date(at).toISOString(), content }) + '\n';
+  await writeFile(appTranscript, record('App request', now + 1000));
+  await writeFile(ideTranscript, record('IDE request', now));
+  await utimes(appTranscript, new Date(now + 1000), new Date(now + 1000));
+  await utimes(ideTranscript, new Date(now), new Date(now));
+  const roots = [app, ide];
+  assert.ok(await readAntigravityStopIdentity(id, 0, 'IDE request', ideTranscript, roots));
+  assert.equal(await readAntigravityStopIdentity(id, 0, 'IDE request', appTranscript, roots), undefined);
+  assert.equal(await readAntigravityStopIdentity(id, 0, 'App request', join(home, 'external.jsonl'), roots), undefined);
+  const alias = join(home, 'linked-ide');
+  await symlink(ide, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const linkedTranscript = join(alias, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl');
+  assert.ok(await readAntigravityStopIdentity(id, 0, 'IDE request', linkedTranscript, [alias]));
+  if (process.platform === 'win32') {
+    assert.ok(await readAntigravityStopIdentity(id.toUpperCase(), 0, 'IDE request', linkedTranscript.toUpperCase(), [alias]));
+  }
 });
 
 test('Windows usage shims quote absolute paths and reject shell metacharacters', () => {

@@ -4,6 +4,7 @@ import { AgentEvent, eventIdentifier } from '../../shared/events';
 import { matchesPosixArguments, matchesWindowsShellArguments, posixQuote, windowsShellCommand } from '../command-line';
 import { object, RuntimeError } from '../files';
 import { kimiHome } from '../paths';
+import { workspaceLabel } from '../project-label';
 import { HookChange, HookConfigUpdate, HookPlanContext, HookProviderAdapter } from './adapter';
 import { legacyHookMatcher, LegacyHookMatcher } from './legacy';
 
@@ -52,6 +53,8 @@ export class KimiHookAdapter extends HookProviderAdapter {
       sessionId,
     };
     if (parent) event.parentSessionId = parent;
+    const projectLabel = workspaceLabel(payload.cwd);
+    if (projectLabel) event.projectLabel = projectLabel;
     const turnId = eventIdentifier(payload.turn_id);
     const toolCallId = eventIdentifier(payload.tool_call_id) ?? eventIdentifier(payload.tool_use_id) ?? eventIdentifier(payload.request_id);
     if (turnId) event.turnId = turnId;

@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { eventIdentifier } from '../shared/events';
 import { ClaudeContextReading, ClaudeQuotaSnapshot, QuotaWindow } from '../shared/quotas';
 import { errorCode, json, object, writeAtomically } from './files';
 import { LockBusyError, withFileLock } from './locks';
@@ -23,9 +24,9 @@ export function normalizeClaudeStatusline(payload: unknown, now = Date.now()): C
   if (fiveHour) windows.push(fiveHour);
   if (weekly) windows.push(weekly);
   const contextWindow = object(data?.context_window);
-  const used = percentage(contextWindow?.used_percentage);
-  const context = used !== undefined ? { usedPercent: used, capacityTokens: capacity(contextWindow?.context_window_size) }
-    : contextWindow?.used_percentage === null ? null : undefined;
+  const context = contextWindow?.used_percentage === null ? null : parseContext({
+    usedPercent: contextWindow?.used_percentage, capacityTokens: contextWindow?.context_window_size, sessionId: data?.session_id,
+  });
   const replaceWindows = windows.length > 0 || (limits !== undefined && Object.keys(limits).length === 0);
   if (!replaceWindows && context === undefined) return;
   return { provider: 'claude', status: 'available', observedAt: new Date(now).toISOString(), windows,
@@ -82,7 +83,8 @@ export async function readClaudeQuotas(home = agentDeckHome(), profile = claudeH
 function parseContext(input: unknown): ClaudeContextReading | undefined {
   const value = object(input);
   const usedPercent = percentage(value?.usedPercent);
-  if (usedPercent !== undefined) return { usedPercent, capacityTokens: capacity(value?.capacityTokens) };
+  const sessionId = eventIdentifier(value?.sessionId);
+  if (usedPercent !== undefined) return { usedPercent, capacityTokens: capacity(value?.capacityTokens), ...(sessionId && { sessionId }) };
 }
 
 export async function saveClaudeQuotas(reading: ClaudeStatuslineReading, home = agentDeckHome(), profile = claudeHome(), accountId = defaultQuotaAccount): Promise<boolean> {

@@ -23,25 +23,33 @@ export function eventChangePath(home = agentDeckHome()): string {
 export async function storeEvent(event: AgentEvent, home = agentDeckHome()): Promise<void> {
   const paths = join(home, 'events');
   const tempDir = join(home, '.tmp');
-  const isToolEvent = ['posttooluse', 'posttoolusefailure', 'permissionrequest', 'permissionresult'].includes(event.sourceEvent.toLowerCase());
+  const isToolEvent = ['preinvocation', 'posttooluse', 'posttoolusefailure', 'permissionrequest', 'permissionresult']
+    .includes(event.sourceEvent.toLowerCase());
   const lifecycleParent = !isToolEvent && subagentLifecycleEvent(event) ? event.parentSessionId : undefined;
-  const hasStrongIdentity = isToolEvent ? !!event.toolCallId : !!event.turnId || !!lifecycleParent;
-  const identity = hasStrongIdentity
+  const identityKey = isToolEvent ? event.toolCallId : event.turnId ?? event.dedupeId;
+  const identity = identityKey || lifecycleParent
     ? hash(json([event.provider, event.sessionId, event.parentSessionId, event.sourceEvent,
-      event.kind, isToolEvent ? event.toolCallId : lifecycleParent ? undefined : event.turnId]))
+      event.kind, lifecycleParent ? undefined : identityKey]))
     : randomUUID();
   const file = join(paths, `${identity}.json`);
+  const { projectLabel: _projectLabel, accountLabel: _accountLabel, ...activity } = event;
   await Promise.all([paths, tempDir].map(directory => mkdir(directory, { recursive: true, mode: 0o700 })));
   try {
-    await writeAtomically(file, json(event), { createOnly: true, tempDir });
+    await writeAtomically(file, json(activity), { createOnly: true, tempDir });
   } catch (error) {
     if (errorCode(error) !== 'EEXIST') throw error;
     return;
   }
   await storeSessionEvent(event, home);
-  // Readers compare opaque tokens, so concurrent publishers need no shared counter or lock.
-  await writeAtomically(eventChangePath(home), `${Date.now()}-${randomUUID()}`, { tempDir });
+  await publishActivityChange(home, tempDir);
   await maintainEvents(paths).catch(() => undefined);
+}
+
+export async function publishActivityChange(home: string, tempDir?: string): Promise<void> {
+  const path = eventChangePath(home);
+  if (!tempDir) await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  // Readers compare opaque tokens, so concurrent publishers need no shared counter or lock.
+  await writeAtomically(path, `${Date.now()}-${randomUUID()}`, tempDir ? { tempDir } : {});
 }
 
 export async function recentEvents(home = agentDeckHome(), limit = 50): Promise<AgentEvent[]> {

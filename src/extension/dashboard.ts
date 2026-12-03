@@ -52,6 +52,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       }
       if (request?.type === 'select-tab' && typeof request.tab === 'string') this.activity.selectTab(request.tab);
       if (request?.type === 'save-alert-settings') void this.activity.saveSettings(request.settings);
+      if (ready && this.view === view && request?.type === 'live:dismissSession') void this.activity.dismissRow(request);
     });
     const visibility = view.onDidChangeVisibility(() => {
       if (this.view === view && ready) {
@@ -108,6 +109,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     const message = { ...snapshot, pace };
     this.quotas.set(snapshot.provider, message);
     if (this.view) void this.view.webview.postMessage(message);
+    if (snapshot.provider !== 'copilot') this.activity.updateContext(snapshot);
     if (snapshot.provider === 'codex' || snapshot.provider === 'antigravity') this.publishContextTitles(snapshot.provider);
   }
 
@@ -268,14 +270,18 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
     </section>
     <section id="live" role="tabpanel" aria-labelledby="tab-live" hidden>
       <header><h2>Sessions</h2><button type="button" id="title-settings">Chat title settings</button></header>
-      <div class="filters" id="live-filter" aria-label="Filter sessions by provider">
+      <div class="filters" id="live-filter" role="group" aria-label="Filter sessions by provider">
         <button type="button" data-provider="all" aria-pressed="true">All</button>
         <button type="button" data-provider="codex" aria-pressed="false">Codex</button>
         <button type="button" data-provider="claude" aria-pressed="false">Claude Code</button>
+        <button type="button" data-provider="antigravity" aria-pressed="false">Antigravity</button>
+        <button type="button" data-provider="copilot" aria-pressed="false">Copilot</button>
         <button type="button" data-provider="cursor" aria-pressed="false">Cursor</button>
         <button type="button" data-provider="kimi" aria-pressed="false">Kimi Code</button>
+        <button type="button" data-provider="shell" aria-pressed="false">Shell</button>
       </div>
       <div id="live-sessions">Reading local events…</div>
+      <p id="live-feedback" class="muted" role="status" hidden></p>
     </section>
     <section id="alerts" role="tabpanel" aria-labelledby="tab-alerts" hidden>
       <h2>Notifications</h2>

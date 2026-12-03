@@ -10,7 +10,8 @@ const cli = resolve(__dirname, '../dist/runtime/cli.js');
 
 async function temporaryHomes(t) {
   const home = await mkdtemp(join(tmpdir(), "AgentDeck's Cursor test "));
-  const env = { ...process.env, AGENTDECK_HOME: join(home, 'runtime'), CURSOR_HOME: join(home, 'cursor') };
+  const env = { ...process.env, AGENTDECK_HOME: join(home, 'runtime'), CURSOR_HOME: join(home, 'cursor'),
+    FLEET_DIR: join(home, 'fleet'), CODEX_HOME: join(home, 'codex'), ANTIGRAVITY_HOME: join(home, 'antigravity') };
   t.after(() => rm(home, { recursive: true, force: true }));
   return { home, env, launcher: join(env.AGENTDECK_HOME, 'launcher.cjs') };
 }
@@ -151,21 +152,26 @@ test('Cursor hook commands reply neutrally and produce deduplicated activity, co
   assert.equal(hook(launcher, env, 'stop', { ...parent, status: 'error' }), '{}');
   hook(launcher, env, 'stop', { ...parent, status: 'error' });
   hook(launcher, env, 'stop', { ...parent, conversation_id: 'cursor-two', status: 'completed' });
-  hook(launcher, env, 'stop', { ...parent, conversation_id: 'cursor-three', status: 'aborted' });
+  hook(launcher, env, 'stop', { ...parent, conversation_id: 'cursor-three', status: 'aborted', user_email: '@private.example' });
   const anonymous = { ...parent, status: 'completed', agent_transcript_path: '/fixture/private/transcript.jsonl' };
   hook(launcher, env, 'subagentStop', anonymous);
   hook(launcher, env, 'subagentStop', anonymous);
 
   const rows = jsonCommand(env, 'sessions');
   assert.equal(rows.find(row => row.sessionId === 'cursor-one').status, 'failed');
+  assert.equal(rows.find(row => row.sessionId === 'cursor-one').accountLabel, 'f…@…');
   assert.equal(rows.find(row => row.sessionId === 'cursor-three').status, 'interrupted');
+  assert.equal(rows.find(row => row.sessionId === 'cursor-three').accountLabel, undefined);
   assert.equal(rows.find(row => row.sessionId === 'worker-one').parentSessionId, 'cursor-one');
   assert.equal(rows.filter(row => row.sessionId.startsWith('subagent:')).length, 1);
   const alerts = jsonCommand(env, 'alerts').history;
   assert.equal(alerts.length, 6);
   assert.equal(alerts.filter(record => record.event.kind === 'tool.failed').length, 2);
   assert.ok(alerts.every(record => record.event.provider === 'cursor'));
-  assert.doesNotMatch(JSON.stringify(jsonCommand(env, 'events')), /fixture@private\.example|fixture private|private\/transcript/);
+  assert.doesNotMatch(JSON.stringify(rows), /private\.example/);
+  assert.doesNotMatch(JSON.stringify([jsonCommand(env, 'events'), alerts]), /accountLabel|private\.example|fixture private|private\/transcript/);
+  hook(launcher, env, 'sessionEnd', { conversation_id: 'cursor-one', user_email: null });
+  assert.equal(jsonCommand(env, 'sessions').find(row => row.sessionId === 'cursor-one').accountLabel, 'f…@…');
 
   assert.equal(hook(launcher, env, 'beforeSubmitPrompt', '{malformed'), '');
   await writeFile(join(env.AGENTDECK_HOME, 'runtime', 'current.json'), 'broken fixture');

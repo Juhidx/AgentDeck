@@ -127,6 +127,7 @@ function sameAlert(previous: AgentEvent, current: AgentEvent): boolean {
   const previousLifecycle = subagentLifecycleEvent(previous);
   if (currentLifecycle !== previousLifecycle) return false;
   if (currentLifecycle && current.parentSessionId && current.parentSessionId === previous.parentSessionId) return true;
+  if (current.dedupeId && previous.dedupeId) return current.dedupeId === previous.dedupeId;
   if (current.toolCallId && previous.toolCallId) return current.toolCallId === previous.toolCallId;
   if (current.turnId && previous.turnId && current.turnId !== previous.turnId) return false;
   if (current.kind === 'agent.needsInput') {
@@ -166,7 +167,8 @@ function elapsedTurn(event: AgentEvent, events: AgentEvent[]): number | undefine
     const time = Date.parse(earlier.occurredAt);
     if (time >= finished || earlier.provider !== event.provider || earlier.sessionId !== event.sessionId) continue;
     if (earlier.turnId && event.turnId && earlier.turnId !== event.turnId) continue;
-    if (earlier.kind === 'agent.finished' || earlier.kind === 'agent.failed' || earlier.kind === 'session.ended') return;
+    if (earlier.kind === 'agent.finished' || earlier.kind === 'agent.failed' ||
+        earlier.kind === 'agent.interrupted' || earlier.kind === 'session.ended') return;
     if (isPromptEvent(earlier) || earlier.sourceEvent.toLowerCase() === 'subagentstart') return (finished - time) / 1000;
   }
 }

@@ -19,6 +19,9 @@ async function temporaryHomes(t) {
     AGENTDECK_HOME: join(home, 'runtime home'),
     CODEX_HOME: join(home, 'codex home'),
     CLAUDE_CONFIG_DIR: join(home, 'claude home'),
+    ANTIGRAVITY_CONFIG_DIR: join(home, 'antigravity config'),
+    ANTIGRAVITY_HOME: join(home, 'antigravity'),
+    FLEET_DIR: join(home, 'fleet'),
   };
   await Promise.all([env.CODEX_HOME, env.CLAUDE_CONFIG_DIR].map(path => fs.mkdir(path)));
   return { home, env, launcher: join(env.AGENTDECK_HOME, 'launcher.cjs') };
@@ -38,6 +41,223 @@ function success(result) {
 async function readJson(path) {
   return JSON.parse(await fs.readFile(path, 'utf8'));
 }
+
+test('Antigravity cutover isolates scopes, preserves user hooks, and rolls back safely', async t => {
+  const { env, home } = await temporaryHomes(t);
+  const directory = join(home, 'project');
+  const global = join(env.ANTIGRAVITY_CONFIG_DIR, 'hooks.json');
+  const local = join(directory, '.agents', 'hooks.json');
+  await Promise.all([env.ANTIGRAVITY_CONFIG_DIR, join(directory, '.agents')].map(path => fs.mkdir(path, { recursive: true })));
+  const beat = 'node "C:/Some User/.local/share/frenemy/2.0.0/snitch/hooks/agent-beat.mjs" agy';
+  const notifier = { type: 'command', command: 'node "C:/Some User/.vscode/extensions/kamalpulaparthi.notifier-0.3.1/bin/notifier.js" dispatch antigravity' };
+  const userHook = { type: 'command', command: 'custom-handler' };
+  const grouped = (...hooks) => [{ matcher: '*', hooks }];
+  const source = {
+    snitch: {
+      PreInvocation: [{ type: 'command', command: beat + ' beat' }],
+      PostToolUse: grouped(userHook, { type: 'command', command: beat }),
+      Stop: [{ type: 'command', command: beat + ' done' }],
+    },
+    other: { Stop: [userHook] },
+  };
+  const localSource = {
+    notifier: { PreToolUse: grouped(notifier), Stop: grouped(notifier, userHook) },
+    PostToolUse: grouped(notifier, userHook),
+  };
+  const localBytes = JSON.stringify(localSource);
+  await Promise.all([fs.writeFile(global, JSON.stringify(source)), fs.writeFile(local, localBytes)]);
+  const workspaceArgs = ['--workspace', directory];
+  const preview = success(run(env, 'hooks', 'plan', 'antigravity', '--replace-legacy'));
+  assert.deepEqual(preview.legacy.map(({ event, owner }) => [event, owner]), [['PostToolUse', 'Frenemy'], ['Stop', 'Frenemy']]);
+  assert.deepEqual(await readJson(global), source);
+  success(run(env, 'runtime', 'install'));
+  assert.match(run(env, 'hooks', 'apply', 'antigravity').stderr, /legacy hooks/);
+  const applied = success(run(env, 'hooks', 'apply', 'antigravity', '--replace-legacy'));
+  assert.equal(await fs.readFile(local, 'utf8'), localBytes);
+  const active = await readJson(global);
+  assert.deepEqual(active.snitch, { PreInvocation: source.snitch.PreInvocation, PostToolUse: grouped(userHook) });
+  assert.deepEqual(active.other, source.other);
+  assert.equal(active.agentdeck.PreInvocation[0].timeout, 5);
+  assert.equal(active.agentdeck.PostToolUse[0].matcher, '*');
+  assert.equal(active.agentdeck.Stop[0].type, 'command');
+  await fs.writeFile(global, JSON.stringify({ ...active, agentdeck: {
+    ...active.agentdeck, Stop: [{ hooks: [...active.agentdeck.Stop, userHook] }],
+  } }));
+  success(run(env, 'hooks', 'apply', 'antigravity'));
+  const normalized = await readJson(global);
+  assert.deepEqual(normalized.agentdeck.Stop, [{ hooks: [userHook] }, ...active.agentdeck.Stop]);
+  // Restore the exact managed revision for the rollback checks below.
+  await fs.writeFile(global, JSON.stringify(active, null, 2) + '\n');
+  assert.deepEqual(success(run(env, 'hooks', 'apply', 'antigravity', '--replace-legacy')).changes, []);
+  const appliedLocal = success(run(env, 'hooks', 'apply', 'antigravity', '--replace-legacy', ...workspaceArgs));
+  assert.equal(appliedLocal.legacy.length, 3);
+  const localActive = await readJson(local);
+  assert.deepEqual(localActive.notifier, { Stop: grouped(userHook) });
+  assert.deepEqual(localActive.PostToolUse, grouped(userHook));
+  assert.deepEqual(localActive.agentdeck, active.agentdeck);
+  assert.match(run(env, 'hooks', 'rollback', 'antigravity', appliedLocal.backup).stderr, /does not match/);
+  await fs.appendFile(local, '\n');
+  const edited = await fs.readFile(local);
+  assert.match(run(env, 'hooks', 'rollback', 'antigravity', appliedLocal.backup, ...workspaceArgs).stderr, /changed after this backup/);
+  assert.deepEqual(await fs.readFile(local), edited);
+  success(run(env, 'hooks', 'remove', 'antigravity', ...workspaceArgs));
+  delete localActive.agentdeck;
+  assert.deepEqual(await readJson(local), localActive);
+  success(run(env, 'hooks', 'rollback', 'antigravity', applied.backup));
+  assert.deepEqual(await readJson(global), source);
+
+  const disabled = { ...source, agentdeck: { ...active.agentdeck, enabled: false, Stop: [...active.agentdeck.Stop, userHook] } };
+  const disabledBytes = JSON.stringify(disabled);
+  await fs.writeFile(global, disabledBytes);
+  const disabledPreview = success(run(env, 'hooks', 'plan', 'antigravity', '--replace-legacy'));
+  assert.match(disabledPreview.notice, /namespace is disabled/);
+  assert.ok(disabledPreview.legacy.length > 0);
+  const refused = run(env, 'hooks', 'apply', 'antigravity', '--replace-legacy');
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /namespace is disabled/);
+  assert.equal(await fs.readFile(global, 'utf8'), disabledBytes);
+  success(run(env, 'hooks', 'remove', 'antigravity'));
+  assert.deepEqual(await readJson(global), { ...source, agentdeck: { enabled: false, Stop: [userHook] } });
+});
+
+test('the installed Antigravity hooks observe activity and deduplicate callbacks with stable identities', async t => {
+  const { env, launcher } = await temporaryHomes(t);
+  success(run(env, 'runtime', 'install'));
+  const sessionId = 'agy-session';
+  const input = {
+    conversationId: sessionId, lastUserInput: 'private prompt', transcriptPath: '/private/transcript.jsonl',
+  };
+  function invoke(event, payload) {
+    const result = spawnSync(process.execPath, [launcher, 'hook', 'antigravity', event], {
+      env, input: typeof payload === 'string' ? payload : JSON.stringify({ ...input, ...payload }), encoding: 'utf8', timeout: 8000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, event === 'PostToolUse' ? '{}\n' : '');
+  }
+  const start = { hookEventName: 'PreInvocation', invocationNum: 0, initialNumSteps: 5 };
+  const tool = { toolCall: { id: 'tool-1', args: { Cwd: '/private/path' } }, turnId: 'turn-1' };
+  const stop = { hookEventName: 'Stop', fullyIdle: true, turnId: 'turn-1' };
+  invoke('PreInvocation', start);
+  invoke('PreInvocation', start);
+  invoke('PostToolUse', tool);
+  invoke('PostToolUse', tool);
+  invoke('PostToolUse', '{invalid');
+  invoke('Stop', { ...stop, fullyIdle: false });
+  invoke('Stop', stop);
+  invoke('Stop', stop);
+  const completed = success(run(env, 'sessions'));
+  assert.deepEqual(completed.map(row => [row.sessionId, row.status]), [[sessionId, 'finished']]);
+  const alerts = success(run(env, 'alerts'));
+  assert.deepEqual(alerts.history.map(entry => entry.event.turnId), ['turn-1']);
+  invoke('PreInvocation', { ...start, initialNumSteps: 10 });
+  assert.equal(success(run(env, 'sessions'))[0].status, 'active');
+  invoke('Stop', { terminationReason: 'USER_CANCELED', turnId: 'turn-2' });
+  const events = await recentEvents(env.AGENTDECK_HOME, 10);
+  assert.deepEqual(events.map(event => [event.sourceEvent, event.kind]), [
+    ['Stop', 'agent.interrupted'], ['PreInvocation', 'agent.active'], ['Stop', 'agent.finished'],
+    ['PostToolUse', 'agent.active'], ['PreInvocation', 'agent.active'],
+  ]);
+  assert.ok(events.every(event => event.sessionId === sessionId));
+  assert.doesNotMatch(JSON.stringify(events), /private/);
+  await fs.writeFile(join(env.AGENTDECK_HOME, 'runtime', 'current.json'), '{invalid');
+  invoke('PostToolUse', tool);
+  invoke('PreInvocation', start);
+  invoke('Stop', stop);
+  assert.deepEqual(await recentEvents(env.AGENTDECK_HOME, 10), events);
+});
+
+test('Antigravity Stop commands from both scopes merge ID-less callbacks only with transcript evidence', async t => {
+  const { env, home } = await temporaryHomes(t);
+  env.HOME = env.USERPROFILE = join(home, 'provider home');
+  env.ANTIGRAVITY_HOME = join(env.HOME, '.gemini', 'antigravity');
+  success(run(env, 'runtime', 'install'));
+  const directory = join(home, 'project');
+  await fs.mkdir(directory);
+  success(run(env, 'hooks', 'apply', 'antigravity'));
+  success(run(env, 'hooks', 'apply', 'antigravity', '--workspace', directory));
+  const user = await readJson(join(env.ANTIGRAVITY_CONFIG_DIR, 'hooks.json'));
+  const project = await readJson(join(directory, '.agents', 'hooks.json'));
+  assert.equal(user.agentdeck.Stop[0].command, project.agentdeck.Stop[0].command);
+
+  const sessionId = 'agy-no-turn-id';
+  const logs = join(env.ANTIGRAVITY_HOME, 'brain', sessionId, '.system_generated', 'logs');
+  await fs.mkdir(logs, { recursive: true });
+  const transcript = join(logs, 'transcript_full.jsonl');
+  // An unrelated path from stdin must never be opened, even if it is readable.
+  const external = join(env.HOME, 'outside-transcript.jsonl');
+  const privatePrompt = 'A private fixture prompt';
+  const input = {
+    conversationId: sessionId, hookEventName: 'Stop', executionNum: 0,
+    fullyIdle: true, lastUserInput: privatePrompt,
+    transcriptPath: `~/.gemini/antigravity/brain/${sessionId}/.system_generated/logs/transcript_full.jsonl`,
+  };
+  const start = Date.now() - 10_000;
+  const line = (offset, content = privatePrompt) => JSON.stringify({
+    type: 'USER_INPUT', created_at: new Date(start + offset).toISOString(),
+    content: `<USER_REQUEST>${content}</USER_REQUEST>\r\n<ADDITIONAL_METADATA>private fixture path</ADDITIONAL_METADATA>`,
+  }) + '\n';
+  const send = (scope, event, overrides = {}) => new Promise((resolve, reject) => {
+    const { command } = scope.agentdeck[event][0];
+    const child = spawn(command, {
+      cwd: directory, env, shell: true, stdio: ['pipe', 'pipe', 'pipe'], timeout: 8000, windowsHide: true,
+    });
+    let output = '';
+    let errors = '';
+    child.stdout.on('data', chunk => { output += chunk; });
+    child.stderr.on('data', chunk => { errors += chunk; });
+    child.once('error', reject);
+    child.stdin.once('error', reject);
+    child.once('close', (code, signal) => {
+      if (code !== 0 || output || errors) reject(new Error(`${event} exited with ${code ?? signal}: ${output}${errors}`));
+      else resolve();
+    });
+    child.stdin.end(JSON.stringify({ ...input, hookEventName: event, ...overrides }));
+  });
+  const stop = overrides => send(user, 'Stop', overrides);
+  const stopFromBothScopes = () => Promise.all([stop(), send(project, 'Stop')]);
+  await fs.writeFile(external, line(0));
+  await fs.writeFile(join(logs, 'transcript.jsonl'), line(1000, 'Different compact transcript input'));
+  await fs.writeFile(transcript, line(1000));
+  await stopFromBothScopes();
+  // A continuation and a later submission of the same text are independent.
+  await stop({ executionNum: 1 });
+  await fs.appendFile(transcript, line(2000));
+  await send(project, 'PreInvocation', { initialNumSteps: 4, invocationNum: 0 });
+  await send(project, 'PreInvocation', { initialNumSteps: 6, invocationNum: 1 });
+  await stopFromBothScopes();
+  // An observed new model call also separates two executions when the same
+  // prompt was resubmitted and the transcript still contains the prior copy.
+  await send(project, 'PreInvocation', { initialNumSteps: 10, invocationNum: 0 });
+  const sessionFiles = join(env.AGENTDECK_HOME, 'sessions');
+  const [sessionFile] = (await fs.readdir(sessionFiles)).filter(name => name.endsWith('.json'));
+  const sessionPath = join(sessionFiles, sessionFile);
+  const timeline = await readJson(sessionPath);
+  const times = timeline.map(entry => entry.occurredAt);
+  assert.deepEqual(times, [...times].sort());
+  // Simulate older on-disk files that put all follow-up invocations last.
+  await fs.writeFile(sessionPath, JSON.stringify([
+    ...timeline.filter(entry => entry.startsTurn !== false),
+    ...timeline.filter(entry => entry.startsTurn === false),
+  ]));
+  await stopFromBothScopes();
+  // A stale local transcript cannot confirm a callback with a different prompt.
+  await stop({ lastUserInput: 'different private prompt' });
+  await stop({ lastUserInput: 'different private prompt' });
+  // A matching transcript supplied outside the configured roots proves nothing.
+  await stop({ transcriptPath: '~/outside-transcript.jsonl' });
+  await stop({ transcriptPath: input.transcriptPath.slice(2) });
+
+  const events = await recentEvents(env.AGENTDECK_HOME, 20);
+  const alerts = success(run(env, 'alerts')).history;
+  assert.equal(events.length, 11);
+  assert.equal(alerts.length, 8);
+  const identities = events.flatMap(event => event.dedupeId ? [event.dedupeId] : []);
+  assert.equal(identities.length, 4);
+  assert.equal(new Set(identities).size, 4);
+  assert.ok(events.every(event => event.turnId === undefined));
+  assert.doesNotMatch(JSON.stringify([events, alerts]), /private|outside-transcript/);
+});
 
 test('keeps the launcher and registered command usable through a runtime upgrade', async t => {
   const { home, env, launcher } = await temporaryHomes(t);
@@ -487,7 +707,7 @@ test('OOP hook adapters extend dispatch and migration polymorphically through Ho
   const { HookDispatcher } = require('../dist/runtime/hooks/dispatch');
   const { defaultHookRegistry, HookProviderRegistry } = require('../dist/runtime/hooks/registry');
 
-  assert.deepEqual(defaultHookRegistry.list().map(adapter => adapter.provider), ['codex', 'claude', 'cursor', 'kimi']);
+  assert.deepEqual(defaultHookRegistry.list().map(adapter => adapter.provider), ['codex', 'claude', 'antigravity', 'cursor', 'kimi']);
   assert.equal(defaultHookRegistry.get('cursor').supportsWorkspace, true);
   assert.equal(defaultHookRegistry.get('codex').supportsWorkspace, false);
 

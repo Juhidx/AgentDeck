@@ -1,17 +1,37 @@
 import { AgentEvent, Provider, isPromptEvent } from './events';
 
 export type SessionStatus = 'ready' | 'active' | 'waiting' | 'finished' | 'failed' | 'interrupted' | 'ended';
+export type LiveWorkerOrigin = 'subagent' | 'relay' | 'swarm';
 
 export interface LiveSession {
-  provider: Provider;
+  provider: Provider | 'shell';
   sessionId: string;
   parentSessionId?: string;
+  parentProvider?: Provider;
+  parentJobId?: string;
+  relayJobId?: string;
+  detachedFromParent?: true;
+  isSubagent?: true;
+  origin?: LiveWorkerOrigin;
   displayTitle?: string;
+  projectLabel?: string;
+  accountLabel?: string;
+  contextPercent?: number;
+  source?: 'hook' | 'rollout' | 'agyfeed' | 'fleet' | 'shell';
+  progress?: { step: number; total?: number };
+  heartbeatAt?: string;
   status: SessionStatus;
   startedAt: string;
+  turnStartedAt?: string;
   last: Pick<AgentEvent, 'kind' | 'sourceEvent' | 'occurredAt'>;
   previous?: LiveSession['last'];
   trail?: LiveSession['last'][];
+}
+
+export function dismissibleAt(row: LiveSession): number {
+  const last = Date.parse(row.last.occurredAt);
+  if (row.status !== 'active' && row.status !== 'waiting') return last;
+  return Math.max(last, row.heartbeatAt ? Date.parse(row.heartbeatAt) : last) + 24 * 60 * 60 * 1000;
 }
 
 interface Timeline {
@@ -30,13 +50,29 @@ export function sessionRows(events: AgentEvent[]): LiveSession[] {
     if (timeline && shouldIgnore(timeline, event)) continue;
 
     const nextStatus = statusFor(event, timeline?.row.status);
+    const prompt = isPromptEvent(event);
+    const newTurn = kind === 'session.started' || (prompt &&
+      (event.turnId ? event.turnId !== timeline?.currentTurn :
+        event.startsTurn === true || sourceEvent !== 'PreInvocation' || !timeline ||
+        timeline.row.status === 'ready' || terminal(timeline.row.status)));
+    const turnStartedAt = newTurn ? occurredAt : timeline?.row.turnStartedAt;
     const row: LiveSession = {
       provider: event.provider, sessionId: event.sessionId, status: nextStatus,
       startedAt: kind === 'session.started' ? occurredAt : timeline?.row.startedAt ?? occurredAt,
       last: { kind, sourceEvent, occurredAt },
     };
+    if (turnStartedAt) row.turnStartedAt = turnStartedAt;
+    const projectLabel = event.projectLabel ?? timeline?.row.projectLabel;
+    if (projectLabel) row.projectLabel = projectLabel;
+    const accountLabel = event.accountLabel ?? timeline?.row.accountLabel;
+    if (accountLabel) row.accountLabel = accountLabel;
     const parent = event.parentSessionId ?? timeline?.row.parentSessionId;
-    if (parent) row.parentSessionId = parent;
+    if (parent) {
+      row.parentSessionId = parent;
+      row.origin = 'subagent';
+    }
+    const relayJobId = event.relayJobId ?? timeline?.row.relayJobId;
+    if (relayJobId) row.relayJobId = relayJobId;
     if (timeline) {
       row.previous = timeline.row.last;
       row.trail = [timeline.row.last, ...(timeline.row.trail ?? [])].slice(0, 5);
@@ -45,7 +81,7 @@ export function sessionRows(events: AgentEvent[]): LiveSession[] {
     const reopen = kind === 'session.started' && timeline?.row.status === 'ended';
     const closedTurns = reopen ? new Set<string>() : timeline?.closedTurns ?? new Set<string>();
     const seenTurns = reopen ? new Set<string>() : timeline?.seenTurns ?? new Set<string>();
-    const currentTurn = event.turnId ?? (reopen || isPromptEvent(event) ? undefined : timeline?.currentTurn);
+    const currentTurn = event.turnId ?? (reopen || prompt ? undefined : timeline?.currentTurn);
     if (currentTurn) seenTurns.add(currentTurn);
     if (currentTurn && terminal(nextStatus)) closedTurns.add(currentTurn);
     sessions.set(key, currentTurn ? { row, closedTurns, seenTurns, currentTurn } : { row, closedTurns, seenTurns });

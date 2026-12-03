@@ -18,7 +18,7 @@ export class LegacyHookMatcher {
     }
   }
 
-  matchNotifierCommand(command: unknown, provider: 'codex' | 'claude' | 'cursor'): 'Notifier' | undefined {
+  matchNotifierCommand(command: unknown, provider: 'codex' | 'claude' | 'antigravity' | 'cursor'): 'Notifier' | undefined {
     const invocation = this.parseNodeInvocation(command);
     if (!invocation || invocation.args.length !== 2 || invocation.args[0] !== 'dispatch' || invocation.args[1] !== provider) return;
     if (/(?:^|\/)kamalpulaparthi\.notifier-[\w.-]+\/bin\/notifier\.js$/.test(invocation.script)) return 'Notifier';

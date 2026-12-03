@@ -47,7 +47,7 @@ flowchart TD
   Q_CARDS --> Q_COL["Collapsed Account Card: Compact 2-Col Mini Progress Bars + Pace Ticks + Rich Hover Tooltip"]
   T_Q --> ACCT_DRW["Multi-Account Manager Drawer (Add/Import, Refresh All, Switch, Lock, Auto-Switch, Backup/Restore)"]
 
-  T_L --> L_FILT["Provider Filter Chips: All, Codex, Claude, AG, Copilot, Cursor, Kimi"]
+  T_L --> L_FILT["Provider Filter Chips: All, Codex, Claude, AG, Copilot, Cursor, Kimi, Shell"]
   T_L --> L_CARDS["Live Session Cards (Chat Title + Ctx % + Account Badge + Collapsed Worker Strip + Expanded Trail & Nested Multi-Agent Workers + Remove)"]
 
   T_A --> A_CTRL["Quick Controls Card (Instant toggles: Desktop, Mute, Sound, Focus Suppress, Min Duration, 7 Category Chips)"]
@@ -68,7 +68,7 @@ Replace ad-hoc string messages and provider sniffing (`dashboard.ts` / `media/da
 | :--- | :--- | :--- |
 | `init` | `{ cards: AccountQuotaCardSnapshot[], sessions: LiveSession[], alerts: AlertSnapshot, accounts: Record<MultiAccountProvider, ProviderAccountsState>, relay: { adapters: McpAdapterStatus[], jobs: DurableJobSummary[], advisories: QuotaAdvisory[] }, uiPrefs: SidebarUiPrefs, runtimeStatus: RuntimeStatusSummary, lastUpdatedAt: string }` | Atomic hydration right after `ready`. **Must flush immediately from cached/in-memory state** — never block webview mount waiting on remote OAuth/API fetches; send follow-up `*:update` messages as fresh reads resolve. |
 | `quotas:update` | `{ cards: AccountQuotaCardSnapshot[], updatedAt: string }` | Incremental or manual refresh of **all visible account cards** keyed by `(provider, accountId)` — carries every saved account's independent bars, pace ticks, `resetGrants[]`, active-card `context`, `observedAt`, and degraded `hint` (e.g., 2× Codex, 2× Antigravity, 2× Claude Code, plus Copilot, Cursor, Kimi). |
-| `live:update` | `{ rows: LiveSession[], activeCount: number }` | Updated live session & subagent tree (triggered by `events/.seq` or `~/.fleet` change). |
+| `live:update` | `{ rows: LiveSession[], tree: LiveTreeNode[], activeCount: number }` | Updated Live rows and worker tree. Tree nodes reference rows by provider and session ID and carry breadcrumbs for flattened workers. |
 | `alerts:update` | `{ snapshot: AlertSnapshot }` | Synced shared alert settings, snooze state, and history. |
 | `accounts:update` | `{ providers: Record<'codex' \| 'claude' \| 'antigravity', ProviderAccountsState> }` | Updated saved accounts, active account, lock expiry, and auto-switch policy. |
 | `accounts:busy` | `{ busy: boolean }` | Disable account actions while a switch, import, backup, or restore is pending. |
@@ -91,7 +91,7 @@ Replace ad-hoc string messages and provider sniffing (`dashboard.ts` / `media/da
 | `ui:openAnalytics` | `{ provider?: Provider, accountId?: string, tab?: AnalyticsViewTab }` | Open or reveal the singleton Main Editor `"AgentDeck: Usage Analytics"` `WebviewPanel` pre-selected to the requested provider, account, and view. *(Only addition to sidebar RPC; `ExtensionToWebview` stays unchanged.)* |
 | `ui:copySummary` | `{}` | Copy formatted plain-text quota summary to clipboard. |
 | `ui:showDiagnostics` | `{}` | Open AgentDeck Diagnostics report (Output channel / markdown preview). |
-| `live:dismissSession` | `{ provider: Provider, sessionId: string }` | Dismiss a finished/stale row (`Remove this row`). |
+| `live:dismissSession` | `{ provider: Provider \| 'shell', sessionId: string, lastOccurredAt: string }` | Dismiss a ready or finished row, or an active or waiting row with no activity for 24 hours. The last action timestamp identifies the displayed row. |
 | `alerts:patchSettings` | `{ patch: Partial<AlertSettings> }` | Instant auto-save of a single toggled setting (optimistic UI with revert on error — no separate "Save" submit button). |
 | `alerts:toggleSnooze` | `{ minutes?: number }` | Toggle quick snooze / mute from header bell or pinned bottom strip. |
 | `accounts:read` | `{ provider, requestId }` | Read drawer metadata on open, provider change, or completion of an account action. |
@@ -193,7 +193,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 - **Refresh inactive Codex tokens** is off by default. Enable it when AgentDeck manages those saved sign-ins. Quota refresh can renew a native Codex sign-in within five minutes of expiry or after expiry when its file records the official OAuth issuer and client.
 
 ### 5.4 Tab 2: `Live` (see [tab-live-and-alerts.jpg](./mockups/tab-live-and-alerts.jpg), [live-multi-agent-collapsed.jpg](./mockups/live-multi-agent-collapsed.jpg), and [live-multi-agent-expanded.jpg](./mockups/live-multi-agent-expanded.jpg))
-- **Provider Filter Chips**: `All`, `Codex`, `Claude`, `AG`, `Copilot`, `Cursor`, `Kimi` (all 6 providers). Filtering by a provider matches both top-level cards AND parent cards that currently host a matching nested child worker.
+- **Provider Filter Chips**: `All`, `Codex`, `Claude`, `AG`, `Copilot`, `Cursor`, `Kimi`, and `Shell` for shell jobs. Filtering by a provider matches both top-level cards AND parent cards that currently host a matching nested child worker.
 - **Session Card (Collapsed & Expanded)**:
   - Provider monogram badge, bold **real chat title** (`showChatTitles` default `true`, masked per `maskChatTitleEmails`, falls back cleanly to `projectLabel` or short session ID if disabled/unavailable), compact correlation pills (`Ctx 14%`, masked account label), right-aligned live status/age (`4s ago` green, `Needs input` amber, `Finished` muted green, `Failed` red).
   - Active/waiting cards use the subtle amber border highlight.

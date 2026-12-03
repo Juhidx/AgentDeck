@@ -21,10 +21,10 @@ async function main(args: string[]): Promise<void> {
       '       agentdeck accounts restore <codex|claude> <backup-id>',
       '       agentdeck runtime <install|status>',
       '       agentdeck uninstall [--workspace <path>]',
-      '       agentdeck hooks <plan|apply> <codex|claude|cursor|kimi> [--replace-legacy]',
-      '       agentdeck hooks remove <codex|claude|cursor|kimi>',
-      '       agentdeck hooks rollback <codex|claude|cursor|kimi> <backup-id>',
-      '       Cursor hook commands also accept --workspace <path>.',
+      '       agentdeck hooks <plan|apply> <codex|claude|antigravity|cursor|kimi> [--replace-legacy]',
+      '       agentdeck hooks remove <codex|claude|antigravity|cursor|kimi>',
+      '       agentdeck hooks rollback <codex|claude|antigravity|cursor|kimi> <backup-id>',
+      '       Antigravity and Cursor hook commands also accept --workspace <path>.',
     ].join('\n') + '\n');
     return;
   }

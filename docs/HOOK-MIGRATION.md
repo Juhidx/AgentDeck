@@ -41,8 +41,9 @@ agentdeck hooks rollback claude <backup-id>
 
 Use `agentdeck uninstall` to remove AgentDeck-owned user hook registrations
 across the supported providers. Add `--workspace <path>` to include that
-folder's Cursor hooks, or use **AgentDeck: Remove Hook Registrations** to
-include open local folders. Backups and shared runtime data remain available.
+folder's Antigravity and Cursor hooks, or use **AgentDeck: Remove Hook
+Registrations** to include open local folders. Backups and shared runtime data
+remain available.
 
 Remove deletes AgentDeck entries. Rollback restores the previous bytes using
 the backup ID returned by apply or remove. It skips restoration if the current
@@ -361,6 +362,46 @@ uses the same settings as other alerts. Turn off delivery for this category
 with `agentdeck alerts settings autoSwitch=false`. The history still records
 the switch and its delivery status.
 
+## Antigravity hooks
+
+```text
+agentdeck hooks plan antigravity --replace-legacy
+agentdeck hooks apply antigravity --replace-legacy
+agentdeck hooks remove antigravity
+agentdeck hooks rollback antigravity <backup-id>
+```
+
+The default config is `~/.gemini/config/hooks.json`. Set
+`ANTIGRAVITY_CONFIG_DIR` to point AgentDeck at a different config directory.
+Use `--workspace <path>` on any of these commands to target that workspace's
+`.agents/hooks.json`. Each command operates on the selected file. Use the same
+scope when rolling back a backup.
+
+AgentDeck registers `PreInvocation`, `PostToolUse`, and `Stop` in the
+`agentdeck` namespace. The cutover identifies Frenemy and Notifier commands by
+their launch arguments. It preserves existing `PreInvocation` handlers,
+unrelated commands, and other namespaces. A disabled `agentdeck` namespace
+must be enabled before cutover. The preview reports the disabled setting.
+`PostToolUse` replies with `{}`, including during launcher fallback.
+Start with one scope per workspace
+while verifying your install. AgentDeck deduplicates callbacks carrying stable
+event identifiers. For `Stop` without a turn ID, it also deduplicates matching
+execution attempts when the latest input in the local transcript confirms the
+callback. When the callback specifies an absolute or home-relative transcript
+path, it must match the conversation's transcript inside a configured root.
+The CLI can supply `transcript_full.jsonl` and wrap the request in
+`<USER_REQUEST>` within the transcript. AgentDeck matches the request text
+before assigning a deduplication ID.
+Callbacks without that evidence are recorded independently. Prompt
+text and transcript paths stay out of AgentDeck's stored events and alerts.
+When numbered model invocations are available, Live and the completion alert
+timer use invocation zero as the start of the execution.
+Live, context readings, and Stop correlation look for transcripts in the
+Antigravity app, CLI, and IDE data directories. An explicit `ANTIGRAVITY_HOME`
+selects one transcript root. The editor also honors its
+`agentDeck.antigravity.dataDirectory` setting.
+[Google Antigravity hook reference](https://antigravity.google/docs/hooks)
+
 ## Cursor hooks
 
 ```text
@@ -384,7 +425,9 @@ generation IDs. Subagent stops can be paired with starts when Cursor supplies
 a matching ID. When Cursor reports only a subagent transcript path, AgentDeck
 uses an opaque ID for the stop entry. Completion and failure alerts feed the
 shared history and desktop policy. The Cursor row in Quotas shows local
-activity because this hook feed carries session events. [Cursor hook reference](https://cursor.com/docs/hooks).
+activity because this hook feed carries session events. Live shows a masked
+initial when the Cursor hook supplies a signed-in email. Only that mask is
+stored in the session projection. [Cursor hook reference](https://cursor.com/docs/hooks).
 
 ## Kimi Code hooks
 

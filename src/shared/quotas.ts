@@ -58,6 +58,7 @@ export interface CodexContextSnapshot {
 }
 
 export interface ClaudeContextReading {
+  sessionId?: string;
   usedPercent: number;
   capacityTokens: number | null;
 }
