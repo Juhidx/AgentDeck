@@ -97,6 +97,11 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   and confirms its original group is absent. POSIX process-group evidence
   covers that group. A descendant can exit the group, so this evidence alone
   cannot authorize staged writes.
+- **Codex read-only adapter**: Verify the native exec arguments and prompt
+  stdin through a fixture. Repeated start requests with the same workspace
+  and idempotency key refer to one job. Cancellation requires matching
+  AgentDeck ownership, workspace, and provider. Completed stdout is returned
+  on request, with a size bound and credential redaction.
 - **All 5 CLI Adapters**: Stdio MCP servers via `launcher.cjs mcp {codex|claude|agy|copilot|kimi}` with per-call `model` and `reasoning_effort` overrides, Copilot piped-stdin support + best-effort MCP `notify` tool, and Kimi upgraded to full durable async parity.
 - **No-Kill Supervision Contract**:
   - `*_start` / `*_write_start` default to `timeout_seconds = 0` (no watchdog kill) and `maxSilenceS = 86400` (24h).

@@ -19,7 +19,7 @@ function printHelp(): void {
     'Usage: agentdeck quotas [codex|claude|copilot|antigravity] [--refresh]',
     '       agentdeck quotas <codex|claude|antigravity> <--account <id>|--all-accounts> [--refresh]',
     '       agentdeck events | sessions | alerts | --version',
-    '       agentdeck mcp <codex|claude|agy|copilot|kimi> (published Relay job status)',
+    '       agentdeck mcp <codex|claude|agy|copilot|kimi>',
     '       agentdeck claude-statusline [config]',
     '       agentdeck alerts settings [key=value ...]',
     '       agentdeck accounts list <codex|claude|antigravity>',

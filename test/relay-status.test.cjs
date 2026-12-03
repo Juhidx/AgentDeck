@@ -31,18 +31,18 @@ test('Relay status reads are restricted to the requested workspace and provider'
   await fixtureJob(env.FLEET_DIR, workspace, old);
 
   const status = new RelayStatusTool('agy', new FleetJobReader(env.FLEET_DIR), () => workspace);
-  const list = await status.read();
+  const list = await status.run();
   assert.equal(list.provider, 'antigravity');
   assert.deepEqual(list.jobs.map(job => job.jobId), [first.id]);
-  assert.equal((await status.read({ working_directory: other, job_id: second.id })).jobId, second.id);
-  const saved = await status.read({ job_id: old.id });
+  assert.equal((await status.run({ working_directory: other, job_id: second.id })).jobId, second.id);
+  const saved = await status.run({ job_id: old.id });
   assert.equal(saved.status, 'completed');
   assert.equal(saved.workdirLabel, 'First workspace');
   assert.doesNotMatch(JSON.stringify(saved), /fixture-private-prompt|durableRunDir|workdir":/);
-  await assert.rejects(status.read({ job_id: second.id }), /No published Relay job/);
-  await assert.rejects(status.read({ job_id: wrongProvider.id }), /No published Relay job/);
-  await assert.rejects(status.read({ job_id: '../not-a-job' }), /16 lowercase hexadecimal/);
-  await assert.rejects(status.read({ working_directory: 'relative' }), /absolute local directory/);
+  await assert.rejects(status.run({ job_id: second.id }), /No published Relay job/);
+  await assert.rejects(status.run({ job_id: wrongProvider.id }), /No published Relay job/);
+  await assert.rejects(status.run({ job_id: '../not-a-job' }), /16 lowercase hexadecimal/);
+  await assert.rejects(status.run({ working_directory: 'relative' }), /absolute local directory/);
 });
 
 test('the installed launcher negotiates stdio and advertises the status tool for each Relay route', async t => {
@@ -67,8 +67,9 @@ test('the installed launcher negotiates stdio and advertises the status tool for
       protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'agentdeck-relay', version },
     });
     assert.equal(listed.id, 2);
-    assert.deepEqual(listed.result.tools.map(tool => [tool.name, tool.annotations.readOnlyHint]),
-      [[`ask_${route}_job_status`, true]]);
+    const execution = route === 'codex' ? ['ask_codex_start', 'ask_codex_job_cancel'] : [];
+    assert.deepEqual(listed.result.tools.map(tool => tool.name), [`ask_${route}_job_status`, ...execution]);
+    assert.equal(listed.result.tools[0].annotations.readOnlyHint, true);
     assert.deepEqual(unexpected, []);
   }
   const malformed = '{invalid}\n' + 'x'.repeat(65_537) + '\n' +

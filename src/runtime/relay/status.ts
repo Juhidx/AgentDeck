@@ -1,21 +1,8 @@
 import { relayJobIdentifier } from '../../shared/events';
-import type { RelayProvider } from '../../shared/relay';
 import { object, RuntimeError } from '../files';
 import { FleetJobReader } from '../sources/fleet';
-
-const relayRoutes = {
-  codex: 'codex',
-  claude: 'claude',
-  agy: 'antigravity',
-  copilot: 'copilot',
-  kimi: 'kimi',
-} as const satisfies Record<string, RelayProvider>;
-
-export type RelayRoute = keyof typeof relayRoutes;
-
-export function isRelayRoute(value: string | undefined): value is RelayRoute {
-  return value !== undefined && Object.hasOwn(relayRoutes, value);
-}
+import type { DurableRelayJobs } from './durable-jobs';
+import { providerForRoute, type RelayRoute } from './routes';
 
 export class RelayStatusTool {
   readonly definition;
@@ -24,6 +11,7 @@ export class RelayStatusTool {
     private readonly route: RelayRoute,
     private readonly fleet: Pick<FleetJobReader, 'readRelayJobs'> = new FleetJobReader(),
     private readonly currentDirectory = () => process.cwd(),
+    private readonly results?: Pick<DurableRelayJobs, 'readOutput'>,
   ) {
     this.definition = {
       name: `ask_${route}_job_status`,
@@ -33,6 +21,7 @@ export class RelayStatusTool {
         properties: {
           job_id: { type: 'string', pattern: '^[a-f0-9]{16}$', description: 'Omit to list recent jobs.' },
           working_directory: { type: 'string', description: 'Absolute workspace directory. Defaults to the server working directory.' },
+          ...(results && { include_output: { type: 'boolean', description: 'Include the bounded output from a completed AgentDeck job.' } }),
         },
         additionalProperties: false,
       },
@@ -40,20 +29,27 @@ export class RelayStatusTool {
     };
   }
 
-  async read(input: unknown) {
+  async run(input: unknown) {
     const args = input === undefined ? {} : object(input);
-    if (!args || Object.keys(args).some(key => key !== 'job_id' && key !== 'working_directory')) {
-      throw new RuntimeError('Only job_id and working_directory are accepted.');
+    if (!args || Object.keys(args).some(key => !Object.hasOwn(this.definition.inputSchema.properties, key))) {
+      throw new RuntimeError('Invalid Relay status arguments.');
     }
-    const { working_directory: workspace, job_id: id } = args;
+    const { working_directory: workspace, job_id: id, include_output: output } = args;
     if (workspace !== undefined && typeof workspace !== 'string') throw new RuntimeError('The Relay working directory must be a string.');
     const jobId = relayJobIdentifier(id);
     if (id !== undefined && !jobId) throw new RuntimeError('The Relay job ID must contain 16 lowercase hexadecimal characters.');
-    const provider = relayRoutes[this.route];
-    const jobs = await this.fleet.readRelayJobs({ provider, workspace: workspace ?? this.currentDirectory(), ...(jobId && { jobId }) });
+    if (output !== undefined && (typeof output !== 'boolean' || (output && !jobId))) {
+      throw new RuntimeError('Relay output requires a job ID and a boolean include_output value.');
+    }
+    const provider = providerForRoute(this.route);
+    const directory = workspace ?? this.currentDirectory();
+    const jobs = await this.fleet.readRelayJobs({ provider, workspace: directory, ...(jobId && { jobId }) });
     if (jobId) {
       const job = jobs[0];
       if (!job) throw new RuntimeError('No published Relay job matches this ID, workspace, and provider.');
+      if (output === true && job.status === 'completed') {
+        return { ...job, ...await this.results?.readOutput(directory, jobId, provider) };
+      }
       return job;
     }
     return { provider, jobs };

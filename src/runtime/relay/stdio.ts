@@ -1,12 +1,17 @@
 import { TextDecoder } from 'node:util';
 import { object, RuntimeError } from '../files';
-import { isRelayRoute, RelayStatusTool } from './status';
+import { RelayStatusTool } from './status';
+import { DurableRelayJobs } from './durable-jobs';
+import { RelayCancelTool, RelayStartTool } from './job-tools';
+import { relayAdapters } from './provider-adapters';
+import { isRelayRoute, providerForRoute } from './routes';
 
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
 const maxFrameBytes = 64 * 1024;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
 type RequestId = string | number;
+type RelayTool = RelayStatusTool | RelayStartTool | RelayCancelTool;
 
 function rpcError(id: RequestId | null, code: number, message: string) {
   return { jsonrpc: '2.0', id, error: { code, message } };
@@ -18,8 +23,11 @@ function rpcResult(id: RequestId, result: object) {
 
 class RelayStdioSession {
   private phase: 'new' | 'initializing' | 'ready' = 'new';
+  private readonly tools: Map<string, RelayTool>;
 
-  constructor(private readonly status: RelayStatusTool, private readonly version: string) {}
+  constructor(tools: RelayTool[], private readonly version: string) {
+    this.tools = new Map(tools.map(tool => [tool.definition.name, tool]));
+  }
 
   async receive(frame: Buffer | null) {
     if (!frame) return rpcError(null, -32700, 'Message exceeds the supported size.');
@@ -45,15 +53,16 @@ class RelayStdioSession {
     if (request.method === 'ping') return rpcResult(id, {});
     if (request.method === 'initialize') return this.initialize(id, object(request.params));
     if (this.phase !== 'ready') return rpcError(id, -32002, 'The server is not initialized.');
-    if (request.method === 'tools/list') return rpcResult(id, { tools: [this.status.definition] });
+    if (request.method === 'tools/list') return rpcResult(id, { tools: Array.from(this.tools.values(), tool => tool.definition) });
     if (request.method === 'tools/call') {
       const params = object(request.params);
-      if (params?.name !== this.status.definition.name) return rpcError(id, -32602, 'Unknown tool.');
+      const tool = typeof params?.name === 'string' ? this.tools.get(params.name) : undefined;
+      if (!tool) return rpcError(id, -32602, 'Unknown tool.');
       try {
-        const status = await this.status.read(params.arguments);
-        return rpcResult(id, { content: [{ type: 'text', text: JSON.stringify(status) }] });
+        const result = await tool.run(params?.arguments);
+        return rpcResult(id, { content: [{ type: 'text', text: JSON.stringify(result) }] });
       } catch (error) {
-        const message = error instanceof RuntimeError ? error.message : 'Could not read the published Relay job status.';
+        const message = error instanceof RuntimeError ? error.message : 'Could not complete the Relay request.';
         return rpcResult(id, { isError: true, content: [{ type: 'text', text: message }] });
       }
     }
@@ -101,7 +110,14 @@ async function* readFrames(input: AsyncIterable<Buffer | string>): AsyncGenerato
 export async function runRelayStdio(route: string | undefined): Promise<void | false> {
   if (!isRelayRoute(route)) return false;
   const { version } = require('../../../package.json') as { version: string };
-  const session = new RelayStdioSession(new RelayStatusTool(route), version);
+  const provider = providerForRoute(route);
+  const adapter = relayAdapters.get(provider);
+  const jobs = adapter && new DurableRelayJobs();
+  const tools: RelayTool[] = [new RelayStatusTool(route, undefined, undefined, jobs)];
+  if (adapter && jobs) {
+    tools.push(new RelayStartTool(route, adapter, jobs), new RelayCancelTool(route, provider, jobs));
+  }
+  const session = new RelayStdioSession(tools, version);
   for await (const frame of readFrames(process.stdin)) {
     const response = await session.receive(frame);
     if (response) {
