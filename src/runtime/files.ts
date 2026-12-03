@@ -87,7 +87,8 @@ export async function readBoundedFile(path: string, options: BoundedRead) {
     const result = await readFileSlice(file, info.size, options);
     if (options.stable) {
       const after = await file.stat();
-      if (result.bytes.length !== info.size || after.size !== info.size ||
+      const expected = Math.min(options.maxBytes, Math.max(0, info.size - result.offset));
+      if (result.bytes.length !== expected || after.size !== info.size ||
           after.mtimeMs !== info.mtimeMs || after.ctimeMs !== info.ctimeMs) {
         throw new RuntimeError('The file changed while being read.');
       }

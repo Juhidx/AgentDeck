@@ -66,6 +66,7 @@ test('imported labels reject credentials from the saved sign-in and known token 
     'Bearer private-fixture-token', 'xoxb-' + 'a'.repeat(16), '-----BEGIN PRIVATE KEY-----']) {
     assert.throws(() => accountLabel(`Work ${secret}`), /without credentials/);
   }
+  assert.equal(accountLabel('Bearer authentication'), 'Bearer authentication');
 });
 
 test('account diagnostics report storage and legacy conflicts without exposing credential or path data', async t => {
@@ -135,6 +136,7 @@ test('Codex browser sign-in saves through the CLI without replacing the active l
     assert.equal(process.env.OPENAI_API_KEY, undefined);
     assert.equal(process.env.CODEX_ACCESS_TOKEN, undefined);
     assert.equal(process.env.NODE_OPTIONS, undefined);
+    assert.equal(process.env.ELECTRON_RUN_AS_NODE, undefined);
     assert.match(fs.readFileSync('config.toml', 'utf8'), /cli_auth_credentials_store = "file"/);
     assert.equal(fs.existsSync('auth.json'), false);
     process.stderr.write('fixture-provider-diagnostic-token');
@@ -142,7 +144,7 @@ test('Codex browser sign-in saves through the CLI without replacing the active l
     process.exitCode = Number(process.env.AGENTDECK_FIXTURE_LOGIN_FAILURE || 0);
   `);
   const signIn = (fail = false, executable = binary) => spawnSync(process.execPath, [cli, 'accounts', 'sign-in', 'codex', '--label', 'Browser account'], {
-    env: { ...env, PATH: root, NODE_OPTIONS: `--require "${launcher.replaceAll('\\', '/')}"`,
+    env: { ...env, PATH: root, NODE_OPTIONS: `--require "${launcher.replaceAll('\\', '/')}"`, ELECTRON_RUN_AS_NODE: '1',
       OPENAI_API_KEY: 'fixture-inherited-api-key', CODEX_ACCESS_TOKEN: 'fixture-inherited-token',
       AGENTDECK_FIXTURE_CODEX_BINARY: executable,
       ...(fail && { AGENTDECK_FIXTURE_LOGIN_FAILURE: '1' }),

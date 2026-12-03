@@ -31,6 +31,10 @@ button {
   flex: 1;
 }
 
+[role="tab"]:focus-visible {
+  outline-offset: -1px;
+}
+
 [aria-selected="true"] {
   border-bottom-color: var(--vscode-focusBorder);
 }

@@ -184,6 +184,9 @@ test('Copilot bounds stored credential slots and replaces a corrupt cache', asyn
   assert.equal((await collector.collect()).status, 'available');
   assert.equal(requests, 11);
   assert.equal(Object.keys(JSON.parse(await readFile(file, 'utf8')).entries).length, 1);
+  const copies = (await readdir(directory)).filter(entry => entry.startsWith(`${name}.corrupt-`));
+  assert.equal(copies.length, 1);
+  assert.equal(await readFile(join(directory, copies[0]), 'utf8'), 'corrupt cache');
 });
 
 test('the registry isolates provider failures and refreshes the available providers together', async () => {

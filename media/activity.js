@@ -292,7 +292,7 @@
 
   function eventName(event) {
     const source = event.sourceEvent?.toLowerCase();
-    if (source?.startsWith('fleet') && eventNames[source]) return eventNames[source];
+    if (source?.startsWith('fleet') && Object.hasOwn(eventNames, source)) return eventNames[source];
     if (event.kind === 'account.switched') {
       const action = event.reason === 'auto' ? 'Automatically switched' : 'Switched';
       const from = event.fromAccountLabel ? ` from “${event.fromAccountLabel}”` : '';
@@ -309,7 +309,7 @@
     if (event.kind === 'agent.failed') return source === 'subagentstop' ? 'Subagent failed' : 'Turn failed';
     if (event.kind === 'agent.interrupted') return source === 'subagentstop' ? 'Subagent interrupted' : 'Turn interrupted';
     if (event.kind === 'agent.finished') return source === 'subagentstop' ? 'Subagent finished' : 'Turn finished';
-    return eventNames[source] ?? event.sourceEvent ?? 'Activity';
+    return Object.hasOwn(eventNames, source) ? eventNames[source] : event.sourceEvent ?? 'Activity';
   }
 
   function showProviderActivity(element, provider) {

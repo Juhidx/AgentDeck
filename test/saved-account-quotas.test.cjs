@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { tempDirectory } = require('./helpers/fixture.cjs');
 const { spawnSync } = require('node:child_process');
 const { mkdir, readdir, readFile, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
 
 const { join } = require('node:path');
 const { test } = require('node:test');
@@ -249,7 +250,8 @@ test('the saved quota CLI starts a detached watcher and records both resets for 
     child.spawn = (node, args, options) => {
       if (args[1] !== 'watch-quota-resets') return spawn(node, args, options);
       appendFileSync(process.env.AGENTDECK_TEST_WATCHER_LAUNCHES, JSON.stringify({
-        node, args, detached: options.detached, home: options.env.AGENTDECK_HOME,
+        node, args, detached: options.detached, home: options.env.AGENTDECK_HOME, cwd: options.cwd,
+        hasNodeOptions: Object.keys(options.env).some(key => key.toLowerCase() === 'node_options'),
       }) + '\\n');
       return { once() {}, unref() {} };
     };
@@ -260,6 +262,7 @@ test('the saved quota CLI starts a detached watcher and records both resets for 
   assert.deepEqual(cards.map(card => card.isActive), [false, true]);
   assert.deepEqual((await readFile(launches, 'utf8')).trim().split('\n').map(line => JSON.parse(line)), [{
     node: process.execPath, args: [join(home, 'launcher.cjs'), 'watch-quota-resets'], detached: true, home,
+    cwd: tmpdir(), hasNodeOptions: false,
   }]);
 
   // The installed watcher test covers the actual desktop process. Advance this fixture to its saved deadlines.

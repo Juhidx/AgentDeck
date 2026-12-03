@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
+const childProcess = require('node:child_process');
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs/promises');
-const { join, resolve } = require('node:path');
+const { basename, dirname, join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { configureHooks } = require('../dist/runtime/hooks/config');
 const { installRuntime } = require('../dist/runtime/install');
@@ -39,7 +40,7 @@ async function readJson(path) {
   return JSON.parse(await fs.readFile(path, 'utf8'));
 }
 
-test('ordinary PostToolUse dispatch does not load Antigravity transcript or HTTP code', () => {
+test('ordinary beats and Antigravity Stop without a prompt skip transcript and HTTP code', () => {
   const dispatchPath = join(workspace, 'dist', 'runtime', 'hooks', 'dispatch.js');
   const program = `
     const assert = require('node:assert/strict');
@@ -53,18 +54,22 @@ test('ordinary PostToolUse dispatch does not load Antigravity transcript or HTTP
     const { HookDispatcher } = require(process.argv[1]);
     (async () => {
       const observed = [];
+      let payload = {
+        hook_event_name: 'PostToolUse', session_id: 'session',
+        conversationId: 'session', toolCall: { id: 'tool' },
+      };
       const dispatcher = new HookDispatcher(undefined, {
         writeStdout() {},
-        async readInput() {
-          return {
-            hook_event_name: 'PostToolUse', session_id: 'session',
-            conversationId: 'session', toolCall: { id: 'tool' },
-          };
-        },
-        async store(event) { observed.push(event.provider); },
+        async readInput() { return payload; },
+        async store(event) { observed.push([event.provider, event.sourceEvent]); },
+        async notify() {},
       });
       for (const provider of ['codex', 'claude', 'antigravity']) await dispatcher.dispatch(provider, 'PostToolUse');
-      assert.deepEqual(observed, ['codex', 'claude', 'antigravity']);
+      payload = { conversationId: 'session', hookEventName: 'Stop', executionNum: 0 };
+      await dispatcher.dispatch('antigravity', 'Stop');
+      assert.deepEqual(observed, [
+        ['codex', 'PostToolUse'], ['claude', 'PostToolUse'], ['antigravity', 'PostToolUse'], ['antigravity', 'Stop'],
+      ]);
       assert.equal(requested.includes('node:http'), false);
       assert.equal(Object.keys(require.cache).some(path => path.endsWith('antigravity-source.js')), false);
     })().catch(error => { console.error(error); process.exitCode = 1; });
@@ -329,7 +334,7 @@ test('bounded reads fill short reads, enforce slice limits and reject non-regula
   });
   assert.equal((await readBoundedFile(path, { maxBytes: 5 })).bytes.toString(), '01234');
   assert.equal((await readBoundedFile(path, { maxBytes: 4, offset: 1 })).bytes.toString(), '1234');
-  const tail = await readBoundedFile(path, { maxBytes: 5, tail: true });
+  const tail = await readBoundedFile(path, { maxBytes: 5, tail: true, stable: true });
   assert.equal(tail.bytes.toString(), '56789');
   assert.equal(tail.offset, 5);
   assert.deepEqual(attempts, [0, 2, 4, 1, 3, 5, 7, 9]);
@@ -647,17 +652,67 @@ test('Windows recovery treats a transient stat failure as lock contention', { sk
   }
 });
 
-test('Windows leader recovery reclaims a reused PID and sweeps old empty staging dirs', { skip: process.platform !== 'win32' }, async t => {
+test('legacy recovery treats directory replacement reported as EPERM as contention', async t => {
   const { home } = await temporaryHomes(t);
-  const { withFileLock } = require('../dist/runtime/locks');
+  const { lockIsHeld } = require('../dist/runtime/locks');
+  const path = join(home, 'legacy.lock');
+  await fs.writeFile(path, '');
+  const older = new Date(Date.now() - 120_000);
+  await fs.utimes(path, older, older);
+  const unlink = fs.unlink;
+  t.mock.method(fs, 'unlink', async target => {
+    if (target !== path) return unlink(target);
+    await unlink(path);
+    await fs.mkdir(path);
+    throw Object.assign(new Error('Cannot unlink the successor directory'), { code: 'EPERM' });
+  });
+  assert.equal(await lockIsHeld(path), true);
+  assert.equal((await fs.lstat(path)).isDirectory(), true);
+});
+
+test('Windows leader recovery checks stale owners, skips a fresh heartbeat, and sweeps old stages', { skip: process.platform !== 'win32' }, async t => {
+  const { home } = await temporaryHomes(t);
+  const { lockIsHeld, withFileLock } = require('../dist/runtime/locks');
   const path = join(home, 'leader.lock');
   const stage = await fs.mkdtemp(join(home, '.agentdeck-lock-'));
   const owner = join(path, `${process.pid}-00000000-0000-4000-8000-000000000000`);
-  await fs.mkdir(owner, { recursive: true });
+  const stagedOwner = join(stage, `${process.pid}-00000000-0000-4000-8000-000000000001`);
+  const heartbeat = join(owner, 'heartbeat');
+  await Promise.all([fs.mkdir(owner, { recursive: true }), fs.mkdir(stagedOwner)]);
+  await fs.writeFile(heartbeat, '');
   const older = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  let probeResult = older.valueOf() - 5000;
+  let restricted = false;
+  const probe = t.mock.method(childProcess, 'execFile', (file, _args, _options, callback) => {
+    assert.match(file, /powershell\.exe$/i);
+    if (restricted) callback(Object.assign(new Error('Unable to access process start time'), { code: 'EACCES' }));
+    else callback(null, String(probeResult));
+  });
   await Promise.all([path, stage].map(target => fs.utimes(target, older, older)));
+  assert.equal(await lockIsHeld(path, true), true);
+  assert.equal(await lockIsHeld(path, true), true);
+  assert.equal(probe.mock.callCount(), 0);
+  await fs.utimes(heartbeat, older, older);
+  assert.equal(await lockIsHeld(path, true), true);
+  assert.equal(probe.mock.callCount(), 1);
+  probeResult = older.valueOf() + 5000;
   assert.equal(await withFileLock(path, () => 'recovered', { verifyOwnerIdentity: true, sweepStaging: true }), 'recovered');
   await assert.rejects(fs.lstat(stage), { code: 'ENOENT' });
+  assert.equal(probe.mock.callCount(), 2);
+
+  restricted = true;
+  await withFileLock(path, async renew => {
+    const [active] = await fs.readdir(path);
+    const activeHeartbeat = join(path, active, 'heartbeat');
+    await Promise.all([path, activeHeartbeat].map(target => fs.utimes(target, older, older)));
+    await renew();
+    assert.equal(await lockIsHeld(path, true), true);
+    assert.equal(probe.mock.callCount(), 2);
+    await fs.utimes(activeHeartbeat, older, older);
+    assert.equal(await lockIsHeld(path, true), false);
+    await assert.rejects(renew(), { code: 'ENOENT' });
+  }, { lease: true });
+  assert.equal(probe.mock.callCount(), 3);
 });
 
 test('Windows lock cleanup retries the owner and tolerates a busy empty lock directory', {
@@ -776,6 +831,13 @@ test('event retention prunes old and excess records and recent reads skip corrup
   }
   const old = new Date(now - 8 * 24 * 60 * 60 * 1000);
   await fs.utimes(file(0), old, old);
+  const { dismissSession } = require('../dist/runtime/live');
+  const open = fs.open;
+  const staged = [];
+  t.mock.method(fs, 'open', (path, ...args) => {
+    if (/^\.agentdeck-.*\.tmp$/.test(basename(path))) staged.push(dirname(path));
+    return open(path, ...args);
+  });
 
   let reads = 0;
   const realRead = fs.readFile;
@@ -792,6 +854,11 @@ test('event retention prunes old and excess records and recent reads skip corrup
   assert.ok((await fs.readdir(directory)).filter(name => name.endsWith('.json')).length <= 1000);
   await assert.rejects(fs.stat(file(0)), { code: 'ENOENT' });
   await assert.rejects(fs.stat(file(1)), { code: 'ENOENT' });
+  const tempDir = join(env.AGENTDECK_HOME, '.tmp');
+  assert.deepEqual(staged, [tempDir]);
+  await dismissSession({ provider: 'codex', sessionId: recent[0].sessionId, last: recent[0] }, env.AGENTDECK_HOME);
+  assert.equal(staged.at(-1), tempDir);
+  assert.ok(!staged.includes(directory));
 });
 
 test('launcher records sanitized events concurrently and replies with neutral hook output', async t => {

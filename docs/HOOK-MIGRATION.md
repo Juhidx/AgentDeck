@@ -1,7 +1,8 @@
 # Provider hook migration and alerts
 
-AgentDeck supports an explicit cutover for the user-level Codex and Claude Code
-JSON hook files. Use a standalone Node.js 20 or later. The examples use the
+AgentDeck supports an explicit hook cutover for Codex, Claude Code,
+Antigravity, Cursor, and Kimi Code. Start with the provider's plan command.
+Use standalone Node.js 20 or later. The examples use the
 `agentdeck` executable from the runtime archive. From a source checkout, use
 `node dist/runtime/cli.js` in its place after `npm run build`.
 
@@ -155,9 +156,9 @@ Enable `agentDeck.codex.fetchResetGrants` to read available resets using the
 existing ChatGPT sign-in in `CODEX_HOME`. Enable
 `agentDeck.claudeCode.fetchUsageLimits` to add Claude subscription usage and
 available resets to the local status line data. Both settings default to off.
-On macOS, the Claude Keychain entry is used only for the default profile
-when the credentials file is absent. The local status line stays available
-when the remote read fails.
+For the default macOS profile, AgentDeck prefers a usable Claude Keychain
+entry and falls back to `.credentials.json` if needed. The local status
+line stays available when the remote read fails.
 
 The CLI accepts the same opt-ins through `AGENTDECK_CODEX_RESET_GRANTS=1`
 and `AGENTDECK_CLAUDE_USAGE_LIMITS=1`. The readings list available resets

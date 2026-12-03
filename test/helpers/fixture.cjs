@@ -9,15 +9,22 @@ const cleanupOptions = { recursive: true, force: true, maxRetries: 10, retryDela
 const fixtureFlags = /^(?:AGENTDECK_(?:RELAY_JOB_ID|ANTIGRAVITY_CLI|CODEX_RESET_GRANTS|CLAUDE_USAGE_LIMITS)|(?:GH|GITHUB)_(?:TOKEN|ENTERPRISE_TOKEN)|OPENAI_API_KEY|ANTHROPIC_API_KEY|(?:GOOGLE|GEMINI)_API_KEY|NODE_OPTIONS|ELECTRON_RUN_AS_NODE)$/i;
 
 function fixtureEnvironment(root, overrides = {}) {
-  const clean = Object.fromEntries(Object.entries(process.env).filter(([key]) => !fixtureFlags.test(key)));
-  return {
-    ...clean, HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: join(root, 'xdg'),
+  const homes = {
+    HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: join(root, 'xdg'), GH_CONFIG_DIR: join(root, 'gh'),
     LOCALAPPDATA: join(root, 'local-app-data'), APPDATA: join(root, 'app-data'),
     AGENTDECK_HOME: join(root, 'agentdeck'), CODEX_HOME: join(root, 'codex'),
     CLAUDE_CONFIG_DIR: join(root, 'claude'), ANTIGRAVITY_CONFIG_DIR: join(root, 'antigravity-config'),
     ANTIGRAVITY_HOME: join(root, 'antigravity'), CURSOR_HOME: join(root, 'cursor'),
-    KIMI_CODE_HOME: join(root, 'kimi'), FLEET_DIR: join(root, 'fleet'), ...overrides,
+    KIMI_CODE_HOME: join(root, 'kimi'), FLEET_DIR: join(root, 'fleet'),
   };
+  const overridesByName = new Map(Object.entries(homes).map(([key, value]) => [key, [key, value]]));
+  for (const [key, value] of Object.entries(overrides)) {
+    const name = key.toUpperCase();
+    overridesByName.set(name, [overridesByName.get(name)?.[0] ?? key, value]);
+  }
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    !fixtureFlags.test(key) && !overridesByName.has(key.toUpperCase())));
+  return { ...clean, ...Object.fromEntries(overridesByName.values()) };
 }
 
 async function tempDirectory(t, prefix) {

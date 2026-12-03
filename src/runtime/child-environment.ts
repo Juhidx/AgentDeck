@@ -1,5 +1,8 @@
+export function sanitizedChildEnv(parent = process.env): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(parent).filter(([key]) => !/^(?:NODE_OPTIONS|ELECTRON_RUN_AS_NODE)$/i.test(key)));
+}
+
 export function runtimeChildEnv(home: string, parent = process.env): NodeJS.ProcessEnv {
-  const env = Object.fromEntries(Object.entries(parent).filter(([key]) =>
-    !/^(?:AGENTDECK_HOME|NODE_OPTIONS|ELECTRON_RUN_AS_NODE)$/i.test(key)));
+  const env = Object.fromEntries(Object.entries(sanitizedChildEnv(parent)).filter(([key]) => key.toUpperCase() !== 'AGENTDECK_HOME'));
   return { ...env, AGENTDECK_HOME: home };
 }

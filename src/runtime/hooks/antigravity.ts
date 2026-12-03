@@ -41,6 +41,7 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
     const execution = sequence(payload?.executionNum);
     if (execution === undefined) return event;
     const prompt = typeof payload?.lastUserInput === 'string' ? payload.lastUserInput : undefined;
+    if (!prompt?.trim()) return event;
     const transcript = typeof payload?.transcriptPath === 'string' ? payload.transcriptPath : undefined;
     const readIdentity = this.readStopIdentity ?? (await import('../sources/antigravity-source.js')).readAntigravityStopIdentity;
     const identity = await readIdentity(event.sessionId, execution, prompt, transcript).catch(() => undefined);

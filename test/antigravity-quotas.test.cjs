@@ -248,13 +248,17 @@ test('the opted-in CLI fallback reads structured usage from a temporary executab
   await writeFile(join(bin, 'usage.json'), payload);
   const windows = process.platform === 'win32';
   const executable = join(bin, windows ? 'agy.cmd' : 'agy');
-  await writeFile(executable, windows ? '@type "%~dp0usage.json"\r\n' : '#!/bin/sh\n/bin/cat "${0%/*}/usage.json"\n');
+  await writeFile(executable, windows ?
+    '@if defined NODE_OPTIONS exit /b 31\r\n@if defined ELECTRON_RUN_AS_NODE exit /b 32\r\n@type "%~dp0usage.json"\r\n' :
+    '#!/bin/sh\n[ -z "${NODE_OPTIONS-}" ] && [ -z "${ELECTRON_RUN_AS_NODE-}" ] || exit 31\n/bin/cat "${0%/*}/usage.json"\n');
   if (!windows) await chmod(executable, 0o700);
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PATH'));
   Object.assign(env, { PATH: bin, AGENTDECK_HOME: join(root, 'agentdeck'), ANTIGRAVITY_HOME: join(root, 'provider'), AGENTDECK_ANTIGRAVITY_CLI: '0' });
   const collect = () => run(process.execPath, [cli, 'quotas', 'antigravity'], { env, timeout: 10_000 });
   assert.deepEqual(JSON.parse((await collect()).stdout), unavailable);
   env.AGENTDECK_ANTIGRAVITY_CLI = '1';
+  env.NODE_OPTIONS = '--no-warnings';
+  env.ELECTRON_RUN_AS_NODE = '1';
   const snapshot = JSON.parse((await collect()).stdout);
   assert.equal(snapshot.source, 'cli');
   assert.equal(snapshot.windows[0].usedPercent, 40);
