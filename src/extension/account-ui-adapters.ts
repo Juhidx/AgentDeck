@@ -1,13 +1,15 @@
 import * as vscode from 'vscode';
 import type { AccountVault } from '../runtime/accounts/capabilities';
-import { CodexDesktopRestart, desktopRestartIssue } from '../runtime/accounts/codex-desktop';
+import { desktopRestartIssue, type CodexDesktopRestart } from '../runtime/accounts/codex-desktop';
 import { CodexAccountSignIn } from '../runtime/accounts/codex-sign-in';
 import { accountLabel } from '../runtime/accounts/index-store';
 import { importLegacyCodexAccounts } from '../runtime/accounts/legacy-codex';
 import type { AccountVaultRegistry } from '../runtime/accounts/registry';
 import { RuntimeError } from '../runtime/files';
+import type { CodexBrowserLogin } from '../runtime/sources/codex-login';
 import type { AccountSwitchResult, AutoSwitchSettings, FileAccountProvider, MultiAccountProvider } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
+import { readClaudeUsageEnabled } from './settings';
 
 export type AccountDialogs = Pick<typeof vscode.window, 'showInputBox' | 'showOpenDialog' | 'showQuickPick' | 'showInformationMessage' |
   'showWarningMessage' | 'showErrorMessage' | 'withProgress'>;
@@ -20,7 +22,8 @@ interface AccountUiContext {
   signal: AbortSignal;
   refresh: () => Promise<void>;
   warn: (message: string) => void;
-  desktopRestart: CodexDesktopRestart;
+  desktopRestart: Pick<CodexDesktopRestart, 'afterSwitch'>;
+  browserLogin?: Pick<CodexBrowserLogin, 'run'>;
 }
 
 export interface AccountUiAdapter {
@@ -109,7 +112,7 @@ class CodexAccountUiAdapter extends FileAccountUiAdapter {
       if (cancellation.isCancellationRequested || this.context.signal.aborted) cancel();
       try {
         const vault = requireAccountCapability(this.context.vaults.capability('codex', 'credentialImport'));
-        return await new CodexAccountSignIn(vault, undefined, undefined, this.context.warn)
+        return await new CodexAccountSignIn(vault, undefined, this.context.browserLogin, this.context.warn)
           .add(label.trim() || undefined, controller.signal);
       } finally {
         listener.dispose();
@@ -200,7 +203,7 @@ type AccountSwitchGuards = Readonly<Partial<Record<MultiAccountProvider, () => s
 const accountSwitchGuards: AccountSwitchGuards = {
   codex: () => codexAccountsManagerStatus() !== 'inactive'
     ? 'Disable Codex Accounts Manager before using AgentDeck auto-switch or token refresh.' : undefined,
-  claude: () => !claudeUsageEnabled() ? 'Enable Claude Code usage-limit reads before using auto-switch.' : undefined,
+  claude: () => !readClaudeUsageEnabled() ? 'Enable Claude Code usage-limit reads before using auto-switch.' : undefined,
 };
 
 export function autoSwitchBlock(provider: MultiAccountProvider): string | undefined {
@@ -211,10 +214,6 @@ export function codexAccountsManagerStatus(): 'active' | 'enabled' | 'inactive' 
   const extension = vscode.extensions.getExtension('wannanbigpig.codex-accounts-manager');
   if (extension?.isActive) return 'active';
   return extension ? 'enabled' : 'inactive';
-}
-
-export function claudeUsageEnabled(): boolean {
-  return vscode.workspace.getConfiguration('agentDeck.claudeCode').get('fetchUsageLimits', false);
 }
 
 export function validateAccountLabel(label: string): string | undefined {

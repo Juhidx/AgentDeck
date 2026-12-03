@@ -8,11 +8,51 @@ const { test } = require('node:test');
 const { setTimeout } = require('node:timers/promises');
 const { readCodexQuotas } = require('../dist/runtime/codex');
 const { summarizeQuotaWindows } = require('../dist/shared/quotas');
+const { CodexSubagentReader, readCodexThreadNames } = require('../dist/runtime/sources/codex-source');
 
 async function temporaryHome(t) {
   const home = await tempDirectory(t, 'AgentDeck test ');
   return home;
 }
+
+test('Codex live rollouts and thread indexes reuse unchanged reads and detect appended data', async t => {
+  const home = await temporaryHome(t);
+  const now = new Date();
+  const timestamp = now.toISOString();
+  const day = timestamp.slice(0, 10);
+  const sessions = join(home, 'sessions');
+  const leaf = join(sessions, ...day.split('-'));
+  await mkdir(leaf, { recursive: true });
+  const rollout = join(leaf, `rollout-${day}T08-00-00-child.jsonl`);
+  const index = join(home, 'session_index.jsonl');
+  const lines = record => JSON.stringify(record) + '\n';
+  const meta = { type: 'session_meta', timestamp,
+    payload: { id: 'child', source: { subagent: { thread_spawn: { parent_thread_id: 'parent' } } } } };
+  await writeFile(rollout, lines(meta));
+  await writeFile(index, lines({ id: 'child', thread_name: 'Initial title' }));
+  await Promise.all([rollout, index].map(path => utimes(path, now, now)));
+  const files = require('node:fs/promises');
+  const open = files.open;
+  const opens = [];
+  t.mock.method(files, 'open', (path, ...args) => {
+    opens.push(path);
+    return open(path, ...args);
+  });
+  const reader = new CodexSubagentReader(sessions);
+  const ids = new Set(['child']);
+  assert.equal((await reader.read())[0].status, 'active');
+  assert.equal((await readCodexThreadNames(ids, home)).get('child'), 'Initial title');
+  assert.equal((await reader.read())[0].status, 'active');
+  assert.equal((await readCodexThreadNames(ids, home)).get('child'), 'Initial title');
+  assert.deepEqual(opens, [rollout, index]);
+
+  await files.appendFile(rollout, lines({ type: 'event_msg', timestamp, payload: { type: 'task_complete' } }));
+  await files.appendFile(index, lines({ id: 'child', thread_name: 'New title' }));
+  await Promise.all([rollout, index].map(path => utimes(path, now, now)));
+  assert.equal((await reader.read())[0].status, 'finished');
+  assert.equal((await readCodexThreadNames(ids, home)).get('child'), 'New title');
+  assert.deepEqual(opens, [rollout, index, rollout, index]);
+});
 
 function overrideQuotaHomes(t, home) {
   const agentDeck = join(home, 'agentdeck');

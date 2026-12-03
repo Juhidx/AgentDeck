@@ -1,0 +1,165 @@
+const assert = require('node:assert/strict');
+const { join } = require('node:path');
+const { test } = require('node:test');
+const { projectQuotaPace } = require('../dist/extension/quota-presentation');
+const { AccountVaultRegistry } = require('../dist/runtime/accounts/registry');
+const { updateAlertSettings } = require('../dist/runtime/alerts/store');
+const { hasFocusedEditor } = require('../dist/runtime/focus');
+const { eventually, tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
+const { EventEmitter, loadExtensionModule, webviewFixture } = require('./helpers/vscode.cjs');
+
+test('one workspace listener classifies related settings changes and disposes with the service', t => {
+  const changes = new EventEmitter();
+  const values = new Map([
+    ['agentDeck.refresh.activeIntervalMs', 10],
+    ['agentDeck.live.maskChatTitleEmails', false],
+    ['agentDeck.antigravity.dataDirectory', '  test data  '],
+    ['agentDeck.claudeCode.fetchUsageLimits', true],
+  ]);
+  const workspace = {
+    getConfiguration: section => ({ get: (name, fallback) => values.get(`${section}.${name}`) ?? fallback }),
+    onDidChangeConfiguration: changes.event,
+  };
+  const { ExtensionSettingsService } = loadExtensionModule(t, 'settings', { workspace });
+  const settings = new ExtensionSettingsService();
+  const received = [];
+  settings.onChange(change => received.push(change));
+  settings.onChange(() => undefined);
+  assert.equal(changes.listeners.size, 1);
+  assert.deepEqual(settings.refresh, { activeIntervalMs: 30_000, pauseWhenUnfocused: true });
+  assert.deepEqual(settings.chatTitles, { enabled: true, maskEmails: false });
+  assert.equal(settings.antigravityDataDirectory, 'test data');
+  assert.equal(settings.claudeUsageEnabled, true);
+  assert.equal(settings.codexResetGrantsEnabled, false);
+
+  changes.fire({ affectsConfiguration: section => section === 'editor' });
+  assert.equal(received.length, 0);
+  const sections = new Set(['agentDeck.refresh', 'agentDeck.claudeCode.fetchUsageLimits', 'agentDeck.live']);
+  changes.fire({ affectsConfiguration: section => sections.has(section) });
+  assert.deepEqual(received, [{
+    refreshSchedule: true, quotas: true, claudeUsage: true, chatTitles: true, antigravityData: false,
+  }]);
+  settings.dispose();
+  assert.equal(changes.listeners.size, 0);
+
+  const otherChanges = new EventEmitter();
+  const otherWorkspace = { ...workspace, onDidChangeConfiguration: otherChanges.event };
+  const { ExtensionSettingsService: OtherSettingsService } = loadExtensionModule(t, 'settings', { workspace: otherWorkspace });
+  const otherSettings = new OtherSettingsService();
+  assert.equal(changes.listeners.size, 0);
+  assert.equal(otherChanges.listeners.size, 1);
+  otherSettings.dispose();
+});
+
+test('status bar favors live saved readings and excludes expired and cached quota from the active summary', t => {
+  const { StatusBarController } = loadExtensionModule(t, 'status-bar');
+  const now = Date.parse('2026-12-03T10:00:00Z');
+  const iso = timestamp => new Date(timestamp).toISOString();
+  const window = (usedPercent, reset) => ({ kind: 'primary', usedPercent, durationMinutes: 300, resetsAt: iso(reset) });
+  const item = { show: t.mock.fn(), dispose: t.mock.fn() };
+  const status = new StatusBarController(item, () => now);
+  assert.equal(item.command, 'agentDeck.open');
+  assert.equal(item.show.mock.callCount(), 1);
+  status.update({
+    profiles: {
+      codex: { provider: 'codex', status: 'available', observedAt: iso(now), windows: [window(80, now + 60_000)] },
+      claude: { provider: 'claude', status: 'available', observedAt: iso(now), windows: [], context: { usedPercent: 24 } },
+      antigravity: { provider: 'antigravity', status: 'unavailable' },
+      copilot: { provider: 'copilot', status: 'unavailable', disabled: true },
+    },
+    accounts: [
+      { provider: 'codex', accountLabel: 'Work', isActive: true, status: 'available', source: 'oauth-api',
+        windows: [window(62, now - 1)], observedAt: iso(now) },
+      { provider: 'codex', accountLabel: 'Personal', isActive: false, status: 'available', source: 'cached-inactive',
+        windows: [window(99, now + 60_000)], observedAt: iso(now) },
+    ],
+  });
+  assert.equal(item.text, '$(dashboard) Codex reset due · Claude context 24%');
+  assert.match(item.tooltip, /Work.*Active.*Reset due/);
+  assert.match(item.tooltip, /Personal.*99% used.*Cached/);
+  status.dispose();
+  assert.equal(item.dispose.mock.callCount(), 1);
+});
+
+test('dashboard publishes cached quota after ready, rejects invalid RPC, and releases a stale view', t => {
+  const { Dashboard } = loadExtensionModule(t, 'dashboard');
+  const dashboard = new Dashboard('https://fixture.invalid/extension', () => [], { enabled: true, maskEmails: true });
+  t.after(() => dashboard.dispose());
+  const first = webviewFixture();
+  dashboard.resolveWebviewView(first.view);
+  dashboard.update({ provider: 'codex', status: 'no-data' });
+  const refresh = t.mock.fn();
+  dashboard.onRefresh(refresh);
+  first.receive({ type: 'quotas:refresh' });
+  assert.equal(refresh.mock.callCount(), 0);
+  assert.deepEqual(first.messages, []);
+
+  first.receive({ type: 'ready', tab: 'quotas' });
+  assert.deepEqual(first.messages[0], { type: 'quotas:profile', snapshot: { provider: 'codex', status: 'no-data', pace: {} } });
+  first.receive({ type: 'accounts:read', provider: 'codex' });
+  assert.deepEqual(first.messages.at(-1), { type: 'accounts:readRejected' });
+  first.receive({ type: 'quotas:refresh' });
+  assert.equal(refresh.mock.callCount(), 1);
+
+  const next = webviewFixture();
+  dashboard.resolveWebviewView(next.view);
+  first.receive({ type: 'quotas:refresh' });
+  first.dispose();
+  next.receive({ type: 'ready' });
+  dashboard.refreshFailed(Object.assign(new Error('private/path'), { code: 'EACCES' }));
+  assert.equal(refresh.mock.callCount(), 1);
+  assert.deepEqual(next.messages.at(-1), { type: 'ui:feedback', scope: 'quotas', level: 'error',
+    message: 'Quota refresh failed. Try again.', code: 'EACCES' });
+});
+
+test('account reads preserve request identity and return sanitized failure independently of action state', async t => {
+  const { AccountManager } = loadExtensionModule(t, 'account-manager');
+  const error = Object.assign(new Error('private/path'), { code: 'EPERM' });
+  const list = t.mock.fn(() => Promise.reject(error));
+  const messages = [];
+  const vaults = new AccountVaultRegistry([{ provider: 'codex', list }]);
+  const manager = new AccountManager(vaults,
+    async () => assert.fail('Read must not refresh quotas.'), message => messages.push(message), {});
+  t.after(() => manager.dispose());
+  const request = { type: 'accounts:read', provider: 'codex', requestId: '00000000-0000-4000-8000-000000000001' };
+  await manager.handle(request);
+  assert.equal(list.mock.callCount(), 1);
+  assert.equal(manager.isBusy(), false);
+  assert.deepEqual(messages, [{ ...request, type: 'accounts:details', status: 'unavailable',
+    message: 'Could not read saved accounts. Use Refresh All to try again.', code: 'EPERM' }]);
+});
+
+test('editor focus clears its suppression lease on blur and disposal', async t => {
+  const home = join(await tempDirectory(t, 'AgentDeck focus controller '), 'agentdeck');
+  withEnvOverrides(t, { AGENTDECK_HOME: home });
+  await updateAlertSettings({ suppressWhenEditorFocused: true }, home);
+  const changes = new EventEmitter();
+  const { EditorFocusReporter } = loadExtensionModule(t, 'focus', {
+    window: { onDidChangeWindowState: changes.event, state: { focused: true } },
+  });
+  const reporter = new EditorFocusReporter();
+  try {
+    await eventually(() => hasFocusedEditor(home));
+    changes.fire({ focused: false });
+    await eventually(async () => !(await hasFocusedEditor(home)));
+    changes.fire({ focused: true });
+    await eventually(() => hasFocusedEditor(home));
+  } finally {
+    reporter.dispose();
+    await eventually(async () => !(await hasFocusedEditor(home)));
+  }
+  assert.equal(changes.listeners.size, 0);
+});
+
+test('Claude profile pace uses its original quota observation after a context-only update', () => {
+  const now = Date.parse('2026-12-03T10:00:00Z');
+  const resetsAt = now + 60 * 60_000;
+  const window = { kind: 'primary', usedPercent: 40, durationMinutes: 300, resetsAt: new Date(resetsAt).toISOString() };
+  const history = [
+    { ...window, resetsAt, usedPercent: 20, observedAt: now - 30 * 60_000 },
+    { ...window, resetsAt, observedAt: now - 20 * 60_000 },
+  ];
+  const profile = { provider: 'claude', status: 'available', observedAt: new Date(now).toISOString(), windows: [window] };
+  assert.deepEqual(projectQuotaPace(profile, history, now), { primary: { elapsedPercent: 80 } });
+  assert.equal(projectQuotaPace({ ...profile, accountId: 'claude-work' }, history, now).primary.burnRatePerHour, 40);
+});

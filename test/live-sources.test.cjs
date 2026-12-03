@@ -1,0 +1,324 @@
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const { mkdir, readFile, rm, stat, symlink, writeFile } = require('node:fs/promises');
+const { join } = require('node:path');
+const { test } = require('node:test');
+const { dismissibleAt } = require('../dist/shared/sessions');
+const { liveWorkerTree } = require('../dist/shared/live-tree');
+const { readAlerts } = require('../dist/runtime/alerts/store');
+const { eventChangePath, storeEvent } = require('../dist/runtime/event-store');
+const { eventually } = require('./helpers/fixture.cjs');
+const { cli, tempHome, runCli, activityPanel, hook, manualClock } = require('./helpers/activity.cjs');
+
+test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook event', async t => {
+  const { home, env } = await tempHome(t);
+  const messages = [];
+  const clock = manualClock();
+  const panel = activityPanel(t, env, message => messages.push(message), undefined, undefined, clock);
+  const jobs = join(env.FLEET_DIR, 'jobs');
+  await mkdir(jobs, { recursive: true });
+  const path = join(jobs, 'build.json');
+  const started = Math.floor(Date.now() / 1000) - 30;
+  const build = { id: 'build', agent: 'shell', state: 'running', started, beat: started + 20,
+    step: 2, total: 4, title: 'private prompt', note: 'private command', cwd: 'C:\\private\\Dashboard' };
+  const bytes = JSON.stringify(build);
+  await Promise.all([
+    writeFile(path, bytes),
+    writeFile(join(jobs, 'relay.json'), JSON.stringify({ ...build, id: 'relay', agent: 'AGY', state: 'failed',
+      cwd: 'https://example.test/Private' })),
+    writeFile(join(jobs, 'retired.json'), JSON.stringify({ ...build, id: 'retired', state: 'done', started: 100, beat: 101 })),
+    writeFile(join(jobs, 'broken.json'), '{'),
+    writeFile(join(jobs, 'wrong-id.json'), bytes),
+  ]);
+  const rows = runCli(env, 'sessions');
+  assert.deepEqual(rows.map(row => [row.sessionId, row.provider, row.source, row.status]), [
+    ['fleet:build', 'shell', 'shell', 'active'], ['fleet:relay', 'antigravity', 'fleet', 'failed'],
+  ]);
+  assert.equal(rows[0].projectLabel, 'Dashboard');
+  assert.equal(rows[1].projectLabel, undefined);
+  assert.deepEqual(rows[0].progress, { step: 2, total: 4 });
+  assert.equal(rows[0].heartbeatAt, new Date(build.beat * 1000).toISOString());
+  const day = 24 * 60 * 60 * 1000;
+  assert.equal(dismissibleAt({ ...rows[0], last: { ...rows[0].last, occurredAt: new Date(Date.now() - 2 * day).toISOString() } }),
+    Date.parse(rows[0].heartbeatAt) + day);
+  assert.doesNotMatch(JSON.stringify(rows), /private/);
+  assert.equal(await readFile(path, 'utf8'), bytes);
+  panel.selectTab('live');
+  panel.setVisible(true);
+  await eventually(() => messages.find(message => message.type === 'live:update' && message.rows[0]?.status === 'active'));
+  const tokenPath = eventChangePath(home);
+  await assert.rejects(stat(tokenPath), { code: 'ENOENT' });
+  const finished = JSON.stringify({ ...build, state: 'done', step: 4, beat: started + 21 });
+  panel.selectTab('alerts');
+  await writeFile(path, finished);
+  await clock.advance(10_000);
+  await eventually(() => messages.find(message => message.type === 'live:update' && message.rows[0]?.status === 'finished'));
+  await assert.rejects(stat(tokenPath), { code: 'ENOENT' });
+  assert.equal(await readFile(path, 'utf8'), finished);
+  panel.selectTab('live');
+  const completed = messages.findLast(message => message.type === 'live:update').rows[0];
+  await panel.dismissRow({ provider: completed.provider, sessionId: completed.sessionId,
+    lastOccurredAt: completed.last.occurredAt });
+  assert.ok(!runCli(env, 'sessions').some(row => row.sessionId === 'fleet:build'));
+  assert.equal(await readFile(path, 'utf8'), finished);
+  await writeFile(path, JSON.stringify({ ...build, started: started + 22, beat: started + 23 }));
+  await clock.advance(3000);
+  await eventually(() => messages.findLast(message => message.type === 'live:update').rows
+    .some(row => row.sessionId === 'fleet:build' && row.status === 'active'));
+});
+
+test('Live follows durable Fleet pointers to in-workspace job metadata and ignores unsafe pointers', async t => {
+  const { home, env } = await tempHome(t);
+  const jobs = join(env.FLEET_DIR, 'jobs');
+  const project = join(home, 'Fixture workspace');
+  const store = join(project, '.worker-state', 'durable-jobs');
+  const id = 'a'.repeat(16);
+  const run = join(store, 'runs', id);
+  const outside = join(home, 'outside');
+  const created = Date.now() - 15_000;
+  const heartbeat = created + 500;
+  const record = { id, agent: 'codex', status: 'running', created_at: created, runner: { heartbeat_at: heartbeat },
+    extra: 'private prompt', working_directory: project };
+  await Promise.all([jobs, run, outside, join(store, 'jobs')].map(path => mkdir(path, { recursive: true })));
+  const pointer = fields => JSON.stringify({ jobId: id, workdir: project, durableRunDir: run, ...fields });
+  const pointerPath = join(jobs, `${id}.json`);
+  const legacyMeta = join(store, 'jobs', `${id}.json`);
+  await writeFile(pointerPath, pointer());
+  await writeFile(legacyMeta, JSON.stringify(record));
+  await writeFile(join(run, 'meta.json'), JSON.stringify({ ...record, status: 'queued' }));
+
+  const externalId = 'b'.repeat(16);
+  const linkedId = 'c'.repeat(16);
+  const brokenId = 'd'.repeat(16);
+  const oldId = 'e'.repeat(16);
+  const oldRun = join(store, 'runs', oldId);
+  await mkdir(oldRun);
+  await symlink(outside, join(store, 'runs', linkedId), process.platform === 'win32' ? 'junction' : 'dir');
+  await Promise.all([
+    writeFile(join(jobs, `${externalId}.json`), pointer({ jobId: externalId, durableRunDir: outside })),
+    writeFile(join(jobs, `${linkedId}.json`), pointer({ jobId: linkedId, durableRunDir: join(store, 'runs', linkedId) })),
+    writeFile(join(jobs, `${brokenId}.json`), pointer({ jobId: brokenId, durableRunDir: join(store, 'runs', brokenId) })),
+    writeFile(join(jobs, `${oldId}.json`), pointer({ jobId: oldId, durableRunDir: oldRun })),
+    writeFile(join(outside, 'meta.json'), JSON.stringify({ ...record, id: linkedId })),
+    writeFile(join(oldRun, 'meta.json'), JSON.stringify({ ...record, id: oldId, status: 'completed', created_at: 1000, finished_at: 2000 })),
+  ]);
+  const rows = runCli(env, 'sessions');
+  assert.deepEqual(rows.map(row => [row.sessionId, row.status]), [[`fleet:${id}`, 'active']]);
+  assert.equal(rows[0].projectLabel, 'Fixture workspace');
+  assert.equal(rows[0].last.occurredAt, new Date(heartbeat).toISOString());
+  assert.doesNotMatch(JSON.stringify(rows), /private|\.worker-state/);
+
+  const finished = created + 1000;
+  const finalBytes = JSON.stringify({ ...record, status: 'completed', finished_at: finished });
+  const { FleetJobReader } = require('../dist/runtime/sources/fleet');
+  const reader = new FleetJobReader(env.FLEET_DIR);
+  assert.deepEqual(await reader.read(), rows);
+  await rm(legacyMeta);
+  await writeFile(join(run, 'meta.json'), finalBytes);
+  const completed = await reader.read();
+  assert.deepEqual(completed.map(row => [row.sessionId, row.status]), [[`fleet:${id}`, 'finished']]);
+  assert.equal(completed[0].last.occurredAt, new Date(finished).toISOString());
+  assert.equal(await readFile(pointerPath, 'utf8'), pointer());
+  assert.equal(await readFile(join(run, 'meta.json'), 'utf8'), finalBytes);
+});
+
+test('Live merges verified Relay jobs with hook sessions and detaches ongoing workers from a dismissed parent', async t => {
+  const { home, env } = await tempHome(t);
+  const { dismissSession } = require('../dist/runtime/live');
+  const jobs = join(env.FLEET_DIR, 'jobs');
+  const project = join(home, 'Relay fixture');
+  const workerId = 'c'.repeat(16);
+  const chainedId = 'd'.repeat(16);
+  const created = Date.now() - 15_000;
+  await mkdir(jobs, { recursive: true });
+
+  async function publish(id, agent, lineage) {
+    const durableRunDir = join(project, '.worker-state', 'durable-jobs', 'runs', id);
+    await mkdir(durableRunDir, { recursive: true });
+    const metadata = { id, agent, created_at: created, runner: { heartbeat_at: created + 1000 }, step: 2, total: 4 };
+    const metadataPath = join(durableRunDir, 'meta.json');
+    await writeFile(metadataPath, JSON.stringify({ ...metadata, status: 'running' }));
+    await writeFile(join(jobs, `${id}.json`), JSON.stringify({ jobId: id, workdir: project, durableRunDir, ...lineage }));
+    return () => writeFile(metadataPath, JSON.stringify({ ...metadata, status: 'completed', finished_at: Date.now() }));
+  }
+
+  const parent = { parentProvider: 'claude', parentSessionId: 'driver' };
+  const finishWorker = await publish(workerId, 'agy', parent);
+  await publish(chainedId, 'kimi', { ...parent, parentJobId: workerId });
+  const driver = { session_id: 'driver' };
+  await hook(cli, env, 'claude', { ...driver, hook_event_name: 'UserPromptSubmit' });
+  const worker = { conversationId: 'agy-worker', hookEventName: 'Stop', fullyIdle: true };
+  const workerHook = spawnSync(process.execPath, [cli, 'hook', 'antigravity', 'Stop'], {
+    env: { ...env, AGENTDECK_RELAY_JOB_ID: workerId }, encoding: 'utf8', input: JSON.stringify(worker), timeout: 8000,
+  });
+  assert.ifError(workerHook.error);
+  assert.equal(workerHook.status, 0, workerHook.stderr);
+  await hook(cli, { ...env, AGENTDECK_RELAY_JOB_ID: workerId }, 'codex', {
+    hook_event_name: 'UserPromptSubmit', session_id: 'independent-codex', cwd: project,
+  });
+
+  const sessions = () => runCli(env, 'sessions');
+  const get = (rows, id) => rows.find(row => row.sessionId === id);
+  const live = sessions();
+  assert.equal(live.length, 4);
+  const merged = get(live, 'agy-worker');
+  assert.equal(merged.relayJobId, workerId);
+  assert.equal(merged.parentProvider, 'claude');
+  assert.equal(merged.parentSessionId, 'driver');
+  assert.equal(merged.status, 'active');
+  assert.equal(merged.last.sourceEvent, 'Stop');
+  assert.deepEqual(merged.progress, { step: 2, total: 4 });
+  assert.equal(get(live, `fleet:${chainedId}`).parentSessionId, 'agy-worker');
+  assert.equal(get(live, `fleet:${chainedId}`).parentProvider, 'antigravity');
+  assert.equal(get(live, 'independent-codex').parentSessionId, undefined);
+  assert.equal(get(live, 'independent-codex').relayJobId, undefined);
+  assert.doesNotMatch(JSON.stringify(await readAlerts(home)), /relayJobId/);
+
+  await hook(cli, env, 'claude', { ...driver, hook_event_name: 'Stop' });
+  await dismissSession(get(sessions(), 'driver'), home);
+  const detached = sessions();
+  assert.equal(get(detached, 'driver'), undefined);
+  assert.equal(get(detached, 'agy-worker').detachedFromParent, true);
+  assert.equal(get(detached, `fleet:${chainedId}`).detachedFromParent, undefined);
+
+  await finishWorker();
+  const complete = get(sessions(), 'agy-worker');
+  assert.equal(complete.status, 'finished');
+  assert.equal(complete.last.sourceEvent, 'FleetDone');
+  assert.equal(get(sessions(), `fleet:${chainedId}`).detachedFromParent, true);
+  await dismissSession(complete, home);
+  const survivor = get(sessions(), `fleet:${chainedId}`);
+  assert.equal(survivor.detachedFromParent, true);
+  await rm(join(jobs, `${workerId}.json`));
+  assert.equal(get(sessions(), 'agy-worker'), undefined);
+  await storeEvent({ provider: 'antigravity', sessionId: 'agy-worker', sourceEvent: 'PreInvocation',
+    kind: 'agent.active', startsTurn: true, occurredAt: new Date(Date.parse(complete.last.occurredAt) + 10_000).toISOString() }, home);
+  assert.equal(get(sessions(), 'agy-worker').status, 'active');
+});
+
+test('Codex forks preserve child identity, recover verified parents and reconcile hook rows', async t => {
+  const { home, env } = await tempHome(t);
+  const at = Date.now();
+  const time = offset => new Date(at + offset).toISOString();
+  const directory = join(env.CODEX_HOME, 'sessions', '2026', '12', '02');
+  await mkdir(directory, { recursive: true });
+  const path = join(directory, 'rollout-2026-12-02T10-00-00-child.jsonl');
+  const fork = [
+    { type: 'session_meta', ordinal: 0, timestamp: time(0), payload: { id: 'child', session_id: 'parent',
+      source: { subagent: { thread_spawn: { parent_thread_id: 'parent' } } } } },
+    { type: 'session_meta', ordinal: 1, timestamp: time(-1000), payload: { id: 'parent', source: 'vscode' } },
+    { type: 'event_msg', ordinal: 2, timestamp: time(-500), payload: { type: 'task_complete', last_agent_message: 'private parent output' } },
+    { type: 'event_msg', ordinal: 3, timestamp: time(1000), payload: { type: 'task_started' } },
+  ];
+  await writeFile(path, fork.map(record => JSON.stringify(record)).join('\n') + '\n');
+  const writeRoot = (filenameId, headerId) => writeFile(join(directory, `rollout-2026-12-02T09-00-00-${filenameId}.jsonl`), [
+    { type: 'session_meta', ordinal: 0, timestamp: time(-1000), payload: { id: headerId, source: 'vscode' } },
+    { type: 'event_msg', timestamp: time(-500), payload: { type: 'task_started' } },
+  ].map(record => JSON.stringify(record)).join('\n') + '\n');
+  await writeRoot('peer', 'peer');
+  await writeRoot('parent', 'wrong-id');
+  assert.deepEqual(runCli(env, 'sessions').map(row => row.sessionId), ['child']);
+
+  await writeRoot('parent', 'parent');
+  const discovered = runCli(env, 'sessions');
+  assert.deepEqual(discovered.map(row => [row.sessionId, row.parentSessionId, row.status]), [
+    ['child', 'parent', 'active'], ['parent', undefined, 'active'],
+  ]);
+  assert.deepEqual(discovered.map(row => row.source), ['rollout', 'rollout']);
+
+  const hook = { provider: 'codex', sessionId: 'parent', sourceEvent: 'UserPromptSubmit', kind: 'agent.active', occurredAt: time(0) };
+  await storeEvent(hook, home);
+  await storeEvent({ ...hook, sessionId: 'child', sourceEvent: 'SubagentStart', kind: 'session.started',
+    parentSessionId: 'parent', occurredAt: time(1500) }, home);
+  const running = runCli(env, 'sessions');
+  assert.equal(running.length, 2);
+  assert.equal(running[0].last.occurredAt, time(1500));
+  assert.equal(running[1].last.sourceEvent, 'UserPromptSubmit');
+  await writeFile(path, [...fork, { type: 'event_msg', ordinal: 4, timestamp: time(2000),
+    payload: { type: 'turn_complete', last_agent_message: 'private child output' } }]
+    .map(record => JSON.stringify(record)).join('\n') + '\n');
+  const completed = runCli(env, 'sessions');
+  assert.deepEqual(completed.map(row => [row.sessionId, row.parentSessionId, row.status]), [
+    ['child', 'parent', 'finished'], ['parent', undefined, 'active'],
+  ]);
+  assert.doesNotMatch(JSON.stringify(completed), /private/);
+});
+
+test('Antigravity transcript subagents reconcile with hooks and existing Snitch feed rows', async t => {
+  const { home, env } = await tempHome(t);
+  const makeId = digit => `${digit.repeat(8)}-0000-0000-0000-000000000000`;
+  const parent = makeId('a');
+  const child = makeId('b');
+  const unrelated = makeId('c');
+  const standalone = makeId('d');
+  const competingParents = [makeId('e'), makeId('f')];
+  const now = Date.now() - 10_000;
+  const time = offset => new Date(now + offset).toISOString();
+  const userInput = (source, offset) => ({ type: 'USER_INPUT', created_at: time(offset), source, content: 'private fixture prompt' });
+  async function writeTranscript(id, records) {
+    const logs = join(env.ANTIGRAVITY_HOME, 'brain', id, '.system_generated', 'logs');
+    await mkdir(logs, { recursive: true });
+    await writeFile(join(logs, 'transcript.jsonl'), records.map(record => JSON.stringify(record)).join('\n') + '\n');
+  }
+  const jobs = join(env.FLEET_DIR, 'jobs');
+  await mkdir(jobs, { recursive: true });
+  const snitchId = 'agy-sub-00000000';
+  const snitch = JSON.stringify({ id: snitchId, agent: 'agy', source: 'agy-subagent-events', session_id: child,
+    started: Math.floor(now / 1000), beat: Math.floor((now + 10_000) / 1000), state: 'running' });
+  await Promise.all([
+    writeTranscript(parent, [
+      userInput('USER_EXPLICIT', 0),
+      { type: 'PLANNER_RESPONSE', created_at: time(1000), tool_calls: [{ name: 'swarm', args: { action: 'add' } }] },
+      { type: 'GENERIC', created_at: time(1100), content: `Spawned ${child}` },
+      { type: 'GENERIC', created_at: time(1300), content: unrelated },
+    ]),
+    writeTranscript(child, [
+      userInput('SYSTEM_MESSAGE', 1200),
+      { type: 'PLANNER_RESPONSE', created_at: time(3000), tool_calls: [], content: 'private fixture response' },
+    ]),
+    writeTranscript(unrelated, [userInput('USER_EXPLICIT', 1500)]),
+    writeTranscript(standalone, [userInput('SYSTEM_MESSAGE', 1400)]),
+    ...competingParents.map(id => writeTranscript(id, [
+      userInput('USER_EXPLICIT', 0),
+      { type: 'PLANNER_RESPONSE', created_at: time(1000), tool_calls: [{ name: 'invoke_subagent' }] },
+      { type: 'GENERIC', created_at: time(1100), content: `Spawned ${standalone}` },
+    ])),
+    writeTranscript(makeId('9'), [
+      userInput('USER_EXPLICIT', 0),
+      { type: 'PLANNER_RESPONSE', created_at: time(1000), tool_calls: [{ name: 'invoke_subagent' }] },
+      { type: 'GENERIC', created_at: time(1050), content: 'a'.repeat(1_200_000) },
+      { type: 'GENERIC', created_at: time(1100), content: `Unrelated record with ${child}` },
+    ]),
+    writeFile(join(jobs, `${snitchId}.json`), snitch),
+    writeFile(join(jobs, 'older-snitch.json'), JSON.stringify({ ...JSON.parse(snitch), id: 'older-snitch',
+      state: 'failed', beat: Math.floor(now / 1000) })),
+  ]);
+  const { FleetJobReader } = require('../dist/runtime/sources/fleet');
+  assert.deepEqual((await new FleetJobReader(env.FLEET_DIR).read()).map(row => [row.sessionId, row.status]), [[child, 'active']]);
+  const common = { provider: 'antigravity', sourceEvent: 'PostToolUse', kind: 'agent.active' };
+  await storeEvent({ ...common, sessionId: child, occurredAt: time(2000) }, home);
+  await storeEvent({ ...common, sessionId: standalone, occurredAt: time(2200) }, home);
+  const { SessionTitleReader } = require('../dist/runtime/session-titles');
+  const titles = await new SessionTitleReader(true, () => [env.ANTIGRAVITY_HOME]).read(
+    [parent, child, standalone].map(sessionId => ({ provider: 'antigravity', sessionId })),
+  );
+  assert.deepEqual([...titles], [[`antigravity:${parent}`, 'private fixture prompt']]);
+  const fallback = runCli(env, 'sessions');
+  assert.deepEqual(fallback.map(row => row.sessionId), [child, standalone, parent]);
+  assert.equal(fallback[2].source, 'agyfeed');
+  assert.equal(fallback[2].last.sourceEvent, 'PostInvocation');
+  assert.equal(fallback[1].parentSessionId, undefined);
+  const parentNode = liveWorkerTree(fallback).find(row => row.key === `antigravity:${parent}`);
+  assert.deepEqual(parentNode.children.map(row => row.key), [`antigravity:${child}`]);
+  await storeEvent({ ...common, sessionId: parent, occurredAt: time(1500) }, home);
+  const result = runCli(env, 'sessions');
+  assert.deepEqual(result.map(row => [row.sessionId, row.parentSessionId, row.status, row.isSubagent]), [
+    [child, parent, 'finished', true], [standalone, undefined, 'active', true], [parent, undefined, 'active', undefined],
+  ]);
+  assert.equal(result[0].source, 'agyfeed');
+  assert.equal(result[0].origin, 'swarm');
+  assert.equal(result[1].origin, 'subagent');
+  assert.equal(result[2].last.sourceEvent, 'PostToolUse');
+  assert.doesNotMatch(JSON.stringify(result), /private fixture/);
+  assert.equal(await readFile(join(jobs, `${snitchId}.json`), 'utf8'), snitch);
+});

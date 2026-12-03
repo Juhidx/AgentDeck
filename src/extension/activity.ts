@@ -1,5 +1,5 @@
 import { alertPath, readAlerts, updateAlertSettings } from '../runtime/alerts/store';
-import { activityChangeStamp } from '../runtime/event-store';
+import { activityChangeStamp, SessionEventFallback } from '../runtime/event-store';
 import { fileStamp } from '../runtime/files';
 import { dismissSession, readSessions, SupplementalSessionReader, supplementalSessionSources } from '../runtime/live';
 import { agentDeckHome, antigravityTranscriptHomes } from '../runtime/paths';
@@ -15,6 +15,7 @@ const systemClock = { now: Date.now, set: setTimeout, clear: clearTimeout };
 
 export class ActivityPanel {
   private readonly home = agentDeckHome();
+  private eventFallback: SessionEventFallback | undefined = new SessionEventFallback(this.home);
   private watching = false;
   private showingAlerts = false;
   private showingLive = false;
@@ -147,6 +148,7 @@ export class ActivityPanel {
   dispose(): void {
     this.setVisible(false);
     this.disposed = true;
+    this.eventFallback = undefined;
     this.titleGeneration++;
     this.titleReader = undefined;
     this.supplemental = undefined;
@@ -188,7 +190,7 @@ export class ActivityPanel {
       const readTitles = showTitles && this.clock.now() >= this.nextTitleRead;
       if (next === this.eventStamp && !readTitles) return;
       const generation = this.titleGeneration;
-      const rows = await readSessions(this.home, this.supplementalRows);
+      const rows = await readSessions(this.home, this.supplementalRows, this.eventFallback);
       if (!this.watching) return;
       if (readTitles && this.showingLive && generation === this.titleGeneration) await this.resolveTitles(rows);
       if (generation !== this.titleGeneration || liveTab !== this.showingLive) return;

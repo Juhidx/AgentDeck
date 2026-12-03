@@ -1,17 +1,18 @@
 import { LiveSession, sessionRows } from '../shared/sessions';
-import { publishActivityChange, recentEvents } from './event-store';
+import { publishActivityChange, SessionEventFallback } from './event-store';
 import { agentDeckHome, antigravityTranscriptHomes } from './paths';
 import { clearSessionDismissal, readStoredSessions, storeSessionDismissal } from './session-store';
-import { AntigravitySubagentReader } from './sources/antigravity-source';
+import { AntigravitySubagentReader } from './sources/antigravity-transcripts';
 import { CodexSubagentReader } from './sources/codex-source';
 import { FleetJobReader } from './sources/fleet';
 
-export async function readSessions(home = agentDeckHome(), supplementalRows?: readonly LiveSession[]): Promise<LiveSession[]> {
-  const [stored, recent, supplemental] = await Promise.all([
-    readStoredSessions(home), recentEvents(home, 300), supplementalRows ?? new SupplementalSessionReader().read(),
+export async function readSessions(home = agentDeckHome(), supplementalRows?: readonly LiveSession[],
+  eventFallback = new SessionEventFallback(home)): Promise<LiveSession[]> {
+  const [stored, supplemental] = await Promise.all([
+    readStoredSessions(home), supplementalRows ?? new SupplementalSessionReader().read(),
   ]);
   const projected = new Set(stored.events.map(sessionKey));
-  const native = sessionRows([...stored.events, ...recent.filter(event => !projected.has(sessionKey(event)))]);
+  const native = sessionRows([...stored.events, ...await eventFallback.read(projected)]);
   const rows = new Map(supplemental.map(row => [sessionKey(row), row]));
   for (const hook of native) {
     const key = sessionKey(hook);

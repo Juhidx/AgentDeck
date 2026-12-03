@@ -73,3 +73,30 @@ test('architecture analyzer allows type-only and lazy dynamic hook imports', asy
   const { violations } = analyzeArchitecture(root, ['src/extension/extension.ts', 'src/runtime/cli.ts']);
   assert.deepEqual(violations, []);
 });
+
+test('architecture analyzer enforces both sides of the browser boundary at any depth', async t => {
+  const root = await tempDirectory(t, 'agentdeck-arch-browser-');
+  const files = {
+    'src/webview/nested/component.ts': [
+      "import type { Uri } from 'vscode';",
+      "import 'node:fs';",
+      "import('path');",
+      "import '../../extension/extension.js';",
+      "import '../../runtime/cli.js';",
+      "import '../../shared/model.js';",
+    ].join('\n'),
+    'src/shared/model.ts': "export * from '../webview/nested/component.js';",
+    'src/extension/extension.ts': "import '../webview/nested/component.js';",
+    'src/runtime/cli.ts': "import('../webview/nested/component.js');",
+  };
+  await writeFiles(root, files);
+  const result = analyzeArchitecture(root, Object.keys(files));
+  const violations = result.violations.filter(violation => !violation.startsWith('Cycle:'));
+  assert.equal(violations.length, 8, violations.join('\n'));
+  for (const specifier of ['vscode', 'node:fs', 'path', '../../extension/extension.js', '../../runtime/cli.js']) {
+    assert.ok(violations.some(violation => violation.includes(`dependency on "${specifier}"`)));
+  }
+  for (const path of Object.keys(files).slice(1)) {
+    assert.ok(violations.some(violation => violation.startsWith(`Direction: ${path} cannot depend on src/webview`)));
+  }
+});

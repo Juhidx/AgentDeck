@@ -1,7 +1,7 @@
 import { AntigravityQuotaPool, AntigravityQuotaSnapshot, AntigravityQuotaWindow } from '../../shared/quotas';
 import { zonedIsoTimestamp } from '../../shared/validation';
 import { object } from '../files';
-import { AntigravityHubAccount, antigravityIdentity } from '../sources/antigravity-source';
+import { AntigravityHubAccount, antigravityIdentity } from '../sources/antigravity-hub';
 
 const unavailable: AntigravityQuotaSnapshot = { provider: 'antigravity', status: 'unavailable' };
 

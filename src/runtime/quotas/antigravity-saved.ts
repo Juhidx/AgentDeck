@@ -4,7 +4,7 @@ import type { HubAccountVault } from '../accounts/capabilities';
 import { hash, json, RuntimeError } from '../files';
 import { agentDeckHome } from '../paths';
 import { quotaSnapshotPath } from '../quota-scope';
-import { AntigravityHub, AntigravityHubAccount, AntigravityHubSource, antigravityRequestTimeoutMs } from '../sources/antigravity-source';
+import { AntigravityHub, AntigravityHubAccount, AntigravityHubSource, antigravityRequestTimeoutMs } from '../sources/antigravity-hub';
 import { normalizeVerifiedAntigravityQuota, parseAntigravitySnapshot } from './antigravity-format';
 import { SavedAccountQuotaCollectorBase, SavedQuotaRefresh } from './saved-accounts';
 import { SharedQuotaCache } from './shared-cache';

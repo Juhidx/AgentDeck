@@ -7,7 +7,7 @@ import { errorCode, json, object, RuntimeError } from '../files';
 import { agentDeckHome, antigravityConfigDirectory } from '../paths';
 import { workspaceLabel } from '../project-label';
 import { readSessionEvents } from '../session-store';
-import type { readAntigravityStopIdentity } from '../sources/antigravity-source';
+import type { readAntigravityStopIdentity } from '../sources/antigravity-transcripts';
 import { HookChange, HookConfigUpdate, HookPlanContext, JsonHookAdapter } from './adapter';
 import { legacyHookMatcher, LegacyHookMatcher } from './legacy';
 
@@ -42,7 +42,7 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
     const prompt = typeof payload?.lastUserInput === 'string' ? payload.lastUserInput : undefined;
     if (!prompt?.trim()) return event;
     const transcript = typeof payload?.transcriptPath === 'string' ? payload.transcriptPath : undefined;
-    const readIdentity = this.readStopIdentity ?? (await import('../sources/antigravity-source.js')).readAntigravityStopIdentity;
+    const readIdentity = this.readStopIdentity ?? (await import('../sources/antigravity-transcripts.js')).readAntigravityStopIdentity;
     const identity = await readIdentity(event.sessionId, execution, prompt, transcript).catch(() => undefined);
     if (!identity) return event;
     // A newer model invocation can precede a transcript flush when the user

@@ -2,6 +2,7 @@ import js from '@eslint/js';
 import { defineConfig } from 'eslint/config';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
+import { builtinModules } from 'node:module';
 
 const unusedOptions = {
   args: 'all',
@@ -36,9 +37,10 @@ const webviewSinkRules = {
     { object: 'document', property: 'writeln', message: 'Do not use document.writeln in webviews.' },
   ],
 };
+const webviewBoundary = { regex: '^(?:\\.\\./)+webview(?:/|$)', message: 'Keep browser code in src/webview.' };
 
 export default defineConfig([
-  { ignores: ['dist/**'] },
+  { ignores: ['dist/**', 'media/modules/**'] },
   {
     files: ['src/**/*.ts'],
     extends: [js.configs.recommended, tseslint.configs.recommendedTypeChecked],
@@ -73,6 +75,7 @@ export default defineConfig([
           patterns: [
             { group: ['node:*'], message: 'src/shared must remain pure and independent of Node.js APIs.' },
             { group: ['../runtime', '../runtime/*', '../extension', '../extension/*'], message: 'src/shared cannot depend on src/runtime or src/extension.' },
+            webviewBoundary,
           ],
         },
       ],
@@ -92,6 +95,7 @@ export default defineConfig([
           ],
           patterns: [
             { group: ['../extension', '../extension/*', '../../extension', '../../extension/*'], message: 'src/runtime cannot depend on src/extension.' },
+            webviewBoundary,
           ],
         },
       ],
@@ -116,6 +120,7 @@ export default defineConfig([
               allowTypeImports: true,
             },
             { group: ['../../extension', '../../extension/*'], message: 'src/runtime cannot depend on src/extension.' },
+            webviewBoundary,
           ],
         },
       ],
@@ -134,6 +139,7 @@ export default defineConfig([
             { name: 'fs/promises', message: 'Keep direct filesystem access in src/runtime.' },
             ...childProcessRestrictions,
           ],
+          patterns: [webviewBoundary],
         },
       ],
     },
@@ -145,36 +151,20 @@ export default defineConfig([
     rules: { 'no-unused-vars': ['error', unusedOptions] },
   },
   {
-    files: ['media/**/*.js'],
-    extends: [js.configs.recommended],
+    files: ['src/webview/**/*.ts'],
     languageOptions: {
-      sourceType: 'script',
-      globals: { ...globals.browser, acquireVsCodeApi: 'readonly' },
+      globals: globals.browser,
+      parserOptions: { projectService: false, project: './tsconfig.webview.json' },
     },
     rules: {
-      'no-unused-vars': ['error', unusedOptions],
       ...webviewSinkRules,
-    },
-  },
-  // The dashboard loads these as classic scripts with a shared global scope.
-  {
-    files: ['media/accounts.js'],
-    languageOptions: { globals: { feedbackText: 'readonly' } },
-  },
-  {
-    files: ['media/dashboard.js'],
-    languageOptions: { globals: { AccountPanel: 'readonly', dashboardActivity: 'readonly' } },
-  },
-  {
-    files: ['media/activity.js'],
-    languageOptions: {
-      globals: {
-        antigravityPools: 'readonly',
-        feedbackText: 'readonly',
-        providerDisplayName: 'readonly',
-        providerPresentation: 'readonly',
-        vscode: 'readonly',
-      },
+      '@typescript-eslint/no-restricted-imports': ['error', {
+        paths: ['vscode', ...builtinModules],
+        patterns: [
+          { group: ['node:*'] },
+          { regex: '^(?:\\.\\./)+(?:runtime|extension)(?:/|$)' },
+        ],
+      }],
     },
   },
 ]);

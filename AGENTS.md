@@ -109,20 +109,15 @@ and `AGENTDECK_HOME` to temporary directories before running
 `node dist/runtime/cli.js quotas`. Set `CLAUDE_CONFIG_DIR` as well for hook
 tests. See `docs/HOOK-MIGRATION.md` for CLI setup and rollback commands.
 
-The extension-host smoke test is `test/vscode-smoke.cjs`. Run it from an
-isolated VS Code profile using `--extensionDevelopmentPath` for the built
-extension and `--extensionTestsPath` for the test file. Point `CODEX_HOME` at
-a fixture with a rollout that reports 42% usage. Set `agentDeck.copilot.enable`
-to `false` in that profile so startup never uses a real GitHub sign-in.
-Point `ANTIGRAVITY_HOME` and `ANTIGRAVITY_CONFIG_DIR` at temporary provider
-roots. Set `AGENTDECK_HOME`, `CLAUDE_CONFIG_DIR`, `CURSOR_HOME`,
-`KIMI_CODE_HOME`, and `FLEET_DIR` to isolated paths for the matching scenarios.
-Enable fixture scenarios with `AGENTDECK_SMOKE_<NAME>=1`. The test file lists
-the flags, including `BOOTSTRAP`, `SYNC`, `ACCOUNTS`, `SAVED_QUOTAS`,
-`ACTIVITY`, `LIVE_SOURCES`, `CODEX_TITLES`, `CODEX_CONTEXT`, `CLAUDE`,
-`ANTIGRAVITY`, `COPILOT`, `CURSOR`, `KIMI`, `PACE`, `LOW_QUOTA`,
-`USAGE_GRANTS`, and `TITLES`. Use the scenario's fixture credentials and
-local responses for quota-provider tests.
+Run the packaged extension-host smoke suite with
+`npm run smoke -- --code <path-to-VS-Code-executable>`. Omit `--code` when
+`Code.exe` on Windows or `code` elsewhere is on PATH. The runner builds the
+VSIX, uses an isolated VS Code profile and provider homes, seeds fixtures, and
+cleans up after the run. Pass named scenarios to limit optional coverage,
+such as `npm run smoke -- --code <path> live accounts`. The core checks always
+run. Use `node scripts/smoke.cjs --list` for the scenario list and `--keep`
+to retain the fixture directory when diagnosing a failure. The runner invokes
+`test/vscode-smoke.cjs` as its extension-host entry point.
 
 ## Architecture & design references
 

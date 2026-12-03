@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { eventIdentifier } from '../shared/events';
 import { ClaudeContextReading, ClaudeQuotaSnapshot, QuotaWindow } from '../shared/quotas';
 import { isoFromMillis, isoTimestamp, percentage, timestampMillis } from '../shared/validation';
@@ -101,7 +102,7 @@ export async function saveClaudeQuotas(reading: ClaudeStatuslineReading, home = 
       const windows = reading.replaceWindows ? reading.windows : previous.status === 'available' ? previous.windows : [];
       const context = reading.context === null ? undefined : (reading.context ?? (previous.status === 'available' ? previous.context : undefined));
       if (previous.status === 'no-data' && !windows.length && !context) return false;
-      if (previous.status === 'available' && json([windows, context]) === json([previous.windows, previous.context]) &&
+      if (previous.status === 'available' && isDeepStrictEqual([windows, context], [previous.windows, previous.context]) &&
           Date.parse(reading.observedAt) - Date.parse(previous.observedAt) < 30_000) return false;
       const snapshot: ClaudeReading = {
         provider: 'claude', status: 'available', observedAt: reading.observedAt, windows, ...(context && { context }),

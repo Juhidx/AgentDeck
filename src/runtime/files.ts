@@ -10,11 +10,14 @@ export class RuntimeError extends Error {}
 
 export async function fileStamp(path: string): Promise<string | undefined> {
   try {
-    const info = await lstat(path);
-    return `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+    return statStamp(await lstat(path));
   } catch (error) {
     if (errorCode(error) !== 'ENOENT') throw error;
   }
+}
+
+export function statStamp(info: Stats): string {
+  return `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
 }
 
 export async function localDirectory(path: string) {
@@ -43,10 +46,11 @@ export function json(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
-export async function openRegularFile(path: string): Promise<{ file: FileHandle; info: Stats }> {
+export async function openRegularFile(path: string, mode: 'read' | 'append' = 'read'): Promise<{ file: FileHandle; info: Stats }> {
   const listed = await lstat(path);
   if (!listed.isFile()) throw new RuntimeError('Expected a regular file.');
-  const file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
+  const access = mode === 'append' ? constants.O_WRONLY | constants.O_APPEND : constants.O_RDONLY;
+  const file = await open(path, access | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
   try {
     const info = await file.stat();
     if (!info.isFile() || listed.dev !== info.dev || listed.ino !== info.ino) {

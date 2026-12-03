@@ -157,3 +157,6 @@ vite.config.ts.timestamp-*
 .nx/migrate-runs
 .agents/hooks.json
 .cursor/hooks.json
+
+# Compiled dashboard modules
+/media/modules/

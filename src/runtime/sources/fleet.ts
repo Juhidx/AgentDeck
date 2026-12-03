@@ -6,6 +6,7 @@ import { LiveSession, SessionStatus } from '../../shared/sessions';
 import { localDirectory, object, readBoundedFile } from '../files';
 import { fleetDir } from '../paths';
 import { workspaceLabel } from '../project-label';
+import { FileReadCache } from '../read-cache';
 import { activityRetentionMs } from '../stored-event';
 
 const maxMetadataBytes = 64 * 1024;
@@ -38,6 +39,13 @@ interface FleetSnapshot {
 
 /** Reads published Fleet snapshots and durable job metadata. */
 export class FleetJobReader {
+  private readonly metadata = new FileReadCache<Record<string, unknown> | undefined>(maxRows * 3);
+  private readonly readMetadata = (path: string) => this.metadata.read(path, async () => {
+    const { bytes } = await readBoundedFile(path, { maxBytes: maxMetadataBytes, whole: true });
+    const data: unknown = JSON.parse(bytes.toString('utf8'));
+    return object(data);
+  }).catch(() => undefined);
+
   constructor(private readonly root?: string, private readonly clock = Date.now) {}
 
   async read(): Promise<LiveSession[]> {
@@ -67,10 +75,10 @@ export class FleetJobReader {
   }
 
   private async readRow(path: string, id: string, cutoff: number): Promise<LiveSession | undefined> {
-    const record = await readMetadata(path);
+    const record = await this.readMetadata(path);
     if (!record) return;
     if (record.jobId === id && relayJobIdentifier(id)) {
-      const snapshot = await readDurableSnapshot(record, id).catch(() => undefined);
+      const snapshot = await readDurableSnapshot(record, id, this.readMetadata).catch(() => undefined);
       if (snapshot) {
         const row = jobRow(snapshot, id, cutoff);
         if (!row) return;
@@ -96,16 +104,8 @@ export class FleetJobReader {
   }
 }
 
-async function readMetadata(path: string): Promise<Record<string, unknown> | undefined> {
-  try {
-    const { bytes } = await readBoundedFile(path, { maxBytes: maxMetadataBytes, whole: true });
-    return object(JSON.parse(bytes.toString('utf8')));
-  } catch {
-    // Fleet publishes with atomic replacement. A removed, locked or malformed row can be skipped.
-  }
-}
-
-async function readDurableSnapshot(pointer: Record<string, unknown>, id: string): Promise<FleetSnapshot | undefined> {
+async function readDurableSnapshot(pointer: Record<string, unknown>, id: string,
+  readMetadata: (path: string) => Promise<Record<string, unknown> | undefined>): Promise<FleetSnapshot | undefined> {
   const { workdir, durableRunDir } = pointer;
   if (!localAbsolutePath(workdir) || !localAbsolutePath(durableRunDir)) return;
   const target = ['.worker-state', 'durable-jobs', 'runs', id];

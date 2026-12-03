@@ -1,0 +1,278 @@
+import type { AccountBackupSummary, AccountSummary, AutoSwitchPolicy, MultiAccountProvider } from '../shared/accounts.js';
+import type { AccountPanelMessage, AccountPanelRequest } from '../shared/rpc.js';
+import { element, feedbackText, type PostMessage } from './dom.js';
+
+import { keyed, patch, patchSelect } from './patch.js';
+
+type AccountAction = Extract<AccountPanelRequest, { type: 'accounts:action' }>;
+
+export class AccountPanel {
+  #panel = element('accounts-panel', HTMLElement);
+  #overview = element('quota-overview', HTMLElement);
+  #openButton = element('open-accounts', HTMLButtonElement);
+  #backButton = element('back-to-quotas', HTMLButtonElement);
+  #providerButtons = [...document.querySelectorAll<HTMLButtonElement>('#account-providers button')];
+  #accountList = element('managed-accounts', HTMLElement);
+  #signIn = element('sign-in-codex', HTMLButtonElement);
+  #signInAntigravity = element('sign-in-antigravity', HTMLButtonElement);
+  #importLegacy = element('import-legacy', HTMLButtonElement);
+  #detailsFeedback = element('account-details-feedback', HTMLElement);
+  #actionFeedback = element('account-action-feedback', HTMLElement);
+  #overviewFeedback = element('refresh-feedback', HTMLElement);
+  #refresh = element('accounts-refresh', HTMLButtonElement);
+  #refreshFeedback = element('accounts-refresh-feedback', HTMLElement);
+  #backups = element('account-backups', HTMLSelectElement);
+  #backupControls = element('account-backup-controls', HTMLElement);
+  #restore = element('restore-backup', HTMLButtonElement);
+  #autoSwitch = element('auto-switch', HTMLFormElement);
+  #desktopRestartControl = element('codex-desktop-restart-control', HTMLElement);
+  #tokenRefreshControl = element('codex-token-refresh-control', HTMLElement);
+  #policyFields = element('auto-switch-fields', HTMLFieldSetElement);
+  #policyFeedback = element('auto-switch-feedback', HTMLElement);
+  #lockButton = element('account-lock', HTMLButtonElement);
+  #lockStatus = element('account-lock-status', HTMLElement);
+  #policyInputs = {
+    enabled: element('policy-enabled', HTMLInputElement),
+    weeklyRemainingThreshold: element('policy-weeklyRemainingThreshold', HTMLInputElement),
+    fiveHourRemainingThreshold: element('policy-fiveHourRemainingThreshold', HTMLInputElement),
+    lockDurationMinutes: element('policy-lockDurationMinutes', HTMLInputElement),
+    codexDesktopRestart: element('policy-codexDesktopRestart', HTMLSelectElement),
+    codexBackgroundTokenRefresh: element('policy-codexBackgroundTokenRefresh', HTMLInputElement),
+  };
+  #policy: AutoSwitchPolicy | undefined;
+  #policyDirty = false;
+  #lockUntil = NaN;
+  #provider: MultiAccountProvider = 'codex';
+  #readId: string | undefined;
+  #busy = false;
+  #postMessage: PostMessage;
+
+  constructor(postMessage: PostMessage, refreshQuotas: () => void) {
+    this.#postMessage = postMessage;
+    this.#openButton.addEventListener('click', () => this.#setOpen(true));
+    this.#backButton.addEventListener('click', () => this.#setOpen(false));
+    this.#panel.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !(event.target instanceof HTMLSelectElement)) this.#setOpen(false);
+    });
+    for (const button of this.#providerButtons) {
+      const provider = button.dataset.provider;
+      if (provider === 'codex' || provider === 'claude' || provider === 'antigravity') {
+        button.addEventListener('click', () => this.#selectProvider(provider));
+      }
+    }
+    this.#refresh.addEventListener('click', refreshQuotas);
+    this.#backups.addEventListener('change', () => { this.#restore.disabled = !this.#backups.value; });
+    this.wireAction(this.#signIn, () => this.#provider === 'codex' && ({ type: 'accounts:action', action: 'signIn', provider: 'codex' }));
+    this.wireAction(this.#signInAntigravity, () => this.#provider === 'antigravity' &&
+      ({ type: 'accounts:action', action: 'signInAntigravity', provider: 'antigravity' }));
+    this.wireAction(element('import-current', HTMLButtonElement), () => ({ type: 'accounts:action', action: 'importCurrent', provider: this.#provider }));
+    this.wireAction(this.#importLegacy, () => this.#provider === 'codex' && ({ type: 'accounts:action', action: 'importLegacy', provider: 'codex' }));
+    this.wireAction(element('backup-current', HTMLButtonElement), () => this.#provider !== 'antigravity' &&
+      ({ type: 'accounts:action', action: 'backup', provider: this.#provider }));
+    this.wireAction(this.#restore, () => this.#provider !== 'antigravity' && this.#backups.value !== '' && {
+      type: 'accounts:action',
+      action: 'restore', provider: this.#provider, backupId: this.#backups.value,
+    });
+    this.wireAction(this.#lockButton, () => this.#provider !== 'antigravity' && ({
+      type: 'accounts:action',
+      action: this.#lockUntil > Date.now() ? 'unlock' : 'lock', provider: this.#provider,
+    }));
+    this.#autoSwitch.addEventListener('input', () => { this.#policyDirty = true; });
+    this.#autoSwitch.addEventListener('submit', event => {
+      event.preventDefault();
+      if (this.#provider === 'antigravity' || this.#busy || !this.#policy || !this.#autoSwitch.reportValidity()) return;
+      const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes, codexDesktopRestart } = this.#policyInputs;
+      const restart = codexDesktopRestart.value;
+      this.#sendAction({
+        type: 'accounts:patchPolicy', provider: this.#provider,
+        settings: {
+          enabled: enabled.checked, weeklyRemainingThreshold: weeklyRemainingThreshold.valueAsNumber,
+          fiveHourRemainingThreshold: fiveHourRemainingThreshold.value === '' ? null : fiveHourRemainingThreshold.valueAsNumber,
+          lockDurationMinutes: lockDurationMinutes.valueAsNumber,
+          ...(this.#provider === 'codex' && { codexDesktopRestart: restart === 'off' || restart === 'auto' ? restart : 'manual',
+            codexBackgroundTokenRefresh: this.#policyInputs.codexBackgroundTokenRefresh.checked }),
+        },
+      });
+    });
+  }
+
+  wireAction(button: HTMLButtonElement, request: () => AccountAction | false) {
+    button.dataset.accountAction = '';
+    button.setAttribute('aria-disabled', String(this.#busy));
+    button.onclick = event => {
+      const control = event.currentTarget;
+      if (!(control instanceof HTMLButtonElement) || this.#busy || control.disabled) return;
+      const action = request();
+      if (action) this.#sendAction(action);
+    };
+  }
+
+  refreshStarted() {
+    this.#refresh.disabled = true;
+    this.#refreshFeedback.textContent = '';
+  }
+
+  refreshFinished(message = '') {
+    const refreshed = this.#refresh.disabled;
+    this.#refresh.disabled = false;
+    this.#refreshFeedback.textContent = message;
+    this.#showLock();
+    if (refreshed && !this.#panel.hidden) this.#readDetails();
+  }
+
+  handle(message: AccountPanelMessage) {
+    if (message.type === 'ui:feedback') {
+      const target = this.#panel.hidden ? this.#overviewFeedback : this.#actionFeedback;
+      target.textContent = feedbackText(message);
+      return;
+    }
+    if (message.type === 'accounts:readRejected') {
+      if (this.#panel.hidden || !this.#readId) return;
+      this.#readId = undefined;
+      this.#detailsFeedback.textContent = 'Could not read saved accounts. Use Refresh All to try again.';
+      return;
+    }
+    if (message.type === 'accounts:policySaved') {
+      if (message.provider === this.#provider) this.#policyDirty = false;
+      return;
+    }
+    if (message.type === 'accounts:changed') {
+      if (!this.#panel.hidden && message.provider === this.#provider) this.#readDetails();
+      return;
+    }
+    if (message.type === 'accounts:busy') {
+      const completed = this.#busy && !message.busy;
+      this.#setBusy(message.busy);
+      if (completed && !this.#panel.hidden) this.#readDetails();
+      return;
+    }
+    if (message.requestId !== this.#readId || message.provider !== this.#provider || this.#panel.hidden) return;
+    this.#readId = undefined;
+    if (message.status !== 'available') {
+      this.#detailsFeedback.textContent = feedbackText(message);
+      this.#showAccounts([]);
+      this.#showBackups([]);
+      this.#showPolicy();
+      return;
+    }
+    this.#showAccounts(message.accounts);
+    this.#showBackups(message.backups);
+    this.#showPolicy(message.policy, message.lockUntil, message.autoSwitchBlock);
+    this.#detailsFeedback.textContent = message.accounts.length ? '' : 'No saved accounts for this provider.';
+  }
+
+  #setOpen(open: boolean) {
+    this.#panel.hidden = !open;
+    this.#overview.hidden = open;
+    this.#openButton.setAttribute('aria-expanded', String(open));
+    (open ? this.#backButton : this.#openButton).focus();
+    if (open) this.#readDetails();
+  }
+
+  #selectProvider(provider: MultiAccountProvider) {
+    if (provider === this.#provider) return;
+    this.#provider = provider;
+    this.#actionFeedback.textContent = '';
+    this.#signIn.hidden = provider !== 'codex';
+    this.#signInAntigravity.hidden = provider !== 'antigravity';
+    this.#importLegacy.hidden = provider !== 'codex';
+    this.#desktopRestartControl.hidden = provider !== 'codex';
+    this.#tokenRefreshControl.hidden = provider !== 'codex';
+    this.#backupControls.hidden = provider === 'antigravity';
+    this.#autoSwitch.hidden = provider === 'antigravity';
+    this.#policyDirty = false;
+    for (const button of this.#providerButtons) {
+      button.setAttribute('aria-pressed', String(button.dataset.provider === provider));
+    }
+    patch(this.#accountList, []);
+    this.#showBackups([]);
+    this.#showPolicy();
+    this.#readDetails();
+  }
+
+  #readDetails() {
+    this.#readId = crypto.randomUUID();
+    this.#detailsFeedback.textContent = 'Reading saved accounts…';
+    this.#postMessage({ type: 'accounts:read', provider: this.#provider, requestId: this.#readId });
+  }
+
+  #setBusy(busy: boolean) {
+    this.#busy = busy;
+    this.#policyFields.disabled = busy || !this.#policy;
+    for (const button of document.querySelectorAll('[data-account-action]')) {
+      button.setAttribute('aria-disabled', String(busy));
+    }
+  }
+
+  #sendAction(request: AccountPanelRequest) {
+    this.#setBusy(true);
+    (this.#panel.hidden ? this.#overviewFeedback : this.#actionFeedback).textContent = '';
+    this.#postMessage(request);
+  }
+
+  #showPolicy(policy?: AutoSwitchPolicy, lockUntil?: string, block?: string) {
+    this.#policy = policy;
+    this.#lockUntil = Date.parse(lockUntil ?? '');
+    if (!this.#policyDirty) {
+      const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes, codexDesktopRestart } = this.#policyInputs;
+      enabled.checked = policy?.enabled ?? false;
+      weeklyRemainingThreshold.value = String(policy?.weeklyRemainingThreshold ?? '');
+      fiveHourRemainingThreshold.value = String(policy?.fiveHourRemainingThreshold ?? '');
+      lockDurationMinutes.value = String(policy?.lockDurationMinutes ?? '');
+      codexDesktopRestart.value = policy?.codexDesktopRestart ?? 'manual';
+      this.#policyInputs.codexBackgroundTokenRefresh.checked = policy?.codexBackgroundTokenRefresh === true;
+    }
+    this.#policyFields.disabled = this.#busy || !policy;
+    this.#policyFeedback.textContent = block ?? '';
+    this.#showLock();
+  }
+
+  #showLock() {
+    const locked = this.#lockUntil > Date.now();
+    this.#lockButton.textContent = locked ? 'Unlock Auto-Switch' : 'Lock Auto-Switch';
+    this.#lockButton.disabled = !locked && !this.#policy?.lockDurationMinutes;
+    this.#lockStatus.textContent = locked ? `Locked until ${new Date(this.#lockUntil).toLocaleString()}` : '';
+  }
+
+  #showAccounts(accounts: AccountSummary[]) {
+    const rows = accounts.map(account => {
+      const row = keyed(document.createElement('li'), `${account.provider}:${account.accountId}`);
+      const label = document.createElement('strong');
+      label.textContent = account.label;
+      row.append(label);
+      if (account.planTier) row.append(` · ${account.planTier}`);
+      if (account.isActive) {
+        const badge = document.createElement('span');
+        badge.className = 'badge';
+        badge.textContent = 'Active';
+        row.append(badge);
+      } else {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'account-control';
+        button.textContent = 'Switch';
+        button.dataset.focusId = `account-switch:${account.provider}:${account.accountId}`;
+        button.setAttribute('aria-label', `Switch to ${account.label}`);
+        this.wireAction(button, () => ({ type: 'accounts:action', action: 'switch', provider: account.provider, accountId: account.accountId }));
+        row.append(button);
+      }
+      return row;
+    });
+    patch(this.#accountList, rows, () => this.#providerButtons.find(button => button.dataset.provider === this.#provider));
+  }
+
+  #showBackups(backups: AccountBackupSummary[]) {
+    const selected = this.#backups.value;
+    const next = document.createElement('select');
+    next.append(keyed(new Option(backups.length ? 'Choose a backup' : 'No backups', ''), 'placeholder'));
+    for (const backup of backups) {
+      const time = new Date(backup.createdAt).toLocaleString();
+      next.append(keyed(new Option(`${time} · ${backup.backupId.slice(-6)}`, backup.backupId), backup.backupId));
+    }
+    if (backups.some(backup => backup.backupId === selected)) next.value = selected;
+    patchSelect(this.#backups, next, () => {
+      this.#backups.disabled = !backups.length;
+      this.#restore.disabled = !this.#backups.value;
+    });
+  }
+}

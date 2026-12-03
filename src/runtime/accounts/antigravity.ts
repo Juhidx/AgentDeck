@@ -1,7 +1,7 @@
 import { AccountSummary, AccountSwitchResult, ProviderAccountsState } from '../../shared/accounts';
 import { RuntimeError } from '../files';
 import { agentDeckHome, antigravityHomes } from '../paths';
-import { AntigravityHubAccount, AntigravityHubSource } from '../sources/antigravity-source';
+import { AntigravityHubAccount, AntigravityHubSource } from '../sources/antigravity-hub';
 import { AccountIndexStore, accountLabel, accountPlan, identityFor, maxSavedAccounts } from './index-store';
 import type { AccountVault, HubAccountVault } from './capabilities';
 

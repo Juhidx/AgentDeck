@@ -67,7 +67,8 @@ export type AccountPanelMessage =
   ))
   | { type: 'accounts:readRejected' }
   | { type: 'accounts:busy'; busy: boolean }
-  | { type: 'accounts:changed' | 'accounts:policySaved'; provider: FileAccountProvider }
+  | { type: 'accounts:changed'; provider: FileAccountProvider }
+  | { type: 'accounts:policySaved'; provider: FileAccountProvider }
   | UiFeedback<'accounts'>;
 
 export interface SavedQuotasUpdate {

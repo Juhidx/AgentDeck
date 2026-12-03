@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { AntigravityQuotaPool, QuotaResetWindow, UsageQuotaSnapshot, isAntigravityQuotaPool,
   quotaResetBucket, resetWindow, sameQuotaReset } from '../shared/quotas';
 import { hash, json, object, RuntimeError, writeAtomically } from './files';
@@ -125,7 +126,7 @@ function mergeDeadline(entries: ScheduledQuotaReset[], next: ScheduledQuotaReset
   const matches = scope.filter(entry => matchesDeadline(entry, next));
   if (next.mirrorsProfile) matches.push(...entries.filter(entry => isProfileAlias(entry, next)));
   // Keep the ID of an alert that has been handled or may already be in the watcher's due list.
-  const kept = matches.find(entry => entry.handled) ?? matches.find(entry => entry.resetsAt <= now) ?? matches[0] ?? next;
+  const kept = { ...(matches.find(entry => entry.handled) ?? matches.find(entry => entry.resetsAt <= now) ?? matches[0] ?? next) };
   const adoptingProfile = kept.accountId !== next.accountId;
   kept.accountId = next.accountId;
   if (next.accountLabel) kept.accountLabel = next.accountLabel;
@@ -166,20 +167,15 @@ export async function handleDueQuotaReset(id: string, home: string, now: number,
     // The per-reset claim stays held across delivery while the schedule remains
     // available to writers. An interrupted delivery can retry with the same ID.
     if (current.resetsAt >= now - resetCatchUpMs) await deliver(current);
-    await editSchedule(home, entries => {
-      const handled = entries.find(entry => entry.id === id);
-      if (handled) handled.handled = true;
-      return entries;
-    });
+    await editSchedule(home, entries => entries.map(entry => entry.id === id ? { ...entry, handled: true } : entry));
   }, { retries: 5, verifyOwnerIdentity: true });
 }
 
 async function editSchedule(home: string,
   update: (entries: ScheduledQuotaReset[]) => ScheduledQuotaReset[]): Promise<void> {
   await withScheduleLock(home, async (entries, path) => {
-    const before = json(entries);
-    const after = json(update(entries));
-    if (before !== after) await writeAtomically(path, after);
+    const next = update(entries);
+    if (!isDeepStrictEqual(entries, next)) await writeAtomically(path, json(next));
   });
 }
 
