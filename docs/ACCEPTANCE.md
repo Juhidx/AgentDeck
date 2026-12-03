@@ -78,6 +78,9 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
 - **Wave 3 (`D21`–`D25`, before Milestones F–H)**: Migrate `media/*.js` to strict TS ES modules (`src/webview/*.ts`) with keyed non-destructive DOM patching & full WCAG/HC support, add automated webview + extension unit tests, split `antigravity-source.ts` / add `sources/claude-source.ts` / add `(mtime, size)` reader caches, and split `test/vscode-smoke.cjs` into scripted modular scenarios.
 
 ### Milestone E — Frenemy 5-CLI MCP Runtime & Durable No-Kill Workers (`Relay`)
+- **Read-only discovery**: The Relay tab follows existing Fleet pointers across
+  workspaces, supports Frenemy 2.0.0 and per-run metadata, and shows job status
+  and reported timing without exposing prompts, logs, or absolute paths.
 - **All 5 CLI Adapters**: Stdio MCP servers via `launcher.cjs mcp {codex|claude|agy|copilot|kimi}` with per-call `model` and `reasoning_effort` overrides, Copilot piped-stdin support + best-effort MCP `notify` tool, and Kimi upgraded to full durable async parity.
 - **No-Kill Supervision Contract**:
   - `*_start` / `*_write_start` default to `timeout_seconds = 0` (no watchdog kill) and `maxSilenceS = 86400` (24h).

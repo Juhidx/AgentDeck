@@ -215,3 +215,30 @@ test('RPC error replies unblock refresh and account actions without losing the a
   send({ type: 'accounts:readRejected' });
   assert.match(details.textContent, /Could not read saved accounts/);
 });
+
+test('Relay renders empty and unavailable states and updates a job card in place', async t => {
+  const { document, requests, send, click } = await sidebar(t);
+  click('tab-relay');
+  assert.deepEqual(requests.at(-1), { type: 'tab:select', tab: 'relay' });
+  assert.equal(document.getElementById('relay').hidden, false);
+  const status = document.getElementById('relay-status');
+  const list = document.getElementById('relay-jobs');
+  send({ type: 'relay:update', status: 'available', jobs: [] });
+  assert.equal(status.textContent, 'No recent Relay jobs.');
+  const job = { jobId: 'a'.repeat(16), provider: 'kimi', parentProvider: 'codex', workdirLabel: '<i>Text only</i>',
+    status: 'running', startedAt: observedAt, timeoutSeconds: 0 };
+  send({ type: 'relay:update', status: 'available', jobs: [job] });
+  const card = list.firstElementChild;
+  assert.equal(status.hidden, true);
+  assert.equal(card.querySelector('i'), null);
+  assert.equal(card.querySelector('strong').textContent, 'Codex → Kimi Code');
+  assert.match(card.textContent, /Running.*No timeout/);
+  assert.equal(card.querySelector('time').dateTime, observedAt);
+  send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'completed', finishedAt: observedAt }] });
+  assert.equal(list.firstElementChild, card);
+  assert.equal(card.querySelector('.badge').textContent, 'Completed');
+  send({ type: 'relay:update', status: 'unavailable' });
+  assert.equal(list.children.length, 0);
+  assert.equal(status.hidden, false);
+  assert.equal(status.textContent, 'Could not read local Relay jobs.');
+});

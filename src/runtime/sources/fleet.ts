@@ -2,8 +2,9 @@ import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { AgentEvent, eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
 import { normalizeProviderAlias } from '../../shared/providers';
+import { DurableJobSummary, isRelayProvider } from '../../shared/relay';
 import { LiveSession, SessionStatus } from '../../shared/sessions';
-import { localDirectory, object, readBoundedFile } from '../files';
+import { errorCode, localDirectory, object, readBoundedFile, RuntimeError } from '../files';
 import { fleetDir } from '../paths';
 import { workspaceLabel } from '../project-label';
 import { FileReadCache } from '../read-cache';
@@ -37,6 +38,13 @@ interface FleetSnapshot {
   nativeSessionId?: unknown;
 }
 
+interface DurableSnapshot extends FleetSnapshot {
+  state: keyof typeof states;
+  startedAt: string;
+  timeoutSeconds?: number | undefined;
+  supervisor?: DurableJobSummary['supervisor'];
+}
+
 /** Reads published Fleet snapshots and durable job metadata. */
 export class FleetJobReader {
   private readonly metadata = new FileReadCache<Record<string, unknown> | undefined>(maxRows * 3);
@@ -49,21 +57,8 @@ export class FleetJobReader {
   constructor(private readonly root?: string, private readonly clock = Date.now) {}
 
   async read(): Promise<LiveSession[]> {
-    const jobs = join(this.root ?? fleetDir(), 'jobs');
-    const directory = await lstat(jobs).catch(() => undefined);
-    if (!directory?.isDirectory()) return [];
-    const entries = await localDirectory(jobs).catch(() => []);
     const cutoff = this.clock() - activityRetentionMs;
-    const rows: LiveSession[] = [];
-    const names = entries.filter(entry => entry.isFile() && jobFile.test(entry.name));
-    for (let index = 0; index < names.length; index += 24) {
-      const batch = await Promise.all(names.slice(index, index + 24).map(async entry => {
-        const path = join(jobs, entry.name);
-        const id = jobFile.exec(entry.name)?.[1];
-        if (id) return this.readRow(path, id, cutoff);
-      }));
-      for (const row of batch) if (row) rows.push(row);
-    }
+    const rows = await this.scan((path, id) => this.readRow(path, id, cutoff));
     rows.sort((a, b) => b.last.occurredAt.localeCompare(a.last.occurredAt) || a.sessionId.localeCompare(b.sessionId));
     const newest = new Map<string, LiveSession>();
     for (const row of rows) {
@@ -74,11 +69,62 @@ export class FleetJobReader {
     return [...newest.values()];
   }
 
+  async readRelayJobs(): Promise<DurableJobSummary[]> {
+    const cutoff = this.clock() - activityRetentionMs;
+    const rows = await this.scan(async (path, id) => {
+      const pointer = await this.readMetadata(path);
+      if (pointer?.jobId !== id) return;
+      const job = await this.readDurable(pointer, id);
+      if (!job) return;
+      const provider = normalizeProviderAlias(job.agent);
+      if (!isRelayProvider(provider)) return;
+      const summary: DurableJobSummary = {
+        jobId: id, provider, parentProvider: isProvider(pointer.parentProvider) ? pointer.parentProvider : undefined,
+        workdirLabel: workspaceLabel(job.workdir), status: job.state === 'done' ? 'completed' : job.state,
+        startedAt: job.startedAt, lastHeartbeatAt: job.heartbeatAt, finishedAt: job.finishedAt,
+        timeoutSeconds: job.timeoutSeconds, supervisor: job.supervisor,
+      };
+      if (states[job.state].status === 'active' || Date.parse(relayUpdatedAt(summary)) >= cutoff) return summary;
+    }, true);
+    return rows.sort((a, b) => relayUpdatedAt(b).localeCompare(relayUpdatedAt(a)) || a.jobId.localeCompare(b.jobId))
+      .slice(0, maxRows);
+  }
+
+  private async scan<Row>(read: (path: string, id: string) => Promise<Row | undefined>, durableOnly = false): Promise<Row[]> {
+    const jobs = join(this.root ?? fleetDir(), 'jobs');
+    const directory = await lstat(jobs).catch(error => {
+      if (durableOnly && errorCode(error) !== 'ENOENT') throw error;
+    });
+    if (!directory) return [];
+    if (!directory.isDirectory()) {
+      if (durableOnly) throw new RuntimeError('Fleet jobs must be stored in a local directory.');
+      return [];
+    }
+    const entries = await localDirectory(jobs).catch(error => {
+      if (durableOnly) throw error;
+      return [];
+    });
+    const rows: Row[] = [];
+    const names = entries.filter(entry => entry.isFile() && jobFile.test(entry.name));
+    for (let index = 0; index < names.length; index += 24) {
+      const batch = await Promise.all(names.slice(index, index + 24).map(async entry => {
+        const id = jobFile.exec(entry.name)?.[1];
+        if (id && (!durableOnly || relayJobIdentifier(id))) return read(join(jobs, entry.name), id);
+      }));
+      for (const row of batch) if (row !== undefined) rows.push(row);
+    }
+    return rows;
+  }
+
+  private readDurable(pointer: Record<string, unknown>, id: string) {
+    return readDurableSnapshot(pointer, id, this.readMetadata).catch(() => undefined);
+  }
+
   private async readRow(path: string, id: string, cutoff: number): Promise<LiveSession | undefined> {
     const record = await this.readMetadata(path);
     if (!record) return;
     if (record.jobId === id && relayJobIdentifier(id)) {
-      const snapshot = await readDurableSnapshot(record, id, this.readMetadata).catch(() => undefined);
+      const snapshot = await this.readDurable(record, id);
       if (snapshot) {
         const row = jobRow(snapshot, id, cutoff);
         if (!row) return;
@@ -105,7 +151,7 @@ export class FleetJobReader {
 }
 
 async function readDurableSnapshot(pointer: Record<string, unknown>, id: string,
-  readMetadata: (path: string) => Promise<Record<string, unknown> | undefined>): Promise<FleetSnapshot | undefined> {
+  readMetadata: (path: string) => Promise<Record<string, unknown> | undefined>): Promise<DurableSnapshot | undefined> {
   const { workdir, durableRunDir } = pointer;
   if (!localAbsolutePath(workdir) || !localAbsolutePath(durableRunDir)) return;
   const target = ['.worker-state', 'durable-jobs', 'runs', id];
@@ -138,7 +184,7 @@ function localAbsolutePath(value: unknown): value is string {
   return process.platform !== 'win32' || /^[a-z]:[\\/][^:]*$/i.test(value);
 }
 
-function durableSnapshot(record: Record<string, unknown> | undefined, id: string, workdir: string): FleetSnapshot | undefined {
+function durableSnapshot(record: Record<string, unknown> | undefined, id: string, workdir: string): DurableSnapshot | undefined {
   if (!record || (record.id ?? record.jobId) !== id) return;
   const { agent, status } = record;
   const startedAt = durableTime(record.created_at);
@@ -146,10 +192,18 @@ function durableSnapshot(record: Record<string, unknown> | undefined, id: string
   const state = status === 'completed' ? 'done' : status === 'submitting' ? 'queued' :
     status === 'start_interrupted' ? 'cancelled' : status;
   if (!Object.hasOwn(states, state)) return;
+  const containment = object(record.quiescence)?.containment;
+  const supervisor = containment === 'windows_job_object_no_breakaway' ? 'windows-job-object' :
+    containment === 'posix_process_group' ? 'posix-pgid' : undefined;
   return {
-    agent, state, workdir, startedAt, heartbeatAt: durableTime(object(record.runner)?.heartbeat_at),
+    agent, state: state as keyof typeof states, workdir, startedAt, heartbeatAt: durableTime(object(record.runner)?.heartbeat_at),
     finishedAt: durableTime(record.finished_at), step: record.step, total: record.total,
+    supervisor, timeoutSeconds: unsignedInteger(record.timeout_seconds),
   };
+}
+
+function relayUpdatedAt(job: DurableJobSummary): string {
+  return job.finishedAt ?? job.lastHeartbeatAt ?? job.startedAt;
 }
 
 function jobRow(snapshot: FleetSnapshot, id: string, cutoff: number): LiveSession | undefined {

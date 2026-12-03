@@ -7,6 +7,7 @@ import { createActivityPanel } from './activity.js';
 import { element, feedbackText, type PostMessage } from './dom.js';
 
 import { keyed, patch } from './patch.js';
+import { renderRelayJobs } from './relay.js';
 import { DashboardState } from './state.js';
 
 declare function acquireVsCodeApi(): {
@@ -178,6 +179,9 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
     case 'alerts:update':
     case 'alerts:settingsSaved':
       dashboardActivity.handle(message);
+      break;
+    case 'relay:update':
+      renderRelayJobs(message);
       break;
     case 'ui:feedback':
       switch (message.scope) {

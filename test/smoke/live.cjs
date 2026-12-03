@@ -58,9 +58,9 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
   const relayWorkspace = join(runtime, 'relay smoke workspace');
   const durableRunDir = join(relayWorkspace, '.worker-state', 'durable-jobs', 'runs', relayId);
   await mkdir(durableRunDir, { recursive: true });
-  await writeFile(join(durableRunDir, 'meta.json'), JSON.stringify({
-    id: relayId, agent: 'agy', status: 'running', created_at: started,
-  }));
+  const relayMetadataPath = join(durableRunDir, 'meta.json');
+  const relayMetadata = { id: relayId, agent: 'agy', status: 'running', created_at: started, timeout_seconds: 0 };
+  await writeFile(relayMetadataPath, JSON.stringify(relayMetadata));
   await writeFile(join(jobs, `${relayId}.json`), JSON.stringify({
     jobId: relayId, workdir: relayWorkspace, durableRunDir, parentProvider: 'codex', parentSessionId: codexContext.sessionId,
   }));
@@ -109,6 +109,19 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     api.sendRequest({ type: 'live:dismissSession', provider: row.provider, sessionId: row.sessionId, lastOccurredAt: row.last.occurredAt });
     await eventually(() => latestRows()?.rows.every(row => row.sessionId !== 'fleet:smoke-build'));
     console.log('AgentDeck removed a dismissed Fleet row from the Live webview payload.');
+
+    const latestRelay = () => messages.findLast(message => message.type === 'relay:update');
+    api.sendRequest({ type: 'tab:select', tab: 'relay' });
+    const relay = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId));
+    assert.deepEqual(latestRelay().jobs.map(job => job.jobId), [relayId]);
+    assert.equal(relay.parentProvider, 'codex');
+    assert.equal(relay.provider, 'antigravity');
+    assert.equal(relay.workdirLabel, 'relay smoke workspace');
+    assert.equal(relay.timeoutSeconds, 0);
+    assert.equal(relay.status, 'running');
+    await writeFile(relayMetadataPath, JSON.stringify({ ...relayMetadata, status: 'completed', finished_at: Date.now() }));
+    await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId)?.status === 'completed');
+    console.log('AgentDeck discovered Relay jobs from Fleet and tracked a completion without a hook event.');
   } finally {
     if (createdIndex) await rm(codexIndex);
   }

@@ -6,6 +6,7 @@ import { eventIdentifier } from './events';
 import { LiveTreeNode } from './live-tree';
 import { isLiveProvider, LiveProvider } from './providers';
 import { AccountQuotaCardSnapshot, QuotaPace, UsageQuotaSnapshot } from './quotas';
+import type { DurableJobSummary } from './relay';
 import { LiveSession } from './sessions';
 import { object } from './validation';
 
@@ -59,6 +60,10 @@ export type ActivityMessage =
   | { type: 'live:clearTitles' }
   | UiFeedback<ActivityFeedbackScope>;
 
+export type RelayJobsUpdate =
+  | { type: 'relay:update'; status: 'available'; jobs: DurableJobSummary[] }
+  | { type: 'relay:update'; status: 'unavailable' };
+
 export type AccountPanelMessage =
   | ({ type: 'accounts:details'; provider: MultiAccountProvider; requestId: string } & (
     { status: 'available'; accounts: AccountSummary[]; backups: AccountBackupSummary[];
@@ -82,6 +87,7 @@ export type ExtensionToWebview =
   | { type: 'quotas:contextTitles'; provider: ContextTitleProvider; titles: Record<string, string> }
   | SavedQuotasUpdate
   | ActivityMessage
+  | RelayJobsUpdate
   | AccountPanelMessage
   | UiFeedback<'quotas' | 'copilot'>;
 

@@ -7,8 +7,52 @@ const { dismissibleAt } = require('../dist/shared/sessions');
 const { liveWorkerTree } = require('../dist/shared/live-tree');
 const { readAlerts } = require('../dist/runtime/alerts/store');
 const { eventChangePath, storeEvent } = require('../dist/runtime/event-store');
+const { FleetJobReader } = require('../dist/runtime/sources/fleet');
 const { eventually } = require('./helpers/fixture.cjs');
 const { cli, tempHome, runCli, activityPanel, hook, manualClock } = require('./helpers/activity.cjs');
+
+test('Relay discovers both Fleet metadata layouts across workspaces without exposing raw metadata', async t => {
+  const { home, env } = await tempHome(t);
+  const directory = join(env.FLEET_DIR, 'jobs');
+  await mkdir(directory, { recursive: true });
+  const started = Date.now() - 10_000;
+  const installJob = async (label, id, fields, legacy = false) => {
+    const workdir = join(home, 'private parent', label);
+    const store = join(workdir, '.worker-state', 'durable-jobs');
+    const durableRunDir = join(store, 'runs', id);
+    const metadata = legacy ? join(store, 'jobs', `${id}.json`) : join(durableRunDir, 'meta.json');
+    await mkdir(legacy ? join(store, 'jobs') : durableRunDir, { recursive: true });
+    const record = { id, created_at: started, prompt: 'private prompt', token: 'private token', ...fields };
+    const pointer = { jobId: id, workdir, durableRunDir, parentProvider: 'codex', parentSessionId: 'private-session' };
+    await writeFile(metadata, JSON.stringify(record));
+    await writeFile(join(directory, `${id}.json`), JSON.stringify(pointer));
+    return { metadata, pointer, record };
+  };
+  const runningId = 'c'.repeat(16);
+  const legacyId = 'a'.repeat(16);
+  const current = await installJob('Current workspace', runningId, { agent: 'agy', status: 'running', timeout_seconds: 0,
+    runner: { heartbeat_at: started + 3000 }, quiescence: { containment: 'windows_job_object_no_breakaway' } });
+  await installJob('Legacy workspace', legacyId, { agent: 'kimi', status: 'completed', finished_at: started + 2000 }, true);
+  await installJob('Another workspace', 'b'.repeat(16), { agent: 'shell', status: 'running' });
+  await writeFile(join(directory, 'ordinary.json'), JSON.stringify({ id: 'ordinary', agent: 'codex', state: 'running' }));
+  const invalid = 'd'.repeat(16);
+  await writeFile(join(directory, `${invalid}.json`), JSON.stringify({ ...current.pointer, jobId: invalid }));
+  const reader = new FleetJobReader(env.FLEET_DIR);
+  const rows = await reader.readRelayJobs();
+  assert.deepEqual(rows.map(row => [row.jobId, row.provider, row.workdirLabel, row.status]), [
+    [runningId, 'antigravity', 'Current workspace', 'running'],
+    [legacyId, 'kimi', 'Legacy workspace', 'completed'],
+  ]);
+  assert.equal(rows[0].timeoutSeconds, 0);
+  assert.equal(rows[0].parentProvider, 'codex');
+  assert.equal(rows[0].lastHeartbeatAt, new Date(started + 3000).toISOString());
+  assert.equal(rows[0].supervisor, 'windows-job-object');
+  assert.equal(rows[1].timeoutSeconds, undefined);
+  assert.equal(rows[1].supervisor, undefined);
+  assert.doesNotMatch(JSON.stringify(rows), /private|durableRunDir|parentSessionId/);
+  await writeFile(current.metadata, JSON.stringify({ ...current.record, status: 'failed', finished_at: started + 4000 }));
+  assert.equal((await reader.readRelayJobs())[0].status, 'failed');
+});
 
 test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook event', async t => {
   const { home, env } = await tempHome(t);

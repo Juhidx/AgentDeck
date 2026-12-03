@@ -5,9 +5,10 @@ import { dismissSession, readSessions, SupplementalSessionReader, supplementalSe
 import { agentDeckHome, antigravityTranscriptHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
 import { SessionTitleReader, TitleCandidate, supportsTitle, titleKey } from '../runtime/session-titles';
+import { FleetJobReader } from '../runtime/sources/fleet';
 import { AntigravityQuotaSnapshot, ClaudeQuotaSnapshot, CodexQuotaSnapshot } from '../shared/quotas';
 import { liveWorkerTree } from '../shared/live-tree';
-import { ActivityMessage, LiveDismissRequest, LiveRow, SidebarTab } from '../shared/rpc';
+import { ActivityMessage, LiveDismissRequest, LiveRow, RelayJobsUpdate, SidebarTab } from '../shared/rpc';
 import { dismissibleAt, LiveSession } from '../shared/sessions';
 import { errorFeedback } from './ui-feedback';
 
@@ -19,12 +20,15 @@ export class ActivityPanel {
   private watching = false;
   private showingAlerts = false;
   private showingLive = false;
+  private showingRelay = false;
   private reading = false;
   private pendingPoll = false;
   private disposed = false;
   private timer: NodeJS.Timeout | undefined;
   private eventStamp: string | undefined;
   private alertStamp: string | undefined;
+  private relayStamp: string | undefined;
+  private supplemental: Pick<SupplementalSessionReader, 'read'> | undefined;
   private nextSupplementalRead = 0;
   private supplementalRows: LiveSession[] = [];
   private liveRows = new Map<string, LiveRow>();
@@ -39,12 +43,13 @@ export class ActivityPanel {
   private readonly titles = new Map<string, string>();
 
   constructor(
-    private readonly send: (message: ActivityMessage) => void,
+    private readonly send: (message: ActivityMessage | RelayJobsUpdate) => void,
     private readonly antigravityRoots = antigravityTranscriptHomes,
-    private supplemental: Pick<SupplementalSessionReader, 'read'> | undefined =
-      new SupplementalSessionReader(supplementalSessionSources(antigravityRoots)),
+    supplemental?: Pick<SupplementalSessionReader, 'read'>,
     private readonly clock = systemClock,
+    private readonly fleet = new FleetJobReader(undefined, () => clock.now()),
   ) {
+    this.supplemental = supplemental ?? new SupplementalSessionReader(supplementalSessionSources(antigravityRoots, fleet));
     this.titleReader = new SessionTitleReader(true, antigravityRoots);
   }
 
@@ -58,6 +63,7 @@ export class ActivityPanel {
       this.eventStamp = undefined;
       this.lastLiveRows = undefined;
       this.alertStamp = undefined;
+      this.relayStamp = undefined;
       this.nextSupplementalRead = 0;
       void this.poll();
     }
@@ -66,6 +72,9 @@ export class ActivityPanel {
   selectTab(tab: SidebarTab): void {
     if (this.disposed) return;
     this.showingAlerts = tab === 'alerts';
+    const relay = tab === 'relay';
+    if (relay !== this.showingRelay) this.relayStamp = undefined;
+    this.showingRelay = relay;
     const live = tab === 'live';
     if (live !== this.showingLive) {
       this.eventStamp = undefined;
@@ -168,7 +177,8 @@ export class ActivityPanel {
     this.reading = true;
     this.clock.clear(this.timer);
     try {
-      await this.updateLive();
+      if (this.showingRelay) await this.updateRelay();
+      if (this.watching) await this.updateLive();
       if (this.watching && this.showingAlerts) await this.updateAlerts();
     } finally {
       this.reading = false;
@@ -179,6 +189,20 @@ export class ActivityPanel {
         else this.timer = this.clock.set(() => { void this.poll(); }, 1500);
       }
     }
+  }
+
+  private async updateRelay(): Promise<void> {
+    let update: RelayJobsUpdate;
+    try {
+      update = { type: 'relay:update', status: 'available', jobs: await this.fleet.readRelayJobs() };
+    } catch {
+      update = { type: 'relay:update', status: 'unavailable' };
+    }
+    if (!this.watching || !this.showingRelay) return;
+    const stamp = JSON.stringify(update);
+    if (stamp === this.relayStamp) return;
+    this.relayStamp = stamp;
+    this.send(update);
   }
 
   private async updateLive(): Promise<void> {

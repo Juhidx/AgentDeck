@@ -336,7 +336,11 @@ function dashboardHtml(source: string, script: string, style: string): string {
       <div id="alert-history">Reading alert history…</div>
       <p id="alert-history-feedback" class="muted feedback" role="status"></p>
     </section>
-    <section id="relay" role="tabpanel" aria-labelledby="tab-relay" hidden><p>Relay job tracking is planned.</p></section>
+    <section id="relay" role="tabpanel" aria-labelledby="tab-relay" hidden>
+      <h2>Durable jobs</h2>
+      <p id="relay-status" class="muted" role="status">Reading local Relay jobs…</p>
+      <ul id="relay-jobs" class="session-list"></ul>
+    </section>
   </main>
 </body>
 </html>`;
