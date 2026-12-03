@@ -42,7 +42,7 @@ export class QuotaHistory {
         if (!fresh.length) return;
         const retained = this.retain([...previous, ...fresh]);
         await writeAtomically(path, retained.map(sample => `${JSON.stringify(sample)}\n`).join(''));
-      });
+      }, { retries: 3 });
     } catch (error) {
       // Another window or statusline process can already be recording this observation.
       if (!(error instanceof LockBusyError)) throw error;

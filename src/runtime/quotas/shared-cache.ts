@@ -1,6 +1,4 @@
 import { open } from 'node:fs/promises';
-import { performance } from 'node:perf_hooks';
-import { setTimeout } from 'node:timers/promises';
 import { UsageQuotaSnapshot } from '../../shared/quotas';
 import { json, object, writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
@@ -40,31 +38,25 @@ export class SharedQuotaCache<T extends UsageQuotaSnapshot> {
     const cached = await this.readFresh(freshAfter, scope);
     if (cached) return cached.snapshot;
 
-    const waitUntil = performance.now() + (this.options.waitMs ?? 2000);
     let collection: Promise<QuotaCollection<T> | undefined> | undefined;
     const readSource = () => collection ??= collect();
-    for (;;) {
-      try {
-        return await withFileLock(`${this.file}.lock`, async () => {
-          const latest = await this.readFresh(freshAfter, scope);
-          if (latest) return latest.snapshot;
-          const result = await readSource();
-          if (!result) return this.options.busySnapshot;
-          const lastAvailable = this.options.retainLastAvailable && result.snapshot.status !== 'available'
-            ? this.options.retainAcrossScopes ? await this.readLatestAvailable() : await this.readLastAvailable(scope) : undefined;
-          await this.publish({ ...result, checkedAt: this.now(), ...(lastAvailable && { lastAvailable }) }, scope).catch(() => undefined);
-          return result.snapshot;
-        });
-      } catch (error) {
+    try {
+      return await withFileLock(`${this.file}.lock`, async () => {
         const latest = await this.readFresh(freshAfter, scope);
         if (latest) return latest.snapshot;
-        if (!(error instanceof LockBusyError)) return (await readSource())?.snapshot ?? this.options.busySnapshot;
-        if (performance.now() >= waitUntil) {
-          const previous = this.options.staleOnTimeout ? await this.readEntry(scope) : undefined;
-          return previous?.snapshot ?? this.options.busySnapshot;
-        }
-        await setTimeout(50);
-      }
+        const result = await readSource();
+        if (!result) return this.options.busySnapshot;
+        const lastAvailable = this.options.retainLastAvailable && result.snapshot.status !== 'available'
+          ? this.options.retainAcrossScopes ? await this.readLatestAvailable() : await this.readLastAvailable(scope) : undefined;
+        await this.publish({ ...result, checkedAt: this.now(), ...(lastAvailable && { lastAvailable }) }, scope).catch(() => undefined);
+        return result.snapshot;
+      }, { waitMs: this.options.waitMs ?? 2000 });
+    } catch (error) {
+      const latest = await this.readFresh(freshAfter, scope);
+      if (latest) return latest.snapshot;
+      if (!(error instanceof LockBusyError)) return (await readSource())?.snapshot ?? this.options.busySnapshot;
+      const previous = this.options.staleOnTimeout ? await this.readEntry(scope) : undefined;
+      return previous?.snapshot ?? this.options.busySnapshot;
     }
   }
 

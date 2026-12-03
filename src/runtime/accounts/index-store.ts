@@ -1,7 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setTimeout } from 'node:timers/promises';
 import { AccountSummary, AutoSwitchPolicy, isDesktopRestartMode, MultiAccountProvider, ProviderAccountsState } from '../../shared/accounts';
 import { json, localDirectory, object, RuntimeError, writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
@@ -79,14 +78,11 @@ export class AccountIndexStore {
 
   async withWriteLock<T>(write: () => Promise<T>): Promise<T> {
     await accountDirectory(this.home, ['accounts', this.provider], true);
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await withFileLock(join(this.directory, 'write.lock'), write);
-      } catch (error) {
-        if (!(error instanceof LockBusyError)) throw error;
-        if (attempt >= 9) throw new RuntimeError('Another AgentDeck operation is updating the account vault. Try again shortly.');
-        await setTimeout(30 + attempt * 12);
-      }
+    try {
+      return await withFileLock(join(this.directory, 'write.lock'), write, { retries: 9, baseDelayMs: 20, maxDelayMs: 100 });
+    } catch (error) {
+      if (!(error instanceof LockBusyError)) throw error;
+      throw new RuntimeError('Another AgentDeck operation is updating the account vault. Try again shortly.');
     }
   }
 

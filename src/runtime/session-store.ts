@@ -1,10 +1,9 @@
 import { lstat, readFile, readdir, unlink } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { setTimeout } from 'node:timers/promises';
 import { AgentEvent, isPromptEvent } from '../shared/events';
 import { LiveSession } from '../shared/sessions';
 import { errorCode, hash, json, object, writeAtomically } from './files';
-import { LockBusyError, withFileLock } from './locks';
+import { withFileLock } from './locks';
 import { activityRetentionMs, parseStoredEvent } from './stored-event';
 
 const controlHistoryLimit = 48;
@@ -61,18 +60,10 @@ export async function clearSessionDismissal(row: SessionIdentity, dismissal: Dis
 }
 
 async function updateSession(path: string, update: (state: StoredSession) => StoredSession | undefined): Promise<void> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await withFileLock(`${path}.lock`, async () => {
-        const state = update(await readSessionFile(path));
-        if (state) await writeAtomically(path, json(state.dismissal ? state : state.events));
-      });
-      return;
-    } catch (error) {
-      if (!(error instanceof LockBusyError) || attempt >= 12) throw error;
-      await setTimeout(12 + attempt * 5 + Math.floor(Math.random() * 10));
-    }
-  }
+  await withFileLock(`${path}.lock`, async () => {
+    const state = update(await readSessionFile(path));
+    if (state) await writeAtomically(path, json(state.dismissal ? state : state.events));
+  }, { retries: 12, baseDelayMs: 12, maxDelayMs: 65 });
 }
 
 function isToolActivity(event: AgentEvent): boolean {

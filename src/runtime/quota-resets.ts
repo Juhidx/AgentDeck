@@ -1,10 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setTimeout } from 'node:timers/promises';
 import { AntigravityQuotaPool, QuotaResetWindow, UsageQuotaSnapshot, isAntigravityQuotaPool,
   quotaResetBucket, resetWindow, sameQuotaReset } from '../shared/quotas';
 import { errorCode, hash, json, object, RuntimeError, writeAtomically } from './files';
-import { LockBusyError, withFileLock } from './locks';
+import { withFileLock } from './locks';
 import { agentDeckHome } from './paths';
 import { defaultQuotaAccount, isQuotaAccountId, quotaAccountLabel, ScopedQuotaReading } from './quota-scope';
 
@@ -164,18 +163,10 @@ export async function handleDueQuotaReset(id: string, home: string, now: number,
 async function editSchedule(home: string,
   update: (entries: ScheduledQuotaReset[]) => ScheduledQuotaReset[] | Promise<ScheduledQuotaReset[]>): Promise<void> {
   const path = schedulePath(home);
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await withFileLock(`${path}.lock`, async () => {
-        const entries = await readQuotaResets(home);
-        const before = json(entries);
-        const after = json(await update(entries));
-        if (before !== after) await writeAtomically(path, after);
-      });
-      return;
-    } catch (error) {
-      if (!(error instanceof LockBusyError) || attempt >= 5) throw error;
-      await setTimeout(20 + attempt * 10);
-    }
-  }
+  await withFileLock(`${path}.lock`, async () => {
+    const entries = await readQuotaResets(home);
+    const before = json(entries);
+    const after = json(await update(entries));
+    if (before !== after) await writeAtomically(path, after);
+  }, { retries: 5, maxDelayMs: 70 });
 }

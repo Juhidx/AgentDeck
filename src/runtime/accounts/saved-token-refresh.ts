@@ -53,7 +53,7 @@ export class SavedTokenRefresh {
         });
         return verified;
       });
-    });
+    }, { verifyOwnerIdentity: true, sweepStaging: true });
   }
 
   private async prepareRefresh(accountId: string) {
@@ -97,7 +97,7 @@ export class SavedTokenRefresh {
   }
 
   async requireSettled(accountId: string): Promise<void> {
-    if (await lockIsHeld(this.refreshLock(accountId))) {
+    if (await lockIsHeld(this.refreshLock(accountId), true)) {
       throw new RuntimeError('This Codex account is refreshing its credentials. Try again shortly.');
     }
   }

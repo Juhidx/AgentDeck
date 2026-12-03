@@ -42,6 +42,41 @@ async function readJson(path) {
   return JSON.parse(await fs.readFile(path, 'utf8'));
 }
 
+test('ordinary PostToolUse dispatch does not load Antigravity transcript or HTTP code', () => {
+  const dispatchPath = join(workspace, 'dist', 'runtime', 'hooks', 'dispatch.js');
+  const program = `
+    const assert = require('node:assert/strict');
+    const Module = require('node:module');
+    const load = Module._load;
+    const requested = [];
+    Module._load = function (id, ...args) {
+      requested.push(id);
+      return load.call(this, id, ...args);
+    };
+    const { HookDispatcher } = require(process.argv[1]);
+    (async () => {
+      const observed = [];
+      const dispatcher = new HookDispatcher(undefined, {
+        writeStdout() {},
+        async readInput() {
+          return {
+            hook_event_name: 'PostToolUse', session_id: 'session',
+            conversationId: 'session', toolCall: { id: 'tool' },
+          };
+        },
+        async store(event) { observed.push(event.provider); },
+      });
+      for (const provider of ['codex', 'claude', 'antigravity']) await dispatcher.dispatch(provider, 'PostToolUse');
+      assert.deepEqual(observed, ['codex', 'claude', 'antigravity']);
+      assert.equal(requested.includes('node:http'), false);
+      assert.equal(Object.keys(require.cache).some(path => path.endsWith('antigravity-source.js')), false);
+    })().catch(error => { console.error(error); process.exitCode = 1; });
+  `;
+  const result = spawnSync(process.execPath, ['-e', program, dispatchPath], { encoding: 'utf8', timeout: 5000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test('Antigravity cutover isolates scopes, preserves user hooks, and rolls back safely', async t => {
   const { env, home } = await temporaryHomes(t);
   const directory = join(home, 'project');
@@ -495,6 +530,84 @@ test('lock publish retry exhaustion reports LockBusyError and removes the staged
   await assert.rejects(withFileLock(path, () => assert.fail('Unexpected lock acquisition')), LockBusyError);
   assert.equal(publish.mock.callCount(), 3);
   assert.deepEqual((await fs.readdir(home)).sort(), ['claude home', 'codex home']);
+});
+
+test('a changing legacy lock stays in place and never reaches publication', async t => {
+  const { home } = await temporaryHomes(t);
+  const { lockIsHeld } = require('../dist/runtime/locks');
+  const path = join(home, 'legacy.lock');
+  await fs.writeFile(path, '');
+  const older = new Date(Date.now() - 120_000);
+  await fs.utimes(path, older, older);
+  const readFile = fs.readFile;
+  t.mock.method(fs, 'readFile', async (...args) => {
+    const snapshot = await readFile(...args);
+    if (args[0] === path && snapshot === '') await fs.writeFile(path, String(process.pid));
+    return snapshot;
+  });
+  assert.equal(await lockIsHeld(path), true);
+  assert.equal(await readFile(path, 'utf8'), String(process.pid));
+});
+
+test('contended writers can wait for ownership without entering concurrently', async t => {
+  const { home } = await temporaryHomes(t);
+  const { LockBusyError, withFileLock } = require('../dist/runtime/locks');
+  const path = join(home, 'writer.lock');
+  let release;
+  let entered;
+  const ready = new Promise(resolve => { entered = resolve; });
+  const blocked = new Promise(resolve => { release = resolve; });
+  const owner = withFileLock(path, async () => {
+    entered();
+    await blocked;
+  });
+  await ready;
+  let observed;
+  const waiterObservedLock = new Promise(resolve => { observed = resolve; });
+  let waiter;
+  try {
+    await assert.rejects(withFileLock(path, () => assert.fail('Unexpected lock acquisition')), LockBusyError);
+    const readdir = fs.readdir;
+    t.mock.method(fs, 'readdir', async (target, ...args) => {
+      const entries = await readdir(target, ...args);
+      if (target === path) observed();
+      return entries;
+    });
+    waiter = withFileLock(path, () => 'committed', { retries: 12, baseDelayMs: 5, maxDelayMs: 20 });
+    await Promise.race([waiterObservedLock, waiter]);
+  } finally {
+    release();
+    await owner;
+  }
+  assert.equal(await waiter, 'committed');
+});
+
+test('Windows recovery treats a transient stat failure as lock contention', { skip: process.platform !== 'win32' }, async t => {
+  const { home } = await temporaryHomes(t);
+  const { LockBusyError, withFileLock } = require('../dist/runtime/locks');
+  const path = join(home, 'writer.lock');
+  const lstat = fs.lstat;
+  for (const code of ['EBUSY', 'EPERM', 'EACCES']) {
+    const mock = t.mock.method(fs, 'lstat', (target, ...args) => {
+      if (target === path) throw Object.assign(new Error('Fixture lock in use'), { code });
+      return lstat(target, ...args);
+    });
+    await assert.rejects(withFileLock(path, () => assert.fail('Unexpected lock acquisition')), LockBusyError);
+    mock.mock.restore();
+  }
+});
+
+test('Windows leader recovery reclaims a reused PID and sweeps old empty staging dirs', { skip: process.platform !== 'win32' }, async t => {
+  const { home } = await temporaryHomes(t);
+  const { withFileLock } = require('../dist/runtime/locks');
+  const path = join(home, 'leader.lock');
+  const stage = await fs.mkdtemp(join(home, '.agentdeck-lock-'));
+  const owner = join(path, `${process.pid}-00000000-0000-4000-8000-000000000000`);
+  await fs.mkdir(owner, { recursive: true });
+  const older = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  await Promise.all([path, stage].map(target => fs.utimes(target, older, older)));
+  assert.equal(await withFileLock(path, () => 'recovered', { verifyOwnerIdentity: true, sweepStaging: true }), 'recovered');
+  await assert.rejects(fs.lstat(stage), { code: 'ENOENT' });
 });
 
 test('Windows lock cleanup retries the owner and tolerates a busy empty lock directory', {

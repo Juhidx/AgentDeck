@@ -108,7 +108,7 @@ export async function saveClaudeQuotas(reading: ClaudeStatuslineReading, home = 
         await checkLowQuota(observed, profile, home, accountId).catch(() => undefined);
       }
       return true;
-    });
+    }, { retries: 3 });
   } catch (error) {
     if (!(error instanceof LockBusyError)) throw error;
     return false;

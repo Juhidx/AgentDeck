@@ -20,7 +20,7 @@ function watcherLock(home: string): string {
 
 export async function startQuotaResetWatcher(home = agentDeckHome()): Promise<void> {
   if (!(await resetAlertsEnabled(home))) return;
-  if (await lockIsHeld(watcherLock(home))) return;
+  if (await lockIsHeld(watcherLock(home), true)) return;
   const cutoff = Date.now() - resetCatchUpMs;
   if (!(await readQuotaResets(home)).some(entry => !entry.handled && entry.resetsAt >= cutoff)) return;
   const runtime = await installedRuntime(home);
@@ -57,7 +57,7 @@ export async function watchQuotaResets(home = agentDeckHome()): Promise<void> {
           await setTimeout(Math.min(250 * 2 ** (failures - 1), scheduleCheckMs));
         }
       }
-    });
+    }, { verifyOwnerIdentity: true, sweepStaging: true });
   } catch (error) {
     if (!(error instanceof LockBusyError)) throw error;
     return;

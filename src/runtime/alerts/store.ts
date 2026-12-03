@@ -1,10 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setTimeout } from 'node:timers/promises';
 import { AlertRecord, AlertSettings, AlertSnapshot } from '../../shared/alerts';
 import { isAntigravityQuotaPool } from '../../shared/quotas';
 import { errorCode, json, object, RuntimeError, writeAtomically } from '../files';
-import { LockBusyError, withFileLock } from '../locks';
+import { withFileLock } from '../locks';
 import { agentDeckHome } from '../paths';
 import { isQuotaAccountId, quotaAccountLabel } from '../quota-scope';
 
@@ -130,20 +129,13 @@ function settingsPatch(input: unknown): Partial<AlertSettings> {
 
 export async function editAlerts<T>(home: string, edit: (state: StoredAlerts) => Promise<{ value: T; changed: boolean }>): Promise<T> {
   const path = alertPath(home);
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await withFileLock(`${path}.lock`, async () => {
-        const state = await readStoredAlerts(home);
-        const { value, changed } = await edit(state);
-        if (changed) {
-          state.history.length = Math.min(state.history.length, historyLimit);
-          await writeAtomically(path, json(state));
-        }
-        return value;
-      });
-    } catch (error) {
-      if (!(error instanceof LockBusyError) || attempt >= 7) throw error;
-      await setTimeout(20 + attempt * 5);
+  return withFileLock(`${path}.lock`, async () => {
+    const state = await readStoredAlerts(home);
+    const { value, changed } = await edit(state);
+    if (changed) {
+      state.history.length = Math.min(state.history.length, historyLimit);
+      await writeAtomically(path, json(state));
     }
-  }
+    return value;
+  }, { retries: 7 });
 }

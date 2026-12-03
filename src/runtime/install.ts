@@ -80,7 +80,7 @@ export async function installRuntime(node: string, home = agentDeckHome(), onlyU
     }
     await pruneReleases(releases, new Set([release, active?.release])).catch(() => undefined);
     return installation;
-  });
+  }, { retries: 5, sweepStaging: true });
 }
 
 async function readBundle(): Promise<Array<[string, Buffer]>> {
