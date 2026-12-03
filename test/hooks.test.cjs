@@ -1,21 +1,21 @@
 const assert = require('node:assert/strict');
+const childProcess = require('node:child_process');
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs/promises');
-const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
+const { basename, dirname, join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { configureHooks } = require('../dist/runtime/hooks/config');
 const { installRuntime } = require('../dist/runtime/install');
 const { recentEvents, storeEvent } = require('../dist/runtime/event-store');
+const { createTempHomes, runCli, tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
 
 const workspace = resolve(__dirname, '..');
 const cli = join(workspace, 'dist', 'runtime', 'cli.js');
 
 async function temporaryHomes(t) {
-  const home = await fs.mkdtemp(join(tmpdir(), "AgentDeck's hooks test "));
-  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const { root: home, env: isolated } = await createTempHomes(t, "AgentDeck's hooks test ");
   const env = {
-    ...process.env,
+    ...isolated,
     AGENTDECK_HOME: join(home, 'runtime home'),
     CODEX_HOME: join(home, 'codex home'),
     CLAUDE_CONFIG_DIR: join(home, 'claude home'),
@@ -28,9 +28,7 @@ async function temporaryHomes(t) {
 }
 
 function run(env, ...args) {
-  const result = spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8', timeout: 8000 });
-  assert.ifError(result.error);
-  return result;
+  return runCli(cli, env, args);
 }
 
 function success(result) {
@@ -41,6 +39,45 @@ function success(result) {
 async function readJson(path) {
   return JSON.parse(await fs.readFile(path, 'utf8'));
 }
+
+test('ordinary beats and Antigravity Stop without a prompt skip transcript and HTTP code', () => {
+  const dispatchPath = join(workspace, 'dist', 'runtime', 'hooks', 'dispatch.js');
+  const program = `
+    const assert = require('node:assert/strict');
+    const Module = require('node:module');
+    const load = Module._load;
+    const requested = [];
+    Module._load = function (id, ...args) {
+      requested.push(id);
+      return load.call(this, id, ...args);
+    };
+    const { HookDispatcher } = require(process.argv[1]);
+    (async () => {
+      const observed = [];
+      let payload = {
+        hook_event_name: 'PostToolUse', session_id: 'session',
+        conversationId: 'session', toolCall: { id: 'tool' },
+      };
+      const dispatcher = new HookDispatcher(undefined, {
+        writeStdout() {},
+        async readInput() { return payload; },
+        async store(event) { observed.push([event.provider, event.sourceEvent]); },
+        async notify() {},
+      });
+      for (const provider of ['codex', 'claude', 'antigravity']) await dispatcher.dispatch(provider, 'PostToolUse');
+      payload = { conversationId: 'session', hookEventName: 'Stop', executionNum: 0 };
+      await dispatcher.dispatch('antigravity', 'Stop');
+      assert.deepEqual(observed, [
+        ['codex', 'PostToolUse'], ['claude', 'PostToolUse'], ['antigravity', 'PostToolUse'], ['antigravity', 'Stop'],
+      ]);
+      assert.equal(requested.includes('node:http'), false);
+      assert.equal(Object.keys(require.cache).some(path => path.endsWith('antigravity-source.js')), false);
+    })().catch(error => { console.error(error); process.exitCode = 1; });
+  `;
+  const result = spawnSync(process.execPath, ['-e', program, dispatchPath], { encoding: 'utf8', timeout: 5000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
 
 test('Antigravity cutover isolates scopes, preserves user hooks, and rolls back safely', async t => {
   const { env, home } = await temporaryHomes(t);
@@ -259,6 +296,63 @@ test('Antigravity Stop commands from both scopes merge ID-less callbacks only wi
   assert.doesNotMatch(JSON.stringify([events, alerts]), /private|outside-transcript/);
 });
 
+test('runtime install and extension sync repair corrupt installation pointers with three private copies', async t => {
+  const { env } = await temporaryHomes(t);
+  const { syncInstalledRuntime } = require('../dist/runtime/install');
+  const runtime = join(env.AGENTDECK_HOME, 'runtime');
+  const pointer = join(runtime, 'current.json');
+  const initial = success(run(env, 'runtime', 'install'));
+  const damaged = ['broken JSON', '{"release":"invalid"}', '[]', 'null'];
+  for (const [index, content] of damaged.entries()) {
+    await fs.writeFile(pointer, content);
+    const repaired = index === 0 ? await syncInstalledRuntime(env.AGENTDECK_HOME) : success(run(env, 'runtime', 'install'));
+    assert.deepEqual(repaired, initial);
+    assert.deepEqual(await readJson(pointer), initial);
+  }
+  const copies = (await fs.readdir(runtime)).filter(name => /^current\.json\.corrupt-\d+$/.test(name)).sort();
+  assert.deepEqual(await Promise.all(copies.map(name => fs.readFile(join(runtime, name), 'utf8'))), damaged.slice(1));
+  if (process.platform !== 'win32') {
+    for (const name of copies) assert.equal((await fs.stat(join(runtime, name))).mode & 0o077, 0);
+  }
+});
+
+test('bounded reads fill short reads, enforce slice limits and reject non-regular paths', async t => {
+  const { home } = await temporaryHomes(t);
+  const { readBoundedFile } = require('../dist/runtime/files');
+  const path = join(home, 'reading');
+  await fs.writeFile(path, '0123456789');
+  const open = fs.open;
+  const attempts = [];
+  t.mock.method(fs, 'open', async (...args) => {
+    const file = await open(...args);
+    const read = file.read.bind(file);
+    file.read = (buffer, offset, length, position) => {
+      attempts.push(position);
+      return read(buffer, offset, Math.min(2, length), position);
+    };
+    return file;
+  });
+  assert.equal((await readBoundedFile(path, { maxBytes: 5 })).bytes.toString(), '01234');
+  assert.equal((await readBoundedFile(path, { maxBytes: 4, offset: 1 })).bytes.toString(), '1234');
+  const tail = await readBoundedFile(path, { maxBytes: 5, tail: true, stable: true });
+  assert.equal(tail.bytes.toString(), '56789');
+  assert.equal(tail.offset, 5);
+  assert.deepEqual(attempts, [0, 2, 4, 1, 3, 5, 7, 9]);
+  await assert.rejects(readBoundedFile(path, { maxBytes: 5, whole: true }), /exceeds/);
+  const linked = join(home, 'linked');
+  if (process.platform === 'win32') {
+    await fs.symlink(join(home, 'claude home'), linked, 'junction');
+  } else {
+    await fs.symlink(path, linked);
+    const fifo = join(home, 'fifo');
+    const created = spawnSync('mkfifo', [fifo]);
+    assert.ifError(created.error);
+    assert.equal(created.status, 0, created.stderr?.toString());
+    await assert.rejects(readBoundedFile(fifo, { maxBytes: 5 }), /regular file/);
+  }
+  await assert.rejects(readBoundedFile(linked, { maxBytes: 5 }), /regular file/);
+});
+
 test('keeps the launcher and registered command usable through a runtime upgrade', async t => {
   const { home, env, launcher } = await temporaryHomes(t);
   const original = success(run(env, 'runtime', 'install'));
@@ -414,9 +508,7 @@ test('a failed or contended migration leaves the config intact and retains a bac
 
   const original = '{"model":"old"}';
   await fs.writeFile(path, original);
-  const previousEnv = process.env;
-  process.env = env;
-  t.after(() => { process.env = previousEnv; });
+  withEnvOverrides(t, env);
   const realRename = fs.rename;
   const rename = t.mock.method(fs, 'rename', async (from, to) => {
     if (to === path) throw Object.assign(new Error('simulated file in use'), { code: 'EPERM' });
@@ -443,9 +535,7 @@ test('a failed or contended migration leaves the config intact and retains a bac
 
 test('restricted hard links fall back for the launcher, backups, configs, and deduplicated events', async t => {
   const { env, launcher } = await temporaryHomes(t);
-  const previousEnv = process.env;
-  process.env = env;
-  t.after(() => { process.env = previousEnv; });
+  withEnvOverrides(t, env);
   const denied = t.mock.method(fs, 'link', async () => {
     throw Object.assign(new Error('hard links denied'), { code: 'EPERM' });
   });
@@ -495,6 +585,134 @@ test('lock publish retry exhaustion reports LockBusyError and removes the staged
   await assert.rejects(withFileLock(path, () => assert.fail('Unexpected lock acquisition')), LockBusyError);
   assert.equal(publish.mock.callCount(), 3);
   assert.deepEqual((await fs.readdir(home)).sort(), ['claude home', 'codex home']);
+});
+
+test('a changing legacy lock stays in place and never reaches publication', async t => {
+  const { home } = await temporaryHomes(t);
+  const { lockIsHeld } = require('../dist/runtime/locks');
+  const path = join(home, 'legacy.lock');
+  await fs.writeFile(path, '');
+  const older = new Date(Date.now() - 120_000);
+  await fs.utimes(path, older, older);
+  const readFile = fs.readFile;
+  t.mock.method(fs, 'readFile', async (...args) => {
+    const snapshot = await readFile(...args);
+    if (args[0] === path && snapshot === '') await fs.writeFile(path, String(process.pid));
+    return snapshot;
+  });
+  assert.equal(await lockIsHeld(path), true);
+  assert.equal(await readFile(path, 'utf8'), String(process.pid));
+});
+
+test('contended writers can wait for ownership without entering concurrently', async t => {
+  const { home } = await temporaryHomes(t);
+  const { LockBusyError, withFileLock } = require('../dist/runtime/locks');
+  const path = join(home, 'writer.lock');
+  let release;
+  let entered;
+  const ready = new Promise(resolve => { entered = resolve; });
+  const blocked = new Promise(resolve => { release = resolve; });
+  const owner = withFileLock(path, async () => {
+    entered();
+    await blocked;
+  });
+  await ready;
+  let observed;
+  const waiterObservedLock = new Promise(resolve => { observed = resolve; });
+  let waiter;
+  try {
+    await assert.rejects(withFileLock(path, () => assert.fail('Unexpected lock acquisition')), LockBusyError);
+    const readdir = fs.readdir;
+    t.mock.method(fs, 'readdir', async (target, ...args) => {
+      const entries = await readdir(target, ...args);
+      if (target === path) observed();
+      return entries;
+    });
+    waiter = withFileLock(path, () => 'committed', { retries: 12, baseDelayMs: 5, maxDelayMs: 20 });
+    await Promise.race([waiterObservedLock, waiter]);
+  } finally {
+    release();
+    await owner;
+  }
+  assert.equal(await waiter, 'committed');
+});
+
+test('Windows recovery treats a transient stat failure as lock contention', { skip: process.platform !== 'win32' }, async t => {
+  const { home } = await temporaryHomes(t);
+  const { LockBusyError, withFileLock } = require('../dist/runtime/locks');
+  const path = join(home, 'writer.lock');
+  const lstat = fs.lstat;
+  for (const code of ['EBUSY', 'EPERM', 'EACCES']) {
+    const mock = t.mock.method(fs, 'lstat', (target, ...args) => {
+      if (target === path) throw Object.assign(new Error('Fixture lock in use'), { code });
+      return lstat(target, ...args);
+    });
+    await assert.rejects(withFileLock(path, () => assert.fail('Unexpected lock acquisition')), LockBusyError);
+    mock.mock.restore();
+  }
+});
+
+test('legacy recovery treats directory replacement reported as EPERM as contention', async t => {
+  const { home } = await temporaryHomes(t);
+  const { lockIsHeld } = require('../dist/runtime/locks');
+  const path = join(home, 'legacy.lock');
+  await fs.writeFile(path, '');
+  const older = new Date(Date.now() - 120_000);
+  await fs.utimes(path, older, older);
+  const unlink = fs.unlink;
+  t.mock.method(fs, 'unlink', async target => {
+    if (target !== path) return unlink(target);
+    await unlink(path);
+    await fs.mkdir(path);
+    throw Object.assign(new Error('Cannot unlink the successor directory'), { code: 'EPERM' });
+  });
+  assert.equal(await lockIsHeld(path), true);
+  assert.equal((await fs.lstat(path)).isDirectory(), true);
+});
+
+test('Windows leader recovery checks stale owners, skips a fresh heartbeat, and sweeps old stages', { skip: process.platform !== 'win32' }, async t => {
+  const { home } = await temporaryHomes(t);
+  const { lockIsHeld, withFileLock } = require('../dist/runtime/locks');
+  const path = join(home, 'leader.lock');
+  const stage = await fs.mkdtemp(join(home, '.agentdeck-lock-'));
+  const owner = join(path, `${process.pid}-00000000-0000-4000-8000-000000000000`);
+  const stagedOwner = join(stage, `${process.pid}-00000000-0000-4000-8000-000000000001`);
+  const heartbeat = join(owner, 'heartbeat');
+  await Promise.all([fs.mkdir(owner, { recursive: true }), fs.mkdir(stagedOwner)]);
+  await fs.writeFile(heartbeat, '');
+  const older = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  let probeResult = older.valueOf() - 5000;
+  let restricted = false;
+  const probe = t.mock.method(childProcess, 'execFile', (file, _args, _options, callback) => {
+    assert.match(file, /powershell\.exe$/i);
+    if (restricted) callback(Object.assign(new Error('Unable to access process start time'), { code: 'EACCES' }));
+    else callback(null, String(probeResult));
+  });
+  await Promise.all([path, stage].map(target => fs.utimes(target, older, older)));
+  assert.equal(await lockIsHeld(path, true), true);
+  assert.equal(await lockIsHeld(path, true), true);
+  assert.equal(probe.mock.callCount(), 0);
+  await fs.utimes(heartbeat, older, older);
+  assert.equal(await lockIsHeld(path, true), true);
+  assert.equal(probe.mock.callCount(), 1);
+  probeResult = older.valueOf() + 5000;
+  assert.equal(await withFileLock(path, () => 'recovered', { verifyOwnerIdentity: true, sweepStaging: true }), 'recovered');
+  await assert.rejects(fs.lstat(stage), { code: 'ENOENT' });
+  assert.equal(probe.mock.callCount(), 2);
+
+  restricted = true;
+  await withFileLock(path, async renew => {
+    const [active] = await fs.readdir(path);
+    const activeHeartbeat = join(path, active, 'heartbeat');
+    await Promise.all([path, activeHeartbeat].map(target => fs.utimes(target, older, older)));
+    await renew();
+    assert.equal(await lockIsHeld(path, true), true);
+    assert.equal(probe.mock.callCount(), 2);
+    await fs.utimes(activeHeartbeat, older, older);
+    assert.equal(await lockIsHeld(path, true), false);
+    await assert.rejects(renew(), { code: 'ENOENT' });
+  }, { lease: true });
+  assert.equal(probe.mock.callCount(), 3);
 });
 
 test('Windows lock cleanup retries the owner and tolerates a busy empty lock directory', {
@@ -613,6 +831,13 @@ test('event retention prunes old and excess records and recent reads skip corrup
   }
   const old = new Date(now - 8 * 24 * 60 * 60 * 1000);
   await fs.utimes(file(0), old, old);
+  const { dismissSession } = require('../dist/runtime/live');
+  const open = fs.open;
+  const staged = [];
+  t.mock.method(fs, 'open', (path, ...args) => {
+    if (/^\.agentdeck-.*\.tmp$/.test(basename(path))) staged.push(dirname(path));
+    return open(path, ...args);
+  });
 
   let reads = 0;
   const realRead = fs.readFile;
@@ -629,6 +854,11 @@ test('event retention prunes old and excess records and recent reads skip corrup
   assert.ok((await fs.readdir(directory)).filter(name => name.endsWith('.json')).length <= 1000);
   await assert.rejects(fs.stat(file(0)), { code: 'ENOENT' });
   await assert.rejects(fs.stat(file(1)), { code: 'ENOENT' });
+  const tempDir = join(env.AGENTDECK_HOME, '.tmp');
+  assert.deepEqual(staged, [tempDir]);
+  await dismissSession({ provider: 'codex', sessionId: recent[0].sessionId, last: recent[0] }, env.AGENTDECK_HOME);
+  assert.equal(staged.at(-1), tempDir);
+  assert.ok(!staged.includes(directory));
 });
 
 test('launcher records sanitized events concurrently and replies with neutral hook output', async t => {
@@ -698,9 +928,7 @@ test('launcher records sanitized events concurrently and replies with neutral ho
 
 test('OOP hook adapters extend dispatch and migration polymorphically through HookProviderRegistry', async t => {
   const { home, env } = await temporaryHomes(t);
-  const previousEnv = process.env;
-  process.env = env;
-  t.after(() => { process.env = previousEnv; });
+  withEnvOverrides(t, env);
 
   const { JsonHookAdapter } = require('../dist/runtime/hooks/adapter');
   const { HookMigrationService } = require('../dist/runtime/hooks/config');
@@ -775,8 +1003,7 @@ test('OOP hook adapters extend dispatch and migration polymorphically through Ho
 test('runtime sync bootstraps a clean home with standalone Node on PATH', async t => {
   const { dirname, delimiter } = require('node:path');
   const { syncInstalledRuntime, installedRuntime, launcherPath } = require('../dist/runtime/install');
-  const home = await fs.mkdtemp(join(tmpdir(), 'AgentDeck runtime setup '));
-  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const home = await tempDirectory(t, 'AgentDeck runtime setup ');
 
   const realNode = process.execPath;
   const originalPath = process.env.PATH;

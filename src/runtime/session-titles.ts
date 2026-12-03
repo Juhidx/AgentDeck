@@ -1,9 +1,10 @@
-import { lstat, open } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { eventIdentifier } from '../shared/events';
 import { LiveSession } from '../shared/sessions';
-import { localDirectory, object } from './files';
+import { localDirectory, object, readBoundedFile } from './files';
 import { antigravityTranscriptHomes, claudeHome, codexHome } from './paths';
+import { redactCredentials } from './private-text';
 import { listAntigravityTranscripts, readAntigravityTranscriptPrompt } from './sources/antigravity-source';
 import { listCodexRollouts, readCodexThreadNames, rolloutSessionId } from './sources/codex-source';
 
@@ -114,24 +115,17 @@ async function readTitle(path: string, provider: TitleProvider, maskEmails: bool
     if (text) return displayTitle(text, maskEmails);
     return;
   }
-  const file = await open(path, 'r');
-  try {
-    const info = await file.stat();
-    const buffer = Buffer.alloc(Math.min(info.size, maxTranscriptBytes));
-    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-    for (const line of buffer.subarray(0, bytesRead).toString('utf8').split('\n')) {
-      if (!line.includes('"user"') && !line.includes('"user_message"')) continue;
-      try {
-        const record = object(JSON.parse(line));
-        const prompt = provider === 'codex' ? codexPrompt(record) : claudePrompt(record);
-        const text = prompt && userText(prompt);
-        if (text) return displayTitle(text, maskEmails);
-      } catch {
-        // A live writer can leave an incomplete JSON line at the end of the file.
-      }
+  const { bytes } = await readBoundedFile(path, { maxBytes: maxTranscriptBytes });
+  for (const line of bytes.toString('utf8').split('\n')) {
+    if (!line.includes('"user"') && !line.includes('"user_message"')) continue;
+    try {
+      const record = object(JSON.parse(line));
+      const prompt = provider === 'codex' ? codexPrompt(record) : claudePrompt(record);
+      const text = prompt && userText(prompt);
+      if (text) return displayTitle(text, maskEmails);
+    } catch {
+      // A live writer can leave an incomplete JSON line at the end of the file.
     }
-  } finally {
-    await file.close();
   }
 }
 
@@ -174,8 +168,7 @@ function userText(text: string): string | undefined {
 }
 
 function displayTitle(text: string, maskEmails: boolean): string {
-  let title = text.replace(/-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|$)/gi, '[redacted]');
-  title = title.replace(/\b(?:sk-[\w-]{16,}|gh[pousr]_[\w]{16,}|github_pat_[\w]{20,}|Bearer\s+[\w.-]{12,}|eyJ[\w-]+\.[\w-]+\.[\w-]+|AIza[\w-]{30,}|AKIA[A-Z\d]{16}|xox[a-z]-[\w-]{12,})\b/gi, '[redacted]');
+  let title = redactCredentials(text);
   if (maskEmails) title = title.replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]');
   // An unquoted path can include spaces, so its ending cannot be inferred safely.
   title = title.replace(/(^|[\s`"'(=])(?:[a-z]:[\\/]|\\\\|~?[\\/]|[\w.-]+[\\/])\S[\s\S]*/i, '$1[path]');

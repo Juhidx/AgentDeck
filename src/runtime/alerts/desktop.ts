@@ -1,8 +1,11 @@
 import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { access } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { alertText, AlertRecord } from '../../shared/alerts';
+import { runtimeChildEnv } from '../child-environment';
 import { errorCode } from '../files';
 import { installedRuntime, launcherPath } from '../install';
 import { agentDeckHome } from '../paths';
@@ -20,9 +23,9 @@ export async function queueDesktopAlert(id: string, home = agentDeckHome()): Pro
       const launcher = launcherPath(home);
       await access(launcher);
       const child = spawn(runtime.node, [launcher, 'deliver-alert', id], {
-        detached: true, stdio: 'ignore', windowsHide: true, cwd: home, env: { ...process.env, AGENTDECK_HOME: home },
+        detached: true, stdio: 'ignore', windowsHide: true, cwd: tmpdir(), env: runtimeChildEnv(home),
       });
-      child.once('error', () => { void finishAlert(id, 'failed', home).catch(() => undefined); });
+      await once(child, 'spawn');
       child.unref();
       return;
     }
@@ -92,5 +95,5 @@ function windowsToast(title: string, body: string, sound: boolean): DesktopComma
 }
 
 function escapeXml(value: string): string {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  return value.replace(/[\p{Cc}\uFFFE\uFFFF]/gu, '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }

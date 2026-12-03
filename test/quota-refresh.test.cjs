@@ -96,10 +96,31 @@ test('simultaneous refresh callers share the collection promise', async () => {
     return new Promise(resolve => { finish = resolve; });
   }, settings, true, clock);
   const first = scheduler.refresh(false);
-  const second = scheduler.refresh();
+  const second = scheduler.refresh(false);
   assert.equal(first, second);
   assert.equal(count, 1);
   finish(empty);
   assert.equal(await first, empty);
+  scheduler.dispose();
+});
+
+test('a manual refresh queues one forced collection behind an in-flight cached refresh', async () => {
+  const clock = fakeClock();
+  const calls = [];
+  let finishCached;
+  const fresh = { ...empty, accounts: [] };
+  const scheduler = new QuotaRefreshScheduler(force => {
+    calls.push(force);
+    if (force) return Promise.resolve(fresh);
+    return new Promise(resolve => { finishCached = resolve; });
+  }, settings, true, clock);
+  const cached = scheduler.refresh(false);
+  const forced = scheduler.refresh();
+  assert.equal(scheduler.refresh(), forced);
+  assert.deepEqual(calls, [false]);
+  finishCached(empty);
+  assert.equal(await cached, empty);
+  assert.equal(await forced, fresh);
+  assert.deepEqual(calls, [false, true]);
   scheduler.dispose();
 });

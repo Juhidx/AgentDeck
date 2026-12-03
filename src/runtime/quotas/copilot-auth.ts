@@ -1,8 +1,7 @@
 import { execFile } from 'node:child_process';
-import { open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { object } from '../files';
+import { object, readBoundedFile } from '../files';
 
 export type CopilotTokenSource = () => PromiseLike<string | undefined>;
 
@@ -55,16 +54,8 @@ export async function readLocalCopilotToken(
 async function readConfig(path: string): Promise<Record<string, unknown> | undefined> {
   const maxBytes = 256 * 1024;
   try {
-    const file = await open(path, 'r');
-    try {
-      const info = await file.stat();
-      if (!info.isFile() || info.size > maxBytes) return;
-      const buffer = Buffer.alloc(info.size);
-      const { bytesRead } = await file.read(buffer);
-      return object(JSON.parse(buffer.toString('utf8', 0, bytesRead)));
-    } finally {
-      await file.close();
-    }
+    const { bytes } = await readBoundedFile(path, { maxBytes, whole: true });
+    return object(JSON.parse(bytes.toString('utf8')));
   } catch {
     // Missing or malformed local authentication is equivalent to no saved login.
   }

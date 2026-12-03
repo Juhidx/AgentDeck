@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join, win32 } from 'node:path';
+import { sanitizedChildEnv } from '../child-environment';
 
 const usageArguments = ['-p', '/usage', '--output-format', 'json'];
 export const antigravityCliTimeoutMs = 8000;
@@ -23,7 +24,7 @@ export class AntigravityCliQuotaSource {
   async findBinary(): Promise<string | undefined> {
     const windows = process.platform === 'win32';
     const home = homedir();
-    const paths = (process.env.PATH ?? '').split(delimiter).filter(path => isAbsolute(path));
+    const paths = (process.env.PATH ?? '').split(delimiter).map(path => path.replace(/^"(.*)"$/, '$1')).filter(isAbsolute);
     if (windows) {
       paths.push(join(process.env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'Programs', 'Antigravity', 'bin'));
     } else {
@@ -49,7 +50,8 @@ export class AntigravityCliQuotaSource {
     if (!invocation) return;
     const stdout = await new Promise<string | undefined>(resolve => {
       const child = execFile(invocation.file, invocation.args, {
-        cwd: homedir(), encoding: 'utf8', windowsHide: true, timeout: antigravityCliTimeoutMs, maxBuffer: 512 * 1024,
+        cwd: homedir(), env: sanitizedChildEnv(), encoding: 'utf8', windowsHide: true,
+        timeout: antigravityCliTimeoutMs, maxBuffer: 512 * 1024,
         ...(invocation.windowsVerbatimArguments && { windowsVerbatimArguments: true }),
       }, (error, output) => resolve(error ? undefined : output));
       child.stdin?.end();

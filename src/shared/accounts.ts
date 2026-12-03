@@ -86,7 +86,7 @@ export type AccountPanelUpdate = {
 );
 
 export type AccountPanelMessage = AccountPanelUpdate | { type: 'accounts:busy'; busy: boolean }
-  | { type: 'accounts:changed'; provider: FileAccountProvider };
+  | { type: 'accounts:changed' | 'accounts:policySaved'; provider: FileAccountProvider };
 
 export interface AccountBackupSummary {
   backupId: string;

@@ -11,6 +11,8 @@ const systemTimers = { now: Date.now, set: setTimeout, clear: clearTimeout };
 export class QuotaRefreshScheduler {
   private timer: NodeJS.Timeout | undefined;
   private pending: Promise<QuotaRefreshResult> | undefined;
+  private pendingForce = false;
+  private queuedForce: Promise<QuotaRefreshResult> | undefined;
   private completedAt: number | undefined;
   private nextReset: number | undefined;
   private retryDelay: number | undefined;
@@ -24,8 +26,17 @@ export class QuotaRefreshScheduler {
   ) {}
 
   refresh(force = true): Promise<QuotaRefreshResult> {
+    if (force && this.pending && !this.pendingForce) {
+      return this.queuedForce ??= this.pending.catch(() => undefined).then(() => {
+        this.queuedForce = undefined;
+        if (this.disposed) throw new Error('The quota refresh scheduler was disposed before the queued refresh.');
+        return this.refresh(true);
+      });
+    }
     if (this.pending) return this.pending;
+    if (this.queuedForce) return this.queuedForce;
     this.clearTimer();
+    this.pendingForce = force;
     this.pending = this.collect(force).then(result => {
       const now = this.timers.now();
       let next = Infinity;
@@ -50,6 +61,7 @@ export class QuotaRefreshScheduler {
       throw error;
     }).finally(() => {
       this.pending = undefined;
+      this.pendingForce = false;
       this.completedAt = this.timers.now();
       this.schedule();
     });
@@ -80,7 +92,8 @@ export class QuotaRefreshScheduler {
 
   private schedule(): void {
     this.clearTimer();
-    if (this.disposed || this.pending || this.completedAt === undefined || (!this.focused && this.settings.pauseWhenUnfocused)) return;
+    if (this.disposed || this.pending || this.queuedForce || this.completedAt === undefined ||
+        (!this.focused && this.settings.pauseWhenUnfocused)) return;
     const interval = Math.min(this.settings.activeIntervalMs, this.retryDelay ?? Infinity);
     const due = Math.min(this.completedAt + interval, this.nextReset ?? Infinity);
     this.timer = this.timers.set(() => this.refreshInBackground(), Math.max(1, due - this.timers.now()));

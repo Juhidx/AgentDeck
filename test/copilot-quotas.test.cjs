@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
+const { tempDirectory } = require('./helpers/fixture.cjs');
 const { execFile, spawnSync } = require('node:child_process');
-const { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } = require('node:fs/promises');
-const { tmpdir } = require('node:os');
+const { access, mkdir, readdir, readFile, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout } = require('node:timers/promises');
@@ -19,8 +19,7 @@ const cli = join(__dirname, '../dist/runtime/cli.js');
 const runAsync = promisify(execFile);
 
 async function temporaryQuotaHome(t) {
-  const home = await mkdtemp(join(tmpdir(), 'agentdeck-copilot-cache-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
+  const home = await tempDirectory(t, 'agentdeck-copilot-cache-');
   return home;
 }
 
@@ -66,8 +65,7 @@ test('credentials are resolved in order and fallback files are scoped to a singl
   const editor = new CopilotAuth([async () => 'fixture-editor', async () => assert.fail('Editor sign-in should win')]);
   assert.equal(await editor.token(), 'fixture-editor');
 
-  const root = await mkdtemp(join(tmpdir(), 'agentdeck-copilot-auth-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDirectory(t, 'agentdeck-copilot-auth-');
   const config = join(root, 'github-copilot');
   await mkdir(config);
   const apps = join(config, 'apps.json');
@@ -186,6 +184,9 @@ test('Copilot bounds stored credential slots and replaces a corrupt cache', asyn
   assert.equal((await collector.collect()).status, 'available');
   assert.equal(requests, 11);
   assert.equal(Object.keys(JSON.parse(await readFile(file, 'utf8')).entries).length, 1);
+  const copies = (await readdir(directory)).filter(entry => entry.startsWith(`${name}.corrupt-`));
+  assert.equal(copies.length, 1);
+  assert.equal(await readFile(join(directory, copies[0]), 'utf8'), 'corrupt cache');
 });
 
 test('the registry isolates provider failures and refreshes the available providers together', async () => {
@@ -207,8 +208,7 @@ test('the registry isolates provider failures and refreshes the available provid
 });
 
 test('the standalone quota command resolves gh and local auth and prints only normalized data', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'agentdeck-copilot-cli-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDirectory(t, 'agentdeck-copilot-cli-');
   const local = join(root, 'github-copilot');
   const gh = join(root, 'gh');
   await mkdir(local);

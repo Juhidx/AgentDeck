@@ -1,11 +1,13 @@
 const assert = require('node:assert/strict');
+const { tempDirectory } = require('./helpers/fixture.cjs');
 const { spawnSync } = require('node:child_process');
 const { existsSync } = require('node:fs');
-const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
-const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
+const fs = require('node:fs/promises');
+const { mkdir, readFile, writeFile } = fs;
+
+const { basename, dirname, join, resolve } = require('node:path');
 const { test } = require('node:test');
-const { normalizeClaudeStatusline } = require('../dist/runtime/claude-quotas');
+const { claudeQuotaPath, normalizeClaudeStatusline, readClaudeQuotas, saveClaudeQuotas } = require('../dist/runtime/claude-quotas');
 const { readAlerts } = require('../dist/runtime/alerts/store');
 const { processDueQuotaResets } = require('../dist/runtime/quota-reset-watcher');
 const { readQuotaResets, rememberQuotaResets } = require('../dist/runtime/quota-resets');
@@ -13,8 +15,7 @@ const { readQuotaResets, rememberQuotaResets } = require('../dist/runtime/quota-
 const cli = resolve(__dirname, '../dist/runtime/cli.js');
 
 async function temporaryHomes(t) {
-  const root = await mkdtemp(join(tmpdir(), "AgentDeck's Claude limits "));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDirectory(t, "AgentDeck's Claude limits ");
   const env = { ...process.env, AGENTDECK_HOME: join(root, 'agentdeck'), CLAUDE_CONFIG_DIR: join(root, 'claude home') };
   await mkdir(env.CLAUDE_CONFIG_DIR);
   return env;
@@ -30,6 +31,36 @@ function run(program, args, env, input) {
 function cliJson(env, ...args) {
   return JSON.parse(run(process.execPath, [cli, ...args], env));
 }
+
+test('a transient Claude quota read failure preserves windows and context', async t => {
+  const { AGENTDECK_HOME: home, CLAUDE_CONFIG_DIR: profile } = await temporaryHomes(t);
+  const path = claudeQuotaPath(home, profile);
+  const now = Date.now();
+  const full = normalizeClaudeStatusline({
+    rate_limits: { five_hour: { used_percentage: 40 } },
+    context_window: { used_percentage: 25 },
+  }, now);
+  const update = normalizeClaudeStatusline({ context_window: { used_percentage: 50 } }, now + 1000);
+  await saveClaudeQuotas(full, home, profile);
+  const original = await readFile(path);
+  const read = t.mock.method(fs, 'readFile', async (target, ...args) => {
+    if (target === path) throw Object.assign(new Error('Fixture file in use'), { code: 'EBUSY' });
+    return readFile(target, ...args);
+  });
+  await assert.rejects(saveClaudeQuotas(update, home, profile), { code: 'EBUSY' });
+  read.mock.restore();
+  assert.deepEqual(await readFile(path), original);
+  await saveClaudeQuotas(update, home, profile);
+  const merged = await readClaudeQuotas(home, profile);
+  assert.deepEqual(merged.windows, full.windows);
+  assert.equal(merged.context.usedPercent, 50);
+
+  await writeFile(path, '{partial');
+  assert.equal(await saveClaudeQuotas(update, home, profile), true);
+  const copies = (await fs.readdir(dirname(path))).filter(name => name.startsWith(`${basename(path)}.corrupt-`));
+  assert.equal(copies.length, 1);
+  assert.equal(await readFile(join(dirname(path), copies[0]), 'utf8'), '{partial');
+});
 
 test('normalizes documented Claude status line fields and keeps unavailable windows separate from context', () => {
   const now = Date.UTC(2026, 10, 30);

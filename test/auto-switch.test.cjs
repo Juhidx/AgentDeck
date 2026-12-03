@@ -1,9 +1,10 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
-const { tmpdir } = require('node:os');
+const { mkdir, readFile, writeFile } = require('node:fs/promises');
+
 const { join } = require('node:path');
 const { test } = require('node:test');
+const { preloadLauncher, tempDirectory } = require('./helpers/fixture.cjs');
 const { setTimeout } = require('node:timers/promises');
 const { AutoSwitchCoordinator, publishAutoSwitchAlert } = require('../dist/runtime/accounts/auto-switch');
 const { chooseAutoSwitchAccount } = require('../dist/runtime/accounts/auto-switch-policy');
@@ -63,8 +64,7 @@ test('auto-switch disregards stale, cached, expired, missing, and unknown observ
 });
 
 async function vaultFixture(t) {
-  const root = await mkdtemp(join(tmpdir(), 'AgentDeck auto-switch '));
-  t.after(() => rm(root, { force: true, recursive: true }));
+  const root = await tempDirectory(t, 'AgentDeck auto-switch ');
   const home = join(root, 'vault');
   const profile = join(root, 'codex');
   await mkdir(profile);
@@ -213,9 +213,8 @@ test('the installed runtime delivers a repeated automatic switch alert exactly o
       setTimeout(() => callback(null, '', ''), 150);
     };
   `);
-  const testEnv = {
-    ...env, NODE_OPTIONS: `--require "${preload.replaceAll('\\', '/')}"`, AGENTDECK_TEST_SWITCH_DESKTOP: calls,
-  };
+  await preloadLauncher(home, preload);
+  const testEnv = { ...env, AGENTDECK_TEST_SWITCH_DESKTOP: calls };
   const event = switchEvent('desktop delivery');
   const publisher = require.resolve('../dist/runtime/accounts/auto-switch');
   run(['-e', `

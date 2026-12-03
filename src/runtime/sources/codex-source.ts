@@ -1,10 +1,9 @@
-import { constants } from 'node:fs';
-import { FileHandle, lstat, open } from 'node:fs/promises';
+import { FileHandle, lstat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { eventIdentifier } from '../../shared/events';
 import { QuotaWindow, CodexQuotaSnapshot, CodexConversationContext } from '../../shared/quotas';
 import { LiveSession } from '../../shared/sessions';
-import { localDirectory, object } from '../files';
+import { localDirectory, object, openRegularFile, readFileSlice } from '../files';
 import { codexHome } from '../paths';
 import { workspaceLabel } from '../project-label';
 import { activityRetentionMs } from '../stored-event';
@@ -29,12 +28,8 @@ export async function readCodexThreadNames(ids: ReadonlySet<string>, home = code
   if (!ids.size) return names;
   const path = join(home, 'session_index.jsonl');
   try {
-    const before = await lstat(path);
-    if (!before.isFile()) return names;
-    const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    const { file, info } = await openRegularFile(path);
     try {
-      const info = await file.stat();
-      if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino) return names;
       const tail = await readTail(file, info.size, 2 * 1024 * 1024);
       for (const line of tail.split('\n').reverse()) {
         const record = rolloutRecord(line);
@@ -123,12 +118,9 @@ export class CodexSubagentReader {
 
 async function readLiveRollout(path: string, cutoff: number, expectedParentId?: string): Promise<LiveSession | undefined> {
   try {
-    const before = await lstat(path);
-    if (!before.isFile() || before.mtimeMs < cutoff) return;
-    const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    const { file, info } = await openRegularFile(path);
     try {
-      const info = await file.stat();
-      if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino) return;
+      if (info.mtimeMs < cutoff) return;
       const header = await readRolloutHeader(file, info.size);
       if (header?.type !== 'session_meta' || (header.ordinal !== undefined && header.ordinal !== 0)) return;
       const meta = object(header.payload);
@@ -194,9 +186,8 @@ async function readLiveRollout(path: string, cutoff: number, expectedParentId?: 
 
 async function readRolloutHeader(file: FileHandle, size: number): Promise<Record<string, unknown> | undefined> {
   for (const limit of [16 * 1024, 512 * 1024]) {
-    const head = Buffer.alloc(Math.min(size, limit));
-    const { bytesRead } = await file.read(head, 0, head.length, 0);
-    const firstNewline = head.subarray(0, bytesRead).indexOf(10);
+    const { bytes: head } = await readFileSlice(file, size, { maxBytes: limit });
+    const firstNewline = head.indexOf(10);
     if (firstNewline >= 0) return rolloutRecord(head.subarray(0, firstNewline).toString('utf8'));
     if (size <= limit) return;
   }
@@ -216,9 +207,8 @@ function timestamp(value: unknown): string | undefined {
 }
 
 export async function readCodexRollout(path: string): Promise<RolloutReading> {
-  const file = await open(path, 'r');
+  const { file, info: { size } } = await openRegularFile(path);
   try {
-    const { size } = await file.stat();
     const sessionId = rolloutSessionId(path);
     const result: RolloutReading = {};
     // Most rollouts fit the first read. Expand only when recent tool output has pushed the quota record farther back.
@@ -240,14 +230,7 @@ export async function readCodexRollout(path: string): Promise<RolloutReading> {
 async function readTail(file: FileHandle, size: number, bytes: number): Promise<string> {
   const start = Math.max(0, size - bytes);
   const position = start > 0 ? start - 1 : 0;
-  const buffer = Buffer.alloc(size - position);
-  let length = 0;
-  while (length < buffer.length) {
-    const { bytesRead } = await file.read(buffer, length, buffer.length - length, position + length);
-    if (bytesRead === 0) break;
-    length += bytesRead;
-  }
-  const tail = buffer.subarray(0, length);
+  const { bytes: tail } = await readFileSlice(file, size, { maxBytes: bytes + 1, offset: position });
   if (start === 0) return tail.toString('utf8');
 
   // The first record is partial unless the byte preceding the tail was a newline.

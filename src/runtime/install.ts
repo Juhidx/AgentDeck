@@ -3,7 +3,9 @@ import { constants } from 'node:fs';
 import { access, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { runtimeChildEnv } from './child-environment';
 import { errorCode, fingerprint, hash, json, readSnapshot, renameWithRetry, RuntimeError, writeAtomically } from './files';
+import { CorruptJsonStateError, readJsonState } from './json-state';
 import { withFileLock } from './locks';
 import { agentDeckHome } from './paths';
 
@@ -23,14 +25,18 @@ export function launcherPath(home = agentDeckHome()): string {
 }
 
 export async function installedRuntime(home = agentDeckHome()): Promise<RuntimeInstallation | null> {
-  try {
-    const pointer: unknown = JSON.parse(await readFile(join(home, 'runtime', 'current.json'), 'utf8'));
-    if (!isRuntimeInstallation(pointer)) throw new RuntimeError('The installed AgentDeck runtime pointer is invalid.');
-    return pointer;
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') return null;
-    throw error;
-  }
+  return readRuntimePointer(home);
+}
+
+async function readRuntimePointer(home: string, recover = false): Promise<RuntimeInstallation | null> {
+  const parse = (value: unknown) => isRuntimeInstallation(value) ? value : undefined;
+  return await readJsonState(join(home, 'runtime', 'current.json'), parse,
+    'The installed AgentDeck runtime pointer is invalid. Run agentdeck runtime install to repair it.', recover) ?? null;
+}
+
+function missingOnCorruption(error: unknown): null {
+  if (!(error instanceof CorruptJsonStateError)) throw error;
+  return null;
 }
 
 function isRuntimeInstallation(value: unknown): value is RuntimeInstallation {
@@ -57,13 +63,13 @@ export async function installRuntime(node: string, home = agentDeckHome(), onlyU
   const launcher = launcherPath(home);
   const launcherHash = hash(launcherContent);
   if (onlyUpgrade) {
-    const active = await installedRuntime(home);
+    const active = await installedRuntime(home).catch(missingOnCorruption);
     if (active?.node === node && active.release === release &&
         fingerprint(await readSnapshot(launcher)) === launcherHash && !(await isMissing(destination))) return active;
   }
 
   return withFileLock(join(runtime, 'install.lock'), async () => {
-    const active = await installedRuntime(home);
+    const active = await readRuntimePointer(home, true);
     if (active && onlyUpgrade && compareVersions(version, active.version) < 0) return active;
     // Keep the executable in registered commands stable while that executable is available.
     const installedNode = active && !(await isMissing(active.node)) ? active.node : node;
@@ -80,7 +86,7 @@ export async function installRuntime(node: string, home = agentDeckHome(), onlyU
     }
     await pruneReleases(releases, new Set([release, active?.release])).catch(() => undefined);
     return installation;
-  });
+  }, { retries: 5, sweepStaging: true });
 }
 
 async function readBundle(): Promise<Array<[string, Buffer]>> {
@@ -143,14 +149,14 @@ async function isMissing(path: string): Promise<boolean> {
 }
 
 export async function syncInstalledRuntime(home = agentDeckHome()): Promise<RuntimeInstallation | null> {
-  const active = await installedRuntime(home);
+  const active = await installedRuntime(home).catch(missingOnCorruption);
   // Older editor windows can still activate after another window installed a newer release.
   if (active && compareVersions(await bundledVersion(), active.version) < 0) return active;
-  const node = active && !(await isMissing(active.node)) ? active.node : await findStandaloneNode();
+  const node = active && !(await isMissing(active.node)) ? active.node : await findStandaloneNode(home);
   return node ? installRuntime(node, home, true) : null;
 }
 
-async function findStandaloneNode(): Promise<string | undefined> {
+async function findStandaloneNode(home: string): Promise<string | undefined> {
   const names = process.platform === 'win32' ? ['node.exe'] : ['node', 'nodejs'];
   const folders = (process.env.PATH ?? '').split(delimiter)
     .map(folder => folder.replace(/^"(.*)"$/, '$1')).filter(isAbsolute);
@@ -160,7 +166,8 @@ async function findStandaloneNode(): Promise<string | undefined> {
   for (const candidate of candidates) {
     try {
       await access(candidate, constants.X_OK);
-      const { stdout } = await promisify(execFile)(candidate, ['-p', probe], { timeout: 2000, windowsHide: true });
+      const { stdout } = await promisify(execFile)(candidate, ['-p', probe],
+        { timeout: 2000, windowsHide: true, env: runtimeChildEnv(home) });
       if (stdout.trim() === 'true') return candidate;
     } catch {
       // Try the next candidate if this executable is unavailable or cannot run.

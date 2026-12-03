@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
+const { tempDirectory } = require('./helpers/fixture.cjs');
 const { execFileSync } = require('node:child_process');
-const { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } = require('node:fs/promises');
-const { tmpdir } = require('node:os');
+const { mkdir, readFile, readdir, rm, utimes, writeFile } = require('node:fs/promises');
+
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout } = require('node:timers/promises');
@@ -9,8 +10,7 @@ const { readCodexQuotas } = require('../dist/runtime/codex');
 const { summarizeQuotaWindows } = require('../dist/shared/quotas');
 
 async function temporaryHome(t) {
-  const home = await mkdtemp(join(tmpdir(), 'AgentDeck test '));
-  t.after(() => rm(home, { recursive: true, force: true }));
+  const home = await tempDirectory(t, 'AgentDeck test ');
   return home;
 }
 

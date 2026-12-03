@@ -1,12 +1,14 @@
 const assert = require('node:assert/strict');
+const { tempDirectory } = require('./helpers/fixture.cjs');
 const { spawnSync } = require('node:child_process');
-const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
-const { tmpdir } = require('node:os');
+const { mkdir, readFile, writeFile } = require('node:fs/promises');
+
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { ClaudeQuotaCollector, normalizeClaudeUsage } = require('../dist/runtime/quotas/claude');
 const { CodexQuotaCollector, normalizeCodexGrants } = require('../dist/runtime/quotas/codex-grants');
-const { useClaudeKeychain } = require('../dist/runtime/quotas/claude-transport');
+const { claudeUsageUrl, curlClaudeUsage, parseCurlUsage, readClaudeCredentials, useClaudeKeychain } =
+  require('../dist/runtime/quotas/claude-transport');
 
 const now = Date.parse('2026-12-01T10:00:00Z');
 const hour = 3600_000;
@@ -15,8 +17,7 @@ const codexToken = 'fixture-chatgpt-access';
 const claudeToken = 'fixture-claude-access';
 
 async function fixture(t) {
-  const home = await mkdtemp(join(tmpdir(), 'agentdeck-usage-grants-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
+  const home = await tempDirectory(t, 'agentdeck-usage-grants-');
   const codex = join(home, 'codex');
   const claude = join(home, 'claude');
   await Promise.all([mkdir(codex), mkdir(claude)]);
@@ -100,9 +101,10 @@ test('Claude retries a transport rejection through curl and scopes Keychain to t
     profile: claude, home, enabled: () => true,
     request: async () => rejectTransport ? new Response('Request not allowed', { status: 403 }) :
       Response.json({ error: { type: 'permission_error' } }, { status: 403 }),
-    curl: async (url, headers) => {
+    curl: async (url, headers, signal) => {
       assert.equal(url, 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1');
       assert.equal(headers.Authorization, 'Bearer ' + claudeToken);
+      assert.ok(signal instanceof AbortSignal && !signal.aborted);
       curls++;
       return { status: 200, data: { five_hour: { utilization: 57 } } };
     },
@@ -116,6 +118,24 @@ test('Claude retries a transport rejection through curl and scopes Keychain to t
   assert.equal(useClaudeKeychain(join(home, '.claude'), 'darwin', home), true);
   assert.equal(useClaudeKeychain(claude, 'darwin', home), false);
   assert.equal(useClaudeKeychain(join(home, '.claude'), 'win32', home), false);
+});
+
+test('Claude prefers a usable default-profile Keychain entry and honors curl rate limits and cancellation', async t => {
+  const home = await tempDirectory(t, 'AgentDeck Claude transport ');
+  const profile = join(home, '.claude');
+  await mkdir(profile);
+  const credential = accessToken => ({ claudeAiOauth: { accessToken, expiresAt: now + hour } });
+  const file = credential('fixture-file-credential');
+  const keychain = credential('fixture-keychain-credential');
+  await writeFile(join(profile, '.credentials.json'), JSON.stringify(file));
+  const options = { home, platform: 'darwin', clock: () => now, readKeychain: async () => keychain };
+  assert.equal(useClaudeKeychain(join(home, '.CLAUDE'), 'darwin', home), true);
+  assert.deepEqual(await readClaudeCredentials(profile, options), keychain);
+  assert.deepEqual(await readClaudeCredentials(profile, { ...options, readKeychain: async () => ({}) }), file);
+  assert.deepEqual(parseCurlUsage('{"error":"rate limited"}\n429\n45'),
+    { status: 429, retryAfter: '45', data: { error: 'rate limited' } });
+  assert.deepEqual(parseCurlUsage('{}\n200\n'), { status: 200, data: {} });
+  assert.deepEqual(await curlClaudeUsage(claudeUsageUrl, {}, AbortSignal.abort()), { status: 0 });
 });
 
 test('the CLI makes no credential-backed requests by default and merges opted-in quota readings', async t => {

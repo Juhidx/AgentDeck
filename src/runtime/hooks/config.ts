@@ -68,7 +68,7 @@ export class HookMigrationService {
         throw new RuntimeError(`Hook config could not be updated${errorCodeSuffix(error)}. Backup ${backup}.${detail}`);
       }
       return { ...update.plan, backup };
-    });
+    }, { retries: 5 });
   }
 
   async rollback(provider: HookProvider, id: string, workspace?: string): Promise<void> {
@@ -88,7 +88,7 @@ export class HookMigrationService {
       const current = await readSnapshot(path);
       if (fingerprint(current) !== record.after) throw new RuntimeError('Hook config changed after this backup. Rollback was skipped.');
       await this.replaceConfig(path, current, content, mode);
-    });
+    }, { retries: 5 });
   }
 
   private async prepareUpdate(

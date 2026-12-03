@@ -1,7 +1,5 @@
-import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
 import { UsageResetGrant, UsageResetGrantKind } from '../../shared/quotas';
-import { object } from '../files';
+import { object, readBoundedFile } from '../files';
 
 export const usageResponseLimit = 256 * 1024;
 export const usageRequestTimeoutMs = 5000;
@@ -17,16 +15,8 @@ export interface UsageResponse {
 
 export async function readProviderJson(path: string): Promise<unknown> {
   try {
-    const file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
-    try {
-      const info = await file.stat();
-      if (!info.isFile() || info.size === 0 || info.size > usageResponseLimit) return;
-      const buffer = Buffer.alloc(info.size);
-      const { bytesRead } = await file.read(buffer);
-      return JSON.parse(buffer.toString('utf8', 0, bytesRead));
-    } finally {
-      await file.close();
-    }
+    const { bytes } = await readBoundedFile(path, { maxBytes: usageResponseLimit, whole: true });
+    if (bytes.length) return JSON.parse(bytes.toString('utf8'));
   } catch {
     // Missing or unreadable local sign-in leaves local usage collection available.
   }

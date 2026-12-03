@@ -1,18 +1,18 @@
 const assert = require('node:assert/strict');
+const { tempDirectory } = require('./helpers/fixture.cjs');
 const { spawnSync } = require('node:child_process');
 const { existsSync } = require('node:fs');
-const { mkdir, mkdtemp, readFile, rm, stat, writeFile } = require('node:fs/promises');
-const { tmpdir } = require('node:os');
+const { mkdir, readFile, stat, writeFile } = require('node:fs/promises');
+
 const { join, parse, resolve } = require('node:path');
 const { test } = require('node:test');
 
 const cli = resolve(__dirname, '../dist/runtime/cli.js');
 
 async function temporaryHomes(t) {
-  const home = await mkdtemp(join(tmpdir(), "AgentDeck's Cursor test "));
+  const home = await tempDirectory(t, "AgentDeck's Cursor test ");
   const env = { ...process.env, AGENTDECK_HOME: join(home, 'runtime'), CURSOR_HOME: join(home, 'cursor'),
     FLEET_DIR: join(home, 'fleet'), CODEX_HOME: join(home, 'codex'), ANTIGRAVITY_HOME: join(home, 'antigravity') };
-  t.after(() => rm(home, { recursive: true, force: true }));
   return { home, env, launcher: join(env.AGENTDECK_HOME, 'launcher.cjs') };
 }
 

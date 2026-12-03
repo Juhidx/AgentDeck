@@ -14,6 +14,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private readonly accountActionRequested = new vscode.EventEmitter<unknown>();
   readonly onAccountAction = this.accountActionRequested.event;
   private view: vscode.WebviewView | undefined;
+  private viewDisposables: vscode.Disposable[] = [];
   private readonly quotas = new Map<UsageQuotaSnapshot['provider'], DashboardQuota>();
   private savedQuotas: SavedQuotasUpdate | undefined;
   private accountActionBusy = false;
@@ -31,6 +32,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   }
 
   resolveWebviewView(view: vscode.WebviewView): void {
+    this.releaseView();
     this.view = view;
     const media = vscode.Uri.joinPath(this.extensionUri, 'media');
     view.webview.options = { enableScripts: true, localResourceRoots: [media] };
@@ -41,7 +43,6 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         this.sendSnapshot();
         this.activity.setVisible(view.visible);
       }
-      if (message === 'refresh') this.refreshRequested.fire();
       if (message === 'copilot-sign-in') void vscode.commands.executeCommand('agentDeck.copilot.signIn');
       if (message === 'title-settings') void vscode.commands.executeCommand('workbench.action.openSettings', 'agentDeck.live');
       const request = object(message);
@@ -51,7 +52,11 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         this.accountActionRequested.fire(request);
       }
       if (request?.type === 'select-tab' && typeof request.tab === 'string') this.activity.selectTab(request.tab);
-      if (request?.type === 'save-alert-settings') void this.activity.saveSettings(request.settings);
+      if (ready && this.view === view && request?.type === 'save-alert-settings') {
+        void this.activity.saveSettings(request.settings, reply => {
+          if (this.view === view) void view.webview.postMessage(reply);
+        });
+      }
       if (ready && this.view === view && request?.type === 'live:dismissSession') void this.activity.dismissRow(request);
     });
     const visibility = view.onDidChangeVisibility(() => {
@@ -60,15 +65,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         if (view.visible) this.publishContextTitles();
       }
     });
-    const disposal = view.onDidDispose(() => {
-      messages.dispose();
-      visibility.dispose();
-      disposal.dispose();
-      if (this.view === view) {
-        this.view = undefined;
-        this.activity.setVisible(false);
-      }
-    });
+    const disposal = view.onDidDispose(() => { if (this.view === view) this.releaseView(); });
+    this.viewDisposables = [messages, visibility, disposal];
 
     const script = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'dashboard.js'));
     const accounts = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'accounts.js'));
@@ -124,9 +122,16 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
 
   dispose(): void {
     this.titleSettings.dispose();
-    this.activity.setVisible(false);
+    this.releaseView();
+    this.activity.dispose();
     this.refreshRequested.dispose();
     this.accountActionRequested.dispose();
+  }
+
+  private releaseView(): void {
+    this.view = undefined;
+    for (const listener of this.viewDisposables.splice(0)) listener.dispose();
+    this.activity.setVisible(false);
   }
 
   private loadTitleOptions(): void {
@@ -179,10 +184,10 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
 </head>
 <body>
   <nav role="tablist" aria-label="AgentDeck sections">
-    <button id="tab-quotas" role="tab" aria-controls="quotas" aria-selected="true">Quotas</button>
-    <button id="tab-live" role="tab" aria-controls="live" aria-selected="false" tabindex="-1">Live <span id="live-count" class="badge" hidden></span></button>
-    <button id="tab-alerts" role="tab" aria-controls="alerts" aria-selected="false" tabindex="-1">Alerts</button>
-    <button id="tab-relay" role="tab" aria-controls="relay" aria-selected="false" tabindex="-1">Relay</button>
+    <button id="tab-quotas" type="button" role="tab" aria-controls="quotas" aria-selected="true">Quotas</button>
+    <button id="tab-live" type="button" role="tab" aria-controls="live" aria-selected="false" tabindex="-1">Live <span id="live-count" class="badge" hidden></span></button>
+    <button id="tab-alerts" type="button" role="tab" aria-controls="alerts" aria-selected="false" tabindex="-1">Alerts</button>
+    <button id="tab-relay" type="button" role="tab" aria-controls="relay" aria-selected="false" tabindex="-1">Relay</button>
   </nav>
   <main>
     <section id="quotas" role="tabpanel" aria-labelledby="tab-quotas">
@@ -195,20 +200,20 @@ function dashboardHtml(source: string, script: string, accounts: string, activit
         <h3>Codex</h3>
         <div id="codex-saved-quotas" class="saved-quotas"></div>
         <h4 id="codex-profile-heading" hidden>Local profile</h4>
-        <div id="quota-reading" role="status">Reading local session logs…</div>
+        <div id="quota-reading">Reading local session logs…</div>
         <h3>Claude Code</h3>
         <div id="claude-saved-quotas" class="saved-quotas"></div>
         <h4 id="claude-profile-heading" hidden>Local profile</h4>
-        <div id="claude-quota-reading" role="status">Reading local status line data…</div>
+        <div id="claude-quota-reading">Reading local status line data…</div>
         <section id="copilot-quota" aria-labelledby="copilot-heading" hidden>
           <h3 id="copilot-heading">GitHub Copilot</h3>
-          <div id="copilot-quota-reading" role="status"></div>
+          <div id="copilot-quota-reading"></div>
         </section>
         <section id="antigravity-quota" aria-labelledby="antigravity-heading" hidden>
           <h3 id="antigravity-heading">Antigravity</h3>
           <div id="antigravity-saved-quotas" class="saved-quotas"></div>
           <h4 id="antigravity-profile-heading" hidden>Local profile</h4>
-          <div id="antigravity-quota-reading" role="status"></div>
+          <div id="antigravity-quota-reading"></div>
         </section>
         <h3>Cursor</h3>
         <p id="cursor-activity" class="muted">Waiting for Cursor hook activity.</p>

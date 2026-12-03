@@ -1,17 +1,14 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setTimeout } from 'node:timers/promises';
 import { AccountSummary, AutoSwitchPolicy, isDesktopRestartMode, MultiAccountProvider, ProviderAccountsState } from '../../shared/accounts';
-import { json, localDirectory, object, RuntimeError, writeAtomically } from '../files';
+import { json, object, quarantineCorruptFile, RuntimeError, writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
+import { redactCredentials } from '../private-text';
 import { accountDirectory, readAccountFile } from './private-files';
 
 const indexLimit = 512 * 1024;
 const keySize = 32;
-const quarantineLimit = 3;
 export const maxSavedAccounts = 1024;
-const quarantineName = /^index\.json\.corrupt-(\d{1,15})$/;
 const planNames: Readonly<Record<string, string>> = {
   free: 'Free', plus: 'Plus', pro: 'Pro', max: 'Max', ultra: 'Ultra', team: 'Team',
   business: 'Business', enterprise: 'Enterprise', edu: 'Edu',
@@ -79,14 +76,11 @@ export class AccountIndexStore {
 
   async withWriteLock<T>(write: () => Promise<T>): Promise<T> {
     await accountDirectory(this.home, ['accounts', this.provider], true);
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await withFileLock(join(this.directory, 'write.lock'), write);
-      } catch (error) {
-        if (!(error instanceof LockBusyError)) throw error;
-        if (attempt >= 9) throw new RuntimeError('Another AgentDeck operation is updating the account vault. Try again shortly.');
-        await setTimeout(30 + attempt * 12);
-      }
+    try {
+      return await withFileLock(join(this.directory, 'write.lock'), write, { retries: 9, baseDelayMs: 20, maxDelayMs: 100 });
+    } catch (error) {
+      if (!(error instanceof LockBusyError)) throw error;
+      throw new RuntimeError('Another AgentDeck operation is updating the account vault. Try again shortly.');
     }
   }
 
@@ -112,24 +106,13 @@ export class AccountIndexStore {
   }
 
   private async quarantine(content: Buffer): Promise<void> {
-    const matches = (await localDirectory(this.directory)).flatMap(entry => {
-      const epoch = quarantineName.exec(entry.name)?.[1];
-      return entry.isFile() && epoch ? [{ name: entry.name, epoch: Number(epoch) }] : [];
-    }).sort((a, b) => b.epoch - a.epoch);
-    const newest = matches[0];
-    if (newest) {
-      const previous = await readAccountFile(join(this.directory, newest.name), indexLimit, true).catch(() => undefined);
-      if (previous?.equals(content)) return;
-    }
-    const next = Math.max(this.clock(), newest ? newest.epoch + 1 : 0);
-    await writeAtomically(`${this.path}.corrupt-${next}`, content, { createOnly: true });
-    for (const old of matches.slice(quarantineLimit - 1)) await unlink(join(this.directory, old.name));
+    await quarantineCorruptFile(this.path, content, { keepOriginal: true, clock: this.clock });
   }
 }
 
 export function accountLabel(input: string): string {
   const clean = input.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim().replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]');
-  if (!clean || Array.from(clean).length > 80 || /\b(?:sk-[\w-]{10,}|gh[pousr]_[\w]{12,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)\b/i.test(clean)) {
+  if (!clean || Array.from(clean).length > 80 || redactCredentials(clean) !== clean) {
     throw new RuntimeError('Use an account label of 1 to 80 characters without credentials.');
   }
   return clean;

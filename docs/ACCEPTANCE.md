@@ -1,12 +1,12 @@
 # AgentDeck Verification & Acceptance Contract
 
-This document tracks what SOL 6.2 has already completed and verified on `main`, retains Milestone A audit fixes as permanent regression gates, and defines objective **pass/fail acceptance gates** for each remaining milestone (Milestones B–H).
+This document tracks what SOL 6.2 has already completed and verified on `main`, retains completed milestone invariants as permanent regression gates, and defines objective **pass/fail acceptance gates** for pre-Milestone E/F debt paydown and each remaining milestone (Milestones E–H).
 
 ---
 
 ## 1. Current Implementation Audit Snapshot
 
-**Already completed & well-tested on `main`** (`da3c40d` OOP hooks refactor + `1c78858` Milestone A hardening; 36+ `node:test` cases across 7 suites + `test/vscode-smoke.cjs`):
+**Already completed & well-tested on `main`** (`da3c40d` OOP hooks refactor + `1c78858` Milestone A + `fff1aaf` Milestone B + `fe41606` Milestone C + `594ef0d` Milestone D; 149 `node:test` cases across 17 suites + `test/vscode-smoke.cjs`):
 - Strict TypeScript dual-entry scaffold (`src/shared/`, `src/runtime/`, `src/extension/`, `media/`), clean `dist/` builds (`scripts/clean-build.cjs`), VSIX + runtime tarball packaging, and bundled `THIRD-PARTY-NOTICES.md`.
 - Stable per-user launcher (`~/.agentdeck/launcher.cjs`), VSIX standalone-Node runtime bootstrap & `agentdeck uninstall`, hashed immutable releases, 7-day release pruning, version-downgrade guard.
 - Resilient Windows file primitives (`files.ts`: `fs.link` fallback on restricted FS, `renameWithRetry` on `EPERM`/`EACCES`/`EBUSY`, optional `tempDir` for watched dirs) and directory-rename locks (`locks.ts` always throwing `LockBusyError` with dead-PID recovery).
@@ -39,14 +39,14 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
 | **A12c** | `[DONE]` | `MEDIUM` | `command-line.ts`, `hooks/cursor.ts`, `hooks/kimi.ts`, `claude-statusline.ts` | Direct argv / native Windows quoting used wherever safe, reserving PowerShell `-EncodedCommand` only when mixed-shell quoting requires it. |
 | **A12d** | `[DONE]` | `MEDIUM` | `claude-quotas.ts` | `resets_at` normalizes ISO strings, epoch seconds, and epoch milliseconds; stale windows expire/replace cleanly. |
 | **A12e** | `[DONE]` | `MEDIUM` | `alerts/desktop.ts` | Linux `notify-send` resolves via `PATH` with `/usr/bin/notify-send` fallback. |
-| **A12f** | `[DONE]` | `MEDIUM` | `rollouts.ts` | Empty Codex day folders do not consume `dayLimit`. |
+| **A12f** | `[DONE]` | `MEDIUM` | `src/runtime/sources/codex-source.ts` | Empty Codex day folders do not consume `dayLimit`. |
 | **A12g** | `[DONE]` | `MEDIUM` | `session-titles.ts` | `supportsTitle` sessionId regex matches `eventIdentifier` (`src/shared/events.ts`). |
 
 ---
 
-## 3. Milestone Acceptance Gates (Remaining Work)
+## 3. Completed Milestone Regression Gates (`[DONE]` on `main`)
 
-### Milestone B — Complete Quota, Context, Pace & Usage Limit Reset Grants
+### Milestone B `[DONE]` (`fff1aaf`) — Complete Quota, Context, Pace & Usage Limit Reset Grants
 - **Antigravity collector**: Discovers local Antigravity/`agy` hub (using safe Windows `.cmd`/`.bat` `cmd.exe /d /s /c` invocation with metacharacter rejection), parses Gemini (5h + Weekly) and Claude/GPT (5h + Weekly) quotas, reads local transcript context + 10 most recent conversations with sanitized titles via unified `src/runtime/sources/antigravity-source.ts`.
 - **GitHub Copilot collector**: Resolves auth via VS Code GitHub sign-in → `gh` → local config; parses Premium quota (`used`, `limit`, `resetsAt`) and degrades cleanly (`auth-required` / `unavailable`) without errors.
 - **Codex & Claude enrichments**:
@@ -56,17 +56,26 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
 - **Unified Polling & Command Contract**: Single window scheduler pauses when unfocused (`pauseWhenUnfocused`), re-reads at window reset deadlines with backoff, deduplicates across 2+ VS Code windows via shared cache TTL + lock, and keeps `agentDeck.refresh` returning `CodexQuotaSnapshot` (preserving `test/vscode-smoke.cjs`) while exposing `agentDeck.refreshAll` for full multi-provider refresh.
 - **Pass criteria**: Mocked unit tests for all 4 quota providers + Cursor/Kimi graceful rows; zero network calls when opt-ins are off; multi-window contention test proves only 1 collector invocation runs.
 
-### Milestone C — Multi-Account Management (Codex, Claude Code, Antigravity)
+### Milestone C `[DONE]` (`fe41606`) — Multi-Account Management (Codex, Claude Code, Antigravity)
 - **Vault & Switching**: Isolated per-provider vault under `~/.agentdeck/accounts/{provider}/` with Windows-safe backup names (`YYYYMMDDTHHMMSSZ-{shortId}.json`, keep newest 10) and Diagnostics warning if `AGENTDECK_HOME` is outside the user's profile on Windows. Atomic credential swaps with automatic pre-switch backup and rollback on failure for Codex (`auth.json`) and Claude Code (`.credentials.json` on Windows/Linux + macOS Keychain adapter or explicit unsupported diagnostic), plus hub-managed guided sign-in & snapshot tracking for Antigravity (`accounts/antigravity/index.json`, zero copied secret files).
 - **Features**: Add via OAuth PKCE (Codex) / guided sign-in (Antigravity), import current active credential, import legacy `Codex Accounts Manager` backups/shared JSON, `Refresh All` quotas across **all saved accounts** (Codex OAuth usage for non-active accounts, strictly read-only Claude OAuth when `fetchUsageLimits` is on or honest cached-inactive hint when off, concurrent Antigravity `agy` hubs + last captured snapshot), optional **Codex-only** background token refresh, opt-in auto-switch on low 5h/weekly remaining quota with temporary lock duration, and Codex desktop app restart modes (`off` / `manual` / `auto`).
 - **Cutover & Security**: Detects active `wannanbigpig.codex-accounts-manager` via `vscode.extensions.getExtension(...)` in Diagnostics and warns before enabling auto-switch; test verifies zero raw tokens appear in `events/`, `alerts.json`, `sessions/`, `quotas/`, or diagnostics output.
 - **Pass criteria**: Fixture tests cover import, atomic switch, corrupted-target abort, failed-write rollback, non-active account refresh & Claude opt-in-off degradation, auto-switch threshold ranking, lock suppression, backup retention cap, and zero-token-leakage grep assertions.
 
-### Milestone D — Antigravity Hooks, `~/.fleet` Interop & Unified Live Correlation
+### Milestone D `[DONE]` (`594ef0d`) — Antigravity Hooks, `~/.fleet` Interop & Unified Live Correlation
 - **Antigravity Hooks**: `agentdeck hooks plan|apply|remove|rollback antigravity` writes into the owned **`"agentdeck"`** namespace in `~/.gemini/config/hooks.json` (and workspace `.agents/hooks.json` when selected), `--replace-legacy` cleans legacy `"snitch"` / Notifier handlers while preserving `PreInvocation` and unrelated namespaces, and deduplicates when both scopes fire.
 - **Log Readers & `~/.fleet`**: Reads existing `~/.fleet/jobs/` (`FLEET_DIR`), Antigravity `AgyFeed` subagents (without duplicating hook rows), and Codex forked-rollout subagents (preserving `ordinal: 0` subagent `session_meta` against `ordinal: 1` parent `session_meta`).
 - **Correlation & Multi-Agent Worker Tree**: Live session rows surface `last` + `trail` (up to 5 prior actions = 6 total), `projectLabel` (basename only), `contextPercent`, masked `accountLabel`, `Remove this row` dismissal, and unified parent→child `children[]` nesting for both same-provider subagents/swarms (`SubagentStart`, Codex forked rollouts, `AgyFeed`) and cross-provider AgentDeck Relay jobs (`parentProvider`, `parentSessionId`, `parentJobId`, `relayJobId` dedupe). Active children are promoted to top-level (`detachedFromParent: true`) if their parent ends or is dismissed, while independent peer sessions without verified parent lineage remain sibling top-level cards.
 - **Pass criteria**: Fixture tests verify zero duplicate subagent or Relay+hook rows across Antigravity, Codex forked rollouts, and `~/.fleet/jobs/`, deterministic parent-child and 2-level depth-cap lineage, detached survivor promotion, preserved `~/.fleet` compatibility, and real chat titles across Antigravity, Codex, and Claude Code.
+
+---
+
+## 4. Remaining Work & Acceptance Gates
+
+### Pre-Milestone E/F/H Software Debt Paydown (see [`docs/DEBT-PAYDOWN.md`](./DEBT-PAYDOWN.md))
+- **Wave 1 (`D1`–`D12`, before Milestone E)**: Fix `locks.ts` Windows contention/legacy-race/PID-reuse gaps, extract shared corrupt-JSON quarantine (`current.json`, `alerts.json`, `quota-resets.json`, `claude-quotas.ts`), consolidate looped `O_NOFOLLOW` `readBoundedFile()`, decouple nested locks from `alerts.json.lock` & `quota-resets.json.lock`, fix Claude macOS Keychain precedence & `curl` fallback + privacy/staging gaps, lazy-load `antigravity-source.ts` off the hot hook path, fix `ActivityPanel` Alerts lockout / `poll()` re-entrancy / `dispose()` & `QuotaRefreshScheduler` forced-refresh downgrade, fix immediate WCAG/Dark-theme bugs, enable the 5 zero-error `tsconfig.json` flags, eliminate Windows `EBUSY` test cleanup flakes & env leaks, and sync Milestone B–D docs.
+- **Wave 2 (`D13`–`D20`, before Milestones E–F)**: Add `src/shared/providers.ts` & `src/shared/rpc.ts`, break inverted subsystem edges, extract reusable `ConfigFileMigrator` & CLI router, unify `QuotaCollector` base + single `AccountVaultRegistry` DI, split `AccountVault` capabilities & `AccountManager` provider adapters, add cross-OS GitHub Actions CI + ESLint + `.gitattributes`, and stop shipping VS Code files in the standalone runtime tarball.
+- **Wave 3 (`D21`–`D25`, before Milestones F–H)**: Migrate `media/*.js` to strict TS ES modules (`src/webview/*.ts`) with keyed non-destructive DOM patching & full WCAG/HC support, add automated webview + extension unit tests, split `antigravity-source.ts` / add `sources/claude-source.ts` / add `(mtime, size)` reader caches, and split `test/vscode-smoke.cjs` into scripted modular scenarios.
 
 ### Milestone E — Frenemy 5-CLI MCP Runtime & Durable No-Kill Workers (`Relay`)
 - **All 5 CLI Adapters**: Stdio MCP servers via `launcher.cjs mcp {codex|claude|agy|copilot|kimi}` with per-call `model` and `reasoning_effort` overrides, Copilot piped-stdin support + best-effort MCP `notify` tool, and Kimi upgraded to full durable async parity.

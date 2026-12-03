@@ -8,7 +8,7 @@ import { errorCode, json, object, RuntimeError } from '../files';
 import { agentDeckHome } from '../paths';
 import { workspaceLabel } from '../project-label';
 import { readSessionEvents } from '../session-store';
-import { readAntigravityStopIdentity } from '../sources/antigravity-source';
+import type { readAntigravityStopIdentity } from '../sources/antigravity-source';
 import { HookChange, HookConfigUpdate, HookPlanContext, JsonHookAdapter } from './adapter';
 import { legacyHookMatcher, LegacyHookMatcher } from './legacy';
 
@@ -25,7 +25,7 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
   constructor(
     private readonly configDirectory = () => resolve(process.env.ANTIGRAVITY_CONFIG_DIR || join(homedir(), '.gemini', 'config')),
     private readonly legacyMatcher: LegacyHookMatcher = legacyHookMatcher,
-    private readonly readStopIdentity = readAntigravityStopIdentity,
+    private readonly readStopIdentity?: typeof readAntigravityStopIdentity,
   ) {
     super();
   }
@@ -41,8 +41,10 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
     const execution = sequence(payload?.executionNum);
     if (execution === undefined) return event;
     const prompt = typeof payload?.lastUserInput === 'string' ? payload.lastUserInput : undefined;
+    if (!prompt?.trim()) return event;
     const transcript = typeof payload?.transcriptPath === 'string' ? payload.transcriptPath : undefined;
-    const identity = await this.readStopIdentity(event.sessionId, execution, prompt, transcript).catch(() => undefined);
+    const readIdentity = this.readStopIdentity ?? (await import('../sources/antigravity-source.js')).readAntigravityStopIdentity;
+    const identity = await readIdentity(event.sessionId, execution, prompt, transcript).catch(() => undefined);
     if (!identity) return event;
     // A newer model invocation can precede a transcript flush when the user
     // resubmits the same prompt. Include the observed invocation when available.

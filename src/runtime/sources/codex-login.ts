@@ -4,6 +4,7 @@ import { access, realpath, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
+import { sanitizedChildEnv } from '../child-environment';
 import { RuntimeError } from '../files';
 
 const loginTimeoutMs = 10 * 60_000;
@@ -44,8 +45,8 @@ export class CodexBrowserLogin {
 }
 
 function isolatedLoginEnvironment(profile: string): NodeJS.ProcessEnv {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-    !/^(?:CODEX_|OPENAI_|CHATGPT_|RUST_LOG$|RUST_BACKTRACE$|NODE_OPTIONS$)/i.test(name)));
+  const env = Object.fromEntries(Object.entries(sanitizedChildEnv()).filter(([name]) =>
+    !/^(?:CODEX_|OPENAI_|CHATGPT_|RUST_LOG$|RUST_BACKTRACE$)/i.test(name)));
   return { ...env, CODEX_HOME: profile };
 }
 

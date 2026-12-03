@@ -1,7 +1,9 @@
 const assert = require('node:assert/strict');
+const { tempDirectory } = require('./helpers/fixture.cjs');
 const { spawnSync } = require('node:child_process');
-const { mkdir, mkdtemp, readdir, readFile, rm, writeFile } = require('node:fs/promises');
+const { mkdir, readdir, readFile, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
+
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
@@ -12,8 +14,7 @@ const cli = join(__dirname, '../dist/runtime/cli.js');
 const hour = 3600_000;
 
 async function fixture(t) {
-  const home = await mkdtemp(join(tmpdir(), 'AgentDeck saved quota fixtures '));
-  t.after(() => rm(home, { recursive: true, force: true }));
+  const home = await tempDirectory(t, 'AgentDeck saved quota fixtures ');
   const env = {
     ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude'),
     AGENTDECK_CODEX_RESET_GRANTS: '0', AGENTDECK_CLAUDE_USAGE_LIMITS: '0', NODE_OPTIONS: '', AGENTDECK_TEST_REJECT_USAGE: '',
@@ -249,7 +250,8 @@ test('the saved quota CLI starts a detached watcher and records both resets for 
     child.spawn = (node, args, options) => {
       if (args[1] !== 'watch-quota-resets') return spawn(node, args, options);
       appendFileSync(process.env.AGENTDECK_TEST_WATCHER_LAUNCHES, JSON.stringify({
-        node, args, detached: options.detached, home: options.env.AGENTDECK_HOME,
+        node, args, detached: options.detached, home: options.env.AGENTDECK_HOME, cwd: options.cwd,
+        hasNodeOptions: Object.keys(options.env).some(key => key.toLowerCase() === 'node_options'),
       }) + '\\n');
       return { once() {}, unref() {} };
     };
@@ -260,6 +262,7 @@ test('the saved quota CLI starts a detached watcher and records both resets for 
   assert.deepEqual(cards.map(card => card.isActive), [false, true]);
   assert.deepEqual((await readFile(launches, 'utf8')).trim().split('\n').map(line => JSON.parse(line)), [{
     node: process.execPath, args: [join(home, 'launcher.cjs'), 'watch-quota-resets'], detached: true, home,
+    cwd: tmpdir(), hasNodeOptions: false,
   }]);
 
   // The installed watcher test covers the actual desktop process. Advance this fixture to its saved deadlines.

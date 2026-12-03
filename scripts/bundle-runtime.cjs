@@ -1,8 +1,19 @@
-const { copyFileSync, mkdirSync } = require('node:fs');
-const { dirname, join } = require('node:path');
+const assert = require('node:assert/strict');
+const { copyFileSync, existsSync, mkdirSync } = require('node:fs');
+const { dirname, join, resolve } = require('node:path');
 
 const parser = require.resolve('smol-toml');
-const vendor = join(__dirname, '..', 'dist', 'runtime', 'vendor', 'smol-toml');
+// The package exports its parser, but does not export its package.json subpath.
+const vendor = resolve(__dirname, '..', 'dist', 'runtime', 'vendor', 'smol-toml');
+const vendorIndex = join(vendor, 'index.js');
+let packageRoot = dirname(parser);
+while (!existsSync(join(packageRoot, 'package.json'))) {
+  const parent = dirname(packageRoot);
+  if (parent === packageRoot) throw new Error('Could not locate the smol-toml package manifest.');
+  packageRoot = parent;
+}
+assert.equal(require(join(packageRoot, 'package.json')).name, 'smol-toml');
 mkdirSync(vendor, { recursive: true });
-copyFileSync(parser, join(vendor, 'index.js'));
-copyFileSync(join(dirname(parser), '..', 'LICENSE'), join(vendor, 'LICENSE'));
+copyFileSync(parser, vendorIndex);
+copyFileSync(join(packageRoot, 'LICENSE'), join(vendor, 'LICENSE'));
+assert.equal(require(vendorIndex).parse('a = 1').a, 1);

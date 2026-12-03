@@ -1,3 +1,4 @@
+import { unwatchFile, watchFile } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import * as vscode from 'vscode';
 import { alertPath, readAlerts } from '../runtime/alerts/store';
@@ -9,16 +10,22 @@ export class EditorFocusReporter implements vscode.Disposable {
   private readonly listener = vscode.window.onDidChangeWindowState(state => this.setFocused(state.focused));
   private focused = false;
   private busy = false;
+  private pending = false;
   private timer: NodeJS.Timeout | undefined;
   private settingsStamp: string | undefined;
   private suppressionEnabled = false;
+  private readonly settingsPath = alertPath();
+  private readonly settingsChanged = () => { if (this.focused) void this.publish(); };
 
   constructor() {
+    // Stat watching follows atomic replacement and detects the first creation.
+    watchFile(this.settingsPath, { persistent: false, interval: 1500 }, this.settingsChanged);
     this.setFocused(vscode.window.state.focused);
   }
 
   dispose(): void {
     this.listener.dispose();
+    unwatchFile(this.settingsPath, this.settingsChanged);
     this.setFocused(false);
   }
 
@@ -29,7 +36,10 @@ export class EditorFocusReporter implements vscode.Disposable {
 
   private async publish(): Promise<void> {
     clearTimeout(this.timer);
-    if (this.busy) return;
+    if (this.busy) {
+      this.pending = true;
+      return;
+    }
     this.busy = true;
     const wasFocused = this.focused;
     try {
@@ -40,14 +50,16 @@ export class EditorFocusReporter implements vscode.Disposable {
       // Temporary filesystem failures leave the previous heartbeat to expire.
     } finally {
       this.busy = false;
-      if (this.focused !== wasFocused) void this.publish();
-      else if (this.focused) this.timer = setTimeout(() => { void this.publish(); }, 3000);
+      const again = this.pending;
+      this.pending = false;
+      if (again) void this.publish();
+      else if (this.focused && this.suppressionEnabled) this.timer = setTimeout(() => { void this.publish(); }, 3000);
     }
   }
 
   private async readSuppressionSetting(): Promise<boolean> {
     try {
-      const info = await lstat(alertPath());
+      const info = await lstat(this.settingsPath);
       const stamp = `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
       if (stamp !== this.settingsStamp) {
         this.suppressionEnabled = (await readAlerts()).settings.suppressWhenEditorFocused;

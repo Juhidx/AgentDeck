@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { constants, type Stats } from 'node:fs';
 import { link, lstat, open, readFile, readdir, rename, unlink } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import type { FileHandle } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
 export class RuntimeError extends Error {}
@@ -37,6 +39,66 @@ export function object(value: unknown): Record<string, unknown> | undefined {
   }
 }
 
+export async function openRegularFile(path: string): Promise<{ file: FileHandle; info: Stats }> {
+  const listed = await lstat(path);
+  if (!listed.isFile()) throw new RuntimeError('Expected a regular file.');
+  const file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || listed.dev !== info.dev || listed.ino !== info.ino) {
+      throw new RuntimeError('The file changed while being opened.');
+    }
+    return { file, info };
+  } catch (error) {
+    await file.close();
+    throw error;
+  }
+}
+
+interface FileSlice {
+  maxBytes: number;
+  offset?: number;
+  tail?: boolean;
+}
+
+interface BoundedRead extends FileSlice {
+  whole?: boolean;
+  stable?: boolean;
+  validate?: (info: Stats) => void;
+}
+
+export async function readFileSlice(file: FileHandle, size: number, { maxBytes, offset = 0, tail }: FileSlice) {
+  const start = tail ? Math.max(0, size - maxBytes) : offset;
+  const buffer = Buffer.alloc(Math.min(maxBytes, Math.max(0, size - start)));
+  let length = 0;
+  while (length < buffer.length) {
+    const { bytesRead } = await file.read(buffer, length, buffer.length - length, start + length);
+    if (bytesRead === 0) break;
+    length += bytesRead;
+  }
+  return { bytes: buffer.subarray(0, length), offset: start };
+}
+
+export async function readBoundedFile(path: string, options: BoundedRead) {
+  const { file, info } = await openRegularFile(path);
+  try {
+    if (options.whole && info.size > options.maxBytes) throw new RuntimeError('The file exceeds the supported size.');
+    options.validate?.(info);
+    const result = await readFileSlice(file, info.size, options);
+    if (options.stable) {
+      const after = await file.stat();
+      const expected = Math.min(options.maxBytes, Math.max(0, info.size - result.offset));
+      if (result.bytes.length !== expected || after.size !== info.size ||
+          after.mtimeMs !== info.mtimeMs || after.ctimeMs !== info.ctimeMs) {
+        throw new RuntimeError('The file changed while being read.');
+      }
+    }
+    return { ...result, info };
+  } finally {
+    await file.close();
+  }
+}
+
 export interface FileSnapshot {
   content: Buffer | null;
   mode: number;
@@ -57,16 +119,44 @@ export function fingerprint(snapshot: FileSnapshot): string | null {
   return snapshot.content === null ? null : hash(snapshot.content);
 }
 
+// Call while holding the state's write lock. The account vault keeps its original
+// index so a damaged index cannot be mistaken for an empty vault.
+export async function quarantineCorruptFile(path: string, content: Buffer, {
+  keepOriginal = false, clock = Date.now, limit = 3,
+}: { keepOriginal?: boolean; clock?: () => number; limit?: number } = {}): Promise<void> {
+  const directory = dirname(path);
+  const prefix = `${basename(path)}.corrupt-`;
+  const copies = (await localDirectory(directory)).flatMap(entry => {
+    if (!entry.isFile() || !entry.name.startsWith(prefix)) return [];
+    const epoch = entry.name.slice(prefix.length);
+    return /^\d{1,15}$/.test(epoch) ? [{ path: join(directory, entry.name), epoch: Number(epoch) }] : [];
+  }).sort((left, right) => right.epoch - left.epoch);
+  const newest = copies[0];
+  const previous = newest && await readBoundedFile(newest.path, { maxBytes: content.length, whole: true }).catch(() => undefined);
+  const duplicate = previous?.bytes.equals(content);
+  if (!duplicate) {
+    const epoch = Math.max(clock(), (newest?.epoch ?? -1) + 1);
+    await writeAtomically(`${path}.corrupt-${epoch}`, content, { createOnly: true });
+  }
+  for (const old of copies.slice(duplicate ? limit : limit - 1)) {
+    await unlink(old.path).catch(error => {
+      if (errorCode(error) !== 'ENOENT') throw error;
+    });
+  }
+  if (!keepOriginal) await unlink(path);
+}
+
 interface WriteOptions {
   mode?: number;
   createOnly?: boolean;
   tempDir?: string;
   beforePublish?: () => Promise<void>;
+  sync?: boolean;
 }
 
 export async function writeAtomically(path: string, content: string | Buffer, options: WriteOptions = {}): Promise<void> {
   const temporary = join(options.tempDir ?? dirname(path), `.agentdeck-${randomUUID()}.tmp`);
-  await writeExclusive(temporary, content, options.mode);
+  await writeExclusive(temporary, content, options.mode, options.sync);
   try {
     if (!options.createOnly) {
       await renameWithRetry(temporary, path, options.beforePublish);
@@ -81,20 +171,20 @@ export async function writeAtomically(path: string, content: string | Buffer, op
       if (!['EPERM', 'EACCES', 'EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EMLINK'].includes(errorCode(error) ?? '')) throw error;
       // Restricted filesystems may allow exclusive creates even when they reject hard links.
       await options.beforePublish?.();
-      await writeExclusive(path, content, options.mode);
+      await writeExclusive(path, content, options.mode, options.sync);
     }
   } finally {
     await unlink(temporary).catch(() => undefined);
   }
 }
 
-async function writeExclusive(path: string, content: string | Buffer, mode = 0o600): Promise<void> {
+async function writeExclusive(path: string, content: string | Buffer, mode = 0o600, sync = true): Promise<void> {
   const file = await open(path, 'wx', mode);
   try {
     try {
       await file.writeFile(content);
       if (process.platform !== 'win32') await file.chmod(mode);
-      await file.sync();
+      if (sync) await file.sync();
     } finally {
       await file.close();
     }

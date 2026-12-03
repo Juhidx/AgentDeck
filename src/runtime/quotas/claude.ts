@@ -106,7 +106,7 @@ export class ClaudeQuotaCollector implements SavedQuotaReader {
     const { request = fetch, curl = curlClaudeUsage, clock = Date.now } = this.options;
     const enabled = () => this.enabled();
     if (!enabled()) return noUsage;
-    const auth = object(object(await readClaudeCredentials(profile))?.claudeAiOauth);
+    const auth = object(object(await readClaudeCredentials(profile, { clock }))?.claudeAiOauth);
     const token = auth?.accessToken;
     const expiry = usageTimestamp(auth?.expiresAt);
     if (!enabled() || !validBearer(token) || (expiry && Date.parse(expiry) <= clock() + 60_000)) return noUsage;
@@ -164,7 +164,7 @@ async function readUsageEndpoint(token: string, request: typeof fetch,
       useCurl = true;
     }
     // Keep the method, endpoint, and account unchanged. Structured permission errors never reach this branch.
-    return curl(url, { ...headers, Accept: 'application/json', 'User-Agent': 'AgentDeck' });
+    return curl(url, { ...headers, Accept: 'application/json', 'User-Agent': 'AgentDeck' }, signal);
   }
   const result = await get(claudeGrantUsageUrl);
   return [400, 404, 422].includes(result.status) ? get(claudeUsageUrl) : result;

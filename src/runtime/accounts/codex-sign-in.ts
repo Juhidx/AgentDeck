@@ -29,7 +29,8 @@ export class CodexAccountSignIn {
     const directory = join(this.home, 'accounts', 'codex');
     let content: Buffer | undefined;
     try {
-      content = await withFileLock(join(directory, 'login.lock'), () => this.capture(directory, signal));
+      content = await withFileLock(join(directory, 'login.lock'), () => this.capture(directory, signal),
+        { verifyOwnerIdentity: true, sweepStaging: true });
     } catch (error) {
       if (error instanceof LockBusyError) throw new RuntimeError('Another AgentDeck window or command is signing in to Codex.');
       throw error;

@@ -1,16 +1,17 @@
 const assert = require('node:assert/strict');
+const { tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
 const { execFile } = require('node:child_process');
-const { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } = require('node:fs/promises');
+const { chmod, mkdir, readdir, readFile, rm, symlink, utimes, writeFile } = require('node:fs/promises');
 const { createServer } = require('node:http');
 const { once } = require('node:events');
-const { tmpdir } = require('node:os');
+
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { promisify } = require('node:util');
 const { AntigravityQuotaCollector, normalizeAntigravityQuota } = require('../dist/runtime/quotas/antigravity');
 const { AntigravityHubSource, readAntigravityStopIdentity } = require('../dist/runtime/sources/antigravity-source');
 const { antigravityHomes, antigravityTranscriptHomes } = require('../dist/runtime/paths');
-const { agyUsageInvocation } = require('../dist/runtime/sources/antigravity-cli');
+const { agyUsageInvocation, AntigravityCliQuotaSource } = require('../dist/runtime/sources/antigravity-cli');
 const { SessionTitleReader } = require('../dist/runtime/session-titles');
 const { readQuotaResets } = require('../dist/runtime/quota-resets');
 const { processDueQuotaResets } = require('../dist/runtime/quota-reset-watcher');
@@ -20,6 +21,15 @@ const now = Date.parse('2026-12-01T08:00:00Z');
 const unavailable = { provider: 'antigravity', status: 'unavailable' };
 const cli = join(__dirname, '../dist/runtime/cli.js');
 const run = promisify(execFile);
+
+test('Windows discovers an Antigravity CLI in a quoted PATH directory', { skip: process.platform !== 'win32' }, async t => {
+  const directory = await tempDirectory(t, 'AgentDeck quoted PATH ');
+  const binary = join(directory, 'agy.exe');
+  await writeFile(binary, 'fixture');
+  withEnvOverrides(t, { PATH: `"${directory}"` });
+  assert.equal(await new AntigravityCliQuotaSource().findBinary(), binary);
+});
+
 const fiveHourReset = '2026-12-01T11:00:00Z';
 const fixtureSummary = {
   response: {
@@ -38,8 +48,7 @@ const fixtureSummary = {
 };
 
 async function temporaryFixture(t) {
-  const root = await mkdtemp(join(tmpdir(), 'agentdeck-antigravity-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDirectory(t, 'agentdeck-antigravity-');
   return root;
 }
 
@@ -239,13 +248,17 @@ test('the opted-in CLI fallback reads structured usage from a temporary executab
   await writeFile(join(bin, 'usage.json'), payload);
   const windows = process.platform === 'win32';
   const executable = join(bin, windows ? 'agy.cmd' : 'agy');
-  await writeFile(executable, windows ? '@type "%~dp0usage.json"\r\n' : '#!/bin/sh\n/bin/cat "${0%/*}/usage.json"\n');
+  await writeFile(executable, windows ?
+    '@if defined NODE_OPTIONS exit /b 31\r\n@if defined ELECTRON_RUN_AS_NODE exit /b 32\r\n@type "%~dp0usage.json"\r\n' :
+    '#!/bin/sh\n[ -z "${NODE_OPTIONS-}" ] && [ -z "${ELECTRON_RUN_AS_NODE-}" ] || exit 31\n/bin/cat "${0%/*}/usage.json"\n');
   if (!windows) await chmod(executable, 0o700);
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PATH'));
   Object.assign(env, { PATH: bin, AGENTDECK_HOME: join(root, 'agentdeck'), ANTIGRAVITY_HOME: join(root, 'provider'), AGENTDECK_ANTIGRAVITY_CLI: '0' });
   const collect = () => run(process.execPath, [cli, 'quotas', 'antigravity'], { env, timeout: 10_000 });
   assert.deepEqual(JSON.parse((await collect()).stdout), unavailable);
   env.AGENTDECK_ANTIGRAVITY_CLI = '1';
+  env.NODE_OPTIONS = '--no-warnings';
+  env.ELECTRON_RUN_AS_NODE = '1';
   const snapshot = JSON.parse((await collect()).stdout);
   assert.equal(snapshot.source, 'cli');
   assert.equal(snapshot.windows[0].usedPercent, 40);
