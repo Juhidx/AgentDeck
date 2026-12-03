@@ -37,7 +37,7 @@ export type NativeHookProvider = Extract<ProviderDetails, { hooks: true }>['id']
 export type QuotaProvider = Extract<ProviderDetails, { quotas: true }>['id'];
 export type AntigravityQuotaPool = keyof typeof PROVIDER_CATALOG.antigravity.pools;
 
-function isLiveProvider(value: unknown): value is LiveProvider {
+export function isLiveProvider(value: unknown): value is LiveProvider {
   return typeof value === 'string' && Object.hasOwn(PROVIDER_CATALOG, value);
 }
 

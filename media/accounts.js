@@ -9,6 +9,8 @@ class AccountPanel {
   #signInAntigravity = document.getElementById('sign-in-antigravity');
   #importLegacy = document.getElementById('import-legacy');
   #detailsFeedback = document.getElementById('account-details-feedback');
+  #actionFeedback = document.getElementById('account-action-feedback');
+  #overviewFeedback = document.getElementById('refresh-feedback');
   #refresh = document.getElementById('accounts-refresh');
   #refreshFeedback = document.getElementById('accounts-refresh-feedback');
   #backups = document.getElementById('account-backups');
@@ -87,15 +89,22 @@ class AccountPanel {
     this.#refreshFeedback.textContent = '';
   }
 
-  refreshFinished(failed = false) {
+  refreshFinished(message = '') {
     const refreshed = this.#refresh.disabled;
     this.#refresh.disabled = false;
-    this.#refreshFeedback.textContent = failed ? 'Quota refresh failed. Try again.' : '';
+    this.#refreshFeedback.textContent = message;
     this.#showLock();
     if (refreshed && !this.#panel.hidden) this.#readDetails();
   }
 
   handle(message) {
+    if (message.type === 'ui:feedback') {
+      if (message.requestId && (message.requestId !== this.#readId || this.#panel.hidden)) return;
+      const target = this.#panel.hidden ? this.#overviewFeedback : this.#actionFeedback;
+      target.textContent = feedbackText(message);
+      target.hidden = false;
+      return;
+    }
     if (message.type === 'accounts:policySaved') {
       if (message.provider === this.#provider) this.#policyDirty = false;
       return;
@@ -135,6 +144,7 @@ class AccountPanel {
   #selectProvider(provider) {
     if (provider === this.#provider) return;
     this.#provider = provider;
+    this.#actionFeedback.hidden = true;
     this.#signIn.hidden = provider !== 'codex';
     this.#signInAntigravity.hidden = provider !== 'antigravity';
     this.#importLegacy.hidden = provider !== 'codex';
@@ -168,6 +178,7 @@ class AccountPanel {
 
   #sendAction(request) {
     this.#setBusy(true);
+    (this.#panel.hidden ? this.#overviewFeedback : this.#actionFeedback).hidden = true;
     this.#vscode.postMessage(request);
   }
 

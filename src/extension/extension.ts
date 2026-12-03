@@ -86,8 +86,8 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     return result;
   }, refreshSettings(), vscode.window.state.focused);
-  const onRefreshFailure = () => {
-    if (!disposed) dashboard.refreshFailed();
+  const onRefreshFailure = (error: unknown) => {
+    if (!disposed) dashboard.refreshFailed(error);
   };
   const accounts: AccountManager = new AccountManager(vaults, () => scheduler.refreshAfterCurrent(), message => {
     if (!disposed) dashboard.publishAccountMessage(message);

@@ -1,0 +1,52 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { parseWebviewMessage } = require('../dist/shared/rpc');
+const { RuntimeError } = require('../dist/runtime/files');
+const { errorFeedback } = require('../dist/extension/ui-feedback');
+
+test('sidebar requests use a discriminator and validate payloads before dispatch', () => {
+  const ready = { type: 'ready' };
+  assert.deepEqual(parseWebviewMessage(ready), ready);
+  assert.deepEqual(parseWebviewMessage({ ...ready, tab: 'live' }), { ...ready, tab: 'live' });
+  for (const message of ['ready', 'copilot-sign-in', null, [], { provider: 'codex' },
+    { type: 'ready', tab: 'unknown' },
+    { type: 'tab:select', tab: 'analytics' }, { type: 'alerts:saveSettings', settings: { sound: 1 } },
+    { type: 'alerts:saveSettings', settings: { minimumDurationSeconds: 3601 } },
+    { type: 'alerts:saveSettings', settings: { relayJob: true } }]) {
+    assert.equal(parseWebviewMessage(message), undefined);
+  }
+  const settings = { type: 'alerts:saveSettings', settings: { sound: true, minimumDurationSeconds: 5 } };
+  assert.deepEqual(parseWebviewMessage(settings), settings);
+
+  const dismiss = { type: 'live:dismissSession', provider: 'shell', sessionId: 'fleet:one', lastOccurredAt: '2026-12-01T10:00:00Z' };
+  assert.deepEqual(parseWebviewMessage(dismiss), dismiss);
+  for (const update of [{ provider: 'constructor' }, { sessionId: 'private/path' }, { lastOccurredAt: 'recently' }]) {
+    assert.equal(parseWebviewMessage({ ...dismiss, ...update }), undefined);
+  }
+});
+
+test('account RPC projection protects provider scope and drops extra fields', () => {
+  const read = { type: 'accounts:read', provider: 'codex', requestId: '00000000-0000-4000-8000-000000000001' };
+  assert.deepEqual(parseWebviewMessage({ ...read, label: 'ignore' }), read);
+  assert.equal(parseWebviewMessage({ ...read, requestId: '-'.repeat(36) }), undefined);
+  const policy = { type: 'accounts:patchPolicy', provider: 'claude',
+    settings: { enabled: true, weeklyRemainingThreshold: 5, fiveHourRemainingThreshold: null, lockDurationMinutes: 30 } };
+  assert.deepEqual(parseWebviewMessage(policy), policy);
+  assert.equal(parseWebviewMessage({ ...policy, settings: { ...policy.settings, codexBackgroundTokenRefresh: true } }), undefined);
+  assert.equal(parseWebviewMessage({ type: 'accounts:action', provider: 'antigravity', action: 'backup' }), undefined);
+  const restore = { type: 'accounts:action', provider: 'codex', action: 'restore', backupId: '20260228T210000Z-000000000001' };
+  assert.deepEqual(parseWebviewMessage(restore), restore);
+  assert.equal(parseWebviewMessage({ ...restore, backupId: '20260230T210000Z-000000000001' }), undefined);
+});
+
+test('feedback carries safe runtime detail and error codes without filesystem paths', () => {
+  const path = String.raw`C:\Users\fixture\private\alerts.json`;
+  const osError = Object.assign(new Error(`Access denied to ${path}`), { code: 'EACCES' });
+  const expected = { type: 'ui:feedback', scope: 'alerts:settings', level: 'error', message: 'Save failed.', code: 'EACCES' };
+  assert.deepEqual(errorFeedback('alerts:settings', 'Save failed.', osError), expected);
+  assert.equal(errorFeedback('alerts:settings', 'Save failed.', new RuntimeError(`Access failed at ${path}`)).message, 'Save failed.');
+  assert.equal(errorFeedback('accounts', 'Save failed.', new RuntimeError('Use a shorter label.')).message,
+    'Save failed. Use a shorter label.');
+  assert.equal(errorFeedback('accounts', 'Save failed.', new RuntimeError('Account owner@example.test uses Bearer abc-def-token.')).message,
+    'Save failed. Account [email] uses [redacted]');
+});

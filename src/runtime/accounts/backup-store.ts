@@ -1,13 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { lstat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { AccountBackupSummary, MultiAccountProvider } from '../../shared/accounts';
+import { AccountBackupSummary, describeAccountBackup, MultiAccountProvider } from '../../shared/accounts';
 import { errorCode, localDirectory, RuntimeError, writeAtomically } from '../files';
 import { credentialFileLimit } from './credentials';
 import { accountDirectory, readAccountFile } from './private-files';
 
 const backupLimit = 10;
-const backupIdFormat = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-[a-f\d]{12}$/;
 
 export class CredentialBackupStore {
   private readonly directory: string;
@@ -26,7 +25,7 @@ export class CredentialBackupStore {
   }
 
   async read(id: string): Promise<Buffer> {
-    if (!describeBackup(id)) throw new RuntimeError('Invalid account backup ID.');
+    if (!describeAccountBackup(id)) throw new RuntimeError('Invalid account backup ID.');
     const exists = await accountDirectory(this.home, ['accounts', this.provider, 'backups']);
     const content = exists ? await readAccountFile(this.path(id), credentialFileLimit, true) : undefined;
     if (!content) throw new RuntimeError('No account backup matches that ID.');
@@ -66,7 +65,7 @@ export class CredentialBackupStore {
     const results: Array<{ summary: AccountBackupSummary; modified: number }> = [];
     for (const entry of await localDirectory(this.directory)) {
       if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-      const summary = describeBackup(entry.name.slice(0, -5));
+      const summary = describeAccountBackup(entry.name.slice(0, -5));
       if (!summary) continue;
       const info = await lstat(join(this.directory, entry.name)).catch(error => {
         if (errorCode(error) !== 'ENOENT') throw error;
@@ -80,17 +79,4 @@ export class CredentialBackupStore {
   private path(id: string): string {
     return join(this.directory, `${id}.json`);
   }
-}
-
-export function isAccountBackupId(value: unknown): value is string {
-  return typeof value === 'string' && describeBackup(value) !== undefined;
-}
-
-function describeBackup(backupId: string): AccountBackupSummary | undefined {
-  const parts = backupIdFormat.exec(backupId);
-  if (!parts) return;
-  const [, year, month, day, hour, minute, second] = parts;
-  const createdAt = `${year}-${month}-${day}T${hour}:${minute}:${second}.000Z`;
-  const millis = Date.parse(createdAt);
-  if (Number.isFinite(millis) && new Date(millis).toISOString() === createdAt) return { backupId, createdAt };
 }

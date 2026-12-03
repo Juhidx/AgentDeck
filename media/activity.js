@@ -1,4 +1,4 @@
-(() => {
+const dashboardActivity = (() => {
   const liveList = document.getElementById('live-sessions');
   const liveFeedback = document.getElementById('live-feedback');
   const liveFilter = document.getElementById('live-filter');
@@ -359,7 +359,7 @@
     for (const button of liveFilter.querySelectorAll('button')) button.setAttribute('aria-pressed', String(button === selected));
     renderLive();
   });
-  titleSettings.addEventListener('click', () => vscode.postMessage('title-settings'));
+  titleSettings.addEventListener('click', () => vscode.postMessage({ type: 'live:titleSettings' }));
   historyFilter.addEventListener('change', renderHistory);
   settingsForm.addEventListener('input', event => {
     if (!settingsLoaded || saving) return;
@@ -378,42 +378,62 @@
     saving = true;
     saveButton.disabled = true;
     for (const field of settingsForm.querySelectorAll('input')) field.disabled = true;
-    vscode.postMessage({ type: 'save-alert-settings', settings });
+    vscode.postMessage({ type: 'alerts:saveSettings', settings });
   });
 
-  window.addEventListener('message', ({ data }) => {
-    if (data?.type === 'live') {
-      liveFeedback.hidden = true;
-      sessions = data.rows;
-      liveTree = data.tree;
-      renderLive();
-      showProviderActivity(cursorActivity, 'cursor');
-      showProviderActivity(kimiActivity, 'kimi');
-    } else if (data?.type === 'live-dismiss-error') {
-      liveFeedback.textContent = 'Could not remove the session row.';
-      liveFeedback.hidden = false;
-    } else if (data?.type === 'clear-titles') {
-      sessions = sessions.map(({ displayTitle, ...row }) => row);
-      renderLive();
-    } else if (data?.type === 'alerts') {
-      history = data.snapshot.history;
-      showSettings(data.snapshot.settings);
-      renderHistory();
-    } else if (data?.type === 'alert-settings-saved' || data?.type === 'alert-settings-error') {
-      saving = false;
-      for (const field of settingsForm.querySelectorAll('input')) field.disabled = false;
-      if (data.type === 'alert-settings-saved') {
-        changedSettings.clear();
-        showSettings(data.settings);
-        feedback.textContent = 'Saved.';
-      } else {
+  function finishSaving() {
+    saving = false;
+    for (const field of settingsForm.querySelectorAll('input')) field.disabled = false;
+  }
+
+  function handleFeedback(message) {
+    switch (message.scope) {
+      case 'live':
+      case 'live:dismissSession':
+        liveFeedback.textContent = feedbackText(message);
+        liveFeedback.hidden = false;
+        break;
+      case 'alerts':
+        historyList.textContent = feedbackText(message);
+        break;
+      case 'alerts:settings':
+        finishSaving();
         saveButton.disabled = false;
-        feedback.textContent = 'Could not save alert settings.';
-      }
-    } else if (data?.type === 'live-error') {
-      liveList.textContent = 'Could not read local events.';
-    } else if (data?.type === 'alerts-error') {
-      historyList.textContent = 'Could not read alert history.';
+        feedback.textContent = feedbackText(message);
+        break;
     }
-  });
+  }
+
+  return {
+    handle(message) {
+      switch (message.type) {
+        case 'live:update':
+          liveFeedback.hidden = true;
+          sessions = message.rows;
+          liveTree = message.tree;
+          renderLive();
+          showProviderActivity(cursorActivity, 'cursor');
+          showProviderActivity(kimiActivity, 'kimi');
+          break;
+        case 'live:clearTitles':
+          sessions = sessions.map(({ displayTitle, ...row }) => row);
+          renderLive();
+          break;
+        case 'alerts:update':
+          history = message.snapshot.history;
+          showSettings(message.snapshot.settings);
+          renderHistory();
+          break;
+        case 'alerts:settingsSaved':
+          finishSaving();
+          changedSettings.clear();
+          showSettings(message.settings);
+          feedback.textContent = 'Saved.';
+          break;
+        case 'ui:feedback':
+          handleFeedback(message);
+          break;
+      }
+    },
+  };
 })();

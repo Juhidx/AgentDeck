@@ -151,11 +151,11 @@ async function verifyExtension() {
   if (restoreActivity) {
     try {
       for (let attempt = 0; attempt < 40; attempt++) {
-        if (messages.some(message => message.type === 'live') && messages.some(message => message.type === 'alerts')) break;
+        if (messages.some(message => message.type === 'live:update') && messages.some(message => message.type === 'alerts:update')) break;
         await setTimeout(150);
       }
-      const live = messages.find(message => message.type === 'live');
-      const alerts = messages.find(message => message.type === 'alerts');
+      const live = messages.find(message => message.type === 'live:update');
+      const alerts = messages.find(message => message.type === 'alerts:update');
       assert.ok(live?.rows.some(row => row.sessionId === 'view-smoke' && row.status === 'finished'));
       assert.ok(alerts?.snapshot.history.some(record => record.event.sessionId === 'view-smoke'));
       console.log('AgentDeck webview received Live sessions and Alerts history from the packaged runtime.');
@@ -188,7 +188,7 @@ async function verifyExtension() {
           activityPanel.selectTab('live');
           let found;
           for (let attempt = 0; attempt < 40; attempt++) {
-            const message = messages.findLast(message => message.type === 'live');
+            const message = messages.findLast(message => message.type === 'live:update');
             found = message?.rows.find(row => row.sessionId === 'view-smoke')?.displayTitle;
             if (found) break;
             await setTimeout(150);
@@ -308,7 +308,7 @@ async function verifyLiveSources(extension, codexContext) {
       wrapped.add(this);
       const send = this.send;
       this.send = message => {
-        if (message.type === 'live') {
+        if (message.type === 'live:update') {
           live = message.rows;
           liveTree = message.tree;
         }
@@ -812,7 +812,14 @@ async function verifyAccountPanel(extension, provider, authPath) {
   assert.match(view.webview.html, /id="sign-in-codex"/);
   assert.match(view.webview.html, /name="codexDesktopRestart"/);
   assert.match(view.webview.html, /name="codexBackgroundTokenRefresh"/);
+  const cached = { provider: 'codex', status: 'no-data' };
+  dashboard.update(cached);
   receive('ready');
+  receive({ type: 'accounts:read', provider, requestId: randomUUID() });
+  assert.equal(pending, undefined);
+  assert.deepEqual(updates, []);
+  receive({ type: 'ready' });
+  assert.deepEqual(updates[0], { type: 'quotas:profile', snapshot: { ...cached, pace: {} } });
   const send = async request => {
     receive({ provider, ...request });
     await pending;
@@ -833,6 +840,7 @@ async function verifyAccountPanel(extension, provider, authPath) {
     const initial = await read();
     await action('restore', { backupId: '../invalid' });
     assert.deepEqual(updates.at(-1), { type: 'accounts:busy', busy: false });
+    assert.deepEqual(updates.at(-2), { type: 'ui:feedback', scope: 'accounts', level: 'error', message: 'Invalid account request.' });
     await action('backup');
     const backedUp = await read();
     const backup = backedUp.backups.find(candidate => !initial.backups.some(row => row.backupId === candidate.backupId));

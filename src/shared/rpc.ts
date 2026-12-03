@@ -1,0 +1,152 @@
+import { AccountBackupSummary, AccountSummary, AccountSwitchRequest, AutoSwitchPolicy, AutoSwitchSettings,
+  FileAccountProvider, isAccountBackupId, isSavedAccountId, MultiAccountProvider, multiAccountProviders,
+  readAutoSwitchSettings } from './accounts';
+import { AlertSettings, AlertSnapshot, parseAlertSettingsPatch } from './alerts';
+import { eventIdentifier } from './events';
+import { LiveTreeNode } from './live-tree';
+import { isLiveProvider, LiveProvider } from './providers';
+import { AccountQuotaCardSnapshot, QuotaPace, UsageQuotaSnapshot } from './quotas';
+import { LiveSession } from './sessions';
+import { object } from './validation';
+
+export type SidebarTab = 'quotas' | 'live' | 'alerts' | 'relay';
+export type LiveRow = LiveSession & { dismissibleAt: number };
+export type ContextTitleProvider = 'codex' | 'antigravity';
+export type DashboardQuota = UsageQuotaSnapshot & { pace?: Partial<Record<string, QuotaPace>> };
+
+export interface LiveDismissRequest {
+  type: 'live:dismissSession';
+  provider: LiveProvider;
+  sessionId: string;
+  lastOccurredAt: string;
+}
+
+export type AccountPanelRequest =
+  | { type: 'accounts:read'; provider: MultiAccountProvider; requestId: string }
+  | ({ type: 'accounts:action'; action: 'switch' } & AccountSwitchRequest)
+  | { type: 'accounts:action'; action: 'importCurrent'; provider: MultiAccountProvider }
+  | { type: 'accounts:action'; action: 'backup' | 'lock' | 'unlock'; provider: FileAccountProvider }
+  | { type: 'accounts:action'; action: 'signIn' | 'importLegacy'; provider: 'codex' }
+  | { type: 'accounts:action'; action: 'signInAntigravity'; provider: 'antigravity' }
+  | { type: 'accounts:action'; action: 'restore'; provider: FileAccountProvider; backupId: string }
+  | { type: 'accounts:patchPolicy'; provider: FileAccountProvider; settings: AutoSwitchSettings };
+
+export type WebviewToExtension =
+  | { type: 'ready'; tab?: SidebarTab }
+  | { type: 'quotas:refresh' }
+  | { type: 'copilot:signIn' }
+  | { type: 'live:titleSettings' }
+  | { type: 'tab:select'; tab: SidebarTab }
+  | { type: 'alerts:saveSettings'; settings: Partial<AlertSettings> }
+  | LiveDismissRequest
+  | AccountPanelRequest;
+
+export interface UiFeedback<Scope extends FeedbackScope = FeedbackScope> {
+  type: 'ui:feedback';
+  scope: Scope;
+  level: 'info' | 'warn' | 'error';
+  message: string;
+  code?: string;
+}
+
+export type ActivityFeedbackScope = 'live' | 'live:dismissSession' | 'alerts' | 'alerts:settings';
+export type FeedbackScope = ActivityFeedbackScope | 'quotas' | 'accounts' | 'copilot';
+
+export type ActivityMessage =
+  | { type: 'live:update'; rows: LiveRow[]; tree: LiveTreeNode[] }
+  | { type: 'alerts:update'; snapshot: AlertSnapshot }
+  | { type: 'alerts:settingsSaved'; settings: AlertSettings }
+  | { type: 'live:clearTitles' }
+  | UiFeedback<ActivityFeedbackScope>;
+
+export type AccountPanelMessage =
+  | ({ type: 'accounts:details'; provider: MultiAccountProvider; requestId: string } & (
+    { status: 'available'; accounts: AccountSummary[]; backups: AccountBackupSummary[];
+      policy: AutoSwitchPolicy; lockUntil?: string; autoSwitchBlock?: string } |
+    { status: 'unavailable' }
+  ))
+  | { type: 'accounts:busy'; busy: boolean }
+  | { type: 'accounts:changed' | 'accounts:policySaved'; provider: FileAccountProvider }
+  | (UiFeedback<'accounts'> & { requestId?: string });
+
+export interface SavedQuotasUpdate {
+  type: 'quotas:update';
+  cards: (AccountQuotaCardSnapshot & { pace?: DashboardQuota['pace'] })[];
+  updatedAt: string;
+}
+
+export type ExtensionToWebview =
+  | { type: 'quotas:profile'; snapshot: DashboardQuota }
+  | { type: 'quotas:contextTitles'; provider: ContextTitleProvider; titles: Record<string, string> }
+  | SavedQuotasUpdate
+  | ActivityMessage
+  | AccountPanelMessage
+  | UiFeedback<'quotas' | 'copilot'>;
+
+export function parseWebviewMessage(input: unknown): WebviewToExtension | undefined {
+  const value = object(input);
+  if (!value) return;
+  switch (value.type) {
+    case 'ready':
+      if (value.tab === undefined) return { type: value.type };
+      if (isSidebarTab(value.tab)) return { type: value.type, tab: value.tab };
+      return;
+    case 'quotas:refresh':
+    case 'copilot:signIn':
+    case 'live:titleSettings':
+      return { type: value.type };
+    case 'tab:select':
+      if (isSidebarTab(value.tab)) return { type: value.type, tab: value.tab };
+      return;
+    case 'alerts:saveSettings': {
+      const { patch, issue } = parseAlertSettingsPatch(value.settings);
+      if (!issue) return { type: value.type, settings: patch };
+      return;
+    }
+    case 'live:dismissSession': {
+      const { provider, lastOccurredAt } = value;
+      const sessionId = eventIdentifier(value.sessionId);
+      if (sessionId && isLiveProvider(provider) && typeof lastOccurredAt === 'string' &&
+          lastOccurredAt.length <= 64 && Number.isFinite(Date.parse(lastOccurredAt))) {
+        return { type: value.type, provider, sessionId, lastOccurredAt };
+      }
+      return;
+    }
+    case 'accounts:action':
+    case 'accounts:read':
+    case 'accounts:patchPolicy':
+      return parseAccountPanelRequest(value);
+  }
+}
+
+function isSidebarTab(value: unknown): value is SidebarTab {
+  return value === 'quotas' || value === 'live' || value === 'alerts' || value === 'relay';
+}
+
+export function parseAccountPanelRequest(input: unknown): AccountPanelRequest | undefined {
+  const value = object(input);
+  const provider = multiAccountProviders.find(candidate => candidate === value?.provider);
+  if (!value || !provider) return;
+  if (value.type === 'accounts:read' && typeof value.requestId === 'string' &&
+      /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value.requestId)) {
+    return { type: value.type, provider, requestId: value.requestId };
+  }
+  if (value.type === 'accounts:patchPolicy' && provider !== 'antigravity') {
+    const settings = readAutoSwitchSettings(value.settings);
+    if (settings && (provider === 'codex' ||
+        (settings.codexDesktopRestart === undefined && settings.codexBackgroundTokenRefresh === undefined))) {
+      return { type: value.type, provider, settings };
+    }
+  }
+  if (value.type !== 'accounts:action') return;
+  const { action } = value;
+  if (action === 'switch' && isSavedAccountId(value.accountId)) return { type: value.type, action, provider, accountId: value.accountId };
+  if (action === 'importCurrent') return { type: value.type, action, provider };
+  if (provider === 'antigravity') {
+    if (action === 'signInAntigravity') return { type: value.type, action, provider };
+    return;
+  }
+  if (action === 'restore' && isAccountBackupId(value.backupId)) return { type: value.type, action, provider, backupId: value.backupId };
+  if ((action === 'signIn' || action === 'importLegacy') && provider === 'codex') return { type: value.type, action, provider };
+  if (action === 'backup' || action === 'lock' || action === 'unlock') return { type: value.type, action, provider };
+}

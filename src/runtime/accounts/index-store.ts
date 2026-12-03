@@ -1,6 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { AccountSummary, AutoSwitchPolicy, isDesktopRestartMode, MultiAccountProvider, ProviderAccountsState } from '../../shared/accounts';
+import { AccountSummary, AutoSwitchPolicy, isDesktopRestartMode, isSavedAccountId, MultiAccountProvider, ProviderAccountsState } from '../../shared/accounts';
 import { json, object, quarantineCorruptFile, RuntimeError, writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
 import { redactCredentials } from '../private-text';
@@ -177,10 +177,6 @@ function parseState(value: Record<string, unknown> | undefined, provider: MultiA
     schemaVersion: 1, provider, policy, ...(lockUntil && { lockUntil }), ...(activeAccountId && { activeAccountId }),
     accounts: accounts.map(account => ({ ...account, isActive: account.accountId === activeAccountId })),
   };
-}
-
-export function isSavedAccountId(value: unknown): value is string {
-  return typeof value === 'string' && /^acct_[a-z\d_-]{1,90}$/.test(value);
 }
 
 export function identityFor(key: Buffer, identity: string): string {

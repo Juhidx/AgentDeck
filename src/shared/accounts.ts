@@ -1,4 +1,5 @@
 import { PROVIDER_CATALOG } from './providers';
+import { object, percentage } from './validation';
 
 export type DesktopRestartMode = 'off' | 'manual' | 'auto';
 
@@ -26,6 +27,25 @@ export interface AutoSwitchSettings {
   lockDurationMinutes: number;
   codexDesktopRestart?: DesktopRestartMode;
   codexBackgroundTokenRefresh?: boolean;
+}
+
+export function readAutoSwitchSettings(value: unknown): AutoSwitchSettings | undefined {
+  const settings = object(value);
+  if (!settings) return;
+  const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes,
+    codexDesktopRestart, codexBackgroundTokenRefresh } = settings;
+  if (typeof enabled !== 'boolean' || !percentage(weeklyRemainingThreshold) ||
+      (fiveHourRemainingThreshold !== null && !percentage(fiveHourRemainingThreshold)) ||
+      typeof lockDurationMinutes !== 'number' || !Number.isSafeInteger(lockDurationMinutes) || lockDurationMinutes < 0 ||
+      (codexDesktopRestart !== undefined && !isDesktopRestartMode(codexDesktopRestart)) ||
+      (codexBackgroundTokenRefresh !== undefined && typeof codexBackgroundTokenRefresh !== 'boolean')) return;
+  return { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes,
+    ...(codexDesktopRestart && { codexDesktopRestart }),
+    ...(codexBackgroundTokenRefresh !== undefined && { codexBackgroundTokenRefresh }) };
+}
+
+export function isSavedAccountId(value: unknown): value is string {
+  return typeof value === 'string' && /^acct_[a-z\d_-]{1,90}$/.test(value);
 }
 
 export interface AccountSummary {
@@ -66,33 +86,23 @@ export interface AccountSwitchRequest {
   accountId: string;
 }
 
-export type AccountPanelRequest =
-  | { type: 'accounts:read'; provider: MultiAccountProvider; requestId: string }
-  | ({ type: 'accounts:action'; action: 'switch' } & AccountSwitchRequest)
-  | { type: 'accounts:action'; action: 'importCurrent'; provider: MultiAccountProvider }
-  | { type: 'accounts:action'; action: 'backup'; provider: FileAccountProvider }
-  | { type: 'accounts:action'; action: 'signIn' | 'importLegacy'; provider: 'codex' }
-  | { type: 'accounts:action'; action: 'signInAntigravity'; provider: 'antigravity' }
-  | { type: 'accounts:action'; action: 'restore'; provider: FileAccountProvider; backupId: string }
-  | { type: 'accounts:action'; action: 'lock' | 'unlock'; provider: FileAccountProvider }
-  | { type: 'accounts:patchPolicy'; provider: FileAccountProvider; settings: AutoSwitchSettings };
-
-export type AccountPanelUpdate = {
-  type: 'accounts:details';
-  provider: MultiAccountProvider;
-  requestId: string;
-} & (
-  | { status: 'available'; accounts: AccountSummary[]; backups: AccountBackupSummary[];
-    policy: AutoSwitchPolicy; lockUntil?: string; autoSwitchBlock?: string }
-  | { status: 'unavailable' }
-);
-
-export type AccountPanelMessage = AccountPanelUpdate | { type: 'accounts:busy'; busy: boolean }
-  | { type: 'accounts:changed' | 'accounts:policySaved'; provider: FileAccountProvider };
-
 export interface AccountBackupSummary {
   backupId: string;
   createdAt: string;
+}
+
+export function describeAccountBackup(value: unknown): AccountBackupSummary | undefined {
+  if (typeof value !== 'string') return;
+  const parts = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-[a-f\d]{12}$/.exec(value);
+  if (!parts) return;
+  const [, year, month, day, hour, minute, second] = parts;
+  const createdAt = `${year}-${month}-${day}T${hour}:${minute}:${second}.000Z`;
+  const millis = Date.parse(createdAt);
+  if (Number.isFinite(millis) && new Date(millis).toISOString() === createdAt) return { backupId: value, createdAt };
+}
+
+export function isAccountBackupId(value: unknown): value is string {
+  return describeAccountBackup(value) !== undefined;
 }
 
 export interface AccountRestoreResult {

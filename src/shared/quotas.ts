@@ -123,12 +123,6 @@ export interface QuotaRefreshResult {
   accounts: AccountQuotaCardSnapshot[];
 }
 
-export interface SavedQuotasUpdate {
-  type: 'quotas:update';
-  cards: (AccountQuotaCardSnapshot & { pace?: Partial<Record<string, QuotaPace>> })[];
-  updatedAt: string;
-}
-
 export interface QuotaSample {
   kind: QuotaWindow['kind'];
   durationMinutes: number;

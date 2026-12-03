@@ -1,16 +1,16 @@
 import * as vscode from 'vscode';
-import { readAutoSwitchSettings } from '../runtime/accounts/auto-switch-policy';
-import { isAccountBackupId } from '../runtime/accounts/backup-store';
 import { CodexDesktopRestart, desktopRestartIssue } from '../runtime/accounts/codex-desktop';
 import { CodexAccountSignIn } from '../runtime/accounts/codex-sign-in';
-import { accountLabel, isSavedAccountId } from '../runtime/accounts/index-store';
+import { accountLabel } from '../runtime/accounts/index-store';
 import { importLegacyCodexAccounts } from '../runtime/accounts/legacy-codex';
 import { AccountVaultRegistry } from '../runtime/accounts/registry';
 import { AccountVault } from '../runtime/accounts/vault';
 import { object, RuntimeError } from '../runtime/files';
-import { AccountPanelMessage, AccountPanelRequest, AccountSwitchRequest, AccountSwitchResult,
-  FileAccountProvider, MultiAccountProvider, multiAccountProviders } from '../shared/accounts';
+import { AccountSwitchRequest, AccountSwitchResult, FileAccountProvider, isSavedAccountId,
+  MultiAccountProvider, multiAccountProviders } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
+import { AccountPanelMessage, parseAccountPanelRequest } from '../shared/rpc';
+import { errorFeedback } from './ui-feedback';
 
 type AccountDialogs = Pick<typeof vscode.window, 'showInputBox' | 'showOpenDialog' | 'showQuickPick' | 'showInformationMessage' |
   'showWarningMessage' | 'showErrorMessage' | 'withProgress'>;
@@ -38,7 +38,7 @@ export class AccountManager implements vscode.Disposable {
   }
 
   async handle(input: unknown): Promise<void> {
-    const request = readPanelRequest(input);
+    const request = parseAccountPanelRequest(input);
     if (!request) {
       this.publish({ type: 'accounts:busy', busy: this.busy });
       return;
@@ -166,8 +166,11 @@ export class AccountManager implements vscode.Disposable {
     try {
       return await operation();
     } catch (error) {
-      const details = error instanceof RuntimeError ? ` ${error.message}` : '';
-      if (!this.lifetime.signal.aborted) void this.dialogs.showErrorMessage(`AgentDeck could not ${failure}.${details}`);
+      if (!this.lifetime.signal.aborted) {
+        const feedback = errorFeedback('accounts', `AgentDeck could not ${failure}.`, error);
+        this.publish(feedback);
+        void this.dialogs.showErrorMessage(feedback.message);
+      }
       return undefined;
     } finally {
       this.busy = false;
@@ -248,8 +251,9 @@ export class AccountManager implements vscode.Disposable {
         ...identified, status: 'available', accounts: state.accounts, backups, policy: state.policy,
         ...(state.lockUntil && { lockUntil: state.lockUntil }), ...(block && { autoSwitchBlock: block }),
       });
-    } catch {
+    } catch (error) {
       this.publish({ ...identified, status: 'unavailable' });
+      this.publish({ ...errorFeedback('accounts', 'Could not read saved accounts.', error), requestId });
     }
   }
 
@@ -322,35 +326,6 @@ function readSwitchRequest(input: unknown): AccountSwitchRequest {
     throw new RuntimeError('Select a saved provider account.');
   }
   return { provider, accountId: value.accountId };
-}
-
-function readPanelRequest(input: unknown): AccountPanelRequest | undefined {
-  const value = object(input);
-  const provider = multiAccountProviders.find(candidate => candidate === value?.provider);
-  if (!value || !provider) return;
-  if (value.type === 'accounts:read' && typeof value.requestId === 'string' && /^[a-f\d-]{36}$/.test(value.requestId)) {
-    return { type: value.type, provider, requestId: value.requestId };
-  }
-  if (value.type === 'accounts:patchPolicy' && provider !== 'antigravity') {
-    const settings = readAutoSwitchSettings(value.settings);
-    if (settings && (provider === 'codex' ||
-        (settings.codexDesktopRestart === undefined && settings.codexBackgroundTokenRefresh === undefined))) {
-      return { type: value.type, provider, settings };
-    }
-  }
-  if (value.type !== 'accounts:action') return;
-  const { action } = value;
-  if (action === 'switch' && isSavedAccountId(value.accountId)) return { type: value.type, action, provider, accountId: value.accountId };
-  if (action === 'importCurrent') return { type: value.type, action, provider };
-  if (provider === 'antigravity') {
-    if (action === 'signInAntigravity') return { type: value.type, action, provider };
-    return;
-  }
-  if (action === 'restore' && isAccountBackupId(value.backupId)) return { type: value.type, action, provider, backupId: value.backupId };
-  if ((action === 'signIn' || action === 'importLegacy') && provider === 'codex') return { type: value.type, action, provider };
-  if (action === 'backup' || action === 'lock' || action === 'unlock') {
-    return { type: value.type, action, provider };
-  }
 }
 
 export function autoSwitchBlock(provider: FileAccountProvider): string | undefined {

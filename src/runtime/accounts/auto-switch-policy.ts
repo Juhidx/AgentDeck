@@ -1,25 +1,10 @@
-import { AutoSwitchPolicy, AutoSwitchSettings, isDesktopRestartMode } from '../../shared/accounts';
+import { AutoSwitchPolicy } from '../../shared/accounts';
 import { AccountQuotaCardSnapshot, QuotaResetWindow, resetWindow } from '../../shared/quotas';
-import { object } from '../files';
+import { percentage } from '../../shared/validation';
 
 const quotaFreshnessMs = 5 * 60_000;
 const limitWindows = ['weekly', 'five-hour'] as const;
 type RemainingQuota = Partial<Record<QuotaResetWindow, number>>;
-
-export function readAutoSwitchSettings(value: unknown): AutoSwitchSettings | undefined {
-  const settings = object(value);
-  if (!settings) return;
-  const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes, codexDesktopRestart } = settings;
-  const { codexBackgroundTokenRefresh } = settings;
-  if (typeof enabled !== 'boolean' || !percentage(weeklyRemainingThreshold) ||
-      (fiveHourRemainingThreshold !== null && !percentage(fiveHourRemainingThreshold)) ||
-      typeof lockDurationMinutes !== 'number' || !Number.isSafeInteger(lockDurationMinutes) || lockDurationMinutes < 0 ||
-      (codexDesktopRestart !== undefined && !isDesktopRestartMode(codexDesktopRestart)) ||
-      (codexBackgroundTokenRefresh !== undefined && typeof codexBackgroundTokenRefresh !== 'boolean')) return;
-  return { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes,
-    ...(codexDesktopRestart && { codexDesktopRestart }),
-    ...(codexBackgroundTokenRefresh !== undefined && { codexBackgroundTokenRefresh }) };
-}
 
 export function chooseAutoSwitchAccount(cards: readonly AccountQuotaCardSnapshot[], activeId: string,
   policy: AutoSwitchPolicy, now: number): string | undefined {
@@ -63,10 +48,6 @@ function remainingQuota(card: AccountQuotaCardSnapshot, now: number): RemainingQ
     }
   }
   return result;
-}
-
-function percentage(value: unknown): value is number {
-  return typeof value === 'number' && value >= 0 && value <= 100;
 }
 
 function remainingOrUnknown(remaining: number | undefined): number {

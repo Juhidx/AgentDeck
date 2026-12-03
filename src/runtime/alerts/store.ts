@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { alertCategory, AlertDelivery, AlertRecord, AlertSettings, AlertSnapshot } from '../../shared/alerts';
+import { alertCategory, AlertDelivery, AlertRecord, AlertSettings, AlertSnapshot, parseAlertSettingsPatch } from '../../shared/alerts';
 import { eventIdentifier, isProvider } from '../../shared/events';
 import { isAntigravityQuotaPool } from '../../shared/quotas';
 import { json, object, RuntimeError, writeAtomically } from '../files';
@@ -58,7 +58,7 @@ function parseStoredAlerts(value: unknown): StoredAlerts | undefined {
   if (!state || !Array.isArray(state.history)) return;
   const history = state.history.filter(isAlertRecord).slice(0, historyLimit).map(sanitizedAlert);
   const lowQuotaCycles = Array.isArray(state.lowQuotaCycles) ? state.lowQuotaCycles.filter(isLowQuotaCycle).slice(0, lowQuotaCycleLimit) : [];
-  const settings = { ...defaults, ...settingsPatch(state.settings, false) };
+  const settings = { ...defaults, ...parseAlertSettingsPatch(state.settings, false).patch };
   const unknownSettings = Object.fromEntries(Object.entries(object(state.settings) ?? {}).filter(([key]) => !Object.hasOwn(defaults, key)));
   return { settings, history, lowQuotaCycles, unknownSettings };
 }
@@ -139,37 +139,13 @@ function isSwitchLabel(value: unknown): boolean {
 }
 
 export async function updateAlertSettings(update: unknown, home = agentDeckHome()): Promise<AlertSettings> {
-  const patch = settingsPatch(update);
+  const { patch, issue } = parseAlertSettingsPatch(update);
+  if (issue) throw new RuntimeError(issue);
   return editAlerts(home, async state => {
     if (Object.keys(patch).length === 0) return { value: state.settings, changed: false };
     state.settings = { ...state.settings, ...patch };
     return { value: state.settings, changed: true };
   });
-}
-
-function settingsPatch(input: unknown, strict = true): Partial<AlertSettings> {
-  const values = object(input);
-  if (!values && strict) throw new RuntimeError('Expected an object containing alert settings.');
-  const patch: Partial<AlertSettings> = {};
-  for (const [key, value] of Object.entries(values ?? {})) {
-    if (key === 'minimumDurationSeconds') {
-      if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 3600) {
-        if (strict) throw new RuntimeError('Minimum turn duration must be a whole number from 0 to 3600 seconds.');
-        continue;
-      }
-      patch[key] = value;
-    } else if (key === 'desktopEnabled' || key === 'muted' || key === 'sound' || key === 'suppressWhenEditorFocused' ||
-      key === 'completion' || key === 'input' || key === 'failure' || key === 'quotaReset' || key === 'lowQuota' || key === 'autoSwitch') {
-      if (typeof value !== 'boolean') {
-        if (strict) throw new RuntimeError('Alert toggles require a boolean value.');
-        continue;
-      }
-      patch[key] = value;
-    } else if (strict) {
-      throw new RuntimeError('Unknown alert setting.');
-    }
-  }
-  return patch;
 }
 
 export async function editAlerts<T>(home: string, edit: (state: StoredAlerts) => Promise<{ value: T; changed: boolean }>): Promise<T> {

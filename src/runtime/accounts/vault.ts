@@ -2,14 +2,14 @@ import { unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
   AccountBackupSummary, AccountRestoreResult, AccountSummary, AccountSwitchResult, AutoSwitchSettings, DesktopRestartMode,
-  MultiAccountProvider, ProviderAccountsState,
+  isSavedAccountId, MultiAccountProvider, ProviderAccountsState, readAutoSwitchSettings,
 } from '../../shared/accounts';
 import { AccountQuotaCardSnapshot } from '../../shared/quotas';
 import { hash, RuntimeError, writeAtomically } from '../files';
-import { chooseAutoSwitchAccount, readAutoSwitchSettings } from './auto-switch-policy';
+import { chooseAutoSwitchAccount } from './auto-switch-policy';
 import { CredentialBackupStore } from './backup-store';
 import { CapturedCredential, CredentialFileSource, QuotaCredential, credentialFileLimit } from './credentials';
-import { AccountIndexStore, accountLabel, identityFor, isSavedAccountId, maxSavedAccounts } from './index-store';
+import { AccountIndexStore, accountLabel, identityFor, maxSavedAccounts } from './index-store';
 import { accountDirectory, readAccountFile, warnWindowsVaultLocation } from './private-files';
 import { SavedTokenRefresh } from './saved-token-refresh';
 import { CredentialSwitch } from './switch';

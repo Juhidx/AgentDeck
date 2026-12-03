@@ -31,7 +31,7 @@ function providerDisplayName(id) {
   return providerPresentation(id)?.name ?? id;
 }
 
-function selectTab(selected, focus = false) {
+function selectTab(selected, { focus = false, initial = false } = {}) {
   for (const tab of tabs) {
     const active = tab === selected;
     tab.setAttribute('aria-selected', String(active));
@@ -40,7 +40,7 @@ function selectTab(selected, focus = false) {
   }
   if (focus) selected.focus();
   vscode.setState({ selectedTab: selected.id });
-  vscode.postMessage({ type: 'select-tab', tab: selected.getAttribute('aria-controls') });
+  vscode.postMessage({ type: initial ? 'ready' : 'tab:select', tab: selected.getAttribute('aria-controls') });
 }
 
 for (const [index, tab] of tabs.entries()) {
@@ -54,7 +54,7 @@ for (const [index, tab] of tabs.entries()) {
     }[event.key];
     if (!Number.isInteger(target)) return;
     event.preventDefault();
-    selectTab(tabs[target], true);
+    selectTab(tabs[target], { focus: true });
   });
 }
 
@@ -129,53 +129,86 @@ function quotaPaceDetails(pace) {
   return `${elapsed} · ${rate} · At this pace it ${minutes === 0 ? 'has run out' : `runs out in ${time}`}`;
 }
 
-window.addEventListener('message', ({ data: snapshot }) => {
-  if (snapshot?.type === 'accounts:busy' || snapshot?.type === 'accounts:details' ||
-      snapshot?.type === 'accounts:changed' || snapshot?.type === 'accounts:policySaved') {
-    accountPanel.handle(snapshot);
-    return;
+window.addEventListener('message', ({ data: message }) => {
+  switch (message?.type) {
+    case 'accounts:busy':
+    case 'accounts:details':
+    case 'accounts:changed':
+    case 'accounts:policySaved':
+      accountPanel.handle(message);
+      break;
+    case 'quotas:profile':
+      renderProfile(message.snapshot);
+      break;
+    case 'quotas:update':
+      renderSavedQuotas(message.cards);
+      refresh.disabled = false;
+      accountPanel.refreshFinished();
+      refreshFeedback.hidden = true;
+      break;
+    case 'quotas:contextTitles':
+      updateContextTitles(message.provider, message.titles);
+      break;
+    case 'live:clearTitles':
+      for (const provider of contextTitles.keys()) updateContextTitles(provider);
+      dashboardActivity.handle(message);
+      break;
+    case 'live:update':
+    case 'alerts:update':
+    case 'alerts:settingsSaved':
+      dashboardActivity.handle(message);
+      break;
+    case 'ui:feedback':
+      showFeedback(message);
+      break;
   }
-  if (snapshot?.type === 'quota-refresh-failed') {
-    refresh.disabled = false;
-    accountPanel.refreshFinished(true);
-    refreshFeedback.textContent = 'Quota refresh failed. Try again.';
-    refreshFeedback.hidden = false;
-    return;
-  }
-  if (snapshot?.type === 'quotas:update') {
-    renderSavedQuotas(snapshot.cards);
-    refresh.disabled = false;
-    accountPanel.refreshFinished();
-    refreshFeedback.hidden = true;
-    return;
-  }
-  if (snapshot?.type === 'context-titles' || snapshot?.type === 'clear-titles') {
-    const providers = snapshot.type === 'clear-titles' ? [...contextTitles.keys()] : [snapshot.provider];
-    for (const provider of providers) {
-      const next = snapshot.type === 'clear-titles' ? undefined : snapshot.titles;
-      if (JSON.stringify(next) === JSON.stringify(contextTitles.get(provider))) continue;
-      if (next) contextTitles.set(provider, next);
-      else contextTitles.delete(provider);
-      const reading = contextSnapshots.get(provider);
-      if (reading) (provider === 'codex' ? renderQuotaSnapshot : renderAntigravityQuota)(reading);
-    }
-    return;
-  }
-  if (snapshot?.provider === 'copilot') {
-    renderCopilotQuota(snapshot);
-    return;
-  }
-  if (snapshot?.provider === 'antigravity') {
-    contextSnapshots.set(snapshot.provider, snapshot);
-    renderAntigravityQuota(snapshot);
-    return;
-  }
-  if (!snapshot || (snapshot.provider !== 'codex' && snapshot.provider !== 'claude')) return;
-  if (snapshot.provider === 'codex') {
-    contextSnapshots.set(snapshot.provider, snapshot);
-  }
-  renderQuotaSnapshot(snapshot);
 });
+
+function updateContextTitles(provider, titles) {
+  if (JSON.stringify(titles) === JSON.stringify(contextTitles.get(provider))) return;
+  if (titles) contextTitles.set(provider, titles);
+  else contextTitles.delete(provider);
+  const reading = contextSnapshots.get(provider);
+  if (reading) renderProfile(reading);
+}
+
+function renderProfile(snapshot) {
+  switch (snapshot.provider) {
+    case 'copilot':
+      renderCopilotQuota(snapshot);
+      break;
+    case 'antigravity':
+      contextSnapshots.set(snapshot.provider, snapshot);
+      renderAntigravityQuota(snapshot);
+      break;
+    case 'codex':
+      contextSnapshots.set(snapshot.provider, snapshot);
+      renderQuotaSnapshot(snapshot);
+      break;
+    case 'claude':
+      renderQuotaSnapshot(snapshot);
+      break;
+  }
+}
+
+function feedbackText(message) {
+  return message.code ? `${message.message} (${message.code})` : message.message;
+}
+
+function showFeedback(message) {
+  if (message.scope === 'quotas' || message.scope === 'copilot') {
+    if (message.scope === 'quotas') {
+      refresh.disabled = false;
+      accountPanel.refreshFinished(feedbackText(message));
+    }
+    refreshFeedback.textContent = feedbackText(message);
+    refreshFeedback.hidden = false;
+  } else if (message.scope === 'accounts') {
+    accountPanel.handle(message);
+  } else {
+    dashboardActivity.handle(message);
+  }
+}
 
 function renderSavedQuotas(cards) {
   for (const { provider, container, heading } of savedQuotaProviders) {
@@ -277,7 +310,7 @@ function renderCopilotQuota(snapshot) {
     signIn.type = 'button';
     signIn.className = 'connect-github';
     signIn.textContent = 'Connect GitHub';
-    signIn.addEventListener('click', () => vscode.postMessage('copilot-sign-in'));
+    signIn.addEventListener('click', () => vscode.postMessage({ type: 'copilot:signIn' }));
     copilotReading.replaceChildren(message, signIn);
     return;
   }
@@ -452,11 +485,13 @@ function renderContext(context, provider) {
 function requestQuotaRefresh() {
   if (refresh.disabled) return;
   refresh.disabled = true;
+  refreshFeedback.hidden = true;
   accountPanel.refreshStarted();
   vscode.postMessage({ type: 'quotas:refresh' });
 }
 
 refresh.addEventListener('click', requestQuotaRefresh);
 
-selectTab(tabs.find(tab => tab.id === vscode.getState()?.selectedTab) ?? tabs[0]);
-vscode.postMessage('ready');
+document.addEventListener('DOMContentLoaded', () => {
+  selectTab(tabs.find(tab => tab.id === vscode.getState()?.selectedTab) ?? tabs[0], { initial: true });
+}, { once: true });

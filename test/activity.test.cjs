@@ -124,14 +124,14 @@ test('activity replies after hiding, reruns a busy poll, and releases its timers
   release();
   // The original Live read is stale once the tab changes. A queued poll must
   // send a fresh snapshot without waiting for the manual clock to advance.
-  await eventually(() => messages.find(message => message.type === 'live'));
+  await eventually(() => messages.find(message => message.type === 'live:update'));
   await eventually(() => clock.scheduled());
   const saved = panel.saveSettings({ muted: true });
   panel.setVisible(false);
   await saved;
   await panel.saveSettings({ muted: 'invalid' });
-  assert.ok(messages.some(message => message.type === 'alert-settings-saved' && message.settings.muted));
-  assert.ok(messages.some(message => message.type === 'alert-settings-error'));
+  assert.ok(messages.some(message => message.type === 'alerts:settingsSaved' && message.settings.muted));
+  assert.ok(messages.some(message => message.type === 'ui:feedback' && message.scope === 'alerts:settings'));
   assert.equal((await readAlerts(home)).settings.muted, true);
   panel.setVisible(true);
   await eventually(() => clock.scheduled());
@@ -255,17 +255,17 @@ test('dashboard activity refreshes on new events and persists only changed alert
   const panel = activityPanel(t, env, message => messages.push(message));
   panel.setVisible(true);
   panel.selectTab('alerts');
-  await eventually(() => messages.find(message => message.type === 'alerts'));
+  await eventually(() => messages.find(message => message.type === 'alerts:update'));
   await panel.saveSettings({ muted: true });
   assert.equal((await readAlerts(home)).settings.muted, true);
-  assert.ok(messages.some(message => message.type === 'alert-settings-saved'));
+  assert.ok(messages.some(message => message.type === 'alerts:settingsSaved'));
   await hook(cli, env, 'codex', { hook_event_name: 'UserPromptSubmit', session_id: 'seen-live', turn_id: 'active-turn' });
-  const activity = await eventually(() => messages.find(message => message.type === 'live' && message.rows.length > 0));
+  const activity = await eventually(() => messages.find(message => message.type === 'live:update' && message.rows.length > 0));
   assert.equal(activity.rows[0].sessionId, 'seen-live');
   assert.equal(activity.rows[0].status, 'active');
   const firstToken = await readFile(eventChangePath(home), 'utf8');
   await hook(cli, env, 'codex', { hook_event_name: 'Stop', session_id: 'seen-live', turn_id: 'active-turn' });
-  await eventually(() => messages.find(message => message.type === 'live' && message.rows[0]?.status === 'finished'));
+  await eventually(() => messages.find(message => message.type === 'live:update' && message.rows[0]?.status === 'finished'));
   const secondToken = await readFile(eventChangePath(home), 'utf8');
   assert.match(secondToken, /^\d+-[a-f0-9-]{36}$/);
   assert.notEqual(secondToken, firstToken);
@@ -290,7 +290,7 @@ test('Live dismisses a completed row until a new turn and preserves the hook tim
 
   panel.selectTab('live');
   panel.setVisible(true);
-  const latest = () => messages.findLast(message => message.type === 'live');
+  const latest = () => messages.findLast(message => message.type === 'live:update');
   const row = (await eventually(() => latest()?.rows[0]));
   assert.equal(row.status, 'finished');
   assert.equal(row.trail.length, 5);
@@ -346,25 +346,25 @@ test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook 
   assert.equal(await readFile(path, 'utf8'), bytes);
   panel.selectTab('live');
   panel.setVisible(true);
-  await eventually(() => messages.find(message => message.type === 'live' && message.rows[0]?.status === 'active'));
+  await eventually(() => messages.find(message => message.type === 'live:update' && message.rows[0]?.status === 'active'));
   const tokenPath = eventChangePath(home);
   await assert.rejects(stat(tokenPath), { code: 'ENOENT' });
   const finished = JSON.stringify({ ...build, state: 'done', step: 4, beat: started + 21 });
   panel.selectTab('alerts');
   await writeFile(path, finished);
   await clock.advance(10_000);
-  await eventually(() => messages.find(message => message.type === 'live' && message.rows[0]?.status === 'finished'));
+  await eventually(() => messages.find(message => message.type === 'live:update' && message.rows[0]?.status === 'finished'));
   await assert.rejects(stat(tokenPath), { code: 'ENOENT' });
   assert.equal(await readFile(path, 'utf8'), finished);
   panel.selectTab('live');
-  const completed = messages.findLast(message => message.type === 'live').rows[0];
+  const completed = messages.findLast(message => message.type === 'live:update').rows[0];
   await panel.dismissRow({ provider: completed.provider, sessionId: completed.sessionId,
     lastOccurredAt: completed.last.occurredAt });
   assert.ok(!runCli(env, 'sessions').some(row => row.sessionId === 'fleet:build'));
   assert.equal(await readFile(path, 'utf8'), finished);
   await writeFile(path, JSON.stringify({ ...build, started: started + 22, beat: started + 23 }));
   await clock.advance(3000);
-  await eventually(() => messages.findLast(message => message.type === 'live').rows
+  await eventually(() => messages.findLast(message => message.type === 'live:update').rows
     .some(row => row.sessionId === 'fleet:build' && row.status === 'active'));
 });
 
@@ -775,7 +775,7 @@ test('Live correlates titles, projects, and context by session and keeps sensiti
   await hook(cli, env, 'codex', { hook_event_name: 'Stop', session_id: 'codex-title', turn_id: 'turn-1' });
   panel.selectTab('live');
   panel.setVisible(true);
-  const lastLive = () => messages.findLast(message => message.type === 'live');
+  const lastLive = () => messages.findLast(message => message.type === 'live:update');
   const withTitles = await eventually(() => {
     const rows = lastLive()?.rows;
     return rows?.some(row => row.displayTitle) ? rows : undefined;
@@ -783,9 +783,9 @@ test('Live correlates titles, projects, and context by session and keeps sensiti
   assert.equal(withTitles.find(row => row.provider === 'codex').displayTitle, 'Review the build for [email] and summarize the differences');
   const contextCandidates = [{ provider: 'codex', sessionId: 'codex-title' }];
   assert.equal((await panel.readTitles(contextCandidates)).get('codex:codex-title'), 'Review the build for [email] and summarize the differences');
-  const published = messages.filter(message => message.type === 'live').length;
+  const published = messages.filter(message => message.type === 'live:update').length;
   await clock.advance(5001);
-  assert.equal(messages.filter(message => message.type === 'live').length, published);
+  assert.equal(messages.filter(message => message.type === 'live:update').length, published);
   const claudeTitle = withTitles.find(row => row.provider === 'claude').displayTitle;
   assert.ok(claudeTitle.startsWith('Investigate [redacted]') && claudeTitle.endsWith('…'));
   assert.equal(claudeTitle.length, 80);
