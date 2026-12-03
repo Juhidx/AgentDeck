@@ -8,6 +8,7 @@ import type { AccountVaultRegistry } from '../runtime/accounts/registry';
 import { RuntimeError } from '../runtime/files';
 import type { AccountSwitchResult, AutoSwitchSettings, FileAccountProvider, MultiAccountProvider } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
+import { readClaudeUsageEnabled } from './settings';
 
 export type AccountDialogs = Pick<typeof vscode.window, 'showInputBox' | 'showOpenDialog' | 'showQuickPick' | 'showInformationMessage' |
   'showWarningMessage' | 'showErrorMessage' | 'withProgress'>;
@@ -200,7 +201,7 @@ type AccountSwitchGuards = Readonly<Partial<Record<MultiAccountProvider, () => s
 const accountSwitchGuards: AccountSwitchGuards = {
   codex: () => codexAccountsManagerStatus() !== 'inactive'
     ? 'Disable Codex Accounts Manager before using AgentDeck auto-switch or token refresh.' : undefined,
-  claude: () => !claudeUsageEnabled() ? 'Enable Claude Code usage-limit reads before using auto-switch.' : undefined,
+  claude: () => !readClaudeUsageEnabled() ? 'Enable Claude Code usage-limit reads before using auto-switch.' : undefined,
 };
 
 export function autoSwitchBlock(provider: MultiAccountProvider): string | undefined {
@@ -211,10 +212,6 @@ export function codexAccountsManagerStatus(): 'active' | 'enabled' | 'inactive' 
   const extension = vscode.extensions.getExtension('wannanbigpig.codex-accounts-manager');
   if (extension?.isActive) return 'active';
   return extension ? 'enabled' : 'inactive';
-}
-
-export function claudeUsageEnabled(): boolean {
-  return vscode.workspace.getConfiguration('agentDeck.claudeCode').get('fetchUsageLimits', false);
 }
 
 export function validateAccountLabel(label: string): string | undefined {

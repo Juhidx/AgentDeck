@@ -1,0 +1,155 @@
+const assert = require('node:assert/strict');
+const { cp, writeFile } = require('node:fs/promises');
+const { join } = require('node:path');
+const { test } = require('node:test');
+const { pathToFileURL } = require('node:url');
+const { JSDOM } = require('jsdom');
+const { parseWebviewMessage } = require('../dist/shared/rpc');
+const { tempDirectory } = require('./helpers/fixture.cjs');
+const { loadExtensionModule, webviewFixture } = require('./helpers/vscode.cjs');
+
+async function sidebar(t, initialState) {
+  const { Dashboard } = loadExtensionModule(t, 'dashboard');
+  const dashboard = new Dashboard('https://fixture.invalid/extension', () => [], { enabled: true, maskEmails: true });
+  const { view } = webviewFixture();
+  dashboard.resolveWebviewView(view);
+  const { window } = new JSDOM(view.webview.html, { pretendToBeVisual: true });
+  const { document } = window;
+  const requests = [];
+  let state = initialState;
+  const globals = { window, document, acquireVsCodeApi: () => ({
+    postMessage: message => {
+      assert.deepEqual(parseWebviewMessage(message), message);
+      requests.push(message);
+    },
+    getState: () => state,
+    setState: next => { state = structuredClone(next); },
+  }) };
+  for (const name of ['Element', 'HTMLElement', 'HTMLButtonElement', 'HTMLDetailsElement', 'HTMLFieldSetElement',
+    'HTMLFormElement', 'HTMLInputElement', 'HTMLSelectElement', 'MessageEvent', 'Option', 'Text']) globals[name] = window[name];
+  const previous = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  t.after(() => {
+    window.close();
+    dashboard.dispose();
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  });
+  for (const [key, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  }
+  // Give the emitted browser .js files an ES module package boundary even on Node 20.
+  const directory = await tempDirectory(t, 'AgentDeck DOM test ');
+  await cp(join(__dirname, '../media/modules'), directory, { recursive: true });
+  await writeFile(join(directory, 'package.json'), '{"type":"module"}');
+  if (document.readyState === 'loading') {
+    await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
+  }
+  await import(pathToFileURL(join(directory, 'webview/dashboard.js')).href);
+  document.dispatchEvent(new window.Event('DOMContentLoaded'));
+  return {
+    document, requests, persisted: () => state,
+    send: data => window.dispatchEvent(new window.MessageEvent('message', { data })),
+    click: id => document.getElementById(id).click(),
+    change: control => control.dispatchEvent(new window.Event('change', { bubbles: true })),
+  };
+}
+
+const now = new Date();
+const observedAt = now.toISOString();
+const resetsAt = new Date(now.getTime() + 60 * 60_000).toISOString();
+const quotaWindow = { kind: 'primary', usedPercent: 42, durationMinutes: 300, resetsAt };
+
+test('quota cards render text safely and survive refresh and switch-button removal', async t => {
+  const { document, requests, send, persisted } = await sidebar(t);
+  assert.deepEqual(requests, [{ type: 'ready', tab: 'quotas' }]);
+  const card = { schemaVersion: 1, provider: 'codex', accountId: 'codex-work', accountLabel: '<img src=x onerror=alert(1)>',
+    profileHash: 'fixture', isActive: false, status: 'available', source: 'oauth-api',
+    observedAt, windows: [quotaWindow], resetGrants: [{ kind: 'weekly', expiresAt: resetsAt, count: 1 }] };
+  const update = fields => send({ type: 'quotas:update', updatedAt: observedAt, cards: [{ ...card, ...fields }] });
+  update({});
+  const panel = document.querySelector('.saved-quota-card');
+  const toggle = panel.querySelector('.saved-quota-toggle');
+  const switchButton = panel.querySelector('.saved-quota-switch');
+  assert.equal(panel.querySelector('img'), null);
+  assert.equal(toggle.nextElementSibling, switchButton);
+  assert.equal(panel.querySelector('progress').getAttribute('aria-label'), `Codex ${card.accountLabel} 5 hours usage`);
+  toggle.click();
+  const grants = panel.querySelector('details');
+  grants.open = true;
+  switchButton.focus();
+  update({ planTier: 'Plus' });
+  assert.equal(document.activeElement, switchButton);
+  assert.equal(grants.isConnected && grants.open, true);
+  assert.equal(new Map(persisted().disclosures).get('quota:codex:codex-work'), true);
+
+  update({ isActive: true });
+  assert.equal(document.activeElement, toggle);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+});
+
+test('conversation changes and sidebar filters persist through refresh while focused selects keep their nodes', async t => {
+  const { document, requests, send, click, change, persisted } = await sidebar(t, {
+    selectedTab: 'tab-alerts', alertFilter: 'quotaReset', liveFilter: 'codex', conversations: { codex: 'selected' },
+  });
+  assert.deepEqual(requests[0], { type: 'ready', tab: 'alerts' });
+  assert.equal(document.getElementById('alert-filter').value, 'quotaReset');
+  assert.equal(document.querySelector('#live-filter [data-provider="codex"]').getAttribute('aria-pressed'), 'true');
+  click('tab-quotas');
+  const latest = { sessionId: 'latest', observedAt, usedPercent: 10, capacityTokens: 100, usedTokens: 10 };
+  const selected = { ...latest, sessionId: 'selected', usedPercent: 30, usedTokens: 30 };
+  const sendContext = conversations => send({ type: 'quotas:profile', snapshot: {
+    provider: 'codex', status: 'available', observedAt, windows: [quotaWindow],
+    context: { active: conversations[0], conversations },
+  } });
+  sendContext([latest, selected]);
+  const select = document.querySelector('#quota-reading select');
+  const originalOption = select.options[1];
+  assert.equal(select.value, 'selected');
+  select.focus();
+  sendContext([{ ...latest, sessionId: 'newest' }, latest, selected]);
+  assert.equal(document.activeElement, select);
+  assert.equal(select.options.length, 2);
+  select.value = 'latest';
+  change(select);
+  select.blur();
+  assert.equal(select.options.length, 3);
+  assert.equal(select.options[2], originalOption);
+  assert.equal(select.value, 'latest');
+  assert.equal(persisted().conversations.codex, 'latest');
+});
+
+test('RPC error replies unblock refresh and account actions without losing the account request identity', async t => {
+  const { document, requests, send, click } = await sidebar(t);
+  const refresh = document.getElementById('refresh');
+  const feedback = document.getElementById('refresh-feedback');
+  click('refresh');
+  assert.equal(refresh.disabled, true);
+  assert.deepEqual(requests.at(-1), { type: 'quotas:refresh' });
+  send({ type: 'ui:feedback', scope: 'quotas', level: 'error', message: 'Fixture failure', code: 'EACCES' });
+  assert.equal(refresh.disabled, false);
+  assert.equal(feedback.hidden, false);
+  assert.equal(feedback.textContent, 'Fixture failure (EACCES)');
+
+  click('open-accounts');
+  const details = document.getElementById('account-details-feedback');
+  const read = requests.at(-1);
+  assert.equal(read.type, 'accounts:read');
+  assert.equal(read.provider, 'codex');
+  send({ type: 'accounts:details', provider: read.provider, requestId: 'different', status: 'unavailable', message: 'Stale' });
+  assert.match(details.textContent, /Reading saved accounts/);
+  send({ type: 'accounts:details', provider: read.provider, requestId: read.requestId, status: 'unavailable', message: 'Unavailable' });
+  assert.equal(details.textContent, 'Unavailable');
+
+  const action = document.getElementById('import-current');
+  action.click();
+  assert.equal(action.getAttribute('aria-disabled'), 'true');
+  assert.deepEqual(requests.at(-1), { type: 'accounts:action', action: 'importCurrent', provider: 'codex' });
+  send({ type: 'ui:feedback', scope: 'accounts', level: 'error', message: 'Import failed' });
+  send({ type: 'accounts:busy', busy: false });
+  assert.equal(action.getAttribute('aria-disabled'), 'false');
+  assert.equal(document.getElementById('account-action-feedback').textContent, 'Import failed');
+  send({ type: 'accounts:readRejected' });
+  assert.match(details.textContent, /Could not read saved accounts/);
+});

@@ -2,11 +2,13 @@ import * as vscode from 'vscode';
 import { titleKey } from '../runtime/session-titles';
 import { multiAccountProviders } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
-import { AccountQuotaCardSnapshot, QuotaPace, QuotaSample, UsageQuotaSnapshot, calculateQuotaPace, quotaSeriesKey } from '../shared/quotas';
+import type { AccountQuotaCardSnapshot, QuotaSample, UsageQuotaSnapshot } from '../shared/quotas';
 import { AccountPanelMessage, AccountPanelRequest, ContextTitleProvider, DashboardQuota, ExtensionToWebview,
   parseWebviewMessage, SavedQuotasUpdate } from '../shared/rpc';
 import { object } from '../shared/validation';
 import { ActivityPanel } from './activity';
+import { projectQuotaPace } from './quota-presentation';
+import type { ChatTitleSettings } from './settings';
 import { errorFeedback } from './ui-feedback';
 
 export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable {
@@ -21,14 +23,19 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private savedQuotas: SavedQuotasUpdate | undefined;
   private accountActionBusy = false;
   private readonly activity: ActivityPanel;
-  private readonly titleSettings = vscode.workspace.onDidChangeConfiguration(event => {
-    if (event.affectsConfiguration('agentDeck.live')) this.loadTitleOptions();
-    if (event.affectsConfiguration('agentDeck.antigravity.dataDirectory')) this.activity.resetTitles();
-  });
 
-  constructor(private readonly extensionUri: vscode.Uri, antigravityRoots: () => string[]) {
+  constructor(private readonly extensionUri: vscode.Uri, antigravityRoots: () => string[], titleSettings: ChatTitleSettings) {
     this.activity = new ActivityPanel(message => this.post(message), antigravityRoots);
-    this.loadTitleOptions();
+    this.updateChatTitleSettings(titleSettings);
+  }
+
+  updateChatTitleSettings(settings: ChatTitleSettings): void {
+    this.activity.setTitleOptions(settings.enabled, settings.maskEmails);
+    this.publishContextTitles();
+  }
+
+  resetTitles(): void {
+    this.activity.resetTitles();
   }
 
   resolveWebviewView(view: vscode.WebviewView): void {
@@ -116,35 +123,14 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   }
 
   updateSavedAccounts(readings: { card: AccountQuotaCardSnapshot; history: QuotaSample[] }[]): void {
-    const cards = readings.map(({ card, history }) => {
-      const pace: Partial<Record<string, QuotaPace>> = {};
-      if (card.observedAt) {
-        for (const window of card.windows) {
-          const estimate = calculateQuotaPace(window, card.observedAt, history);
-          if (estimate) pace[quotaSeriesKey(window)] = estimate;
-        }
-      }
-      return { ...card, pace };
-    });
+    const now = Date.now();
+    const cards = readings.map(({ card, history }) => ({ ...card, pace: projectQuotaPace(card, history, now) }));
     this.savedQuotas = { type: 'quotas:update', cards, updatedAt: new Date().toISOString() };
     this.post(this.savedQuotas);
   }
 
   update(snapshot: UsageQuotaSnapshot, history: readonly QuotaSample[] = []): void {
-    const pace: DashboardQuota['pace'] = {};
-    if (snapshot.status === 'available') {
-      for (const window of snapshot.windows) {
-        // A context-only Claude statusline update can carry forward the previous quota values.
-        const resetAt = Date.parse(window.resetsAt ?? '');
-        const snapshotTime = Date.parse(snapshot.observedAt);
-        const lastSample = snapshot.provider === 'claude' ? history.filter(sample => sample.kind === window.kind &&
-          sample.resetsAt === resetAt && sample.usedPercent === window.usedPercent && sample.observedAt <= snapshotTime).at(-1) : undefined;
-        const observedAt = lastSample ? new Date(lastSample.observedAt).toISOString() : snapshot.observedAt;
-        const estimate = calculateQuotaPace(window, observedAt, history);
-        if (estimate) pace[quotaSeriesKey(window)] = estimate;
-      }
-    }
-    const message = { ...snapshot, pace };
+    const message = { ...snapshot, pace: projectQuotaPace(snapshot, history) };
     this.quotas.set(snapshot.provider, message);
     this.post({ type: 'quotas:profile', snapshot: message });
     if (snapshot.provider !== 'copilot') this.activity.updateContext(snapshot);
@@ -161,7 +147,6 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   }
 
   dispose(): void {
-    this.titleSettings.dispose();
     this.releaseView();
     this.activity.dispose();
     this.refreshRequested.dispose();
@@ -173,12 +158,6 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     this.view = undefined;
     for (const listener of this.viewDisposables.splice(0)) listener.dispose();
     this.activity.setVisible(false);
-  }
-
-  private loadTitleOptions(): void {
-    const config = vscode.workspace.getConfiguration('agentDeck.live');
-    this.activity.setTitleOptions(config.get('showChatTitles', true), config.get('maskChatTitleEmails', true));
-    this.publishContextTitles();
   }
 
   private sendSnapshot(): void {

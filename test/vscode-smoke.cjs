@@ -750,7 +750,7 @@ async function verifyAccountPanel(extension, provider, authPath) {
   const { CodexDesktopRestart } = loadedModule(extension, 'dist', 'runtime', 'accounts', 'codex-desktop.js');
   const restartDesktop = CodexDesktopRestart.prototype.afterSwitch;
   const desktopRequests = [];
-  const dashboard = new Dashboard(extension.extensionUri, () => []);
+  const dashboard = new Dashboard(extension.extensionUri, () => [], { enabled: true, maskEmails: true });
   const updates = [];
   const errors = [];
   const notices = [];
