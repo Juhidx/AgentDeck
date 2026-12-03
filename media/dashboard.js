@@ -62,8 +62,9 @@ function describeDuration(window) {
 }
 
 function renderWindow(window, pace, name = describeDuration(window), usageText = `${Math.round(window.usedPercent)}% used`, showReset = true) {
-  const reset = window.resetsAt ? new Date(window.resetsAt) : null;
-  const resetDue = reset !== null && reset.getTime() <= Date.now();
+  const resetTime = Date.parse(window.resetsAt ?? '');
+  const reset = Number.isFinite(resetTime) ? new Date(resetTime) : undefined;
+  const resetDue = reset !== undefined && resetTime <= Date.now();
   const group = document.createElement('div');
   group.className = 'quota';
 
@@ -91,7 +92,8 @@ function renderWindow(window, pace, name = describeDuration(window), usageText =
       tick.setAttribute('aria-hidden', 'true');
       track.append(tick);
       const details = quotaPaceDetails(pace);
-      group.title = `${period.textContent}: ${usage.textContent} · Resets ${reset.toLocaleString()} · ${details}`;
+      const resetLabel = reset ? ` · Resets ${reset.toLocaleString()}` : '';
+      group.title = `${period.textContent}: ${usage.textContent}${resetLabel} · ${details}`;
       progress.setAttribute('aria-description', details);
     }
     group.append(track);
@@ -263,6 +265,7 @@ function renderCopilotQuota(snapshot) {
     message.textContent = 'Connect GitHub to see Copilot usage.';
     const signIn = document.createElement('button');
     signIn.type = 'button';
+    signIn.className = 'connect-github';
     signIn.textContent = 'Connect GitHub';
     signIn.addEventListener('click', () => vscode.postMessage('copilot-sign-in'));
     copilotReading.replaceChildren(message, signIn);
@@ -361,7 +364,8 @@ function renderResetGrants(grants = []) {
     fable: 'Fable reset', other: 'Usage limit reset' };
   function describe(grant) {
     const expires = grant.expiresAt ? ` · Expires ${new Date(grant.expiresAt).toLocaleString()}` : '';
-    return `${names[grant.kind]}${grant.count > 1 ? ` ×${grant.count}` : ''}${expires}`;
+    const name = Object.hasOwn(names, grant.kind) ? names[grant.kind] : names.other;
+    return `${name}${grant.count > 1 ? ` ×${grant.count}` : ''}${expires}`;
   }
   const group = document.createElement('details');
   const summary = document.createElement('summary');
@@ -412,20 +416,23 @@ function renderContext(context, provider) {
   const name = document.createElement('span');
   name.textContent = 'Context';
   const usage = document.createElement('strong');
-  usage.textContent = context.usedPercent === null ? `${context.usedTokens.toLocaleString()} input tokens` : `${Math.round(context.usedPercent)}% used`;
+  const tokenCount = Number.isFinite(context.usedTokens) ? context.usedTokens.toLocaleString() : undefined;
+  const hasPercent = Number.isFinite(context.usedPercent);
+  usage.textContent = hasPercent ? `${Math.round(context.usedPercent)}% used` :
+    tokenCount ? `${tokenCount} input tokens` : 'Usage unavailable';
   label.append(name, usage);
   group.append(label);
-  if (context.usedPercent === null) return group;
+  if (!hasPercent) return group;
   const progress = document.createElement('progress');
   progress.value = context.usedPercent;
   progress.max = 100;
   progress.setAttribute('aria-label', `${provider} context usage`);
   group.append(progress);
-  if (context.capacityTokens !== null) {
+  if (Number.isFinite(context.capacityTokens)) {
     const capacity = document.createElement('p');
     capacity.className = 'muted';
-    capacity.textContent = context.usedTokens === undefined ? `${context.capacityTokens.toLocaleString()} token context window`
-      : `${context.usedTokens.toLocaleString()} / ${context.capacityTokens.toLocaleString()} tokens used`;
+    capacity.textContent = tokenCount ? `${tokenCount} / ${context.capacityTokens.toLocaleString()} tokens used`
+      : `${context.capacityTokens.toLocaleString()} token context window`;
     group.append(capacity);
   }
   return group;

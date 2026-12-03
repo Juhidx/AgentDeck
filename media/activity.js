@@ -306,10 +306,10 @@
       const remaining = Math.round((100 - event.usedPercent) * 10) / 10;
       return `${window} quota has ${remaining}% left`;
     }
-    if (event.kind === 'agent.failed') return event.sourceEvent.toLowerCase() === 'subagentstop' ? 'Subagent failed' : 'Turn failed';
-    if (event.kind === 'agent.interrupted') return event.sourceEvent.toLowerCase() === 'subagentstop' ? 'Subagent interrupted' : 'Turn interrupted';
-    if (event.kind === 'agent.finished') return event.sourceEvent.toLowerCase() === 'subagentstop' ? 'Subagent finished' : 'Turn finished';
-    return eventNames[event.sourceEvent.toLowerCase()] ?? event.sourceEvent;
+    if (event.kind === 'agent.failed') return source === 'subagentstop' ? 'Subagent failed' : 'Turn failed';
+    if (event.kind === 'agent.interrupted') return source === 'subagentstop' ? 'Subagent interrupted' : 'Turn interrupted';
+    if (event.kind === 'agent.finished') return source === 'subagentstop' ? 'Subagent finished' : 'Turn finished';
+    return eventNames[source] ?? event.sourceEvent ?? 'Activity';
   }
 
   function showProviderActivity(element, provider) {
@@ -374,7 +374,7 @@
   });
   settingsForm.addEventListener('submit', event => {
     event.preventDefault();
-    if (!settingsLoaded || saving || changedSettings.size === 0) return;
+    if (!settingsLoaded || saving || changedSettings.size === 0 || !settingsForm.reportValidity()) return;
     const settings = {};
     for (const name of changedSettings) {
       const input = settingsForm.elements.namedItem(name);

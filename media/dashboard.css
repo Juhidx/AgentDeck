@@ -17,9 +17,9 @@ button {
   cursor: pointer;
 }
 
-button:focus-visible {
-  outline: 1px solid var(--vscode-focusBorder);
-  outline-offset: -1px;
+:is(button, summary, select, input):focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, Highlight);
+  outline-offset: 1px;
 }
 
 [role="tab"] {
@@ -51,7 +51,7 @@ h2 {
   margin: 0 0 0.7rem;
 }
 
-#refresh, #save-alerts, #title-settings, .filters button, .account-control, .live-control {
+#refresh, #save-alerts, #title-settings, .filters button, .account-control, .live-control, .connect-github {
   background: var(--vscode-button-secondaryBackground);
   color: var(--vscode-button-secondaryForeground);
   border: 1px solid var(--vscode-button-border, transparent);
@@ -59,7 +59,7 @@ h2 {
 }
 
 #refresh:not(:disabled):hover, #save-alerts:not(:disabled):hover, #title-settings:hover, .filters button:hover,
-.account-control:hover:not(:disabled):not([aria-disabled="true"]), .live-control:hover {
+.account-control:hover:not(:disabled):not([aria-disabled="true"]), .live-control:hover, .connect-github:hover {
   background: var(--vscode-button-secondaryHoverBackground);
 }
 
@@ -94,12 +94,12 @@ h2 {
   margin-top: 0.7rem;
 }
 
-.account-restore select {
+select {
   max-width: 100%;
   font: inherit;
   color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
   background: var(--vscode-dropdown-background, var(--vscode-input-background));
-  border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border));
+  border: 1px solid var(--vscode-dropdown-border, var(--vscode-contrastBorder, var(--vscode-panel-border)));
 }
 
 #auto-switch { margin-top: 0.7rem; }
@@ -172,14 +172,6 @@ h2 {
 .saved-quota-preview .quota {
   padding: 0.25rem 0 0;
   border: 0;
-}
-
-.conversation-context select {
-  max-width: 100%;
-  font: inherit;
-  color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
-  background: var(--vscode-dropdown-background, var(--vscode-input-background));
-  border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border));
 }
 
 progress {
@@ -326,7 +318,7 @@ progress {
 }
 
 #alert-settings fieldset label { display: block; }
-#alert-settings input[type="number"], #alert-filter {
+#alert-settings input[type="number"] {
   background: var(--vscode-input-background);
   color: var(--vscode-input-foreground);
   border: 1px solid var(--vscode-input-border, transparent);
