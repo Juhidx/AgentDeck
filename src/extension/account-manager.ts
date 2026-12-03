@@ -3,6 +3,7 @@ import type { AccountVault, BackupCapableVault } from '../runtime/accounts/capab
 import { CodexDesktopRestart } from '../runtime/accounts/codex-desktop';
 import { AccountVaultRegistry } from '../runtime/accounts/registry';
 import { object, RuntimeError } from '../runtime/files';
+import type { CodexBrowserLogin } from '../runtime/sources/codex-login';
 import {
   AccountSwitchRequest, AccountSwitchResult, isSavedAccountId, MultiAccountProvider, multiAccountProviders,
 } from '../shared/accounts';
@@ -23,10 +24,12 @@ export class AccountManager implements vscode.Disposable {
     private readonly publish: (message: AccountPanelMessage) => void,
     private readonly dialogs: AccountDialogs = vscode.window,
     warn: (message: string) => void = () => undefined,
-    desktopRestart = new CodexDesktopRestart(),
+    desktopRestart: Pick<CodexDesktopRestart, 'afterSwitch'> = new CodexDesktopRestart(),
+    browserLogin?: Pick<CodexBrowserLogin, 'run'>,
   ) {
     this.adapters = accountUiAdapters({
       vaults, dialogs, signal: this.lifetime.signal, refresh: () => this.refreshAfterChange(), warn, desktopRestart,
+      ...(browserLogin && { browserLogin }),
     });
   }
 

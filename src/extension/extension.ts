@@ -17,6 +17,7 @@ import { AntigravityHubSource } from '../runtime/sources/antigravity-hub';
 import type { FileAccountProvider } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
 import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult } from '../shared/quotas';
+import type { ExtensionToWebview, WebviewToExtension } from '../shared/rpc';
 import { AccountManager } from './account-manager';
 import { autoSwitchBlock, codexAccountsManagerStatus } from './account-ui-adapters';
 import { readEditorGitHubToken, signInToGitHub } from './copilot-auth';
@@ -26,11 +27,19 @@ import { QuotaRefreshScheduler } from './quota-refresh';
 import { ExtensionSettingsService } from './settings';
 import { StatusBarController } from './status-bar';
 
-export function activate(context: vscode.ExtensionContext): void {
+interface SmokeApi {
+  onMessage: vscode.Event<ExtensionToWebview>;
+  sendRequest(request: WebviewToExtension): void;
+}
+
+export function activate(context: vscode.ExtensionContext): SmokeApi | undefined {
   const settings = new ExtensionSettingsService();
   const antigravityDataRoots = () => antigravityHomes(settings.antigravityDataDirectory);
   const antigravityContextRoots = () => antigravityTranscriptHomes(settings.antigravityDataDirectory);
-  const dashboard = new Dashboard(context.extensionUri, antigravityContextRoots, settings.chatTitles);
+  const isTestHost = context.extensionMode === vscode.ExtensionMode.Test;
+  const smokeMessages = isTestHost ? new vscode.EventEmitter<ExtensionToWebview>() : undefined;
+  const dashboard = new Dashboard(context.extensionUri, antigravityContextRoots, settings.chatTitles,
+    smokeMessages && (message => smokeMessages.fire(message)));
   const output = vscode.window.createOutputChannel('AgentDeck');
   const status = new StatusBarController();
 
@@ -41,7 +50,8 @@ export function activate(context: vscode.ExtensionContext): void {
   const warnAccountVault = (message: string) => {
     if (!disposed) output.appendLine(message);
   };
-  const copilotAuth = new CopilotAuth([readEditorGitHubToken, readGhToken, readLocalCopilotToken]);
+  // The smoke profile supplies its own file-based credential.
+  const copilotAuth = new CopilotAuth(isTestHost ? [readLocalCopilotToken] : [readEditorGitHubToken, readGhToken, readLocalCopilotToken]);
   const copilot = new CopilotQuotaCollector({ auth: copilotAuth, enabled: () => settings.copilotEnabled });
   const antigravityEnabled = () => settings.antigravityEnabled;
   const antigravitySource = new AntigravityHubSource();
@@ -181,6 +191,10 @@ export function activate(context: vscode.ExtensionContext): void {
   }).catch(() => {
     if (!disposed) output.appendLine('The companion runtime could not be synchronized. Run agentdeck runtime status to inspect it.');
   });
+  if (smokeMessages) {
+    context.subscriptions.push(smokeMessages);
+    return { onMessage: smokeMessages.event, sendRequest: request => dashboard.acceptWebviewRequest(request) };
+  }
 }
 
 function quotaCards(result: QuotaRefreshResult): (ProfileQuotaCardSnapshot | AccountQuotaCardSnapshot)[] {

@@ -1,0 +1,166 @@
+const assert = require('node:assert/strict');
+const { mkdir, rm, writeFile } = require('node:fs/promises');
+const { join } = require('node:path');
+const vscode = require('vscode');
+const { eventually } = require('../helpers/fixture.cjs');
+const { moduleAt } = require('./support.cjs');
+
+async function verifyLiveSources(extension, codexContext, api, messages) {
+  const { ANTIGRAVITY_HOME: antigravity, CODEX_HOME: codex, FLEET_DIR: fleet, AGENTDECK_HOME: runtime } = process.env;
+  assert.ok(antigravity && codex && fleet && runtime, 'Use dedicated Antigravity, Codex, Fleet, and AgentDeck fixture roots');
+  assert.ok(codexContext, 'Include a Codex context reading in the rollout fixture');
+  const parent = '11111111-0000-0000-0000-000000000001';
+  const child = '22222222-0000-0000-0000-000000000002';
+  const started = Date.now() - 10_000;
+  const time = offset => new Date(started + offset).toISOString();
+  const codexParent = 'smoke-codex-parent';
+  const codexChild = 'smoke-codex-child';
+  const day = time(0).slice(0, 10);
+  const rollouts = join(codex, 'sessions', ...day.split('-'));
+  await mkdir(rollouts, { recursive: true });
+  const writeRollout = (id, source, timestamp) => writeFile(join(rollouts, `rollout-${day}T08-00-00-${id}.jsonl`),
+    JSON.stringify({ type: 'session_meta', ordinal: 0, timestamp, payload: { id, source } }) + '\n');
+  await Promise.all([
+    writeRollout(codexParent, 'vscode', time(0)),
+    writeRollout(codexChild, { subagent: { thread_spawn: { parent_thread_id: codexParent } } }, time(1000)),
+  ]);
+  const transcript = async (id, rows) => {
+    const logs = join(antigravity, 'brain', id, '.system_generated', 'logs');
+    await mkdir(logs, { recursive: true });
+    await writeFile(join(logs, 'transcript.jsonl'), rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  };
+  await Promise.all([
+    transcript(parent, [
+      { type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Review the fixture build', created_at: time(0) },
+      { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent' }], created_at: time(1000) },
+      { type: 'GENERIC', content: `Subagent ${child}`, created_at: time(1200) },
+    ]),
+    transcript(child, [{ type: 'USER_INPUT', source: 'SYSTEM_MESSAGE', content: 'Private fixture instructions', created_at: time(1300) }]),
+  ]);
+  const jobs = join(fleet, 'jobs');
+  await mkdir(jobs, { recursive: true });
+  const seconds = Math.floor(started / 1000);
+  const fleetPath = join(jobs, 'smoke-build.json');
+  const job = {
+    id: 'smoke-build', agent: 'shell', state: 'running', started: seconds, beat: seconds + 2, step: 1, total: 3,
+  };
+  await writeFile(fleetPath, JSON.stringify(job));
+  const { storeEvent } = moduleAt(extension, 'runtime', 'event-store.js');
+  const hook = { provider: 'antigravity', sourceEvent: 'PostToolUse', kind: 'agent.active', occurredAt: time(2000) };
+  await storeEvent({ ...hook, sessionId: child }, runtime);
+  const indexedTitle = 'Review fixture in D:\\Private workspace\\Repo';
+  const codexIndex = join(codex, 'session_index.jsonl');
+  await storeEvent({
+    provider: 'codex', sessionId: codexContext.sessionId, sourceEvent: 'UserPromptSubmit', kind: 'agent.active',
+    occurredAt: time(1000), projectLabel: 'Repo',
+  }, runtime);
+  const relayId = 'c'.repeat(16);
+  const relayWorkspace = join(runtime, 'relay smoke workspace');
+  const durableRunDir = join(relayWorkspace, '.worker-state', 'durable-jobs', 'runs', relayId);
+  await mkdir(durableRunDir, { recursive: true });
+  await writeFile(join(durableRunDir, 'meta.json'), JSON.stringify({
+    id: relayId, agent: 'agy', status: 'running', created_at: started,
+  }));
+  await writeFile(join(jobs, `${relayId}.json`), JSON.stringify({
+    jobId: relayId, workdir: relayWorkspace, durableRunDir, parentProvider: 'codex', parentSessionId: codexContext.sessionId,
+  }));
+  await storeEvent({ ...hook, sessionId: 'smoke-relay-worker', relayJobId: relayId }, runtime);
+
+  const latestRows = () => messages.findLast(message => message.type === 'live:update');
+  let createdIndex = false;
+  try {
+    await writeFile(codexIndex, JSON.stringify({ id: codexContext.sessionId, thread_name: indexedTitle }) + '\n', { flag: 'wx' });
+    createdIndex = true;
+    api.sendRequest({ type: 'tab:select', tab: 'live' });
+    await eventually(() => latestRows()?.rows.some(row => row.sessionId === 'fleet:smoke-build') &&
+      latestRows()?.rows.some(row => row.displayTitle === 'Review fixture in [path]'));
+    const { rows: live, tree: liveTree } = latestRows();
+    const children = live?.filter(row => row.sessionId === child) ?? [];
+    assert.equal(children.length, 1);
+    assert.equal(children[0].parentSessionId, parent);
+    assert.equal(children[0].isSubagent, true);
+    assert.equal(children[0].displayTitle, undefined);
+    const antigravityParent = live.find(row => row.sessionId === parent);
+    assert.equal(antigravityParent?.source, 'agyfeed');
+    assert.equal(antigravityParent?.displayTitle, 'Review the fixture build');
+    const antigravityTree = liveTree.find(node => node.key === `antigravity:${parent}`);
+    assert.deepEqual(antigravityTree?.children.map(node => node.key), [`antigravity:${child}`]);
+    assert.deepEqual(live.find(row => row.sessionId === 'fleet:smoke-build').progress, { step: 1, total: 3 });
+    console.log('AgentDeck published reconciled Antigravity subagents and Fleet progress to the Live webview.');
+    const codexRow = live.find(row => row.provider === 'codex' && row.sessionId === codexContext.sessionId);
+    assert.equal(codexRow?.contextPercent, codexContext.usedPercent);
+    assert.equal(codexRow?.displayTitle, 'Review fixture in [path]');
+    assert.equal(codexRow?.projectLabel, 'Repo');
+    console.log('AgentDeck published the Codex thread title, project, and context to the Live webview.');
+    const rolloutTree = liveTree.find(node => node.key === `codex:${codexParent}`);
+    assert.deepEqual(rolloutTree?.children.map(node => node.key), [`codex:${codexChild}`]);
+    console.log('AgentDeck published a Codex parent and worker from rollouts to the Live webview.');
+    const relayRows = live.filter(row => row.relayJobId === relayId);
+    assert.deepEqual(relayRows.map(row => [row.provider, row.sessionId, row.parentProvider, row.parentSessionId]), [
+      ['antigravity', 'smoke-relay-worker', 'codex', codexContext.sessionId],
+    ]);
+    assert.ok(!live.some(row => row.sessionId === `fleet:${relayId}`));
+    const codexTree = liveTree.find(node => node.key === `codex:${codexContext.sessionId}`);
+    assert.deepEqual(codexTree?.children.map(node => node.key), ['antigravity:smoke-relay-worker']);
+    console.log('AgentDeck published one reconciled Relay worker under its cross-provider parent.');
+
+    await writeFile(fleetPath, JSON.stringify({ ...job, state: 'done', step: 3, beat: seconds + 3 }));
+    const row = await eventually(() => latestRows()?.rows.find(row => row.sessionId === 'fleet:smoke-build' && row.status === 'finished'));
+    api.sendRequest({ type: 'live:dismissSession', provider: row.provider, sessionId: row.sessionId, lastOccurredAt: row.last.occurredAt });
+    await eventually(() => latestRows()?.rows.every(row => row.sessionId !== 'fleet:smoke-build'));
+    console.log('AgentDeck removed a dismissed Fleet row from the Live webview payload.');
+  } finally {
+    if (createdIndex) await rm(codexIndex);
+  }
+}
+
+async function verifyActivity(extension, api, messages) {
+  const { storeEvent } = moduleAt(extension, 'runtime/event-store.js');
+  const { routeAgentEvent } = moduleAt(extension, 'runtime/alerts/router.js');
+  const directory = join(process.env.CLAUDE_CONFIG_DIR, 'projects', 'smoke');
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, 'view-smoke.jsonl'),
+    JSON.stringify({ type: 'user', message: { role: 'user', content: 'Summarize the build for reader@example.test' } }));
+  const rows = [
+    { provider: 'claude', sessionId: 'view-smoke', kind: 'agent.finished', sourceEvent: 'Stop' },
+    { provider: 'cursor', sessionId: 'cursor-smoke', kind: 'agent.finished', sourceEvent: 'stop' },
+    { provider: 'kimi', sessionId: 'kimi-smoke', kind: 'agent.needsInput', sourceEvent: 'PermissionRequest' },
+  ];
+  for (const row of rows) {
+    const event = { ...row, occurredAt: new Date().toISOString() };
+    await storeEvent(event);
+    await routeAgentEvent(event);
+  }
+  const { checkLowQuota } = moduleAt(extension, 'runtime/quota-low.js');
+  const now = Date.now();
+  await checkLowQuota({ provider: 'claude', status: 'available', observedAt: new Date(now).toISOString(),
+    windows: [{ kind: 'secondary', usedPercent: 96, durationMinutes: 10_080,
+      resetsAt: new Date(now + 4 * 24 * 60 * 60_000).toISOString() }],
+  }, process.env.CLAUDE_CONFIG_DIR);
+  api.sendRequest({ type: 'tab:select', tab: 'alerts' });
+  await eventually(() => {
+    const alerts = messages.findLast(message => message.type === 'alerts:update');
+    const live = messages.findLast(message => message.type === 'live:update');
+    return rows.every(row => live?.rows.some(session => session.sessionId === row.sessionId)) &&
+      rows.every(row => alerts?.snapshot.history.some(record => record.event.sessionId === row.sessionId)) &&
+      alerts?.snapshot.settings.lowQuota && alerts.snapshot.history.some(record => record.category === 'lowQuota' &&
+        record.event.provider === 'claude' && record.event.window === 'weekly' && record.event.thresholdLeft === 5);
+  });
+  console.log('AgentDeck published Claude, Cursor, and Kimi activity and alerts.');
+
+  const config = vscode.workspace.getConfiguration('agentDeck.live');
+  const target = vscode.ConfigurationTarget.Global;
+  await config.update('showChatTitles', false, target);
+  try {
+    api.sendRequest({ type: 'tab:select', tab: 'live' });
+    assert.ok(messages.some(message => message.type === 'live:clearTitles'));
+    await config.update('showChatTitles', undefined, target);
+    await eventually(() => messages.findLast(message => message.type === 'live:update')?.rows
+      .some(row => row.sessionId === 'view-smoke' && row.displayTitle === 'Summarize the build for [email]'));
+  } finally {
+    await config.update('showChatTitles', undefined, target);
+  }
+  console.log('AgentDeck applied chat-title settings and masked the fixture email.');
+}
+
+module.exports = { verifyActivity, verifyLiveSources };

@@ -4,7 +4,7 @@ import { multiAccountProviders } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
 import type { AccountQuotaCardSnapshot, QuotaSample, UsageQuotaSnapshot } from '../shared/quotas';
 import { AccountPanelMessage, AccountPanelRequest, ContextTitleProvider, DashboardQuota, ExtensionToWebview,
-  parseWebviewMessage, SavedQuotasUpdate } from '../shared/rpc';
+  parseWebviewMessage, SavedQuotasUpdate, type WebviewToExtension } from '../shared/rpc';
 import { object } from '../shared/validation';
 import { ActivityPanel } from './activity';
 import { projectQuotaPace } from './quota-presentation';
@@ -24,7 +24,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private accountActionBusy = false;
   private readonly activity: ActivityPanel;
 
-  constructor(private readonly extensionUri: vscode.Uri, antigravityRoots: () => string[], titleSettings: ChatTitleSettings) {
+  constructor(private readonly extensionUri: vscode.Uri, antigravityRoots: () => string[], titleSettings: ChatTitleSettings,
+    private readonly observeMessage?: (message: ExtensionToWebview) => void) {
     this.activity = new ActivityPanel(message => this.post(message), antigravityRoots);
     this.updateChatTitleSettings(titleSettings);
   }
@@ -36,6 +37,10 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
 
   resetTitles(): void {
     this.activity.resetTitles();
+  }
+
+  acceptWebviewRequest(input: WebviewToExtension): void {
+    if (this.view) this.receive(this.view, input);
   }
 
   resolveWebviewView(view: vscode.WebviewView): void {
@@ -117,6 +122,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     if (!view || view !== this.view || !this.viewReady) return;
     try {
       void Promise.resolve(view.webview.postMessage(message)).catch(() => undefined);
+      this.observeMessage?.(message);
     } catch {
       // The editor can dispose the backed webview while a message is in flight.
     }

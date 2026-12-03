@@ -1,11 +1,12 @@
 import * as vscode from 'vscode';
 import type { AccountVault } from '../runtime/accounts/capabilities';
-import { CodexDesktopRestart, desktopRestartIssue } from '../runtime/accounts/codex-desktop';
+import { desktopRestartIssue, type CodexDesktopRestart } from '../runtime/accounts/codex-desktop';
 import { CodexAccountSignIn } from '../runtime/accounts/codex-sign-in';
 import { accountLabel } from '../runtime/accounts/index-store';
 import { importLegacyCodexAccounts } from '../runtime/accounts/legacy-codex';
 import type { AccountVaultRegistry } from '../runtime/accounts/registry';
 import { RuntimeError } from '../runtime/files';
+import type { CodexBrowserLogin } from '../runtime/sources/codex-login';
 import type { AccountSwitchResult, AutoSwitchSettings, FileAccountProvider, MultiAccountProvider } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
 import { readClaudeUsageEnabled } from './settings';
@@ -21,7 +22,8 @@ interface AccountUiContext {
   signal: AbortSignal;
   refresh: () => Promise<void>;
   warn: (message: string) => void;
-  desktopRestart: CodexDesktopRestart;
+  desktopRestart: Pick<CodexDesktopRestart, 'afterSwitch'>;
+  browserLogin?: Pick<CodexBrowserLogin, 'run'>;
 }
 
 export interface AccountUiAdapter {
@@ -110,7 +112,7 @@ class CodexAccountUiAdapter extends FileAccountUiAdapter {
       if (cancellation.isCancellationRequested || this.context.signal.aborted) cancel();
       try {
         const vault = requireAccountCapability(this.context.vaults.capability('codex', 'credentialImport'));
-        return await new CodexAccountSignIn(vault, undefined, undefined, this.context.warn)
+        return await new CodexAccountSignIn(vault, undefined, this.context.browserLogin, this.context.warn)
           .add(label.trim() || undefined, controller.signal);
       } finally {
         listener.dispose();

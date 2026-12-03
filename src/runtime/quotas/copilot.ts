@@ -26,12 +26,12 @@ export class CopilotQuotaCollector extends QuotaCollector<'copilot'> {
   readonly provider = 'copilot';
   private readonly cache: SharedQuotaCache<CopilotQuotaSnapshot>;
   private readonly auth: CopilotAuth;
-  private readonly request: typeof fetch;
+  private readonly request: typeof fetch | undefined;
   private readonly clock: () => number;
   private readonly enabled: () => boolean;
   private readonly home: string;
 
-  constructor({ auth = new CopilotAuth(), request = fetch, clock = Date.now, enabled = () => true,
+  constructor({ auth = new CopilotAuth(), request, clock = Date.now, enabled = () => true,
     home = agentDeckHome() }: CopilotCollectorOptions = {}) {
     super({ home, clock });
     this.auth = auth;
@@ -63,7 +63,7 @@ export class CopilotQuotaCollector extends QuotaCollector<'copilot'> {
   private async read(token: string): Promise<QuotaCollection<CopilotQuotaSnapshot>> {
     try {
       // VS Code uses this entitlement endpoint. GitHub does not expose it as a stable public REST contract.
-      const response = await this.request(entitlementUrl, {
+      const response = await (this.request ?? fetch)(entitlementUrl, {
         headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'User-Agent': 'AgentDeck' },
         redirect: 'error', signal: AbortSignal.timeout(providerRequestTimeoutMs),
       });
