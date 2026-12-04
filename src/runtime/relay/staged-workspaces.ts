@@ -14,6 +14,11 @@ interface StagedFile {
   mode: number | null;
 }
 
+interface StageManifest {
+  files: StagedFile[];
+  jobId: string | undefined;
+}
+
 const storage = ['.worker-state', 'agentdeck-workspaces'];
 const manifestName = 'stage.json';
 const workspaceName = 'files';
@@ -26,13 +31,16 @@ const ignored = new Set(['.git', '.worker-state', '.attic', 'node_modules']);
 const lockOptions = { waitMs: 2000, verifyOwnerIdentity: true };
 const transientStage = /^\.(?:preparing-[\w-]{6}|abandoned-[a-f0-9]{16})$/;
 
-/** Provides isolated staging and inspection before a stage is handed to a runner. */
+/** Owns isolated workspaces and serializes changes to their file claims. */
 export class StagedRelayWorkspaces {
   async prepare(workspace: string, allowedFiles: readonly string[]) {
     const paths = normalizeScope(allowedFiles);
     const root = await canonicalDirectory(workspace);
     const store = await jobDirectory(root, storage, true);
     return withFileLock(join(store, 'claims.lock'), async () => {
+      await writeAtomically(join(store, '.gitignore'), '*\n', { createOnly: true }).catch(error => {
+        if (errorCode(error) !== 'EEXIST') throw error;
+      });
       await sweepStaleArtifacts(store, transientStage, 'directory');
       await assertUnclaimed(store, paths);
       const id = randomBytes(8).toString('hex');
@@ -58,13 +66,47 @@ export class StagedRelayWorkspaces {
     }, lockOptions);
   }
 
+  async attach(workspace: string, stageId: string, jobId: string): Promise<void> {
+    const id = requireStageId(stageId);
+    if (!relayJobIdentifier(jobId)) throw new RuntimeError('Invalid Relay job ID for staged workspace.');
+    const root = await canonicalDirectory(workspace);
+    const store = await jobDirectory(root, storage, false);
+    let committed = false;
+    await withFileLock(join(store, 'claims.lock'), async () => {
+      const directory = await jobDirectory(store, [id], false);
+      const manifest = await readManifest(directory, id);
+      if (manifest.jobId !== undefined) throw new RuntimeError('The Relay stage is already attached to a job.');
+      await checkedStageDirectory(directory, manifest.files);
+      for (const baseline of manifest.files) {
+        if (!await matchesOriginal(root, baseline)) throw new RuntimeError('The Relay stage originals changed before launch.');
+      }
+      await writeAtomically(join(directory, manifestName),
+        json({ kind: manifestKind, version: 1, id, files: manifest.files, job_id: jobId }));
+      committed = true;
+    }, lockOptions).catch(error => {
+      // The persisted binding survives a lock cleanup failure. Publish the runner
+      // for that binding so its job record and claim do not become disconnected.
+      if (!committed) throw error;
+    });
+  }
+
+  async workerDirectory(workspace: string, stageId: string, jobId: string): Promise<string> {
+    const id = requireStageId(stageId);
+    const root = await canonicalDirectory(workspace);
+    const directory = await jobDirectory(root, [...storage, id], false);
+    const manifest = await readManifest(directory, id);
+    if (manifest.jobId !== jobId) throw new RuntimeError('This Relay job does not own the stage.');
+    return checkedStageDirectory(directory, manifest.files);
+  }
+
   async inspect(workspace: string, stageId: string) {
     const id = requireStageId(stageId);
     const root = await canonicalDirectory(workspace);
     const store = await jobDirectory(root, storage, false);
     return withFileLock(join(store, 'claims.lock'), async () => {
       const directory = await jobDirectory(store, [id], false);
-      const files = await readManifest(directory, id);
+      const { files, jobId } = await readManifest(directory, id);
+      if (jobId) return { stage_id: id, status: 'attached', job_id: jobId };
       const staged = await jobDirectory(directory, [workspaceName], false);
       if (!await withinScope(staged, '', files.map(file => file.path))) {
         return { stage_id: id, status: 'scope_rejected' };
@@ -74,8 +116,7 @@ export class StagedRelayWorkspaces {
       const missing: string[] = [];
       for (const baseline of files) {
         const { path } = baseline;
-        const original = await readScopedFile(root, path).then(file => fileRecord(path, file)).catch(() => undefined);
-        if (!original || original.hash !== baseline.hash || original.mode !== baseline.mode) drifted.push(path);
+        if (!await matchesOriginal(root, baseline)) drifted.push(path);
         const stagedFile = fileRecord(path, await readScopedFile(staged, path));
         if (stagedFile.hash !== baseline.hash || stagedFile.mode !== baseline.mode) {
           (stagedFile.hash === null ? missing : updated).push(path);
@@ -90,7 +131,8 @@ export class StagedRelayWorkspaces {
     const store = await jobDirectory(await canonicalDirectory(workspace), storage, false);
     return withFileLock(join(store, 'claims.lock'), async () => {
       const directory = await jobDirectory(store, [id], false);
-      await readManifest(directory, id);
+      const { jobId } = await readManifest(directory, id);
+      if (jobId) throw new RuntimeError('A stage attached to a Relay job cannot be abandoned by the offline command.');
       const abandoned = join(store, `.abandoned-${id}`);
       // Remove the claim atomically before recursing, so an interrupted cleanup
       // cannot leave a partial manifest blocking unrelated prepares.
@@ -99,6 +141,14 @@ export class StagedRelayWorkspaces {
       return { stage_id: id, status: 'abandoned', cleanup_pending: cleanupPending };
     }, lockOptions);
   }
+}
+
+async function checkedStageDirectory(directory: string, files: StagedFile[]) {
+  const staged = await jobDirectory(directory, [workspaceName], false);
+  if (!await withinScope(staged, '', files.map(file => file.path))) {
+    throw new RuntimeError('The Relay stage contains files outside its scope.');
+  }
+  return staged;
 }
 
 function requireStageId(value: string) {
@@ -148,14 +198,14 @@ async function assertUnclaimed(store: string, paths: string[]) {
     const id = relayJobIdentifier(entry.name);
     if (!id) continue;
     const directory = await jobDirectory(store, [id], false);
-    const owned = await readManifest(directory, id);
-    if (owned.some(file => paths.some(path => pathsOverlap(path, file.path)))) {
+    const { files } = await readManifest(directory, id);
+    if (files.some(file => paths.some(path => pathsOverlap(path, file.path)))) {
       throw new RuntimeError(`An allowed file overlaps active Relay stage ${id}.`);
     }
   }
 }
 
-async function readManifest(directory: string, id: string): Promise<StagedFile[]> {
+async function readManifest(directory: string, id: string): Promise<StageManifest> {
   const { bytes } = await readBoundedFile(join(directory, manifestName), { maxBytes: manifestBytes, whole: true, stable: true });
   const invalid = () => new RuntimeError('Invalid Relay staging manifest.');
   let manifest: Record<string, unknown> | undefined;
@@ -166,6 +216,8 @@ async function readManifest(directory: string, id: string): Promise<StagedFile[]
   }
   if (manifest?.kind !== manifestKind || manifest.version !== 1 || manifest.id !== id || !Array.isArray(manifest.files) ||
       manifest.files.length > maxAllowedFiles) throw invalid();
+  const jobId = relayJobIdentifier(manifest.job_id);
+  if (manifest.job_id !== undefined && !jobId) throw invalid();
   const files = manifest.files.map((value: unknown) => {
     const file = object(value);
     if (typeof file?.path !== 'string') throw invalid();
@@ -177,7 +229,7 @@ async function readManifest(directory: string, id: string): Promise<StagedFile[]
   });
   const paths = normalizeScope(files.map(file => file.path));
   if (paths.some((path, index) => path !== files[index]?.path)) throw invalid();
-  return files;
+  return { files, jobId };
 }
 
 async function readScopedFile(root: string, path: string) {
@@ -198,6 +250,11 @@ async function readScopedFile(root: string, path: string) {
 
 function fileRecord(path: string, file: { bytes: Buffer; mode: number } | undefined): StagedFile {
   return { path, hash: file ? hash(file.bytes) : null, mode: file?.mode ?? null };
+}
+
+async function matchesOriginal(root: string, baseline: StagedFile): Promise<boolean> {
+  const current = await readScopedFile(root, baseline.path).then(file => fileRecord(baseline.path, file)).catch(() => undefined);
+  return !!current && current.hash === baseline.hash && current.mode === baseline.mode;
 }
 
 async function withinScope(root: string, prefix: string, paths: string[]): Promise<boolean> {

@@ -342,10 +342,15 @@ The standalone `relay stage` command prepares offline workspaces under
 `.worker-state/agentdeck-workspaces/`. It copies exact allowed files, reserves
 paths for missing files, and publishes versioned ownership records under a
 project lock. Each stage accepts up to 128 paths and up to 16 MiB per file.
-Inspection compares staged files and original fingerprints.
-This lifecycle covers preparation, inspection, and abandonment before any
-worker is attached. Provider launch and transactional apply use additional
-lifecycle and quiescence checks.
+Inspection compares staged files and original fingerprints. Submission checks
+the scope and originals again, records the job ID in the stage, and starts the
+detached runner. Before spawning a worker, the runner matches the queued job,
+launch specification, and stage claim. It uses the staged directory as the
+worker's working directory. Inspection of an attached stage returns its job ID.
+The offline abandon command refuses attached stages.
+
+Provider write tools and transactional apply require the remaining
+worker-containment and change-review checks.
 
 ---
 

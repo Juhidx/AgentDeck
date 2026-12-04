@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { lstat, mkdir, realpath, rm, unlink } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
 import type { Provider } from '../../shared/providers';
 import { isRelayProvider, maxRelayPromptBytes, routeForProvider, type RelayProvider, type RelayTerminalStatus } from '../../shared/relay';
@@ -21,6 +21,7 @@ import { WindowsWorkerSupervisor } from './windows-worker';
 import { PosixWorkerSupervisor } from './posix-worker';
 import type { ProcessSupervisor, WorkerActivity, WorkerExitProof, WorkerResult } from './process-supervisor';
 import { relayAdapters, type RelayProviderAdapter } from './provider-adapters';
+import { StagedRelayWorkspaces } from './staged-workspaces';
 import { absoluteLocalPath, canonicalDirectory, jobDirectory } from './workspace-paths';
 
 interface WorkerCommand {
@@ -41,6 +42,7 @@ export interface SubmitJob extends Omit<WorkerCommand, 'timeoutSeconds'>, JobLin
   input?: string;
   timeoutSeconds?: number;
   idempotencyKey?: string;
+  stageId?: string;
 }
 
 interface PreparedJob {
@@ -52,6 +54,7 @@ interface PreparedJob {
   input: string;
   lineage: JobLineage;
   requestHash?: string;
+  stageId: string | undefined;
 }
 
 type JobStatus = 'queued' | 'running' | WorkerResult['status'];
@@ -79,6 +82,7 @@ export class DurableRelayJobs {
     private readonly fleet = fleetDir(),
     private readonly env = process.env,
     supervisor?: ProcessSupervisor,
+    private readonly stages = new StagedRelayWorkspaces(),
   ) {
     this.supervisor = supervisor ?? (process.platform === 'win32' ?
       new WindowsWorkerSupervisor(new WindowsJobSupervisor(home)) : new PosixWorkerSupervisor());
@@ -88,12 +92,14 @@ export class DurableRelayJobs {
     requireSupportedPlatform();
     const command = parseCommand({ ...job, timeoutSeconds: job.timeoutSeconds ?? 0 });
     if (!command || !isRelayProvider(job.provider)) throw new RuntimeError('Invalid Relay worker command.');
+    const stageId = relayJobIdentifier(job.stageId);
+    if (job.stageId !== undefined && !stageId) throw new RuntimeError('Invalid Relay stage ID.');
     const input = job.input ?? '';
     if (Buffer.byteLength(input) > maxRelayPromptBytes) throw new RuntimeError('Relay worker input exceeds the supported size.');
     const workspace = await canonicalDirectory(job.workspace);
     const runs = await jobDirectory(workspace, runParts, true);
     const lineage = jobLineage(job);
-    const common = { workspace, provider: job.provider, command, input, lineage };
+    const common = { workspace, provider: job.provider, command, input, lineage, stageId };
     if (job.idempotencyKey === undefined) {
       const id = randomBytes(8).toString('hex');
       return this.startPrepared({ ...common, id, directory: join(runs, id) });
@@ -103,7 +109,8 @@ export class DurableRelayJobs {
     const workspaceKey = process.platform === 'win32' ? workspace.toLowerCase() : workspace;
     const id = hash(json([workspaceKey, job.provider, job.idempotencyKey])).slice(0, 16);
     const directory = join(runs, id);
-    const requestHash = hash(json([command, input, lineage]));
+    const request = [command, input, lineage];
+    const requestHash = hash(json(stageId ? [...request, stageId] : request));
     return withFileLock(join(runs, `${id}.submit.lock`), async () => {
       const existing = await lstat(directory).catch(error => {
         if (errorCode(error) !== 'ENOENT') throw error;
@@ -181,10 +188,10 @@ export class DurableRelayJobs {
   }
 
   private async startPrepared(job: PreparedJob): Promise<string> {
-    const { id: jobId, workspace, directory, provider, command, lineage, input, requestHash } = job;
+    const { id: jobId, workspace, directory, provider, command, lineage, input, requestHash, stageId } = job;
     const token = randomUUID();
     const createdAt = Date.now();
-    const launch = json({ ...command, provider, token, createdAt, requestHash, ...lineage });
+    const launch = json({ ...command, provider, token, createdAt, requestHash, stageId, ...lineage });
     if (Buffer.byteLength(launch) > maxLaunchBytes) throw new RuntimeError('Relay worker arguments exceed the supported size.');
     await mkdir(this.fleet, { recursive: true, mode: 0o700 });
     const fleetJobs = await jobDirectory(await canonicalDirectory(this.fleet), ['jobs'], true);
@@ -192,16 +199,22 @@ export class DurableRelayJobs {
     await mkdir(directory, { mode: 0o700 });
     const record = {
       id: jobId, agent: provider, owner: relayJobOwner, status: 'queued', created_at: createdAt,
-      timeout_seconds: command.timeoutSeconds, request_hash: requestHash,
+      timeout_seconds: command.timeoutSeconds, request_hash: requestHash, stage_id: stageId,
     };
     const meta = join(directory, 'meta.json');
+    const pointer = join(fleetJobs, `${jobId}.json`);
+    let pointerPublished = false;
     try {
       await writeAtomically(join(directory, 'stdin'), input, { createOnly: true });
       await writeAtomically(join(directory, 'launch.json'), launch, { createOnly: true });
       await writeAtomically(meta, json(record), { createOnly: true });
-      await writeAtomically(join(fleetJobs, `${jobId}.json`),
+      await writeAtomically(pointer,
         json({ jobId, workdir: workspace, durableRunDir: directory, ...lineage }), { createOnly: true });
+      pointerPublished = true;
+      // The stage must own the job before the detached runner can consume the launch spec.
+      if (stageId) await this.stages.attach(workspace, stageId, jobId);
     } catch (error) {
+      if (pointerPublished) await unlink(pointer).catch(() => undefined);
       await rm(directory, recursiveCleanup).catch(() => undefined);
       throw error;
     }
@@ -232,15 +245,21 @@ export class DurableRelayJobs {
       const { bytes } = await readBoundedFile(specPath, { maxBytes: maxLaunchBytes, whole: true, stable: true });
       const spec = object(JSON.parse(bytes.toString('utf8')));
       const command = parseCommand(spec);
+      const stageId = relayJobIdentifier(spec?.stageId);
       if (!spec || !command || spec.token !== token || !isRelayProvider(spec.provider) ||
+          (spec.stageId !== undefined && !stageId) ||
           typeof spec.createdAt !== 'number' || !Number.isSafeInteger(spec.createdAt) || spec.createdAt <= 0) {
         throw new RuntimeError('Invalid Relay launch specification.');
+      }
+      const saved = await ownedJob(directory, jobId, spec.provider);
+      if (saved.status !== 'queued' || saved.stage_id !== stageId) {
+        throw new RuntimeError('The Relay launch specification does not match the queued job.');
       }
       // Consuming the one-shot private spec before spawn prevents a second runner from launching the same job.
       await unlink(specPath);
       const record = {
         id: jobId, agent: spec.provider, owner: relayJobOwner, created_at: spec.createdAt,
-        timeout_seconds: command.timeoutSeconds, request_hash: spec.requestHash,
+        timeout_seconds: command.timeoutSeconds, request_hash: spec.requestHash, stage_id: stageId,
       };
       const meta = join(directory, 'meta.json');
       let status: JobStatus = 'queued';
@@ -265,17 +284,20 @@ export class DurableRelayJobs {
           }),
         }));
       };
-      const env = workerEnvironment(this.home, this.env, spec, jobId);
       let result: WorkerResult;
+      let handedToSupervisor = false;
       try {
         await publish('queued');
-        result = await this.supervisor.run({ ...command, jobId, token, workspace, directory, env }, async worker => {
+        const workingDirectory = stageId ? await this.stages.workerDirectory(workspace, stageId, jobId) : workspace;
+        const env = workerEnvironment(this.home, this.env, spec, jobId, stageId ? workingDirectory : undefined);
+        handedToSupervisor = true;
+        result = await this.supervisor.run({ ...command, jobId, token, workspace: workingDirectory, directory, env }, async worker => {
           activity = worker ?? activity;
           const next = activity ? 'running' : status;
           if (next !== status || Date.now() - heartbeatAt >= 5000) await publish(next);
         });
       } catch {
-        result = { status: 'failed', quiescence: 'unknown' };
+        result = { status: 'failed', quiescence: handedToSupervisor ? 'unknown' : 'verified_stopped' };
       } finally {
         await unlink(join(directory, 'stdin')).catch(() => undefined);
       }
@@ -374,12 +396,17 @@ function parseCommand(value: unknown): WorkerCommand | undefined {
   return { executable, args, timeoutSeconds };
 }
 
-function workerEnvironment(home: string, parent: NodeJS.ProcessEnv, spec: Record<string, unknown>, jobId: string) {
+function workerEnvironment(home: string, parent: NodeJS.ProcessEnv, spec: Record<string, unknown>, jobId: string, staged?: string) {
   const env = Object.fromEntries(Object.entries(runtimeChildEnv(home, parent)).filter(([name]) =>
-    !/^AGENTDECK_(?:RELAY_JOB_ID|PARENT_(?:PROVIDER|SESSION_ID|JOB_ID))$/i.test(name)));
+    !/^AGENTDECK_(?:RELAY_JOB_ID|PARENT_(?:PROVIDER|SESSION_ID|JOB_ID))$/i.test(name) &&
+    (!staged || !/^(?:GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|CEILING_DIRECTORIES)|PWD|OLDPWD|INIT_CWD)$/i.test(name))));
   if (isProvider(spec.parentProvider)) env.AGENTDECK_PARENT_PROVIDER = spec.parentProvider;
   env.AGENTDECK_PARENT_SESSION_ID = eventIdentifier(spec.parentSessionId);
   env.AGENTDECK_PARENT_JOB_ID = relayJobIdentifier(spec.parentJobId);
   env.AGENTDECK_RELAY_JOB_ID = jobId;
+  if (staged) {
+    env.PWD = staged;
+    env.GIT_CEILING_DIRECTORIES = dirname(staged);
+  }
   return env;
 }

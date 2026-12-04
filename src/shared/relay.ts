@@ -59,6 +59,7 @@ export type RelayQuiescence =
 /** Display metadata only. Older Fleet jobs may omit timeout and containment. */
 export interface DurableJobSummary {
   jobId: string;
+  stageId?: string | undefined;
   provider: RelayProvider;
   parentProvider?: Provider | undefined;
   workdirLabel?: string | undefined;

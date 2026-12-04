@@ -4,7 +4,8 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime, launcherPath } = require('../dist/runtime/install');
 const { StagedRelayWorkspaces } = require('../dist/runtime/relay/staged-workspaces');
-const { createTempHomes, runCli } = require('./helpers/fixture.cjs');
+const { FleetJobReader } = require('../dist/runtime/sources/fleet');
+const { createTempHomes, eventually, runCli } = require('./helpers/fixture.cjs');
 
 test('the installed CLI stages exact files and reports scope violations and original drift without applying', async t => {
   const { env, root } = await createTempHomes(t, 'AgentDeck isolated workspace ');
@@ -21,6 +22,7 @@ test('the installed CLI stages exact files and reports scope violations and orig
     return JSON.parse(response.stdout);
   }
   const staged = result('stage', 0, 'src/selected.txt', 'new-folder/new.txt');
+  assert.equal(await readFile(join(workspace, '.worker-state', 'agentdeck-workspaces', '.gitignore'), 'utf8'), '*\n');
   const id = staged.stage_id;
   assert.match(id, /^[0-9a-f]{16}$/);
   assert.deepEqual(staged.allowed_files, ['src/selected.txt', 'new-folder/new.txt']);
@@ -79,4 +81,69 @@ test('staging rejects traversal, path aliases and symlinked parents and serializ
   assert.match(refused.reason.message, /overlaps active Relay stage/);
   await stages.abandon(workspace, accepted.value.stage_id);
   assert.equal(await readFile(join(external, 'outside.txt'), 'utf8'), 'outside scope');
+});
+
+test('a detached fixture writes from its linked stage while a rejected launch leaves the offline claim usable', async t => {
+  const { root, env } = await createTempHomes(t, 'AgentDeck attached stage ');
+  const workspace = await realpath(root);
+  const original = join(workspace, 'target.txt');
+  const drift = join(workspace, 'drift.txt');
+  const marker = join(root, 'fixture cwd.json');
+  const worker = join(root, 'fixture staged worker.cjs');
+  await writeFile(original, 'original');
+  await writeFile(drift, 'before');
+  await writeFile(worker, [
+    'const { writeFileSync } = require("node:fs");',
+    'const { realpathSync } = require("node:fs");',
+    'writeFileSync("target.txt", "staged edit");',
+    'writeFileSync(process.argv[2], JSON.stringify({',
+    '  cwd: realpathSync(process.cwd()), pwd: process.env.PWD,',
+    '  inheritedGitDir: process.env.GIT_DIR ?? null, gitCeiling: process.env.GIT_CEILING_DIRECTORIES,',
+    '}));',
+    'setInterval(() => {}, 1000);',
+  ].join('\n'));
+  const stages = new StagedRelayWorkspaces();
+  const first = await stages.prepare(workspace, ['target.txt']);
+  const second = await stages.prepare(workspace, ['drift.txt']);
+  await writeFile(drift, 'changed before launch');
+  const { release } = await installRuntime(process.execPath, env.AGENTDECK_HOME);
+  const { DurableRelayJobs } = require(join(env.AGENTDECK_HOME, 'runtime', 'releases', release, 'dist', 'runtime', 'relay', 'durable-jobs'));
+  const durable = new DurableRelayJobs(env.AGENTDECK_HOME, env.FLEET_DIR,
+    { ...env, PWD: workspace, GIT_DIR: join(workspace, '.git') });
+  const fleet = new FleetJobReader(env.FLEET_DIR);
+  const command = { workspace, provider: 'codex', executable: process.execPath, args: [worker, marker] };
+  await assert.rejects(durable.submit({ ...command, stageId: second.stage_id }), /originals changed before launch/);
+  assert.deepEqual(await fleet.readRelayJobs(), []);
+  assert.equal((await stages.abandon(workspace, second.stage_id)).status, 'abandoned');
+
+  const request = { ...command, stageId: first.stage_id, idempotencyKey: 'fixture' };
+  const jobId = await durable.submit(request);
+  const status = () => fleet.readRelayJobs({ workspace, jobId }).then(([job]) => job);
+  try {
+    const observed = await eventually(() => readFile(marker, 'utf8').then(JSON.parse).catch(() => undefined));
+    assert.equal(observed.cwd, await realpath(first.workspace));
+    assert.equal(observed.pwd, first.workspace);
+    assert.equal(observed.inheritedGitDir, null);
+    assert.equal(observed.gitCeiling, join(first.workspace, '..'));
+    assert.equal(await readFile(original, 'utf8'), 'original');
+    assert.equal(await readFile(join(first.workspace, 'target.txt'), 'utf8'), 'staged edit');
+    assert.equal(await durable.submit(request), jobId);
+    await assert.rejects(durable.submit({ ...command, stageId: first.stage_id }), /already attached/);
+    await assert.rejects(durable.submit({ ...command, idempotencyKey: 'fixture' }), /different request/);
+    const running = await eventually(async () => {
+      const current = await status();
+      return current?.status === 'running' && current;
+    });
+    assert.equal(running.stageId, first.stage_id);
+    assert.deepEqual(await stages.inspect(workspace, first.stage_id), {
+      stage_id: first.stage_id, status: 'attached', job_id: jobId,
+    });
+    await assert.rejects(stages.abandon(workspace, first.stage_id), /cannot be abandoned/);
+    await assert.rejects(stages.prepare(workspace, ['target.txt']), /overlaps active Relay stage/);
+  } finally {
+    await durable.requestCancellation(workspace, jobId, 'codex');
+    await eventually(async () => (await status())?.status === 'cancelled');
+  }
+  assert.equal(await readFile(original, 'utf8'), 'original');
+  assert.equal((await status()).stageId, first.stage_id);
 });

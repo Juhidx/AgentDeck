@@ -106,6 +106,10 @@ test('Windows Relay recovery requires a matching native receipt after the fixtur
     const token = randomUUID();
     await mkdir(directory, { recursive: true });
     await writeFile(input, 'private fixture prompt');
+    const createdAt = Date.now();
+    await writeFile(meta, JSON.stringify({
+      id: jobId, owner: 'agentdeck-relay-v1', agent: 'codex', status: 'queued', created_at: createdAt,
+    }));
     await writeFile(workerScript, [
       'const { spawn } = require("node:child_process");',
       'const { writeFileSync } = require("node:fs");',
@@ -114,7 +118,7 @@ test('Windows Relay recovery requires a matching native receipt after the fixtur
       'setTimeout(() => {}, 20000);',
     ].join('\n'));
     await writeFile(join(directory, 'launch.json'), JSON.stringify({
-      token, provider: 'codex', createdAt: Date.now(), timeoutSeconds: 0,
+      token, provider: 'codex', createdAt, timeoutSeconds: 0,
       executable: process.execPath, args: [workerScript, childMarker],
     }));
 

@@ -33,7 +33,7 @@ async function runStageCommand(mode: 'stage' | 'inspect-stage' | 'abandon-stage'
   if (mode === 'inspect-stage') {
     const result = await stages.inspect(workspace, id);
     print(result);
-    if (result.status !== 'staged') process.exitCode = 1;
+    if (result.status === 'scope_rejected' || result.status === 'drift_blocked') process.exitCode = 1;
     return;
   }
   return print(await stages.abandon(workspace, id));

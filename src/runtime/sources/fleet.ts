@@ -46,6 +46,7 @@ interface DurableSnapshot extends FleetSnapshot {
   supervisor?: DurableJobSummary['supervisor'];
   quiescence?: RelayQuiescence | undefined;
   ownedRun?: { workspace: string; directory: string };
+  stageId?: string;
 }
 
 export interface RelayJobEntry {
@@ -136,6 +137,7 @@ export class FleetJobReader {
         workdirLabel: workspaceLabel(job.workdir), status: cancellationRequested ? 'cancelling' : job.state === 'done' ? 'completed' : job.state,
         startedAt: job.startedAt, lastHeartbeatAt: job.heartbeatAt, finishedAt: job.finishedAt,
         timeoutSeconds: job.timeoutSeconds, supervisor: job.supervisor, quiescence: job.quiescence,
+        ...(job.stageId && { stageId: job.stageId }),
         ...(cancelWorkspace && { canCancel: true }),
       },
       ...(cancelWorkspace && { cancelWorkspace }),
@@ -226,7 +228,8 @@ async function readDurableSnapshot(pointer: Record<string, unknown>, id: string,
   const record = run ? await readMetadata(join(run, 'meta.json')) : undefined;
   const current = record && durableSnapshot(record, id, workdir);
   if (run && current && record?.owner === relayJobOwner && record.id === id && isRelayProvider(record.agent)) {
-    return { ...current, ownedRun: { workspace, directory: run } };
+    const stageId = relayJobIdentifier(record.stage_id);
+    return { ...current, ownedRun: { workspace, directory: run }, ...(stageId && { stageId }) };
   }
   const legacy = jobs && durableSnapshot(await readMetadata(join(jobs, `${id}.json`)), id, workdir);
   return legacy || current;
