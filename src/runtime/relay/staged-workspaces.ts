@@ -32,6 +32,7 @@ const manifestName = 'stage.json';
 const workspaceName = 'files';
 const manifestKind = 'agentdeck-relay-stage';
 const manifestBytes = 256 * 1024;
+const reviewTextBytes = 512 * 1024;
 const ignored = new Set(['.git', '.worker-state', '.attic', 'node_modules']);
 const lockOptions = { waitMs: 2000, verifyOwnerIdentity: true };
 const transientStage = /^\.(?:preparing-[\w-]{6}|abandoned-[a-f0-9]{16})$/;
@@ -135,22 +136,41 @@ export class StagedRelayWorkspaces {
     return { stages, ...(candidates.length > stages.length && { truncated: true }) };
   }
 
-  async inspect(workspace: string, stageId: string) {
+  async inspect(workspace: string, stageId: string, expectedJobId?: string) {
     const id = requireStageId(stageId);
     const root = await canonicalDirectory(workspace);
     const store = await jobDirectory(root, storage, false);
     return withFileLock(join(store, 'claims.lock'), async () => {
       const directory = await jobDirectory(store, [id], false);
       const { files, jobId } = await readManifest(directory, id);
+      if (expectedJobId !== undefined && jobId !== expectedJobId) return { stage_id: id, status: 'unavailable' } as const;
       const journal = await readStageJournal(directory, files);
       if (journal?.state === 'applied' || journal?.state === 'applying') {
-        return { stage_id: id, job_id: jobId, status: journal.state === 'applied' ? 'applied' : 'interrupted' };
+        return { stage_id: id, job_id: jobId, status: journal.state === 'applied' ? 'applied' : 'interrupted' } as const;
       }
       if (!jobId) return inspectFiles(root, directory, id, files);
       const reviewed = await this.stop.whileStopped(root, id, jobId, () => inspectFiles(root, directory, id, files, jobId));
       if (reviewed.outcome === 'verified') return reviewed.value;
-      return { stage_id: id, status: 'attached', job_id: jobId, reason: reviewed.reason };
+      return { stage_id: id, status: 'attached', job_id: jobId, reason: reviewed.reason } as const;
     }, lockOptions);
+  }
+
+  async reviewFile(workspace: string, stageId: string, expectedJobId: string, path: string) {
+    return this.withLinkedStage(workspace, stageId, lockOptions, async ({ root, directory, files }) => {
+      const journal = await readStageJournal(directory, files);
+      if (journal && journal.state !== 'rolled_back') return { status: 'unavailable' } as const;
+      const baseline = files.find(file => file.path === path);
+      if (!baseline) return { status: 'unavailable' } as const;
+      const staged = await checkedStageDirectory(directory, files);
+      const original = await readScopedFile(root, path);
+      const changed = await readScopedFile(staged, path);
+      if (sameFingerprint(baseline, fileRecord(path, changed))) return { status: 'unchanged' } as const;
+      const before = reviewText(original?.bytes);
+      const after = reviewText(changed?.bytes);
+      if (before === undefined || after === undefined) return { status: 'unsupported_content' } as const;
+      return { status: 'available', before, after, beforeMode: original?.mode ?? null, afterMode: changed?.mode ?? null,
+        originalDrifted: !sameFingerprint(baseline, fileRecord(path, original)) } as const;
+    }, expectedJobId);
   }
 
   async abandon(workspace: string, stageId: string) {
@@ -189,28 +209,42 @@ export class StagedRelayWorkspaces {
   }
 
   private async withLinkedStage<T extends { status: string }>(workspace: string, stageId: string, options: typeof lockOptions,
-    operation: (stage: LinkedStage) => Promise<T>) {
+    operation: (stage: LinkedStage) => Promise<T>, expectedJobId?: string) {
     const id = requireStageId(stageId);
     const root = await canonicalDirectory(workspace);
     const store = await jobDirectory(root, storage, false);
     return withFileLock(join(store, 'claims.lock'), async () => {
       const directory = await jobDirectory(store, [id], false);
       const { files, jobId } = await readManifest(directory, id);
-      if (!jobId) return { stage_id: id, status: 'blocked', reason: 'unattached_stage' };
-      const result = await this.stop.whileStopped(root, id, jobId, jobStatus => operation({ root, store, directory, id, files, jobStatus }));
-      if (result.outcome === 'blocked') return { stage_id: id, job_id: jobId, status: 'blocked', reason: result.reason };
+      if (!jobId) return { stage_id: id, status: 'blocked', reason: 'unattached_stage' } as const;
+      if (expectedJobId !== undefined && jobId !== expectedJobId) {
+        return { stage_id: id, status: 'blocked', reason: 'job_unavailable' } as const;
+      }
+      const result = await this.stop.whileStopped(root, id, jobId,
+        jobStatus => operation({ root, store, directory, id, files, jobStatus }));
+      if (result.outcome === 'blocked') return { stage_id: id, job_id: jobId, status: 'blocked', reason: result.reason } as const;
       return { stage_id: id, job_id: jobId, ...result.value };
     }, options).catch(error => {
-      if (error instanceof LockBusyError) return { stage_id: id, status: 'blocked', reason: 'stage_lock_held' };
+      if (error instanceof LockBusyError) return { stage_id: id, status: 'blocked', reason: 'stage_lock_held' } as const;
       throw error;
     });
+  }
+}
+
+function reviewText(bytes: Buffer | undefined): string | undefined {
+  if (!bytes) return '';
+  if (bytes.length > reviewTextBytes || bytes.includes(0)) return;
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    // VS Code's text diff cannot represent these bytes faithfully.
   }
 }
 
 async function inspectFiles(root: string, directory: string, id: string, files: StagedFile[], jobId?: string) {
   const identity = { stage_id: id, ...(jobId && { job_id: jobId, stop_scope: 'job_object' }) };
   const staged = await jobDirectory(directory, [workspaceName], false);
-  if (!await withinScope(staged, '', files.map(file => file.path))) return { ...identity, status: 'scope_rejected' };
+  if (!await withinScope(staged, '', files.map(file => file.path))) return { ...identity, status: 'scope_rejected' } as const;
   const drifted: string[] = [];
   const updated: string[] = [];
   const missing: string[] = [];

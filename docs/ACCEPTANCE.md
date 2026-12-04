@@ -148,6 +148,12 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   Verify that a missing or invalid receipt preserves the claim and staged
   files. A POSIX process-group record alone provides insufficient evidence
   for attached stage review and abandonment.
+- **Relay sidebar diff**: Use Review Diff to select a changed file and open
+  read-only original and staged snapshots in the editor. Verify that a
+  stale card, an invalid stop receipt, an unassigned path, or unsupported
+  text cannot open a diff. A diff for a drifted file identifies the current
+  original as its comparison source. The webview exchanges opaque
+  request IDs and results without receiving file contents or workspace paths.
 - **Stage apply and recovery**: On Windows, apply verified staged file
   replacements, creations under existing directories, and explicitly
   reviewed deletions. Verify that an omitted deletion, original drift, or

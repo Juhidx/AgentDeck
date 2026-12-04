@@ -128,6 +128,26 @@ test('Windows Codex write start links the staged fixture and deduplicates before
       return result.status === 'verified_stopped' && result;
     });
     assert.deepEqual(reviewed.updated, ['owned.txt']);
+    const snapshot = await stages.reviewFile(root, stageId, jobId, 'owned.txt');
+    assert.equal(snapshot.status, 'available');
+    assert.equal(snapshot.before, 'original');
+    assert.equal(snapshot.after, 'staged edit');
+    assert.equal(snapshot.originalDrifted, false);
+    assert.equal((await stages.reviewFile(root, stageId, 'f'.repeat(16), 'owned.txt')).reason, 'job_unavailable');
+    assert.equal((await stages.reviewFile(root, stageId, jobId, '../owned.txt')).status, 'unavailable');
+    assert.equal((await stages.reviewFile(root, stageId, jobId, 'exec')).status, 'unchanged');
+    const stageFile = join(await stages.workerDirectory(root, stageId, jobId), 'owned.txt');
+    await writeFile(stageFile, Buffer.from([0, 0xff]));
+    assert.equal((await stages.reviewFile(root, stageId, jobId, 'owned.txt')).status, 'unsupported_content');
+    await writeFile(stageFile, 'staged edit');
+    await writeFile(target, 'changed after staging');
+    const driftedReview = await stages.reviewFile(root, stageId, jobId, 'owned.txt');
+    assert.equal(driftedReview.status, 'available');
+    assert.equal(driftedReview.before, 'changed after staging');
+    assert.equal(driftedReview.originalDrifted, true);
+    assert.equal((await stages.apply(root, stageId)).status, 'drift_blocked');
+    assert.equal(await readFile(target, 'utf8'), 'changed after staging');
+    await writeFile(target, 'original');
     const applied = await stages.apply(root, stageId);
     assert.equal(applied.status, 'applied');
     assert.equal(await readFile(target, 'utf8'), 'staged edit');
@@ -147,6 +167,7 @@ test('Windows Codex write start links the staged fixture and deduplicates before
       await cancelledWait;
       assert.equal((await status.run({ job_id: pending.jobId })).status, 'running');
       assert.equal((await stages.inspect(root, pending.stageId)).reason, 'worker_active');
+      assert.equal((await stages.reviewFile(root, pending.stageId, pending.jobId, 'owned.txt')).reason, 'worker_active');
       assert.equal(await readFile(target, 'utf8'), 'staged edit');
       await assert.rejects(readFile(join(root, '.worker-state', 'durable-jobs', 'runs', pending.jobId, 'stop')), { code: 'ENOENT' });
     } finally {

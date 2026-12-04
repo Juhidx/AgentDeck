@@ -8,6 +8,51 @@ const { hasFocusedEditor } = require('../dist/runtime/focus');
 const { eventually, tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
 const { EventEmitter, loadExtensionModule, webviewFixture } = require('./helpers/vscode.cjs');
 
+test('Relay review opens read-only snapshots and rechecks the target after file selection', async t => {
+  const target = { stageId: 'a'.repeat(16), jobId: 'b'.repeat(16), workspace: '/private/workspace' };
+  let provider;
+  const opened = new Map();
+  const diffs = [];
+  const { RelayReview } = loadExtensionModule(t, 'relay-review', {
+    Uri: { from: ({ scheme, path, query }) => `${scheme}:${path}?${query}` },
+    workspace: {
+      registerTextDocumentContentProvider(scheme, contentProvider) {
+        assert.equal(scheme, 'agentdeck-relay-review');
+        provider = contentProvider;
+        return { dispose() {} };
+      },
+      async openTextDocument(uri) { opened.set(uri, provider.provideTextDocumentContent(uri)); },
+    },
+    window: {
+      async showQuickPick(paths) {
+        assert.deepEqual(paths, ['src/example.ts']);
+        return paths[0];
+      },
+    },
+    commands: { async executeCommand(...args) { diffs.push(args); } },
+  });
+  let reads = 0;
+  const review = new RelayReview({
+    async inspect() { return { status: 'drift_blocked', updated: ['src/example.ts'], missing: [], drifted: ['src/example.ts'] }; },
+    async reviewFile(workspace, stageId, jobId, path) {
+      assert.deepEqual({ workspace, stageId, jobId }, target);
+      assert.equal(path, 'src/example.ts');
+      reads++;
+      return { status: 'available', before: 'old', after: 'new', beforeMode: 0o644, afterMode: 0o644, originalDrifted: true };
+    },
+  });
+  t.after(() => review.dispose());
+  let resolutions = 0;
+  assert.equal(await review.open(async () => ++resolutions === 1 ? target : undefined), 'unavailable');
+  assert.equal(reads, 0);
+  assert.equal(await review.open(async () => target), 'opened');
+  const [[command, before, after, title]] = diffs;
+  assert.equal(command, 'vscode.diff');
+  assert.deepEqual([opened.get(before), opened.get(after)], ['old', 'new']);
+  assert.match(title, /against current original/);
+  assert.equal(provider.provideTextDocumentContent(after), undefined);
+});
+
 test('one workspace listener classifies related settings changes and disposes with the service', t => {
   const changes = new EventEmitter();
   const values = new Map([

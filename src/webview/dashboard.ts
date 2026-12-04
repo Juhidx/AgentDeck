@@ -183,6 +183,7 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
       break;
     case 'relay:update':
     case 'relay:cancelResult':
+    case 'relay:reviewResult':
       relayPanel.handle(message);
       break;
     case 'ui:feedback':

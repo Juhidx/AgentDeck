@@ -17,11 +17,12 @@ import { errorFeedback } from './ui-feedback';
 
 const systemClock = { now: Date.now, set: setTimeout, clear: clearTimeout };
 
-interface RelayCancelTarget {
-  cancelId: string;
+interface RelayActionTarget {
+  actionId: string;
   workspace: string;
   provider: RelayProvider;
   startedAt: string;
+  stageId?: string;
 }
 
 export class ActivityPanel {
@@ -38,7 +39,7 @@ export class ActivityPanel {
   private eventStamp: string | undefined;
   private alertStamp: string | undefined;
   private relayStamp: string | undefined;
-  private relayTargets = new Map<string, RelayCancelTarget>();
+  private relayTargets = new Map<string, RelayActionTarget>();
   private readonly pendingRelayCancels = new Set<string>();
   private supplemental: Pick<SupplementalSessionReader, 'read'> | undefined;
   private nextSupplementalRead = 0;
@@ -174,7 +175,7 @@ export class ActivityPanel {
   async cancelRelayJob(jobId: string, cancelId: string, reply: (message: RelayCancelResult) => void): Promise<void> {
     if (this.pendingRelayCancels.has(jobId)) return;
     const target = this.relayTargets.get(jobId);
-    if (!this.watching || !this.showingRelay || !target || target.cancelId !== cancelId) {
+    if (!this.watching || !this.showingRelay || !target || target.stageId || target.actionId !== cancelId) {
       reply({ type: 'relay:cancelResult', jobId, outcome: 'unavailable' });
       return;
     }
@@ -185,7 +186,7 @@ export class ActivityPanel {
       const { workspace, provider, startedAt } = target;
       const [current] = await this.fleet.readRelayEntries({ jobId, workspace, provider });
       if (current?.cancelWorkspace === workspace && current.summary.startedAt === startedAt &&
-          this.relayTargets.get(jobId)?.cancelId === cancelId) {
+          this.relayTargets.get(jobId)?.actionId === cancelId) {
         const result = await this.relay.requestCancellation(workspace, jobId, provider);
         if (result.cancellationRequested) outcome = 'requested';
       }
@@ -196,6 +197,17 @@ export class ActivityPanel {
     }
     reply({ type: 'relay:cancelResult', jobId, outcome });
     await this.poll();
+  }
+
+  async relayReviewTarget(jobId: string, reviewId: string) {
+    const target = this.relayTargets.get(jobId);
+    if (!this.watching || !this.showingRelay || !target?.stageId || target.actionId !== reviewId) return;
+    const { workspace, provider, startedAt, stageId } = target;
+    const [current] = await this.fleet.readRelayEntries({ jobId, workspace, provider });
+    if (current?.reviewWorkspace === workspace && current.summary.stageId === stageId &&
+        current.summary.startedAt === startedAt && this.relayTargets.get(jobId)?.actionId === reviewId) {
+      return { workspace, stageId, jobId };
+    }
   }
 
   dispose(): void {
@@ -238,15 +250,17 @@ export class ActivityPanel {
   private async updateRelay(): Promise<void> {
     const entries = await this.fleet.readRelayEntries().catch(() => undefined);
     if (!this.watching || !this.showingRelay) return;
-    const targets = new Map<string, RelayCancelTarget>();
-    const jobs = entries?.map(({ summary, cancelWorkspace: workspace }) => {
+    const targets = new Map<string, RelayActionTarget>();
+    const jobs = entries?.map(({ summary, cancelWorkspace, reviewWorkspace }) => {
+      const workspace = cancelWorkspace ?? reviewWorkspace;
       if (!workspace) return summary;
       const { jobId, provider, startedAt } = summary;
+      const stageId = reviewWorkspace ? summary.stageId : undefined;
       const previous = this.relayTargets.get(jobId);
-      const cancelId = previous?.workspace === workspace && previous.startedAt === startedAt && previous.provider === provider
-        ? previous.cancelId : randomBytes(8).toString('hex');
-      targets.set(jobId, { cancelId, workspace, provider, startedAt });
-      return { ...summary, cancelId };
+      const actionId = previous?.workspace === workspace && previous.startedAt === startedAt &&
+        previous.provider === provider && previous.stageId === stageId ? previous.actionId : randomBytes(8).toString('hex');
+      targets.set(jobId, { actionId, workspace, provider, startedAt, ...(stageId && { stageId }) });
+      return { ...summary, ...(stageId ? { reviewId: actionId } : { cancelId: actionId }) };
     });
     this.relayTargets = targets;
     const update: RelayJobsUpdate = jobs

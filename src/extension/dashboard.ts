@@ -8,6 +8,7 @@ import { AccountPanelMessage, AccountPanelRequest, ContextTitleProvider, Dashboa
 import { object } from '../shared/validation';
 import { ActivityPanel } from './activity';
 import { projectQuotaPace } from './quota-presentation';
+import { RelayReview } from './relay-review';
 import type { ChatTitleSettings } from './settings';
 import { errorFeedback } from './ui-feedback';
 
@@ -23,6 +24,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private savedQuotas: SavedQuotasUpdate | undefined;
   private accountActionBusy = false;
   private readonly activity: ActivityPanel;
+  private readonly relayReview = new RelayReview();
 
   constructor(private readonly extensionUri: vscode.Uri, antigravityRoots: () => string[], titleSettings: ChatTitleSettings,
     private readonly observeMessage?: (message: ExtensionToWebview) => void) {
@@ -99,6 +101,10 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       case 'relay:cancel':
         void this.activity.cancelRelayJob(request.jobId, request.cancelId, reply => this.post(reply, view));
         break;
+      case 'relay:review':
+        void this.relayReview.open(() => this.activity.relayReviewTarget(request.jobId, request.reviewId))
+          .then(outcome => this.post({ type: 'relay:reviewResult', jobId: request.jobId, outcome }, view));
+        break;
       case 'copilot:signIn':
         void Promise.resolve(vscode.commands.executeCommand('agentDeck.copilot.signIn')).catch(error =>
           this.post(errorFeedback('copilot', 'Could not connect to GitHub.', error), view));
@@ -158,6 +164,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   dispose(): void {
     this.releaseView();
     this.activity.dispose();
+    this.relayReview.dispose();
     this.refreshRequested.dispose();
     this.accountActionRequested.dispose();
   }

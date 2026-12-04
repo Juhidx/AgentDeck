@@ -286,8 +286,9 @@ test('Relay renders empty and unavailable states and updates a job card in place
   send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'cancelling' }] });
   assert.equal(card.querySelector('.badge').textContent, 'Cancelling');
   assert.equal(card.querySelector('.relay-cancel'), null);
+  const reviewId = 'd'.repeat(16);
   send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'completed', finishedAt: new Date(start + 20_000).toISOString(),
-    quiescence: { state: 'verified_stopped', scope: 'job_object' } }] });
+    reviewId, quiescence: { state: 'verified_stopped', scope: 'job_object' } }] });
   assert.equal(list.firstElementChild, card);
   assert.equal(card.querySelector('.badge').textContent, 'Completed');
   assert.match(card.textContent, /Recorded worker stateJob Object empty/);
@@ -295,6 +296,10 @@ test('Relay renders empty and unavailable states and updates a job card in place
   assert.equal(detail('Heartbeat age'), undefined);
   assert.equal(detail('Last heartbeat').querySelector('time').dateTime, job.lastHeartbeatAt);
   assert.equal(card.querySelector('time[data-relay-since]'), null);
+  card.querySelector('.relay-review').click();
+  assert.deepEqual(requests.at(-1), { type: 'relay:review', jobId: job.jobId, reviewId });
+  send({ type: 'relay:reviewResult', jobId: job.jobId, outcome: 'unsupported_content' });
+  assert.match(document.getElementById('relay-feedback').textContent, /unsupported encoding/);
   send({ type: 'relay:update', status: 'unavailable' });
   assert.equal(list.children.length, 0);
   assert.equal(status.hidden, false);

@@ -40,6 +40,7 @@ export type WebviewToExtension =
   | { type: 'tab:select'; tab: SidebarTab }
   | { type: 'alerts:saveSettings'; settings: Partial<AlertSettings> }
   | { type: 'relay:cancel'; jobId: string; cancelId: string }
+  | { type: 'relay:review'; jobId: string; reviewId: string }
   | LiveDismissRequest
   | AccountPanelRequest;
 
@@ -61,7 +62,7 @@ export type ActivityMessage =
   | { type: 'live:clearTitles' }
   | UiFeedback<ActivityFeedbackScope>;
 
-export type RelaySidebarJob = DurableJobSummary & { cancelId?: string };
+export type RelaySidebarJob = DurableJobSummary & { cancelId?: string; reviewId?: string };
 
 export type RelayJobsUpdate =
   | { type: 'relay:update'; status: 'available'; jobs: RelaySidebarJob[] }
@@ -71,6 +72,12 @@ export interface RelayCancelResult {
   type: 'relay:cancelResult';
   jobId: string;
   outcome: 'requested' | 'unavailable' | 'failed';
+}
+
+export interface RelayReviewResult {
+  type: 'relay:reviewResult';
+  jobId: string;
+  outcome: 'opened' | 'dismissed' | 'unavailable' | 'failed' | 'unsupported_content' | 'unchanged';
 }
 
 export type AccountPanelMessage =
@@ -98,6 +105,7 @@ export type ExtensionToWebview =
   | ActivityMessage
   | RelayJobsUpdate
   | RelayCancelResult
+  | RelayReviewResult
   | AccountPanelMessage
   | UiFeedback<'quotas' | 'copilot'>;
 
@@ -120,6 +128,12 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
       const jobId = relayJobIdentifier(value.jobId);
       const cancelId = relayJobIdentifier(value.cancelId);
       if (jobId && cancelId && Object.keys(value).length === 3) return { type: value.type, jobId, cancelId };
+      return;
+    }
+    case 'relay:review': {
+      const jobId = relayJobIdentifier(value.jobId);
+      const reviewId = relayJobIdentifier(value.reviewId);
+      if (jobId && reviewId && Object.keys(value).length === 3) return { type: value.type, jobId, reviewId };
       return;
     }
     case 'alerts:saveSettings': {

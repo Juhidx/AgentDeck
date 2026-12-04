@@ -61,6 +61,7 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
   const relayMetadataPath = join(durableRunDir, 'meta.json');
   const relayMetadata = { id: relayId, agent: 'antigravity', owner: 'agentdeck-relay-v1',
     status: 'running', created_at: started, timeout_seconds: 0,
+    stage_id: 'a'.repeat(16),
     requested_overrides: { model: 'fixture-model', reasoningEffort: 'high' },
     quiescence: { state: 'active', containment: 'windows_job_object_no_breakaway' } };
   await writeFile(relayMetadataPath, JSON.stringify(relayMetadata));
@@ -136,6 +137,32 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
       quiescence: { state: 'verified_stopped', containment: 'windows_job_object_no_breakaway', scope: 'job_object' } }));
     const stopped = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.status === 'cancelled'));
     assert.deepEqual(stopped.quiescence, { state: 'verified_stopped', scope: 'job_object' });
+    assert.match(stopped.reviewId, /^[a-f0-9]{16}$/);
+    api.sendRequest({ type: 'relay:review', jobId: relayId, reviewId: stopped.reviewId });
+    const review = await eventually(() => messages.findLast(message =>
+      message.type === 'relay:reviewResult' && message.jobId === relayId));
+    assert.equal(review.outcome, 'unavailable', 'A synthetic stop report cannot open a stage diff');
+    const { RelayReview } = moduleAt(extension, 'extension/relay-review.js');
+    const diff = new RelayReview({
+      inspect: async () => ({ status: 'verified_stopped', updated: ['example.txt'], missing: [], drifted: [] }),
+      reviewFile: async () => ({ status: 'available', before: 'original example', after: 'staged example',
+        beforeMode: 0o644, afterMode: 0o644, originalDrifted: false }),
+    }, async paths => paths[0]);
+    try {
+      assert.equal(await diff.open(async () => ({ workspace: relayWorkspace, stageId: relayMetadata.stage_id, jobId: relayId })), 'opened');
+      const tab = await eventually(() => {
+        const active = vscode.window.tabGroups.activeTabGroup.activeTab;
+        return active?.input instanceof vscode.TabInputTextDiff && active;
+      });
+      const { original, modified } = tab.input;
+      assert.equal(original.scheme, 'agentdeck-relay-review');
+      assert.equal(modified.scheme, 'agentdeck-relay-review');
+      assert.equal((await vscode.workspace.openTextDocument(original)).getText(), 'original example');
+      assert.equal((await vscode.workspace.openTextDocument(modified)).getText(), 'staged example');
+      await vscode.window.tabGroups.close(tab);
+    } finally {
+      diff.dispose();
+    }
     console.log('AgentDeck discovered a Relay job, requested cancellation, and tracked its published outcome.');
   } finally {
     if (createdIndex) await rm(codexIndex);

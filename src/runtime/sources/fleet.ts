@@ -53,6 +53,7 @@ interface DurableSnapshot extends FleetSnapshot {
 export interface RelayJobEntry {
   summary: DurableJobSummary;
   cancelWorkspace?: string;
+  reviewWorkspace?: string;
 }
 
 interface FleetJobQuery {
@@ -132,6 +133,9 @@ export class FleetJobReader {
     const cancellationRequested = ownActive && await lstat(join(ownActive.directory, 'stop'))
       .then(info => info.isFile(), () => false);
     const cancelWorkspace = cancellationRequested ? undefined : ownActive?.workspace;
+    const reviewWorkspace = job.stageId && job.quiescence?.state === 'verified_stopped' &&
+      job.quiescence.scope === 'job_object' && job.state !== 'queued' && job.state !== 'running' && job.state !== 'cancelling'
+      ? job.ownedRun?.workspace : undefined;
     return {
       summary: {
         jobId: id, provider, parentProvider: isProvider(pointer.parentProvider) ? pointer.parentProvider : undefined,
@@ -143,6 +147,7 @@ export class FleetJobReader {
         ...(cancelWorkspace && { canCancel: true }),
       },
       ...(cancelWorkspace && { cancelWorkspace }),
+      ...(reviewWorkspace && { reviewWorkspace }),
     };
   }
 

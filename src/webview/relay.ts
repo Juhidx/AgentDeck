@@ -1,6 +1,6 @@
 import { PROVIDER_CATALOG } from '../shared/providers.js';
 import type { DurableJobSummary, RelayJobStatus, RelayQuiescence } from '../shared/relay.js';
-import type { RelayCancelResult, RelayJobsUpdate, RelaySidebarJob } from '../shared/rpc.js';
+import type { RelayCancelResult, RelayJobsUpdate, RelayReviewResult, RelaySidebarJob } from '../shared/rpc.js';
 import { durationLabel, element, type PostMessage } from './dom.js';
 import { keyed, patch } from './patch.js';
 
@@ -12,6 +12,13 @@ const statusNames: Record<RelayJobStatus, string> = {
 const stoppedScopes: Record<Extract<RelayQuiescence, { state: 'verified_stopped' }>['scope'], string> = {
   job_object: 'Job Object empty', process_group: 'Process group stopped',
   not_launched: 'Worker did not launch', host_reboot: 'Host rebooted',
+};
+
+const reviewMessages: Record<RelayReviewResult['outcome'], string> = {
+  opened: '', dismissed: '', unavailable: 'This Relay stage is no longer available for review.',
+  failed: 'Could not open the Relay diff.',
+  unsupported_content: 'The file is binary, uses an unsupported encoding, or exceeds the 512 KiB preview limit.',
+  unchanged: 'There are no staged changes to review.',
 };
 
 export class RelayPanel {
@@ -30,11 +37,14 @@ export class RelayPanel {
     }, 1000);
   }
 
-  handle(message: RelayJobsUpdate | RelayCancelResult): void {
+  handle(message: RelayJobsUpdate | RelayCancelResult | RelayReviewResult): void {
     if (message.type === 'relay:cancelResult') {
       if (!this.pending.delete(message.jobId)) return;
       this.feedback.textContent = message.outcome === 'requested' ? 'Cancellation requested.' :
         message.outcome === 'failed' ? 'Could not request cancellation.' : 'This Relay job is no longer available to cancel.';
+    } else if (message.type === 'relay:reviewResult') {
+      if (!this.pending.delete(message.jobId)) return;
+      this.feedback.textContent = reviewMessages[message.outcome];
     } else {
       const status = element('relay-status', HTMLElement);
       this.jobs = message.status === 'available' ? message.jobs : [];
@@ -50,23 +60,27 @@ export class RelayPanel {
     const now = Date.now();
     patch(this.list, this.jobs.map(job => {
       const card = renderJob(job, now);
-      const { cancelId } = job;
-      if (cancelId) {
-        const cancel = document.createElement('button');
-        cancel.type = 'button';
-        cancel.className = 'relay-cancel';
-        cancel.dataset.focusId = `relay-cancel-${job.jobId}`;
-        cancel.textContent = 'Cancel';
-        cancel.setAttribute('aria-label', `Cancel ${PROVIDER_CATALOG[job.provider].name} Relay job ${job.jobId}`);
-        cancel.setAttribute('aria-disabled', String(this.pending.has(job.jobId)));
-        cancel.onclick = () => {
+      const { cancelId, reviewId } = job;
+      const action = cancelId ? { type: 'relay:cancel', jobId: job.jobId, cancelId } as const :
+        reviewId ? { type: 'relay:review', jobId: job.jobId, reviewId } as const : undefined;
+      if (action) {
+        const button = document.createElement('button');
+        const cancel = action.type === 'relay:cancel';
+        const label = cancel ? 'Cancel' : 'Review Diff';
+        button.type = 'button';
+        button.className = cancel ? 'relay-cancel' : 'relay-review';
+        button.dataset.focusId = `${button.className}-${job.jobId}`;
+        button.textContent = label;
+        button.setAttribute('aria-label', `${cancel ? 'Cancel' : 'Review diff for'} ${PROVIDER_CATALOG[job.provider].name} Relay job ${job.jobId}`);
+        button.setAttribute('aria-disabled', String(this.pending.has(job.jobId)));
+        button.onclick = () => {
           if (this.pending.has(job.jobId)) return;
           this.pending.add(job.jobId);
           this.feedback.textContent = '';
           this.render();
-          this.post({ type: 'relay:cancel', jobId: job.jobId, cancelId });
+          this.post(action);
         };
-        card.append(cancel);
+        card.append(button);
       }
       return card;
     }));
