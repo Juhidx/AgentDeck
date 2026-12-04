@@ -14,6 +14,7 @@ import { errorCode, hash, json, object, readBoundedFile, RuntimeError, writeAtom
 import { LockBusyError, withFileLock } from '../locks';
 import { agentDeckHome, fleetDir } from '../paths';
 import { redactCredentials } from '../private-text';
+import { isProcessId, processStatus } from '../processes';
 import { WindowsJobSupervisor } from './windows-supervisor';
 import { WindowsWorkerSupervisor } from './windows-worker';
 import { PosixWorkerSupervisor } from './posix-worker';
@@ -52,6 +53,12 @@ interface PreparedJob {
 }
 
 type JobStatus = 'queued' | 'running' | WorkerResult['status'];
+
+type RecoveryResult = { job_id: string } & (
+  { outcome: 'unchanged' } |
+  { outcome: 'blocked'; reason: 'runner_exit_unverified' | 'worker_exit_unverified' | 'runner_lock_held' } |
+  { outcome: 'recovered'; scope: 'process_group' }
+);
 
 const runParts = ['.worker-state', 'durable-jobs', 'runs'];
 const maxLaunchBytes = 64 * 1024;
@@ -138,6 +145,38 @@ export class DurableRelayJobs {
       if (errorCode(error) !== 'EEXIST') throw error;
     });
     return { jobId, cancellationRequested: true };
+  }
+
+  async recover(workspacePath: string, jobId: string, provider: RelayProvider): Promise<RecoveryResult> {
+    const directory = await existingJobDirectory(workspacePath, jobId);
+    await ownedJob(directory, jobId, provider);
+    return withFileLock<RecoveryResult>(join(directory, 'runner.lock'), async () => {
+      const job = await ownedJob(directory, jobId, provider);
+      if (job.status !== 'queued' && job.status !== 'running') return { job_id: jobId, outcome: 'unchanged' };
+      const runner = object(job.runner);
+      if (!isProcessId(runner?.pid) || processStatus(runner.pid) !== 'exited') {
+        return { job_id: jobId, outcome: 'blocked', reason: 'runner_exit_unverified' };
+      }
+
+      const worker = object(job.worker);
+      const recordedContainment = object(job.quiescence)?.containment;
+      const proof = recordedContainment === this.supervisor.containment && isProcessId(worker?.pid) &&
+        isProcessId(worker.process_group_id) &&
+        this.supervisor.verifyOrphanedWorker?.({ pid: worker.pid, processGroupId: worker.process_group_id });
+      if (!proof) return { job_id: jobId, outcome: 'blocked', reason: 'worker_exit_unverified' };
+
+      await unlink(join(directory, 'stdin')).catch(error => {
+        if (errorCode(error) !== 'ENOENT') throw error;
+      });
+      await writeAtomically(join(directory, 'meta.json'), json({
+        ...job, status: 'runner_lost', finished_at: Date.now(),
+        quiescence: { state: 'verified_stopped', ...proof },
+      }));
+      return { job_id: jobId, outcome: 'recovered', scope: proof.scope };
+    }).catch((error): RecoveryResult => {
+      if (error instanceof LockBusyError) return { job_id: jobId, outcome: 'blocked', reason: 'runner_lock_held' };
+      throw error;
+    });
   }
 
   private async startPrepared(job: PreparedJob): Promise<string> {

@@ -111,6 +111,37 @@ export class RelayCancelTool {
   }
 }
 
+export class RelayRecoverTool {
+  readonly definition = {
+    name: 'crew_job_recover',
+    description: 'Recover a Relay job whose runner and recorded worker group are confirmed gone. Scope is this provider and workspace.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        job_id: { type: 'string', pattern: '^[a-f0-9]{16}$' },
+        working_directory: workspaceProperty,
+      },
+      required: ['job_id'],
+      additionalProperties: false,
+    },
+  };
+
+  constructor(
+    private readonly provider: RelayProvider,
+    private readonly jobs: Pick<DurableRelayJobs, 'recover'>,
+    private readonly currentDirectory = () => process.cwd(),
+  ) {}
+
+  async run(input: unknown) {
+    const args = object(input);
+    const id = relayJobIdentifier(args?.job_id);
+    if (!args || !id || Object.keys(args).some(key => !Object.hasOwn(this.definition.inputSchema.properties, key))) {
+      throw new RuntimeError('Invalid Relay recovery arguments.');
+    }
+    return this.jobs.recover(workspaceArgument(args.working_directory, this.currentDirectory), id, this.provider);
+  }
+}
+
 function workspaceArgument(value: unknown, currentDirectory: () => string): string {
   if (value === undefined) return currentDirectory();
   if (typeof value !== 'string') throw new RuntimeError('The Relay working directory must be a string.');

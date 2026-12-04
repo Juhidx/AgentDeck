@@ -124,6 +124,10 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   - Detached runner survives MCP client disconnect/timeout and VS Code close; uses non-breakaway Windows Job Object cached **once** under `~/.agentdeck/bin/windows-job-supervisor-{hash}.exe` (compiled on-demand via built-in .NET `csc.exe`, zero `node-gyp`) on Windows and `-pgid` process group on POSIX.
   - Durable jobs write `{ jobId, workdir, durableRunDir, parentProvider?, parentSessionId?, parentJobId? }` discovery pointers into `~/.fleet/jobs/` and propagate `AGENTDECK_PARENT_PROVIDER`, `AGENTDECK_PARENT_SESSION_ID`, `AGENTDECK_PARENT_JOB_ID`, and `AGENTDECK_RELAY_JOB_ID` to spawned workers so the `Relay` tab discovers jobs across workspaces and the `Live` tab nests cross-provider & multi-agent children cleanly without duplicate hook rows.
   - `crew_job_apply` refuses to apply unless `quiescence.state === 'verified_stopped'`, files are within `allowed_files` (no path traversal or symlink escape), and original files have not drifted (`drift_blocked` preserves staging non-destructively); `crew_job_recover` verifies dead OS processes and unlocks `orphaned` runs.
+  - **POSIX recovery**: Verify the runner has exited and the persisted worker
+    process group is absent before recording `runner_lost`. Live or
+    unverifiable jobs stay blocked. Evidence is process-group scoped.
+    Windows crash recovery still requires native Job Object evidence.
   - Durable job completion/failure routes through the unified Alert Router (`relayJob` category, deduplicated by `(jobId, status)`), and Copilot's best-effort MCP `notify` tool writes sanitized `AgentEvent` records without blocking the worker.
 - **MCP Migration**: `agentdeck mcp plan|apply|remove|rollback` migrates legacy Frenemy MCP registrations in `~/.codex/config.toml` and equivalent Claude/Antigravity/Copilot/Kimi configs to `launcher.cjs` while preserving unrelated servers.
   - **Codex config**: Preview and migrate eligible peer registrations through

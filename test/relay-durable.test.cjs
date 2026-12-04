@@ -1,12 +1,84 @@
 const assert = require('node:assert/strict');
-const { readFile, writeFile } = require('node:fs/promises');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { mkdir, readFile, realpath, writeFile } = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
 const { installRuntime } = require('../dist/runtime/install');
+const { withFileLock } = require('../dist/runtime/locks');
 const { PosixWorkerSupervisor } = require('../dist/runtime/relay/posix-worker');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
 const { createTempHomes, eventually, preloadLauncher, runCli } = require('./helpers/fixture.cjs');
+
+test('Relay recovery changes only an owned run with a confirmed dead runner and absent worker group', async t => {
+  const { env, root } = await createTempHomes(t, 'AgentDeck recovery ');
+  await installRuntime(process.execPath, env.AGENTDECK_HOME);
+  const workspace = await realpath(root);
+  const jobId = 'd5c8e2374cc34a67';
+  const directory = join(workspace, '.worker-state', 'durable-jobs', 'runs', jobId);
+  const fleetJobs = join(env.FLEET_DIR, 'jobs');
+  await Promise.all([directory, fleetJobs].map(path => mkdir(path, { recursive: true })));
+  const meta = join(directory, 'meta.json');
+  const input = join(directory, 'stdin');
+  await writeFile(input, 'private fixture prompt');
+  await writeFile(join(fleetJobs, `${jobId}.json`), JSON.stringify({ jobId, workdir: workspace, durableRunDir: directory }));
+  const runner = spawn(process.execPath, ['-e', ''], { env, stdio: 'ignore', windowsHide: true });
+  await once(runner, 'exit');
+  const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'],
+    { env, stdio: 'ignore', windowsHide: true, detached: true });
+  const workerExit = once(worker, 'exit');
+  t.after(async () => {
+    if (worker.exitCode === null && worker.signalCode === null) worker.kill();
+    await workerExit;
+  });
+  await once(worker, 'spawn');
+
+  const windows = process.platform === 'win32';
+  const job = {
+    id: jobId, owner: 'agentdeck-relay-v1', agent: 'codex', status: 'running', created_at: Date.now(),
+    runner: { pid: process.pid }, worker: { pid: worker.pid, ...(!windows && { process_group_id: worker.pid }) },
+    quiescence: { state: 'active', containment: windows ? 'windows_job_object_no_breakaway' : 'posix_process_group' },
+  };
+  const launcher = join(env.AGENTDECK_HOME, 'launcher.cjs');
+  const recover = (route = 'codex') => runCli(launcher, env, ['relay', 'recover', route, jobId, workspace]);
+  function expectBlocked(result, reason) {
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { job_id: jobId, outcome: 'blocked', reason });
+  }
+  await writeFile(meta, JSON.stringify(job));
+  assert.match(recover('claude').stderr, /No AgentDeck Relay job matches/);
+  await withFileLock(join(directory, 'runner.lock'), async () => {
+    expectBlocked(recover(), 'runner_lock_held');
+  });
+  expectBlocked(recover(), 'runner_exit_unverified');
+  job.runner.pid = runner.pid;
+  await writeFile(meta, JSON.stringify(job));
+  expectBlocked(recover(), 'worker_exit_unverified');
+  assert.doesNotThrow(() => process.kill(worker.pid, 0));
+  assert.deepEqual(JSON.parse(await readFile(meta, 'utf8')), job);
+
+  worker.kill();
+  await workerExit;
+  if (windows) {
+    expectBlocked(recover(), 'worker_exit_unverified');
+    assert.equal(JSON.parse(await readFile(meta, 'utf8')).status, 'running');
+    return;
+  }
+  await eventually(() => {
+    try { process.kill(-worker.pid, 0); } catch (error) { return error.code === 'ESRCH'; }
+    return false;
+  });
+  const result = recover();
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { job_id: jobId, outcome: 'recovered', scope: 'process_group' });
+  const [discovered] = await new FleetJobReader(env.FLEET_DIR).readRelayJobs({ workspace, jobId });
+  assert.equal(discovered.status, 'runner_lost');
+  assert.deepEqual(JSON.parse(await readFile(meta, 'utf8')).quiescence,
+    { state: 'verified_stopped', containment: 'posix_process_group', scope: 'process_group' });
+  assert.deepEqual(JSON.parse(recover().stdout), { job_id: jobId, outcome: 'unchanged' });
+  await assert.rejects(readFile(input), { code: 'ENOENT' });
+});
 
 test('POSIX teardown rechecks a transient permissions response before declaring the group stopped',
   { skip: process.platform === 'win32' }, async t => {

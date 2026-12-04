@@ -90,7 +90,7 @@ test('the installed launcher negotiates stdio and advertises the status tool for
     });
     assert.equal(listed.id, 2);
     const execution = ['codex', 'claude', 'copilot'].includes(route) ?
-      [`ask_${route}_start`, `ask_${route}_job_cancel`, `ask_${route}`] : [];
+      [`ask_${route}_start`, `ask_${route}_job_cancel`, `ask_${route}`, 'crew_job_recover'] : [];
     assert.deepEqual(listed.result.tools.map(tool => tool.name), [`ask_${route}_job_status`, ...execution]);
     assert.equal(listed.result.tools[0].annotations.readOnlyHint, true);
     assert.deepEqual(unexpected, []);

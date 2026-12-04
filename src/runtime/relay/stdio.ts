@@ -4,7 +4,7 @@ import { object, RuntimeError } from '../files';
 import { RelayConsultTool } from './consult';
 import { RelayStatusTool } from './status';
 import { DurableRelayJobs } from './durable-jobs';
-import { RelayCancelTool, RelayStartTool } from './job-tools';
+import { RelayCancelTool, RelayRecoverTool, RelayStartTool } from './job-tools';
 import { relayAdapters } from './provider-adapters';
 
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
@@ -15,7 +15,7 @@ const maxPendingResponses = 32;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
 type RequestId = string | number;
-type RelayTool = RelayStatusTool | RelayStartTool | RelayCancelTool | RelayConsultTool;
+type RelayTool = RelayStatusTool | RelayStartTool | RelayCancelTool | RelayConsultTool | RelayRecoverTool;
 
 function rpcError(id: RequestId | null, code: number, message: string) {
   return { jsonrpc: '2.0', id, error: { code, message } };
@@ -142,7 +142,8 @@ export async function runRelayStdio(route: string | undefined): Promise<void | f
   const tools: RelayTool[] = [status];
   if (adapter && jobs) {
     const start = new RelayStartTool(route, adapter, jobs);
-    tools.push(start, new RelayCancelTool(route, provider, jobs), new RelayConsultTool(route, start, status));
+    tools.push(start, new RelayCancelTool(route, provider, jobs), new RelayConsultTool(route, start, status),
+      new RelayRecoverTool(provider, jobs));
   }
   const session = new RelayStdioSession(tools, version);
   const pending = new Set<Promise<void>>();

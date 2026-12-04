@@ -33,6 +33,7 @@ export type WorkerHeartbeat = (worker?: WorkerActivity) => Promise<void>;
 export interface ProcessSupervisor {
   readonly containment: WorkerContainment;
   run(request: WorkerRequest, heartbeat: WorkerHeartbeat): Promise<WorkerResult>;
+  verifyOrphanedWorker?(worker: WorkerActivity): { containment: WorkerContainment; scope: 'process_group' } | undefined;
 }
 
 export async function withWorkerStdio<T>(directory: string, run: (descriptors: number[]) => Promise<T>): Promise<T> {

@@ -6,7 +6,8 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { errorCode, RuntimeError } from '../files';
 import { isProcessId } from '../processes';
-import { type ProcessSupervisor, type WorkerHeartbeat, type WorkerRequest, type WorkerResult, withWorkerStdio } from './process-supervisor';
+import { type ProcessSupervisor, type WorkerActivity, type WorkerHeartbeat, type WorkerRequest, type WorkerResult,
+  withWorkerStdio } from './process-supervisor';
 
 const monitorInterval = 100;
 const terminateGraceMs = 1000;
@@ -16,6 +17,12 @@ type GroupObservation = 'observed' | 'absent' | 'unknown';
 /** Owns a new POSIX session and verifies the original worker process group is gone. */
 export class PosixWorkerSupervisor implements ProcessSupervisor {
   readonly containment = 'posix_process_group';
+
+  verifyOrphanedWorker({ pid, processGroupId }: WorkerActivity) {
+    if (pid === processGroupId && isProcessId(pid) && signalGroup(pid, 0) === 'absent') {
+      return { containment: this.containment, scope: 'process_group' } as const;
+    }
+  }
 
   async run(request: WorkerRequest, heartbeat: WorkerHeartbeat): Promise<WorkerResult> {
     if (process.platform !== 'linux' && process.platform !== 'darwin') {
