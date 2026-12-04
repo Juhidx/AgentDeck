@@ -242,17 +242,20 @@ test('Relay renders empty and unavailable states and updates a job card in place
   send({ type: 'relay:update', status: 'available', jobs: [] });
   assert.equal(status.textContent, 'No recent Relay jobs.');
   const job = { jobId: 'a'.repeat(16), provider: 'kimi', parentProvider: 'codex', workdirLabel: '<i>Text only</i>',
-    status: 'running', startedAt: observedAt, timeoutSeconds: 0 };
+    status: 'running', startedAt: observedAt, timeoutSeconds: 0, quiescence: { state: 'active' } };
   send({ type: 'relay:update', status: 'available', jobs: [job] });
   const card = list.firstElementChild;
   assert.equal(status.hidden, true);
   assert.equal(card.querySelector('i'), null);
   assert.equal(card.querySelector('strong').textContent, 'Codex → Kimi Code');
   assert.match(card.textContent, /Running.*No timeout/);
+  assert.match(card.textContent, /Recorded worker stateWorker active/);
   assert.equal(card.querySelector('time').dateTime, observedAt);
-  send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'completed', finishedAt: observedAt }] });
+  send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'completed', finishedAt: observedAt,
+    quiescence: { state: 'verified_stopped', scope: 'job_object' } }] });
   assert.equal(list.firstElementChild, card);
   assert.equal(card.querySelector('.badge').textContent, 'Completed');
+  assert.match(card.textContent, /Recorded worker stateJob Object empty/);
   send({ type: 'relay:update', status: 'unavailable' });
   assert.equal(list.children.length, 0);
   assert.equal(status.hidden, false);

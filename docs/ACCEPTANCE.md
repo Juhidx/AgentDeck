@@ -118,6 +118,10 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   cancelled, and timed-out jobs in alert history with only job metadata.
   Concurrent routing of the same job status produces one history entry and
   permits one desktop delivery. Verify the category switch and history filter.
+- **Standalone job controls**: Inspect a job through the installed launcher and
+  request cancellation. Verify that a different workspace or provider cannot
+  cancel it, and that the status response and sidebar show the recorded stop
+  scope without exposing raw metadata.
 - **All 5 CLI Adapters**: Stdio MCP servers via `launcher.cjs mcp {codex|claude|agy|copilot|kimi}` with per-call `model` and `reasoning_effort` overrides, Copilot piped-stdin support + best-effort MCP `notify` tool, and Kimi upgraded to full durable async parity.
 - **No-Kill Supervision Contract**:
   - `*_start` / `*_write_start` default to `timeout_seconds = 0` (no watchdog kill) and `maxSilenceS = 86400` (24h).

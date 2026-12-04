@@ -71,6 +71,9 @@ test('the installed launcher negotiates stdio and advertises the status tool for
   const { env } = await createTempHomes(t, 'AgentDeck Relay launcher ');
   await installRuntime(process.execPath, env.AGENTDECK_HOME);
   const launcher = launcherPath(env.AGENTDECK_HOME);
+  const status = runCli(launcher, env, ['relay', 'status', 'kimi'], { cwd: env.USERPROFILE });
+  assert.equal(status.status, 0, status.stderr);
+  assert.deepEqual(JSON.parse(status.stdout), { provider: 'kimi', jobs: [] });
   const request = (id, method, params) => ({ jsonrpc: '2.0', id, method, params });
   const handshake = [
     request('early', 'tools/list'),

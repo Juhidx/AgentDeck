@@ -2,7 +2,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { AgentEvent, eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
 import { normalizeProviderAlias } from '../../shared/providers';
-import { DurableJobSummary, isRelayProvider, RelayProvider } from '../../shared/relay';
+import { DurableJobSummary, isRelayProvider, RelayProvider, RelayQuiescence } from '../../shared/relay';
 import { LiveSession, SessionStatus } from '../../shared/sessions';
 import { errorCode, FileReplacedError, localDirectory, object, readBoundedFile, RuntimeError } from '../files';
 import { fleetDir } from '../paths';
@@ -43,6 +43,7 @@ interface DurableSnapshot extends FleetSnapshot {
   startedAt: string;
   timeoutSeconds?: number | undefined;
   supervisor?: DurableJobSummary['supervisor'];
+  quiescence?: RelayQuiescence | undefined;
 }
 
 interface FleetJobQuery {
@@ -116,7 +117,7 @@ export class FleetJobReader {
       jobId: id, provider, parentProvider: isProvider(pointer.parentProvider) ? pointer.parentProvider : undefined,
       workdirLabel: workspaceLabel(job.workdir), status: job.state === 'done' ? 'completed' : job.state,
       startedAt: job.startedAt, lastHeartbeatAt: job.heartbeatAt, finishedAt: job.finishedAt,
-      timeoutSeconds: job.timeoutSeconds, supervisor: job.supervisor,
+      timeoutSeconds: job.timeoutSeconds, supervisor: job.supervisor, quiescence: job.quiescence,
     } satisfies DurableJobSummary;
   }
 
@@ -235,14 +236,38 @@ function durableSnapshot(record: Record<string, unknown> | undefined, id: string
   const state = status === 'completed' ? 'done' : status === 'submitting' ? 'queued' :
     status === 'start_interrupted' ? 'cancelled' : status;
   if (!Object.hasOwn(states, state)) return;
-  const containment = object(record.quiescence)?.containment;
+  const quiescence = object(record.quiescence);
+  const containment = quiescence?.containment;
   const supervisor = containment === 'windows_job_object_no_breakaway' ? 'windows-job-object' :
     containment === 'posix_process_group' ? 'posix-pgid' : undefined;
   return {
     agent, state: state as keyof typeof states, workdir, startedAt, heartbeatAt: durableTime(object(record.runner)?.heartbeat_at),
     finishedAt: durableTime(record.finished_at), step: record.step, total: record.total,
-    supervisor, timeoutSeconds: unsignedInteger(record.timeout_seconds),
+    supervisor, timeoutSeconds: unsignedInteger(record.timeout_seconds), quiescence: readQuiescence(quiescence),
   };
+}
+
+function readQuiescence(report: Record<string, unknown> | undefined): RelayQuiescence | undefined {
+  if (!report || report.state === undefined) return;
+  if (report.state === 'active') return { state: 'active' };
+  if (report.state !== 'verified_stopped') return { state: 'unverified' };
+  const { state, containment, method, scope } = report;
+  // Frenemy records a method. AgentDeck records the scope directly; early
+  // AgentDeck Job Object receipts published only the containment.
+  if (containment === 'windows_job_object_no_breakaway' &&
+      (method === 'windows_job_object' || (method === undefined && (scope === undefined || scope === 'job_object')))) {
+    return { state, scope: 'job_object' };
+  }
+  if (containment === 'posix_process_group' &&
+      (method === 'posix_tree_and_pgid' || (method === undefined && scope === 'process_group'))) {
+    return { state, scope: 'process_group' };
+  }
+  if ((containment === 'none_launched' && method === 'never_launched') ||
+      (containment === undefined && method === undefined && scope === 'not_launched')) {
+    return { state, scope: 'not_launched' };
+  }
+  if (containment === 'host_reboot' && method === 'host_rebooted') return { state, scope: 'host_reboot' };
+  return { state: 'unverified' };
 }
 
 function relayUpdatedAt(job: DurableJobSummary): string {

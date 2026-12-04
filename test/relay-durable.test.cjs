@@ -254,6 +254,8 @@ test('a detached Relay worker survives its caller and publishes the verified res
   });
   const run = jobDirectory(jobId);
   const stop = join(run, 'stop');
+  const relayCli = (mode, route = 'codex', workspace = root) =>
+    runCli(join(env.AGENTDECK_HOME, 'launcher.cjs'), env, ['relay', mode, route, jobId, workspace]);
   try {
     const observed = await eventually(() => readFile(marker, 'utf8').then(JSON.parse).catch(() => undefined));
     assert.equal(observed.jobId, jobId);
@@ -271,12 +273,27 @@ test('a detached Relay worker survives its caller and publishes the verified res
       assert.equal((await readMetadata(run)).worker.process_group_id, observed.pid);
       assert.doesNotThrow(() => process.kill(-observed.pid, 0));
     }
-    await writeFile(stop, '');
+    const listed = relayCli('status');
+    assert.equal(listed.status, 0, listed.stderr);
+    assert.deepEqual(JSON.parse(listed.stdout).quiescence, { state: 'active' });
+    const wrongWorkspace = join(root, 'Unrelated workspace');
+    await mkdir(wrongWorkspace);
+    for (const result of [relayCli('cancel', 'claude'), relayCli('cancel', 'codex', wrongWorkspace)]) {
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /No AgentDeck Relay job matches/);
+    }
+    await assert.rejects(readFile(stop), { code: 'ENOENT' });
+    const cancel = relayCli('cancel');
+    assert.equal(cancel.status, 0, cancel.stderr);
+    assert.deepEqual(JSON.parse(cancel.stdout), { job_id: jobId, cancellation_requested: true });
     const ended = await finished(run);
-    assert.deepEqual([ended.status, ended.quiescence.state], ['cancelled', 'verified_stopped']);
-    if (process.platform !== 'win32') assert.equal(ended.quiescence.scope, 'process_group');
+    const proof = { state: 'verified_stopped', scope: process.platform === 'win32' ? 'job_object' : 'process_group' };
+    assert.equal(ended.status, 'cancelled');
+    assert.equal(ended.quiescence.scope, proof.scope);
     assert.doesNotMatch(JSON.stringify(ended), /fixture input|long running worker/);
     assert.equal((await fleet.readRelayJobs())[0].status, 'cancelled');
+    assert.deepEqual(JSON.parse(relayCli('status').stdout).quiescence, proof);
+    assert.deepEqual(JSON.parse(relayCli('cancel').stdout), { job_id: jobId, cancellation_requested: false });
     await assert.rejects(readFile(join(run, 'stdin')), { code: 'ENOENT' });
     await assert.rejects(readFile(join(run, 'launch.json')), { code: 'ENOENT' });
     for (const pid of [observed.pid, observed.child]) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });

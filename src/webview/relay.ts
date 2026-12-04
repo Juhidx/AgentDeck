@@ -1,5 +1,5 @@
 import { PROVIDER_CATALOG } from '../shared/providers.js';
-import type { DurableJobSummary, RelayJobStatus } from '../shared/relay.js';
+import type { DurableJobSummary, RelayJobStatus, RelayQuiescence } from '../shared/relay.js';
 import type { RelayJobsUpdate } from '../shared/rpc.js';
 import { element } from './dom.js';
 import { keyed, patch } from './patch.js';
@@ -7,6 +7,11 @@ import { keyed, patch } from './patch.js';
 const statusNames: Record<RelayJobStatus, string> = {
   queued: 'Queued', running: 'Running', cancelling: 'Cancelling', completed: 'Completed',
   failed: 'Failed', timed_out: 'Timed out', runner_lost: 'Runner lost', cancelled: 'Cancelled',
+};
+
+const stoppedScopes: Record<Extract<RelayQuiescence, { state: 'verified_stopped' }>['scope'], string> = {
+  job_object: 'Job Object empty', process_group: 'Process group stopped',
+  not_launched: 'Worker did not launch', host_reboot: 'Host rebooted',
 };
 
 export function renderRelayJobs(update: RelayJobsUpdate) {
@@ -43,6 +48,12 @@ function renderJob(job: DurableJobSummary): HTMLLIElement {
     appendDetail(details, 'Timeout', job.timeoutSeconds === 0 ? 'No timeout' : `${job.timeoutSeconds} s`);
   }
   if (job.supervisor) appendDetail(details, 'Supervisor', job.supervisor === 'windows-job-object' ? 'Windows Job Object' : 'Process group');
+  if (job.quiescence) {
+    const report = job.quiescence;
+    const label = report.state === 'verified_stopped' ? stoppedScopes[report.scope] :
+      report.state === 'active' ? 'Worker active' : 'Worker exit unverified';
+    appendDetail(details, 'Recorded worker state', label);
+  }
   item.append(details);
   return item;
 }

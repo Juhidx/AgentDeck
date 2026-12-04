@@ -114,7 +114,7 @@ export class RelayCancelTool {
 export class RelayRecoverTool {
   readonly definition = {
     name: 'crew_job_recover',
-    description: 'Recover a Relay job whose runner and recorded worker group are confirmed gone. Scope is this provider and workspace.',
+    description: 'Recover a Relay job after its runner exits and worker containment is verified empty. Scope is this provider and workspace.',
     inputSchema: {
       type: 'object',
       properties: {

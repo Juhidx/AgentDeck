@@ -69,3 +69,8 @@ packages and installed releases. AgentDeck compiles it on demand through
 On Windows the runtime starts the supervisor outside Node's default child Job
 Object, so the helper can verify teardown and publish a receipt if the detached
 runner crashes. The helper uses its own non-breakaway Job Object for workers.
+
+Standalone Relay status reads Fleet summaries for the selected route and
+workspace. The shared dashboard projection recognizes the stopped states
+recorded by the modified Frenemy installation and by AgentDeck. It exposes
+only the state and scope. Cancellation stays scoped to AgentDeck-owned runs.

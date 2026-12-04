@@ -51,6 +51,11 @@ export function relayJobLabel(status: RelayTerminalStatus): string {
 export type RelayJobStatus =
   | 'queued' | 'running' | 'cancelling' | 'runner_lost' | RelayTerminalStatus;
 
+/** A published observation for display. Applying changes requires fresh verification. */
+export type RelayQuiescence =
+  | { state: 'active' | 'unverified' }
+  | { state: 'verified_stopped'; scope: 'job_object' | 'process_group' | 'not_launched' | 'host_reboot' };
+
 /** Display metadata only. Older Fleet jobs may omit timeout and containment. */
 export interface DurableJobSummary {
   jobId: string;
@@ -63,4 +68,5 @@ export interface DurableJobSummary {
   finishedAt?: string | undefined;
   timeoutSeconds?: number | undefined;
   supervisor?: 'windows-job-object' | 'posix-pgid' | undefined;
+  quiescence?: RelayQuiescence | undefined;
 }

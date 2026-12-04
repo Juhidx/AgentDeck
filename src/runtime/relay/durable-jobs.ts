@@ -257,8 +257,7 @@ export class DurableRelayJobs {
             finished_at: heartbeatAt, exit_code: result.exitCode, result_issue: outputIssue,
             quiescence: {
               state: result.quiescence, containment: result.containment,
-              ...(result.quiescence === 'verified_stopped' && result.containment === 'posix_process_group' &&
-                { scope: 'process_group' }),
+              scope: result.quiescence === 'verified_stopped' ? stoppedScope(result.containment) : undefined,
             },
           }),
         }));
@@ -302,6 +301,12 @@ export class DurableRelayJobs {
       // Alert delivery is best-effort once the terminal result is committed.
     }
   }
+}
+
+function stoppedScope(containment: WorkerResult['containment']) {
+  if (containment === 'posix_process_group') return 'process_group';
+  if (containment === 'windows_job_object_no_breakaway') return 'job_object';
+  return 'not_launched';
 }
 
 async function publishProviderAnswer(directory: string, adapter: RelayProviderAdapter): Promise<void> {

@@ -49,17 +49,8 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
     return runRelayStdio(options[0]);
   }],
   ['relay', async options => {
-    const [mode, route, id, workspace] = options;
-    if (mode !== 'recover' || options.length < 3 || options.length > 4) return false;
-    const { isRelayRoute, providerForRoute } = require('../../shared/relay') as typeof import('../../shared/relay');
-    if (!isRelayRoute(route)) return false;
-    const { DurableRelayJobs } = require('../relay/durable-jobs') as typeof import('../relay/durable-jobs');
-    const { RelayRecoverTool } = require('../relay/job-tools') as typeof import('../relay/job-tools');
-    const result = await new RelayRecoverTool(providerForRoute(route), new DurableRelayJobs()).run({
-      job_id: id, working_directory: workspace,
-    });
-    print(result);
-    if (result.outcome === 'blocked') process.exitCode = 1;
+    const { runRelayCommand } = require('./relay') as typeof import('./relay');
+    return runRelayCommand(options);
   }],
   ['relay-run', async options => {
     const [workspace, jobId, token] = options;

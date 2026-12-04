@@ -59,7 +59,8 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
   const durableRunDir = join(relayWorkspace, '.worker-state', 'durable-jobs', 'runs', relayId);
   await mkdir(durableRunDir, { recursive: true });
   const relayMetadataPath = join(durableRunDir, 'meta.json');
-  const relayMetadata = { id: relayId, agent: 'agy', status: 'running', created_at: started, timeout_seconds: 0 };
+  const relayMetadata = { id: relayId, agent: 'agy', status: 'running', created_at: started, timeout_seconds: 0,
+    quiescence: { state: 'active', containment: 'windows_job_object_no_breakaway' } };
   await writeFile(relayMetadataPath, JSON.stringify(relayMetadata));
   await writeFile(join(jobs, `${relayId}.json`), JSON.stringify({
     jobId: relayId, workdir: relayWorkspace, durableRunDir, parentProvider: 'codex', parentSessionId: codexContext.sessionId,
@@ -119,8 +120,11 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     assert.equal(relay.workdirLabel, 'relay smoke workspace');
     assert.equal(relay.timeoutSeconds, 0);
     assert.equal(relay.status, 'running');
-    await writeFile(relayMetadataPath, JSON.stringify({ ...relayMetadata, status: 'completed', finished_at: Date.now() }));
-    await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId)?.status === 'completed');
+    assert.deepEqual(relay.quiescence, { state: 'active' });
+    await writeFile(relayMetadataPath, JSON.stringify({ ...relayMetadata, status: 'completed', finished_at: Date.now(),
+      quiescence: { state: 'verified_stopped', containment: 'windows_job_object_no_breakaway', scope: 'job_object' } }));
+    const completed = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.status === 'completed'));
+    assert.deepEqual(completed.quiescence, { state: 'verified_stopped', scope: 'job_object' });
     console.log('AgentDeck discovered Relay jobs from Fleet and tracked a completion without a hook event.');
   } finally {
     if (createdIndex) await rm(codexIndex);

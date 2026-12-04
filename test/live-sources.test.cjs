@@ -31,8 +31,10 @@ test('Relay discovers both Fleet metadata layouts across workspaces without expo
   const runningId = 'c'.repeat(16);
   const legacyId = 'a'.repeat(16);
   const current = await installJob('Current workspace', runningId, { agent: 'agy', status: 'running', timeout_seconds: 0,
-    runner: { heartbeat_at: started + 3000 }, quiescence: { containment: 'windows_job_object_no_breakaway' } });
-  await installJob('Legacy workspace', legacyId, { agent: 'kimi', status: 'completed', finished_at: started + 2000 }, true);
+    runner: { heartbeat_at: started + 3000 }, quiescence: { state: 'active', containment: 'windows_job_object_no_breakaway' } });
+  await installJob('Legacy workspace', legacyId, { agent: 'kimi', status: 'completed', finished_at: started + 2000,
+    quiescence: { state: 'verified_stopped', method: 'posix_tree_and_pgid', containment: 'posix_process_group',
+      reason: 'private process snapshot' } }, true);
   await installJob('Another workspace', 'b'.repeat(16), { agent: 'shell', status: 'running' });
   await writeFile(join(directory, 'ordinary.json'), JSON.stringify({ id: 'ordinary', agent: 'codex', state: 'running' }));
   const invalid = 'd'.repeat(16);
@@ -47,11 +49,15 @@ test('Relay discovers both Fleet metadata layouts across workspaces without expo
   assert.equal(rows[0].parentProvider, 'codex');
   assert.equal(rows[0].lastHeartbeatAt, new Date(started + 3000).toISOString());
   assert.equal(rows[0].supervisor, 'windows-job-object');
+  assert.deepEqual(rows[0].quiescence, { state: 'active' });
   assert.equal(rows[1].timeoutSeconds, undefined);
-  assert.equal(rows[1].supervisor, undefined);
+  assert.deepEqual(rows[1].quiescence, { state: 'verified_stopped', scope: 'process_group' });
   assert.doesNotMatch(JSON.stringify(rows), /private|durableRunDir|parentSessionId/);
-  await writeFile(current.metadata, JSON.stringify({ ...current.record, status: 'failed', finished_at: started + 4000 }));
-  assert.equal((await reader.readRelayJobs())[0].status, 'failed');
+  await writeFile(current.metadata, JSON.stringify({ ...current.record, status: 'failed', finished_at: started + 4000,
+    quiescence: { state: 'verified_stopped', containment: 'windows_uncontained_snapshot' } }));
+  const [failed] = await reader.readRelayJobs();
+  assert.equal(failed.status, 'failed');
+  assert.deepEqual(failed.quiescence, { state: 'unverified' });
 });
 
 test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook event', async t => {
