@@ -107,3 +107,8 @@ mode and stdin delivery. AgentDeck adds an explicit file claim, disables
 hooks and subagent tools, requests zero additional writable roots, and
 requires a separate verified apply. See the [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference)
 and [Windows sandbox documentation](https://learn.chatgpt.com/docs/windows/windows-sandbox).
+
+The Windows synchronous Codex write tool waits on the same detached job and
+returns a stage receipt even if the answer cannot be read. The modified
+Frenemy wrapper documents a foreground backstop. AgentDeck leaves the
+detached job under its explicit timeout when the caller stops waiting.

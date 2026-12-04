@@ -157,6 +157,10 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   keeps user configuration out of the launch, and passes the prompt and scope
   over stdin. Verify keyed submissions return the same job and stage IDs,
   and that only a separate reviewed apply changes the original.
+- **Synchronous Codex staged write**: Windows advertises `ask_codex_write`.
+  Verify that the result includes both IDs and bounded output when available.
+  Cancelling the call's wait must leave the detached job and stage active
+  until the worker finishes or the caller separately cancels the job.
 - **All 5 CLI Adapters**: Stdio MCP servers via `launcher.cjs mcp {codex|claude|agy|copilot|kimi}` with per-call `model` and `reasoning_effort` overrides, Copilot piped-stdin support + best-effort MCP `notify` tool, and Kimi upgraded to full durable async parity.
 - **No-Kill Supervision Contract**:
   - `*_start` / `*_write_start` default to `timeout_seconds = 0` (no watchdog kill) and `maxSilenceS = 86400` (24h).

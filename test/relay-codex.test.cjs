@@ -3,6 +3,7 @@ const { mkdir, readFile, readdir, realpath, writeFile } = require('node:fs/promi
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime } = require('../dist/runtime/install');
+const { RelayConsultSlots, RelayConsultTool } = require('../dist/runtime/relay/consult');
 const { RelayCancelTool, RelayStartTool, RelayWriteStartTool } = require('../dist/runtime/relay/job-tools');
 const { CodexRelayAdapter } = require('../dist/runtime/relay/provider-adapters');
 const { DurableRelayJobs } = require('../dist/runtime/relay/durable-jobs');
@@ -43,6 +44,31 @@ test('Codex Relay write starts require an explicit stage scope and refuse worker
   await assert.rejects(worker.run(input), /workers cannot start/);
 });
 
+test('a staged consult retains its receipt when output is unavailable and shares the waiting limit', async () => {
+  const jobId = 'c'.repeat(16);
+  const stageId = 'f'.repeat(16);
+  const starter = { definition: {}, run: async () => ({ job_id: jobId, stage_id: stageId }) };
+  const status = { async readJob(_workspace, id, includeOutput) {
+    assert.equal(id, jobId);
+    if (includeOutput) throw new Error('Fixture answer unavailable.');
+    return { jobId, stageId, status: 'completed' };
+  } };
+  const slots = new RelayConsultSlots();
+  const write = new RelayConsultTool('codex', starter, status, () => '/fixture', 'write', slots);
+  const read = new RelayConsultTool('codex', starter, status, () => '/fixture', 'read', slots);
+  const signal = new AbortController().signal;
+  assert.deepEqual(await write.run({}, signal), {
+    jobId, stageId, status: 'completed', job_id: jobId, stage_id: stageId, output_unavailable: true,
+  });
+  const release = Array.from({ length: 8 }, () => slots.acquire());
+  try {
+    await assert.rejects(write.run({}, signal), /Too many waiting Relay consultations/);
+    await assert.rejects(read.run({}, signal), /Too many waiting Relay consultations/);
+  } finally {
+    for (const free of release) free();
+  }
+});
+
 test('Windows Codex write start links the staged fixture and deduplicates before copying files',
   { skip: process.platform !== 'win32' }, async t => {
     const { env, root: fixtureRoot } = await createTempHomes(t, 'AgentDeck Codex write ');
@@ -70,6 +96,8 @@ test('Windows Codex write start links the staged fixture and deduplicates before
     await assert.rejects(start.run({ ...request, allowed_files: ['exec', 'other.txt'] }), /different request/);
     const { job_id: jobId, stage_id: stageId } = submitted;
     const fleet = new FleetJobReader(env.FLEET_DIR);
+    const status = new RelayStatusTool('codex', fleet, () => root, jobs);
+    const consult = new RelayConsultTool('codex', start, status, () => root, 'write');
     const [finished] = await eventually(async () => {
       const current = await fleet.readRelayJobs({ workspace: root, jobId });
       return current[0]?.status === 'completed' && current;
@@ -77,7 +105,10 @@ test('Windows Codex write start links the staged fixture and deduplicates before
     assert.equal(finished.stageId, stageId);
     assert.equal(finished.timeoutSeconds, 0);
     assert.equal(await readFile(target, 'utf8'), 'original');
-    const report = JSON.parse((await jobs.readOutput(root, jobId, 'codex')).output);
+    const answer = await consult.run(request, new AbortController().signal);
+    assert.equal(answer.job_id, jobId);
+    assert.equal(answer.stage_id, stageId);
+    const report = JSON.parse(answer.output);
     assert.equal(report.scope, true);
     assert.equal(report.fileList, true);
     assert.equal(report.unrelated, false);
@@ -99,6 +130,29 @@ test('Windows Codex write start links the staged fixture and deduplicates before
     const applied = await stages.apply(root, stageId);
     assert.equal(applied.status, 'applied');
     assert.equal(await readFile(target, 'utf8'), 'staged edit');
+
+    await writeFile(join(root, 'exec'), [
+      'const { writeFileSync } = require("node:fs");',
+      'writeFileSync("owned.txt", "survives the caller");',
+      'setTimeout(() => {}, 20000);',
+    ].join('\n'));
+    const controller = new AbortController();
+    const waiting = consult.run({ ...request, idempotency_key: 'fixture-disconnect' }, controller.signal);
+    const cancelledWait = assert.rejects(waiting, { name: 'AbortError' });
+    const pending = await eventually(async () => (await fleet.readRelayJobs({ workspace: root }))
+      .find(job => job.jobId !== jobId && job.status === 'running'));
+    try {
+      controller.abort();
+      await cancelledWait;
+      assert.equal((await status.run({ job_id: pending.jobId })).status, 'running');
+      assert.equal((await stages.inspect(root, pending.stageId)).reason, 'worker_active');
+      assert.equal(await readFile(target, 'utf8'), 'staged edit');
+      await assert.rejects(readFile(join(root, '.worker-state', 'durable-jobs', 'runs', pending.jobId, 'stop')), { code: 'ENOENT' });
+    } finally {
+      controller.abort();
+      await jobs.requestCancellation(root, pending.jobId, 'codex');
+      await eventually(async () => (await status.run({ job_id: pending.jobId })).status === 'cancelled');
+    }
   });
 
 test('Codex Relay deduplicates fixture launches and scopes cancellation and result output', async t => {

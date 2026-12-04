@@ -1,7 +1,7 @@
 import { TextDecoder } from 'node:util';
 import { isRelayRoute, maxRelayPromptBytes, providerForRoute } from '../../shared/relay';
 import { object, RuntimeError } from '../files';
-import { RelayConsultTool } from './consult';
+import { RelayConsultSlots, RelayConsultTool } from './consult';
 import { RelayStatusTool } from './status';
 import { DurableRelayJobs } from './durable-jobs';
 import { RelayCancelTool, RelayRecoverTool, RelayStartTool, RelayWriteStartTool } from './job-tools';
@@ -147,9 +147,13 @@ export async function runRelayStdio(route: string | undefined): Promise<void | f
     .map(control => new CrewStageTool(control, stages, recovery));
   const tools: RelayTool[] = [status, ...controls];
   if (adapter) {
+    const slots = new RelayConsultSlots();
     const start = new RelayStartTool(route, adapter, jobs);
-    tools.push(start, new RelayCancelTool(route, provider, jobs), new RelayConsultTool(route, start, status));
-    if (adapter.prepareWrite && process.platform === 'win32') tools.push(new RelayWriteStartTool(route, adapter, jobs));
+    tools.push(start, new RelayCancelTool(route, provider, jobs), new RelayConsultTool(route, start, status, undefined, 'read', slots));
+    if (adapter.prepareWrite && process.platform === 'win32') {
+      const write = new RelayWriteStartTool(route, adapter, jobs);
+      tools.push(write, new RelayConsultTool(route, write, status, undefined, 'write', slots));
+    }
   }
   const session = new RelayStdioSession(tools, version);
   const pending = new Set<Promise<void>>();

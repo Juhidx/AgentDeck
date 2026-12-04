@@ -374,6 +374,11 @@ stage within the durable submission lock. It returns `job_id` and
 `stage_id`. Codex starts in that stage with its workspace-write sandbox and
 approval escalation disabled. Review and apply remain separate operations.
 
+The synchronous `ask_codex_write` uses that same durable start. It waits
+for a terminal status and returns the job and stage IDs with the available
+answer. A caller timeout or cancellation ends the wait, while the detached
+runner continues. Read and write calls share the per-server waiting limit.
+
 ---
 
 ## 8. Simple Sidebar → Deep Usage Explorer Handoff & UTC-Hour Worker Indexing
