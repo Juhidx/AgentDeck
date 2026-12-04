@@ -22,7 +22,7 @@ import { PosixWorkerSupervisor } from './posix-worker';
 import type { ProcessSupervisor, WorkerActivity, WorkerExitProof, WorkerResult } from './process-supervisor';
 import { relayAdapters, type RelayProviderAdapter } from './provider-adapters';
 import { readOwnedRun } from './run-record';
-import { StagedRelayWorkspaces } from './staged-workspaces';
+import { normalizeStageScope, StagedRelayWorkspaces } from './staged-workspaces';
 import { absoluteLocalPath, canonicalDirectory, jobDirectory } from './workspace-paths';
 
 interface WorkerCommand {
@@ -89,11 +89,22 @@ export class DurableRelayJobs {
   }
 
   async submit(job: SubmitJob): Promise<string> {
+    return (await this.submitJob(job)).jobId;
+  }
+
+  async submitWrite(job: Omit<SubmitJob, 'stageId'>, allowedFiles: readonly string[]) {
+    if (process.platform !== 'win32') throw new RuntimeError('Relay write starts require Windows stage verification.');
+    const result = await this.submitJob(job, normalizeStageScope(allowedFiles));
+    if (!result.stageId) throw new RuntimeError('The Relay job has no staged workspace.');
+    return { jobId: result.jobId, stageId: result.stageId };
+  }
+
+  private async submitJob(job: SubmitJob, allowedFiles?: string[]): Promise<{ jobId: string; stageId?: string | undefined }> {
     requireSupportedPlatform();
     const command = parseCommand({ ...job, timeoutSeconds: job.timeoutSeconds ?? 0 });
     if (!command || !isRelayProvider(job.provider)) throw new RuntimeError('Invalid Relay worker command.');
     const stageId = relayJobIdentifier(job.stageId);
-    if (job.stageId !== undefined && !stageId) throw new RuntimeError('Invalid Relay stage ID.');
+    if (job.stageId !== undefined && (!stageId || allowedFiles)) throw new RuntimeError('Invalid Relay stage ID.');
     const input = job.input ?? '';
     if (Buffer.byteLength(input) > maxRelayPromptBytes) throw new RuntimeError('Relay worker input exceeds the supported size.');
     const workspace = await canonicalDirectory(job.workspace);
@@ -102,7 +113,7 @@ export class DurableRelayJobs {
     const common = { workspace, provider: job.provider, command, input, lineage, stageId };
     if (job.idempotencyKey === undefined) {
       const id = randomBytes(8).toString('hex');
-      return this.startPrepared({ ...common, id, directory: join(runs, id) });
+      return this.startSubmission({ ...common, id, directory: join(runs, id) }, allowedFiles);
     }
 
     if (!relayIdempotencyKeyPattern.test(job.idempotencyKey)) throw new RuntimeError('Invalid Relay idempotency key.');
@@ -110,22 +121,36 @@ export class DurableRelayJobs {
     const id = hash(json([workspaceKey, job.provider, job.idempotencyKey])).slice(0, 16);
     const directory = join(runs, id);
     const request = [command, input, lineage];
-    const requestHash = hash(json(stageId ? [...request, stageId] : request));
+    const requestHash = hash(json(allowedFiles ? [...request, allowedFiles] : stageId ? [...request, stageId] : request));
     return withFileLock(join(runs, `${id}.submit.lock`), async () => {
       const existing = await lstat(directory).catch(error => {
         if (errorCode(error) !== 'ENOENT') throw error;
       });
-      if (!existing) return this.startPrepared({ ...common, id, directory, requestHash });
+      if (!existing) return this.startSubmission({ ...common, id, directory, requestHash }, allowedFiles);
       if (!existing.isDirectory() || relative(directory, await realpath(directory)) !== '') {
         throw new RuntimeError('The Relay idempotency key conflicts with an existing run.');
       }
       const saved = await readOwnedRun(directory, id, job.provider);
       if (saved.request_hash !== requestHash) throw new RuntimeError('The Relay idempotency key was already used for a different request.');
-      return id;
+      return { jobId: id, stageId: relayJobIdentifier(saved.stage_id) };
     }, { waitMs: 2000, verifyOwnerIdentity: true }).catch(error => {
       if (error instanceof LockBusyError) throw new RuntimeError('A submission with this Relay idempotency key is still in progress.');
       throw error;
     });
+  }
+
+  private async startSubmission(job: PreparedJob, allowedFiles?: string[]) {
+    if (!allowedFiles) return { jobId: await this.startPrepared(job), stageId: job.stageId };
+    const { stage_id: stageId } = await this.stages.prepare(job.workspace, allowedFiles);
+    try {
+      return { jobId: await this.startPrepared({ ...job, stageId }), stageId };
+    } catch (error) {
+      const cleanup = await this.stages.abandon(job.workspace, stageId).catch(() => undefined);
+      if (cleanup?.status !== 'abandoned') {
+        throw new RuntimeError(`Relay could not start the worker. Inspect retained stage ${stageId}.`);
+      }
+      throw error;
+    }
   }
 
   async readOutput(workspacePath: string, jobId: string, provider: RelayProvider) {

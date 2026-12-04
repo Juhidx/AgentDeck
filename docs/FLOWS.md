@@ -369,6 +369,11 @@ lists stages in one workspace or reviews one by `stage_id`.
 apply, abandon, or recover through these tools. Apply refuses a contended
 stage lock immediately so a later lock release does not trigger a write.
 
+On Windows, `ask_codex_write_start` validates `allowed_files` and creates the
+stage within the durable submission lock. It returns `job_id` and
+`stage_id`. Codex starts in that stage with its workspace-write sandbox and
+approval escalation disabled. Review and apply remain separate operations.
+
 ---
 
 ## 8. Simple Sidebar → Deep Usage Explorer Handoff & UTC-Hour Worker Indexing

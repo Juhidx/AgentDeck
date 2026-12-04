@@ -3,11 +3,12 @@ const { mkdir, readFile, readdir, realpath, writeFile } = require('node:fs/promi
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime } = require('../dist/runtime/install');
-const { RelayCancelTool, RelayStartTool } = require('../dist/runtime/relay/job-tools');
+const { RelayCancelTool, RelayStartTool, RelayWriteStartTool } = require('../dist/runtime/relay/job-tools');
 const { CodexRelayAdapter } = require('../dist/runtime/relay/provider-adapters');
 const { DurableRelayJobs } = require('../dist/runtime/relay/durable-jobs');
 const { RelayStatusTool } = require('../dist/runtime/relay/status');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
+const { StagedRelayWorkspaces } = require('../dist/runtime/relay/staged-workspaces');
 const { createTempHomes, eventually, runCli, withEnvOverrides } = require('./helpers/fixture.cjs');
 
 test('Codex Relay validates overrides and rejects missing binaries before submission', async () => {
@@ -28,6 +29,77 @@ test('Codex Relay honors the local CODEX_BIN override without launching it', asy
   process.env.CODEX_BIN = join(root, 'missing codex');
   await assert.rejects(adapter.prepare({}), /CODEX_BIN must point to an executable Codex binary/);
 });
+
+test('Codex Relay write starts require an explicit stage scope and refuse worker requests', async () => {
+  const adapter = new CodexRelayAdapter(async () => assert.fail('Invalid writes must not resolve the provider binary.'));
+  const jobs = { submitWrite: () => assert.fail('Invalid writes must not reach submission.') };
+  const start = new RelayWriteStartTool('codex', adapter, jobs, {});
+  const input = { prompt: 'fixture', working_directory: '/fixture', allowed_files: ['owned.txt'] };
+  await assert.rejects(start.run({ prompt: input.prompt, allowed_files: input.allowed_files }), /require a working directory/);
+  await assert.rejects(start.run({ ...input, allowed_files: [] }), /allowed file paths/);
+  await assert.rejects(start.run({ ...input, allowed_files: ['../outside.txt'] }), /exact relative files/);
+  await assert.rejects(start.run({ ...input, prompt: 'x'.repeat(200_000) }), /after including its allowed file paths/);
+  const worker = new RelayWriteStartTool('codex', adapter, jobs, { AGENTDECK_RELAY_JOB_ID: 'f'.repeat(16) });
+  await assert.rejects(worker.run(input), /workers cannot start/);
+});
+
+test('Windows Codex write start links the staged fixture and deduplicates before copying files',
+  { skip: process.platform !== 'win32' }, async t => {
+    const { env, root: fixtureRoot } = await createTempHomes(t, 'AgentDeck Codex write ');
+    const root = await realpath(fixtureRoot);
+    const target = join(root, 'owned.txt');
+    await writeFile(target, 'original');
+    await writeFile(join(root, 'other.txt'), 'private unrelated file');
+    // Node treats the adapter's exec argument as this fixture program in the stage.
+    await writeFile(join(root, 'exec'), [
+      'const { existsSync, readFileSync, writeFileSync } = require("node:fs");',
+      'const input = readFileSync(0, "utf8");',
+      'writeFileSync("owned.txt", "staged edit");',
+      'console.log(JSON.stringify({ args: process.argv.slice(2), scope: input.startsWith("Edit only"),',
+      '  fileList: input.includes(\'Allowed files: ["exec","owned.txt"]\'), unrelated: existsSync("other.txt") }));',
+    ].join('\n'));
+    const install = await installRuntime(process.execPath, env.AGENTDECK_HOME);
+    const runtime = join(env.AGENTDECK_HOME, 'runtime', 'releases', install.release, 'dist', 'runtime', 'relay');
+    const { DurableRelayJobs: InstalledJobs } = require(join(runtime, 'durable-jobs'));
+    const jobs = new InstalledJobs(env.AGENTDECK_HOME, env.FLEET_DIR, env);
+    const start = new RelayWriteStartTool('codex', new CodexRelayAdapter(async () => process.execPath), jobs, {});
+    const request = { prompt: 'change a fixture file', working_directory: root, allowed_files: ['exec', 'owned.txt'],
+      model: 'fixture-model', reasoning_effort: 'high', idempotency_key: 'fixture-write' };
+    const [submitted, repeated] = await Promise.all([start.run(request), start.run(request)]);
+    assert.deepEqual(repeated, submitted);
+    await assert.rejects(start.run({ ...request, allowed_files: ['exec', 'other.txt'] }), /different request/);
+    const { job_id: jobId, stage_id: stageId } = submitted;
+    const fleet = new FleetJobReader(env.FLEET_DIR);
+    const [finished] = await eventually(async () => {
+      const current = await fleet.readRelayJobs({ workspace: root, jobId });
+      return current[0]?.status === 'completed' && current;
+    });
+    assert.equal(finished.stageId, stageId);
+    assert.equal(finished.timeoutSeconds, 0);
+    assert.equal(await readFile(target, 'utf8'), 'original');
+    const report = JSON.parse((await jobs.readOutput(root, jobId, 'codex')).output);
+    assert.equal(report.scope, true);
+    assert.equal(report.fileList, true);
+    assert.equal(report.unrelated, false);
+    assert.deepEqual(report.args.slice(0, 2), ['--sandbox', 'workspace-write']);
+    for (const required of ['--ignore-user-config', '--ignore-rules', '--strict-config', 'hooks', 'multi_agent',
+      'approval_policy="never"', 'sandbox_workspace_write.writable_roots=[]',
+      'sandbox_workspace_write.exclude_tmpdir_env_var=true', 'sandbox_workspace_write.exclude_slash_tmp=true',
+      'sandbox_workspace_write.network_access=false', 'mcp_servers={}', 'project_root_markers=[]',
+      'windows.sandbox="unelevated"', 'fixture-model', 'model_reasoning_effort="high"']) {
+      assert.ok(report.args.includes(required), required);
+    }
+    const stages = new StagedRelayWorkspaces();
+    assert.deepEqual((await stages.list(root)).stages, [{ stage_id: stageId, status: 'attached', job_id: jobId }]);
+    const reviewed = await eventually(async () => {
+      const result = await stages.inspect(root, stageId);
+      return result.status === 'verified_stopped' && result;
+    });
+    assert.deepEqual(reviewed.updated, ['owned.txt']);
+    const applied = await stages.apply(root, stageId);
+    assert.equal(applied.status, 'applied');
+    assert.equal(await readFile(target, 'utf8'), 'staged edit');
+  });
 
 test('Codex Relay deduplicates fixture launches and scopes cancellation and result output', async t => {
   const { root, env } = await createTempHomes(t, 'AgentDeck Codex Relay fixture ');

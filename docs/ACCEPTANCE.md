@@ -151,6 +151,12 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   `crew_job_apply`, `crew_job_abandon`, and `crew_job_recover`. Verify
   that live workers cannot invoke mutations, stage recovery and worker
   recovery select distinct ID types, and apply refuses a held stage lock.
+- **Codex staged write start**: Windows advertises `ask_codex_write_start`.
+  Require an absolute workspace and exact allowed files. Check that the
+  Codex command requests the workspace-write sandbox for the staged copies,
+  keeps user configuration out of the launch, and passes the prompt and scope
+  over stdin. Verify keyed submissions return the same job and stage IDs,
+  and that only a separate reviewed apply changes the original.
 - **All 5 CLI Adapters**: Stdio MCP servers via `launcher.cjs mcp {codex|claude|agy|copilot|kimi}` with per-call `model` and `reasoning_effort` overrides, Copilot piped-stdin support + best-effort MCP `notify` tool, and Kimi upgraded to full durable async parity.
 - **No-Kill Supervision Contract**:
   - `*_start` / `*_write_start` default to `timeout_seconds = 0` (no watchdog kill) and `maxSilenceS = 86400` (24h).

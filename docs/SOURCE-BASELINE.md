@@ -101,3 +101,9 @@ destination directories.
 The stage tool names follow the modified Frenemy interface. AgentDeck uses
 separate `stage_id` and `job_id` arguments so the status, apply, abandonment,
 and recovery tools can distinguish private stage claims from worker records.
+
+The Windows Codex write start uses the installed wrapper's workspace-write
+mode and stdin delivery. AgentDeck adds an explicit file claim, disables
+hooks and subagent tools, requests zero additional writable roots, and
+requires a separate verified apply. See the [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference)
+and [Windows sandbox documentation](https://learn.chatgpt.com/docs/windows/windows-sandbox).

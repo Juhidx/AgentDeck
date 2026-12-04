@@ -15,6 +15,7 @@ export interface RelayProviderAdapter {
   readonly reasoningEfforts: readonly string[];
   readonly maxPromptBytes?: number;
   prepare(overrides: RelayModelOverrides): Promise<{ executable: string; args: string[] }>;
+  prepareWrite?(overrides: RelayModelOverrides): Promise<{ executable: string; args: string[] }>;
   framePrompt?(prompt: string): string;
   completedAnswer?(stdout: string): string | undefined;
 }
@@ -26,12 +27,30 @@ export class CodexRelayAdapter implements RelayProviderAdapter {
 
   constructor(private readonly resolveBinary = () => resolveRelayBinary('CODEX_BIN', findCodexBinary)) {}
 
-  async prepare({ model, reasoningEffort }: RelayModelOverrides) {
+  prepare(overrides: RelayModelOverrides) {
+    return this.command(overrides, false);
+  }
+
+  prepareWrite(overrides: RelayModelOverrides) {
+    if (process.platform !== 'win32') throw new RuntimeError('Codex Relay writes require Windows stage verification.');
+    return this.command(overrides, true);
+  }
+
+  private async command({ model, reasoningEffort }: RelayModelOverrides, staged: boolean) {
     const executable = await this.resolveBinary();
     if (!executable) throw new RuntimeError('Install the Codex CLI and make it available on PATH to start Relay jobs.');
     // Keep approval, sandbox, and MCP configuration independent of the calling agent.
-    const args = ['exec', '--sandbox', 'read-only', '--ignore-user-config', '--disable', 'apps',
+    const args = ['exec', '--sandbox', staged ? 'workspace-write' : 'read-only', '--ignore-user-config', '--disable', 'apps',
       '--ephemeral', '--skip-git-repo-check', '--color', 'never', '-c', 'approval_policy="never"'];
+    if (staged) {
+      // The staged directory is the only project root granted to the native sandbox.
+      args.push('--strict-config', '--ignore-rules', '--disable', 'hooks', '--disable', 'multi_agent',
+        '-c', 'windows.sandbox="unelevated"', '-c', 'project_root_markers=[]', '-c', 'mcp_servers={}',
+        '-c', 'sandbox_workspace_write.writable_roots=[]',
+        '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true',
+        '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
+        '-c', 'sandbox_workspace_write.network_access=false');
+    }
     if (model) args.push('--model', model);
     if (reasoningEffort) args.push('-c', `model_reasoning_effort="${reasoningEffort}"`);
     args.push('-');

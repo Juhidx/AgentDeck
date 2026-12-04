@@ -41,7 +41,7 @@ export class StagedRelayWorkspaces {
   constructor(private readonly stop = new StageStopVerifier()) {}
 
   async prepare(workspace: string, allowedFiles: readonly string[]) {
-    const paths = normalizeScope(allowedFiles);
+    const paths = normalizeStageScope(allowedFiles);
     const root = await canonicalDirectory(workspace);
     const store = await jobDirectory(root, storage, true);
     return withFileLock(join(store, 'claims.lock'), async () => {
@@ -171,7 +171,7 @@ export class StagedRelayWorkspaces {
   }
 
   async apply(workspace: string, stageId: string, deleteFiles: readonly string[] = []) {
-    const deletes = deleteFiles.length ? normalizeScope(deleteFiles) : [];
+    const deletes = deleteFiles.length ? normalizeStageScope(deleteFiles) : [];
     return this.withLinkedStage(workspace, stageId, { waitMs: 0, verifyOwnerIdentity: false }, async ({ root, store, directory, id, files, jobStatus }) => {
       if (jobStatus === 'runner_lost') return { status: 'blocked', reason: 'runner_lost' };
       if (deletes.some(path => !files.some(file => file.path === path))) {
@@ -249,7 +249,7 @@ function requireStageId(value: string) {
   return id;
 }
 
-function normalizeScope(paths: readonly string[]): string[] {
+export function normalizeStageScope(paths: readonly string[]): string[] {
   if (!paths.length || paths.length > maxStageFiles) throw new RuntimeError(`Provide between 1 and ${maxStageFiles} allowed file paths.`);
   const normalized: string[] = [];
   const directories = new Map<string, string>();
@@ -322,7 +322,7 @@ async function readManifest(directory: string, id: string): Promise<StageManifes
         !Number.isInteger(mode) || mode < 0 || mode > 0o777) throw invalid();
     return { path, hash, mode };
   });
-  const paths = normalizeScope(files.map(file => file.path));
+  const paths = normalizeStageScope(files.map(file => file.path));
   if (paths.some((path, index) => path !== files[index]?.path)) throw invalid();
   return { files, jobId };
 }
