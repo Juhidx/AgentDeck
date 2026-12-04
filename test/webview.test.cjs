@@ -246,6 +246,7 @@ test('Relay renders empty and unavailable states and updates a job card in place
   assert.equal(status.textContent, 'No recent Relay jobs.');
   const job = { jobId: 'a'.repeat(16), provider: 'kimi', parentProvider: 'codex', workdirLabel: '<i>Text only</i>',
     status: 'running', startedAt: observedAt, lastHeartbeatAt: new Date(start + 3000).toISOString(),
+    requestedOverrides: { model: 'provider/model', reasoningEffort: 'high' },
     timeoutSeconds: 0, quiescence: { state: 'active' } };
   send({ type: 'relay:update', status: 'available', jobs: [job] });
   const card = list.firstElementChild;
@@ -256,6 +257,9 @@ test('Relay renders empty and unavailable states and updates a job card in place
   assert.match(card.textContent, /Running.*No timeout/);
   assert.match(card.textContent, /Recorded worker stateWorker active/);
   assert.equal(card.querySelector('time').dateTime, observedAt);
+  const badge = card.querySelector('.relay-overrides');
+  assert.equal(badge.textContent, 'provider/model · high');
+  assert.match(badge.title, /Requested/);
   const detail = label => [...card.querySelectorAll('dt')].find(term => term.textContent === label)?.nextElementSibling;
   assert.equal(detail('Elapsed').textContent, '5s');
   assert.equal(detail('Heartbeat age').textContent, '2s');

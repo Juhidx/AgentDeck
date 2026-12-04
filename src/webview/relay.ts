@@ -83,6 +83,15 @@ function renderJob(job: DurableJobSummary, now: number): HTMLLIElement {
   status.className = 'badge';
   status.textContent = statusNames[job.status];
   item.append(heading, ' ', status);
+  const { model, reasoningEffort } = job.requestedOverrides ?? {};
+  if (model || reasoningEffort) {
+    const overrides = document.createElement('span');
+    overrides.className = 'badge relay-overrides';
+    const label = [model, reasoningEffort].filter(Boolean).join(' · ');
+    overrides.textContent = label;
+    overrides.title = `Requested model and reasoning overrides: ${label}`;
+    item.append(' ', overrides);
+  }
   if (job.workdirLabel) {
     const workspace = document.createElement('p');
     workspace.textContent = job.workdirLabel;

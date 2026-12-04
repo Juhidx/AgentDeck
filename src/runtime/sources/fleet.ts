@@ -2,13 +2,13 @@ import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { AgentEvent, eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
 import { normalizeProviderAlias } from '../../shared/providers';
-import { DurableJobSummary, isRelayProvider, RelayProvider, RelayQuiescence } from '../../shared/relay';
+import { DurableJobSummary, isRelayProvider, RelayModelOverrides, RelayProvider, RelayQuiescence } from '../../shared/relay';
 import { LiveSession, SessionStatus } from '../../shared/sessions';
 import { errorCode, FileReplacedError, localDirectory, object, readBoundedFile, RuntimeError } from '../files';
 import { fleetDir } from '../paths';
 import { workspaceLabel } from '../project-label';
 import { FileReadCache } from '../read-cache';
-import { relayJobOwner } from '../relay-metadata';
+import { readRelayOverrides, relayJobOwner } from '../relay-metadata';
 import { activityRetentionMs } from '../stored-event';
 
 const maxMetadataBytes = 64 * 1024;
@@ -47,6 +47,7 @@ interface DurableSnapshot extends FleetSnapshot {
   quiescence?: RelayQuiescence | undefined;
   ownedRun?: { workspace: string; directory: string };
   stageId?: string;
+  requestedOverrides?: RelayModelOverrides;
 }
 
 export interface RelayJobEntry {
@@ -138,6 +139,7 @@ export class FleetJobReader {
         startedAt: job.startedAt, lastHeartbeatAt: job.heartbeatAt, finishedAt: job.finishedAt,
         timeoutSeconds: job.timeoutSeconds, supervisor: job.supervisor, quiescence: job.quiescence,
         ...(job.stageId && { stageId: job.stageId }),
+        ...(job.requestedOverrides && { requestedOverrides: job.requestedOverrides }),
         ...(cancelWorkspace && { canCancel: true }),
       },
       ...(cancelWorkspace && { cancelWorkspace }),
@@ -229,7 +231,9 @@ async function readDurableSnapshot(pointer: Record<string, unknown>, id: string,
   const current = record && durableSnapshot(record, id, workdir);
   if (run && current && record?.owner === relayJobOwner && record.id === id && isRelayProvider(record.agent)) {
     const stageId = relayJobIdentifier(record.stage_id);
-    return { ...current, ownedRun: { workspace, directory: run }, ...(stageId && { stageId }) };
+    const requestedOverrides = readRelayOverrides(record.requested_overrides);
+    return { ...current, ownedRun: { workspace, directory: run }, ...(stageId && { stageId }),
+      ...(requestedOverrides && { requestedOverrides }) };
   }
   const legacy = jobs && durableSnapshot(await readMetadata(join(jobs, `${id}.json`)), id, workdir);
   return legacy || current;

@@ -1,5 +1,5 @@
 import { eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
-import { maxRelayPromptBytes, type RelayProvider, type RelayRoute } from '../../shared/relay';
+import { maxRelayPromptBytes, relayModelPattern, type RelayProvider, type RelayRoute } from '../../shared/relay';
 import { object, RuntimeError } from '../files';
 import { DurableRelayJobs, maxRelayTimeoutSeconds, relayIdempotencyKeyPattern } from './durable-jobs';
 import type { RelayProviderAdapter } from './provider-adapters';
@@ -7,7 +7,6 @@ import { maxStageFiles, maxStagePathBytes } from './stage-files';
 import { normalizeStageScope } from './staged-workspaces';
 
 export const workspaceProperty = { type: 'string', description: 'Absolute workspace directory. Defaults to the server working directory.' };
-const modelPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
 export class RelayStartTool {
   readonly definition;
@@ -37,7 +36,8 @@ export class RelayStartTool {
     const { prompt, job, overrides } = readStart(input, this.definition.inputSchema.properties, this.adapter,
       this.maxPromptBytes, this.currentDirectory, this.env);
     const command = await this.adapter.prepare(overrides);
-    const jobId = await this.jobs.submit({ ...job, ...command, input: this.adapter.framePrompt?.(prompt) ?? prompt });
+    const jobId = await this.jobs.submit({ ...job, ...command, requestedOverrides: overrides,
+      input: this.adapter.framePrompt?.(prompt) ?? prompt });
     return { job_id: jobId };
   }
 }
@@ -84,7 +84,7 @@ export class RelayWriteStartTool {
       throw new RuntimeError('Relay write input exceeds the byte limit after including its allowed file paths.');
     }
     const command = await this.adapter.prepareWrite(overrides);
-    const { jobId, stageId } = await this.jobs.submitWrite({ ...job, ...command, input: framed }, files);
+    const { jobId, stageId } = await this.jobs.submitWrite({ ...job, ...command, requestedOverrides: overrides, input: framed }, files);
     return { job_id: jobId, stage_id: stageId };
   }
 }
@@ -93,7 +93,7 @@ function startProperties(adapter: RelayProviderAdapter, maxBytes: number) {
   return {
     prompt: { type: 'string', minLength: 1, maxLength: maxBytes, description: `A non-empty prompt of at most ${maxBytes} UTF-8 bytes.` },
     working_directory: workspaceProperty,
-    model: { type: 'string', pattern: modelPattern.source },
+    model: { type: 'string', pattern: relayModelPattern.source },
     reasoning_effort: { type: 'string', enum: adapter.reasoningEfforts },
     timeout_seconds: { type: 'integer', minimum: 0, maximum: maxRelayTimeoutSeconds, default: 0 },
     idempotency_key: { type: 'string', pattern: relayIdempotencyKeyPattern.source },
@@ -108,7 +108,7 @@ function readStart(input: unknown, properties: object, adapter: RelayProviderAda
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.includes('\0') || Buffer.byteLength(prompt) > maxBytes) {
     throw new RuntimeError(`Relay requires a non-empty prompt of at most ${maxBytes} UTF-8 bytes.`);
   }
-  if ((model !== undefined && (typeof model !== 'string' || !modelPattern.test(model))) ||
+  if ((model !== undefined && (typeof model !== 'string' || !relayModelPattern.test(model))) ||
       (effort !== undefined && (typeof effort !== 'string' || !adapter.reasoningEfforts.includes(effort)))) {
     throw new RuntimeError('Invalid Relay model or reasoning effort.');
   }

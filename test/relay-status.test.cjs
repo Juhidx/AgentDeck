@@ -23,10 +23,11 @@ test('Relay status reads are restricted to the requested workspace and provider'
   const workspace = join(root, 'First workspace');
   const other = join(root, 'Second workspace');
   const now = Date.now();
-  const first = { id: 'a'.repeat(16), agent: 'agy', status: 'running', created_at: now };
-  const second = { ...first, id: 'b'.repeat(16) };
+  const first = { id: 'a'.repeat(16), agent: 'antigravity', owner: 'agentdeck-relay-v1', status: 'running',
+    created_at: now, requested_overrides: { model: 'sk-fixture-secret-token', reasoningEffort: 'high', token: 'private' } };
+  const second = { ...first, id: 'b'.repeat(16), requested_overrides: { model: 'C:/private/model', reasoningEffort: 'unknown' } };
   const wrongProvider = { ...first, id: 'c'.repeat(16), agent: 'codex' };
-  const old = { ...first, id: 'd'.repeat(16), status: 'completed', created_at: now - 8 * 86400_000 };
+  const old = { ...first, id: 'd'.repeat(16), agent: 'agy', owner: undefined, status: 'completed', created_at: now - 8 * 86400_000 };
   await fixtureJob(env.FLEET_DIR, workspace, first);
   await fixtureJob(env.FLEET_DIR, other, second);
   await fixtureJob(env.FLEET_DIR, workspace, wrongProvider);
@@ -36,10 +37,14 @@ test('Relay status reads are restricted to the requested workspace and provider'
   const list = await status.run();
   assert.equal(list.provider, 'antigravity');
   assert.deepEqual(list.jobs.map(job => job.jobId), [first.id]);
-  assert.equal((await status.run({ working_directory: other, job_id: second.id })).jobId, second.id);
+  assert.deepEqual(list.jobs[0].requestedOverrides, { reasoningEffort: 'high' });
+  const otherJob = await status.run({ working_directory: other, job_id: second.id });
+  assert.equal(otherJob.jobId, second.id);
+  assert.equal(otherJob.requestedOverrides, undefined);
   const saved = await status.run({ job_id: old.id });
   assert.equal(saved.status, 'completed');
   assert.equal(saved.workdirLabel, 'First workspace');
+  assert.equal(saved.requestedOverrides, undefined);
   assert.doesNotMatch(JSON.stringify(saved), /fixture-private-prompt|durableRunDir|workdir":/);
   await assert.rejects(status.run({ job_id: second.id }), /No published Relay job/);
   await assert.rejects(status.run({ job_id: wrongProvider.id }), /No published Relay job/);

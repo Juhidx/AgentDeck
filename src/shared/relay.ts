@@ -2,6 +2,12 @@ import type { Provider } from './providers';
 
 // The modified Frenemy Codex wrapper accepts this many UTF-8 bytes over stdin.
 export const maxRelayPromptBytes = 200_000;
+export const relayModelPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+
+export interface RelayModelOverrides {
+  model?: string;
+  reasoningEffort?: string;
+}
 
 const relayRoutes = {
   codex: 'codex',
@@ -68,6 +74,7 @@ export interface DurableJobSummary {
   lastHeartbeatAt?: string | undefined;
   finishedAt?: string | undefined;
   timeoutSeconds?: number | undefined;
+  requestedOverrides?: RelayModelOverrides;
   supervisor?: 'windows-job-object' | 'posix-pgid' | undefined;
   quiescence?: RelayQuiescence | undefined;
   canCancel?: true;

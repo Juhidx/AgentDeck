@@ -104,6 +104,7 @@ test('Windows Codex write start links the staged fixture and deduplicates before
     });
     assert.equal(finished.stageId, stageId);
     assert.equal(finished.timeoutSeconds, 0);
+    assert.deepEqual(finished.requestedOverrides, { model: 'fixture-model', reasoningEffort: 'high' });
     assert.equal(await readFile(target, 'utf8'), 'original');
     const answer = await consult.run(request, new AbortController().signal);
     assert.equal(answer.job_id, jobId);
@@ -213,7 +214,11 @@ test('Codex Relay deduplicates fixture launches and scopes cancellation and resu
     assert.deepEqual(invoked.args, ['--sandbox', 'read-only', '--ignore-user-config', '--disable', 'apps',
       '--ephemeral', '--skip-git-repo-check', '--color', 'never', '-c', 'approval_policy="never"',
       '--model', 'fixture-model', '-c', 'model_reasoning_effort="high"', '-']);
-    await eventually(async () => (await reader.run({ job_id: id })).status === 'running');
+    const running = await eventually(async () => {
+      const current = await reader.run({ job_id: id });
+      return current.status === 'running' && current;
+    });
+    assert.deepEqual(running.requestedOverrides, { model: 'fixture-model', reasoningEffort: 'high' });
     const conflict = runCli(submitter, submitterEnv, [workspace], { input: 'changed prompt' });
     assert.notEqual(conflict.status, 0);
     assert.match(conflict.stderr, /already used for a different request/);

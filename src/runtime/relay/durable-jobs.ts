@@ -5,7 +5,8 @@ import { lstat, mkdir, realpath, rm, unlink } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
 import type { Provider } from '../../shared/providers';
-import { isRelayProvider, maxRelayPromptBytes, routeForProvider, type RelayProvider, type RelayTerminalStatus } from '../../shared/relay';
+import { isRelayProvider, maxRelayPromptBytes, routeForProvider, type RelayModelOverrides, type RelayProvider,
+  type RelayTerminalStatus } from '../../shared/relay';
 import { queueDesktopAlert } from '../alerts/desktop';
 import { routeRelayJob } from '../alerts/router';
 import { recursiveCleanup } from '../artifact-cleanup';
@@ -15,7 +16,7 @@ import { LockBusyError, withFileLock } from '../locks';
 import { agentDeckHome, fleetDir } from '../paths';
 import { redactCredentials } from '../private-text';
 import { isProcessId, processStatus } from '../processes';
-import { relayJobOwner, relayRunParts } from '../relay-metadata';
+import { readRelayOverrides, relayJobOwner, relayRunParts } from '../relay-metadata';
 import { WindowsJobSupervisor } from './windows-supervisor';
 import { WindowsWorkerSupervisor } from './windows-worker';
 import { PosixWorkerSupervisor } from './posix-worker';
@@ -44,6 +45,7 @@ export interface SubmitJob extends Omit<WorkerCommand, 'timeoutSeconds'>, JobLin
   timeoutSeconds?: number;
   idempotencyKey?: string;
   stageId?: string;
+  requestedOverrides?: RelayModelOverrides;
 }
 
 interface PreparedJob {
@@ -56,6 +58,7 @@ interface PreparedJob {
   lineage: JobLineage;
   requestHash?: string;
   stageId: string | undefined;
+  requestedOverrides: RelayModelOverrides | undefined;
 }
 
 type JobStatus = 'queued' | 'running' | WorkerResult['status'];
@@ -110,7 +113,8 @@ export class DurableRelayJobs {
     const workspace = await canonicalDirectory(job.workspace);
     const runs = await jobDirectory(workspace, relayRunParts, true);
     const lineage = jobLineage(job);
-    const common = { workspace, provider: job.provider, command, input, lineage, stageId };
+    const requestedOverrides = readRelayOverrides(job.requestedOverrides);
+    const common = { workspace, provider: job.provider, command, input, lineage, stageId, requestedOverrides };
     if (job.idempotencyKey === undefined) {
       const id = randomBytes(8).toString('hex');
       return this.startSubmission({ ...common, id, directory: join(runs, id) }, allowedFiles);
@@ -213,7 +217,7 @@ export class DurableRelayJobs {
   }
 
   private async startPrepared(job: PreparedJob): Promise<string> {
-    const { id: jobId, workspace, directory, provider, command, lineage, input, requestHash, stageId } = job;
+    const { id: jobId, workspace, directory, provider, command, lineage, input, requestHash, stageId, requestedOverrides } = job;
     const token = randomUUID();
     const createdAt = Date.now();
     const launch = json({ ...command, provider, token, createdAt, requestHash, stageId, ...lineage });
@@ -224,7 +228,7 @@ export class DurableRelayJobs {
     await mkdir(directory, { mode: 0o700 });
     const record = {
       id: jobId, agent: provider, owner: relayJobOwner, status: 'queued', created_at: createdAt,
-      timeout_seconds: command.timeoutSeconds, request_hash: requestHash, stage_id: stageId,
+      timeout_seconds: command.timeoutSeconds, request_hash: requestHash, stage_id: stageId, requested_overrides: requestedOverrides,
     };
     const meta = join(directory, 'meta.json');
     const pointer = join(fleetJobs, `${jobId}.json`);
@@ -285,6 +289,7 @@ export class DurableRelayJobs {
       const record = {
         id: jobId, agent: spec.provider, owner: relayJobOwner, created_at: spec.createdAt,
         timeout_seconds: command.timeoutSeconds, request_hash: spec.requestHash, stage_id: stageId,
+        requested_overrides: readRelayOverrides(saved.requested_overrides),
       };
       const meta = join(directory, 'meta.json');
       let status: JobStatus = 'queued';

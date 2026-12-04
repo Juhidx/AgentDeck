@@ -61,6 +61,7 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
   const relayMetadataPath = join(durableRunDir, 'meta.json');
   const relayMetadata = { id: relayId, agent: 'antigravity', owner: 'agentdeck-relay-v1',
     status: 'running', created_at: started, timeout_seconds: 0,
+    requested_overrides: { model: 'fixture-model', reasoningEffort: 'high' },
     quiescence: { state: 'active', containment: 'windows_job_object_no_breakaway' } };
   await writeFile(relayMetadataPath, JSON.stringify(relayMetadata));
   await writeFile(join(jobs, `${relayId}.json`), JSON.stringify({
@@ -121,6 +122,7 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     assert.equal(relay.workdirLabel, 'relay smoke workspace');
     assert.equal(relay.timeoutSeconds, 0);
     assert.equal(relay.status, 'running');
+    assert.deepEqual(relay.requestedOverrides, { model: 'fixture-model', reasoningEffort: 'high' });
     assert.deepEqual(relay.quiescence, { state: 'active' });
     assert.equal(relay.canCancel, true);
     api.sendRequest({ type: 'relay:cancel', jobId: relayId, cancelId: relay.cancelId });

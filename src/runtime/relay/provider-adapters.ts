@@ -1,14 +1,9 @@
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
-import { maxRelayPromptBytes, type RelayProvider } from '../../shared/relay';
+import { maxRelayPromptBytes, type RelayModelOverrides, type RelayProvider } from '../../shared/relay';
 import { executablePath, findExecutable, pathDirectories } from '../executables';
 import { object, RuntimeError } from '../files';
 import { findCodexBinary } from '../sources/codex-login';
-
-export interface RelayModelOverrides {
-  model?: string;
-  reasoningEffort?: string;
-}
 
 export interface RelayProviderAdapter {
   readonly provider: RelayProvider;
