@@ -15,12 +15,12 @@ import { LockBusyError, withFileLock } from '../locks';
 import { agentDeckHome, fleetDir } from '../paths';
 import { redactCredentials } from '../private-text';
 import { isProcessId, processStatus } from '../processes';
+import { relayJobOwner } from '../relay-metadata';
 import { WindowsJobSupervisor } from './windows-supervisor';
 import { WindowsWorkerSupervisor } from './windows-worker';
 import { PosixWorkerSupervisor } from './posix-worker';
 import type { ProcessSupervisor, WorkerActivity, WorkerExitProof, WorkerResult } from './process-supervisor';
 import { relayAdapters, type RelayProviderAdapter } from './provider-adapters';
-import { relayJobOwner } from './run-metadata';
 
 interface WorkerCommand {
   executable: string;

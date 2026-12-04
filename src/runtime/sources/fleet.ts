@@ -8,7 +8,7 @@ import { errorCode, FileReplacedError, localDirectory, object, readBoundedFile, 
 import { fleetDir } from '../paths';
 import { workspaceLabel } from '../project-label';
 import { FileReadCache } from '../read-cache';
-import { relayJobOwner } from '../relay/run-metadata';
+import { relayJobOwner } from '../relay-metadata';
 import { activityRetentionMs } from '../stored-event';
 
 const maxMetadataBytes = 64 * 1024;
