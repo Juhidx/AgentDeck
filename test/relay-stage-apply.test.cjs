@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const files = require('node:fs/promises');
-const { readFile, rename, writeFile } = files;
+const { readFile, realpath, rename, writeFile } = files;
 const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { applyStageTransaction, recoverStageTransaction } = require('../dist/runtime/relay/stage-transaction');
@@ -8,7 +8,8 @@ const { StagedRelayWorkspaces } = require('../dist/runtime/relay/staged-workspac
 const { createTempHomes } = require('./helpers/fixture.cjs');
 
 test('stage apply restores earlier replacements after failure and protects interrupted recovery from drift', async t => {
-  const { root } = await createTempHomes(t, 'AgentDeck apply transaction ');
+  const { root: fixtureRoot } = await createTempHomes(t, 'AgentDeck apply transaction ');
+  const root = await realpath(fixtureRoot);
   const first = join(root, 'first.txt');
   const second = join(root, 'second.txt');
   await writeFile(first, 'first original');
