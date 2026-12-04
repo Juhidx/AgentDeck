@@ -5,9 +5,11 @@ import { RelayStatusTool } from '../relay/status';
 import { StagedRelayWorkspaces } from '../relay/staged-workspaces';
 import { print } from './output';
 
+type StageCommand = 'stage' | 'inspect-stage' | 'abandon-stage' | 'apply-stage' | 'recover-stage';
+
 export async function runRelayCommand(options: string[]): Promise<void | false> {
   const [mode, route, jobId, workspace, ...extra] = options;
-  if (mode === 'stage' || mode === 'inspect-stage' || mode === 'abandon-stage') {
+  if (mode === 'stage' || mode === 'inspect-stage' || mode === 'abandon-stage' || mode === 'apply-stage' || mode === 'recover-stage') {
     return runStageCommand(mode, options.slice(1));
   }
   if (!isRelayRoute(route) || extra.length) return false;
@@ -24,16 +26,35 @@ export async function runRelayCommand(options: string[]): Promise<void | false> 
   if (result.outcome === 'blocked') process.exitCode = 1;
 }
 
-async function runStageCommand(mode: 'stage' | 'inspect-stage' | 'abandon-stage', [workspace, ...args]: string[]) {
+async function runStageCommand(mode: StageCommand, [workspace, ...args]: string[]) {
   if (!workspace || !args.length) return false;
   const stages = new StagedRelayWorkspaces();
   if (mode === 'stage') return print(await stages.prepare(workspace, args));
-  const [id] = args;
-  if (!id || args.length !== 1) return false;
+  const [id, ...flags] = args;
+  if (!id) return false;
+  if (mode === 'apply-stage') {
+    const deletes: string[] = [];
+    for (let index = 0; index < flags.length; index += 2) {
+      const path = flags[index + 1];
+      if (flags[index] !== '--delete' || !path) return false;
+      deletes.push(path);
+    }
+    const result = await stages.apply(workspace, id, deletes);
+    print(result);
+    if (result.status !== 'applied') process.exitCode = 1;
+    return;
+  }
+  if (flags.length) return false;
+  if (mode === 'recover-stage') {
+    const result = await stages.recover(workspace, id);
+    print(result);
+    if (result.status !== 'rolled_back' && result.status !== 'applied') process.exitCode = 1;
+    return;
+  }
   if (mode === 'inspect-stage') {
     const result = await stages.inspect(workspace, id);
     print(result);
-    if (result.status === 'scope_rejected' || result.status === 'drift_blocked') process.exitCode = 1;
+    if (result.status === 'scope_rejected' || result.status === 'drift_blocked' || result.status === 'interrupted') process.exitCode = 1;
     return;
   }
   const result = await stages.abandon(workspace, id);

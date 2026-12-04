@@ -352,8 +352,14 @@ the commands require an exited runner and fresh validation of its native
 Job Object receipt. Active, missing, or unverifiable runs retain their claims.
 POSIX process-group exit alone leaves attached stages blocked.
 
-Provider write tools and transactional apply require the remaining
-worker-containment and change-review checks.
+The standalone Windows apply command uses the same evidence check and locks.
+It freezes the proposed files and backs up the originals before publishing
+an apply journal. Each file mutation records its intent and rechecks the
+original fingerprint immediately before publication. Removal requires an
+explicit `--delete` for the exact missing file. File creation currently
+requires an existing destination directory. On failure, rollback restores
+only the originals that still match the journal. An interrupted apply
+retains its claim and backups for `relay recover-stage`.
 
 ---
 

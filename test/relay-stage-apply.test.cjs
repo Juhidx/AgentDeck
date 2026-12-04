@@ -1,0 +1,70 @@
+const assert = require('node:assert/strict');
+const files = require('node:fs/promises');
+const { readFile, rename, writeFile } = files;
+const { dirname, join } = require('node:path');
+const { test } = require('node:test');
+const { applyStageTransaction, recoverStageTransaction } = require('../dist/runtime/relay/stage-transaction');
+const { StagedRelayWorkspaces } = require('../dist/runtime/relay/staged-workspaces');
+const { createTempHomes } = require('./helpers/fixture.cjs');
+
+test('stage apply restores earlier replacements after failure and protects interrupted recovery from drift', async t => {
+  const { root } = await createTempHomes(t, 'AgentDeck apply transaction ');
+  const first = join(root, 'first.txt');
+  const second = join(root, 'second.txt');
+  await writeFile(first, 'first original');
+  await writeFile(second, 'second original');
+  const stages = new StagedRelayWorkspaces();
+  const stage = await stages.prepare(root, ['first.txt', 'second.txt']);
+  const directory = dirname(stage.workspace);
+  const { files: baseline } = JSON.parse(await readFile(join(directory, 'stage.json'), 'utf8'));
+  await writeFile(join(stage.workspace, 'first.txt'), 'first staged');
+  await writeFile(join(stage.workspace, 'second.txt'), 'second staged');
+  const apply = () => applyStageTransaction(root, directory, stage.workspace, baseline, []);
+  const recover = () => recoverStageTransaction(root, directory, baseline);
+  const mockedFailure = () => Object.assign(new Error('Fixture replace failure'), { code: 'EIO' });
+  let faultSecond = true;
+  let faultRestore = false;
+  let failed = false;
+  const mock = t.mock.method(files, 'rename', async (source, target) => {
+    if (faultSecond && target === second) {
+      failed = true;
+      throw mockedFailure();
+    }
+    if (faultRestore && failed && target === first) throw mockedFailure();
+    return rename(source, target);
+  });
+  try {
+    assert.deepEqual(await apply(), { status: 'rolled_back', reason: 'apply_failed', code: 'EIO' });
+    assert.equal(await readFile(first, 'utf8'), 'first original');
+    assert.equal(await readFile(second, 'utf8'), 'second original');
+
+    failed = false;
+    faultRestore = true;
+    assert.deepEqual(await apply(), { status: 'interrupted', reason: 'recovery_failed', code: 'EIO' });
+    assert.equal(await readFile(first, 'utf8'), 'first staged');
+    assert.deepEqual(await apply(), { status: 'blocked', reason: 'recovery_required' });
+    assert.match((await stages.abandon(root, stage.stage_id)).reason, /recovery_required/);
+    await assert.rejects(stages.prepare(root, ['unrelated.txt']), /requires apply recovery/);
+    await assert.rejects(recoverStageTransaction(root, directory, baseline.slice().reverse()), /Invalid Relay apply journal/);
+
+    faultSecond = false;
+    faultRestore = false;
+    await writeFile(first, 'unrelated edit after interruption');
+    assert.deepEqual(await recover(), { status: 'interrupted', reason: 'recovery_drift', path: 'first.txt' });
+    assert.equal(await readFile(first, 'utf8'), 'unrelated edit after interruption');
+    await writeFile(first, 'first staged');
+    assert.deepEqual(await recover(), { status: 'rolled_back' });
+    assert.equal(await readFile(first, 'utf8'), 'first original');
+    assert.equal(await readFile(second, 'utf8'), 'second original');
+  } finally {
+    mock.mock.restore();
+  }
+
+  const nested = await stages.prepare(root, ['new-directory/file.txt']);
+  const nestedDirectory = dirname(nested.workspace);
+  const { files: nestedBaseline } = JSON.parse(await readFile(join(nestedDirectory, 'stage.json'), 'utf8'));
+  await writeFile(join(nested.workspace, 'new-directory', 'file.txt'), 'new file');
+  assert.deepEqual(await applyStageTransaction(root, nestedDirectory, nested.workspace, nestedBaseline, []),
+    { status: 'blocked', reason: 'missing_target_directory', path: 'new-directory/file.txt' });
+  await assert.rejects(readFile(join(root, 'new-directory', 'file.txt')), { code: 'ENOENT' });
+});

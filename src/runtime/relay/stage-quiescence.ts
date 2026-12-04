@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { relayJobIdentifier } from '../../shared/events';
-import { isRelayTerminalStatus } from '../../shared/relay';
+import { isRelayTerminalStatus, type RelayTerminalStatus } from '../../shared/relay';
 import { object } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
 import { isProcessId, processStatus } from '../processes';
@@ -20,7 +20,8 @@ type StageStopResult<T> =
 export class StageStopVerifier {
   constructor(private readonly windows = process.platform === 'win32' ? new WindowsWorkerSupervisor() : undefined) {}
 
-  async whileStopped<T>(root: string, stageId: string, jobId: string, operation: () => Promise<T>): Promise<StageStopResult<T>> {
+  async whileStopped<T>(root: string, stageId: string, jobId: string,
+    operation: (status: RelayTerminalStatus | 'runner_lost') => Promise<T>): Promise<StageStopResult<T>> {
     if (!relayJobIdentifier(jobId)) return { outcome: 'blocked', reason: 'job_unavailable' };
     const directory = await jobDirectory(root, [...relayRunParts, jobId], false).catch(() => undefined);
     if (!directory) return { outcome: 'blocked', reason: 'job_unavailable' };
@@ -45,7 +46,7 @@ export class StageStopVerifier {
           !await this.windows.verifyWorkerExit({ directory, jobId, worker: object(job.worker) })) {
         return { outcome: 'blocked', reason: 'worker_exit_unverified' };
       }
-      return { outcome: 'verified', value: await operation() };
+      return { outcome: 'verified', value: await operation(job.status as RelayTerminalStatus | 'runner_lost') };
     }).catch((error): StageStopResult<T> => {
       if (error instanceof LockBusyError) return { outcome: 'blocked', reason: 'runner_lock_held' };
       throw error;

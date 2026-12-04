@@ -26,6 +26,8 @@ function printHelp(): void {
     '       agentdeck relay <cancel|recover> <codex|claude|agy|copilot|kimi> <job-id> [working-directory]',
     '       agentdeck relay stage <working-directory> <allowed-file> ...',
     '       agentdeck relay <inspect-stage|abandon-stage> <working-directory> <stage-id>',
+    '       agentdeck relay apply-stage <working-directory> <stage-id> [--delete <allowed-file> ...]',
+    '       agentdeck relay recover-stage <working-directory> <stage-id>',
     '       agentdeck claude-statusline [config]',
     '       agentdeck alerts settings [key=value ...]',
     '       agentdeck accounts list <codex|claude|antigravity>',

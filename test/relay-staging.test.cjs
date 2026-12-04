@@ -6,7 +6,7 @@ const { test } = require('node:test');
 const { installRuntime, launcherPath } = require('../dist/runtime/install');
 const { StagedRelayWorkspaces } = require('../dist/runtime/relay/staged-workspaces');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
-const { createTempHomes, eventually, runCli } = require('./helpers/fixture.cjs');
+const { createTempHomes, eventually, preloadLauncher, runCli } = require('./helpers/fixture.cjs');
 
 test('the installed CLI stages exact files and reports scope violations and original drift without applying', async t => {
   const { env, root } = await createTempHomes(t, 'AgentDeck isolated workspace ');
@@ -174,6 +174,7 @@ test('a detached fixture writes from its linked stage while a rejected launch le
     });
     assert.deepEqual(result, { stage_id: first.stage_id, status: 'attached', job_id: jobId, reason: 'worker_exit_unverified' });
     assert.equal((await stages.abandon(workspace, first.stage_id)).status, 'blocked');
+    assert.equal((await stages.apply(workspace, first.stage_id)).status, 'blocked');
     assert.equal(await readFile(join(first.workspace, 'target.txt'), 'utf8'), 'staged edit');
     return;
   }
@@ -220,9 +221,62 @@ test('a detached fixture writes from its linked stage while a rejected launch le
   assert.equal(await readFile(original, 'utf8'), 'changed after the worker stopped');
 
   // A Windows worker can complete before the first scheduled heartbeat.
-  const short = await stages.prepare(workspace, ['target.txt']);
-  const shortId = await durable.submit({ ...command, stageId: short.stage_id, args: ['-e', 'console.log("done")'] });
+  const deletion = join(workspace, 'delete.txt');
+  const added = join(workspace, 'new.txt');
+  await writeFile(deletion, 'review before deleting');
+  const short = await stages.prepare(workspace, ['target.txt', 'new.txt', 'delete.txt']);
+  const shortScript = 'const fs = require("node:fs"); fs.writeFileSync("target.txt", "applied replacement"); ' +
+    'fs.writeFileSync("new.txt", "created in the stage"); fs.unlinkSync("delete.txt"); console.log("done");';
+  const shortId = await durable.submit({ ...command, stageId: short.stage_id, args: ['-e', shortScript] });
   await eventually(async () => (await fleet.readRelayJobs({ workspace, jobId: shortId }))[0]?.status === 'completed');
   await eventually(async () => (await stages.inspect(workspace, short.stage_id)).status === 'verified_stopped');
-  assert.equal((await stages.abandon(workspace, short.stage_id)).status, 'abandoned');
+  const commandStage = (mode, flags, extraEnv = {}) => eventually(() => {
+    const result = runCli(launcherPath(env.AGENTDECK_HOME), { ...env, ...extraEnv }, ['relay', mode, workspace, short.stage_id, ...flags]);
+    if (!result.stdout) return /Another AgentDeck operation holds/.test(result.stderr) ? undefined : result;
+    const { reason } = JSON.parse(result.stdout);
+    return reason === 'runner_exit_unverified' || reason === 'runner_lock_held' ? undefined : result;
+  });
+  const apply = (...flags) => commandStage('apply-stage', flags);
+  const refused = await apply();
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.equal(JSON.parse(refused.stdout).reason, 'deletion_review_required');
+  assert.equal(await readFile(deletion, 'utf8'), 'review before deleting');
+  assert.equal(await readFile(original, 'utf8'), 'changed after the worker stopped');
+  await assert.rejects(readFile(added), { code: 'ENOENT' });
+  const extra = join(short.workspace, 'unexpected.txt');
+  await writeFile(extra, 'outside scope');
+  assert.match((await apply('--delete', 'delete.txt')).stderr, /outside its scope/);
+  await unlink(extra);
+  await writeFile(original, 'drift before apply');
+  assert.equal(JSON.parse((await apply('--delete', 'delete.txt')).stdout).status, 'drift_blocked');
+  await writeFile(original, 'changed after the worker stopped');
+
+  const preload = join(root, 'fixture interrupted apply.cjs');
+  await writeFile(preload, [
+    'const files = require("node:fs/promises");',
+    'const rename = files.rename;',
+    'files.rename = async (source, target) => {',
+    '  await rename(source, target);',
+    `  if (process.env.AGENTDECK_FIXTURE_INTERRUPT === "1" && target === ${JSON.stringify(original)}) process.exit(77);`,
+    '};',
+  ].join('\n'));
+  await preloadLauncher(env.AGENTDECK_HOME, preload);
+  const interrupted = await commandStage('apply-stage', ['--delete', 'delete.txt'], { AGENTDECK_FIXTURE_INTERRUPT: '1' });
+  assert.equal(interrupted.status, 77, interrupted.stderr);
+  assert.equal(await readFile(original, 'utf8'), 'applied replacement');
+  assert.equal(await readFile(deletion, 'utf8'), 'review before deleting');
+  const restored = await commandStage('recover-stage', []);
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.equal(JSON.parse(restored.stdout).status, 'rolled_back');
+  assert.equal(await readFile(original, 'utf8'), 'changed after the worker stopped');
+
+  const applied = await apply('--delete', 'delete.txt');
+  assert.equal(applied.status, 0, applied.stderr);
+  assert.equal(JSON.parse(applied.stdout).changed, 3);
+  assert.equal(await readFile(original, 'utf8'), 'applied replacement');
+  assert.equal(await readFile(added, 'utf8'), 'created in the stage');
+  await assert.rejects(readFile(deletion), { code: 'ENOENT' });
+  assert.equal(JSON.parse((await apply('--delete', 'delete.txt')).stdout).already_applied, true);
+  assert.equal((await stages.inspect(workspace, short.stage_id)).status, 'applied');
+  await stages.abandon(workspace, (await stages.prepare(workspace, ['target.txt'])).stage_id);
 });

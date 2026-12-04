@@ -141,6 +141,12 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   Verify that a missing or invalid receipt preserves the claim and staged
   files. A POSIX process-group record alone provides insufficient evidence
   for attached stage review and abandonment.
+- **Stage apply and recovery**: On Windows, apply verified staged file
+  replacements, creations under existing directories, and explicitly
+  reviewed deletions. Verify that an omitted deletion, original drift, or
+  extra staged file prevents changes. Inject a mid-apply failure and verify
+  rollback. Verify that recovery preserves interrupted journals and refuses
+  to overwrite an original that has changed since the attempted apply.
 - **All 5 CLI Adapters**: Stdio MCP servers via `launcher.cjs mcp {codex|claude|agy|copilot|kimi}` with per-call `model` and `reasoning_effort` overrides, Copilot piped-stdin support + best-effort MCP `notify` tool, and Kimi upgraded to full durable async parity.
 - **No-Kill Supervision Contract**:
   - `*_start` / `*_write_start` default to `timeout_seconds = 0` (no watchdog kill) and `maxSilenceS = 86400` (24h).

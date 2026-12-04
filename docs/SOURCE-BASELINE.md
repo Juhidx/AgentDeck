@@ -91,3 +91,9 @@ The modified Frenemy guard verifies both the process tree and process group
 on POSIX before operating on an attached stage. AgentDeck currently has
 process-group evidence on POSIX. Attached stage review and abandonment
 currently require Windows Job Object evidence.
+
+The standalone Windows apply and recovery commands follow the modified
+Frenemy workspace guard's backups, write-ahead journal, and explicit
+deletion approval. AgentDeck freezes the intended file contents and checks
+current fingerprints during rollback. New files currently require existing
+destination directories.

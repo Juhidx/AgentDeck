@@ -417,6 +417,8 @@ export interface AnalyticsUtcHourIndexV1 {
 | `agentdeck relay stage <working-directory> <allowed-file> ...` | `[DONE]` | Claim explicit relative files and copy their existing contents to an AgentDeck staging directory. Record hashes, permissions, and absent targets. |
 | `agentdeck relay inspect-stage <working-directory> <stage-id>` | `[EXTEND]` | Report scope violations and original drift. For linked jobs, inspect staged files after revalidating Windows Job Object evidence, or return the job ID and blocked reason. |
 | `agentdeck relay abandon-stage <working-directory> <stage-id>` | `[EXTEND]` | Release an offline stage or a linked stage with revalidated Windows stop evidence. |
+| `agentdeck relay apply-stage <working-directory> <stage-id> [--delete <allowed-file> ...]` | `[EXTEND]` | Apply an explicitly reviewed Windows stage after validating stop evidence, scope, and originals. Support file replacements, creations under existing directories, and explicit deletions. |
+| `agentdeck relay recover-stage <working-directory> <stage-id>` | `[EXTEND]` | Restore originals from an interrupted apply after checking journal snapshots and current fingerprints. |
 | `agentdeck accounts <list\|switch\|import\|import-legacy\|backup\|restore> <provider> [...]` | `[DONE]` | List, import, and switch saved accounts, verify Antigravity sign-in after switching in Antigravity, and back up or restore file-based sign-ins. |
 | `agentdeck accounts sign-in codex [--label <label>]` | `[DONE]` | Add a saved account through the installed Codex CLI and local browser. Cancel with Ctrl+C. |
 | `agentdeck accounts diagnostics` | `[DONE]` | Report credential storage compatibility and Windows vault placement as redacted JSON. |
