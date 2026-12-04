@@ -338,6 +338,15 @@ stateDiagram-v2
 3. **Non-Destructive Drift Block:** If the user or another agent modified a target file after staging began, `crew_job_apply` halts in `drift_blocked`, preserving the staged artifacts so the driver can inspect diff (`crew_job_status` / `Review Diff`), recover, or cleanly `crew_job_abandon`.
 4. **Crash Recovery (`crew_job_recover`):** If a runner crashes or the machine reboots mid-run, `crew_job_recover` probes OS process identity/Job Object liveness, confirms zero surviving workers, transitions `orphaned → verified_stopped`, and unlocks safe inspection, apply, or abandon.
 
+The standalone `relay stage` command prepares offline workspaces under
+`.worker-state/agentdeck-workspaces/`. It copies exact allowed files, reserves
+paths for missing files, and publishes versioned ownership records under a
+project lock. Each stage accepts up to 128 paths and up to 16 MiB per file.
+Inspection compares staged files and original fingerprints.
+This lifecycle covers preparation, inspection, and abandonment before any
+worker is attached. Provider launch and transactional apply use additional
+lifecycle and quiescence checks.
+
 ---
 
 ## 8. Simple Sidebar → Deep Usage Explorer Handoff & UTC-Hour Worker Indexing

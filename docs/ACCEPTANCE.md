@@ -126,6 +126,11 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   cancellation without sending a workspace path from the webview. A moved
   Fleet pointer cannot redirect a request from the displayed card. Verify
   that the card shows `Cancelling` until the runner publishes an outcome.
+- **Standalone write staging**: Prepare explicit file copies and record
+  their original content digests and permission bits. Verify that overlapping
+  claims, traversal, links, and extra files in staging are refused. Inspection
+  reports changed targets and original drift. Abandon releases the claim and
+  removes the private copies.
 - **All 5 CLI Adapters**: Stdio MCP servers via `launcher.cjs mcp {codex|claude|agy|copilot|kimi}` with per-call `model` and `reasoning_effort` overrides, Copilot piped-stdin support + best-effort MCP `notify` tool, and Kimi upgraded to full durable async parity.
 - **No-Kill Supervision Contract**:
   - `*_start` / `*_write_start` default to `timeout_seconds = 0` (no watchdog kill) and `maxSilenceS = 86400` (24h).

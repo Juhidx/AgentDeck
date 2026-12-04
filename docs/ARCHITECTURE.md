@@ -414,6 +414,9 @@ export interface AnalyticsUtcHourIndexV1 {
 | `agentdeck relay recover <route> <job-id> [working-directory]` | `[EXTEND]` | Recover an owned job after confirming its runner has exited. Verify the original POSIX process group is absent or match the Windows supervisor receipt confirming an empty non-breakaway Job Object. Return the scope of the proof. |
 | `agentdeck relay status <route> [job-id] [working-directory]` | `[DONE]` | Read workspace-scoped Fleet summaries for the route, including the recorded stop scope when available. Omit the ID to list recent jobs in the current directory. |
 | `agentdeck relay cancel <route> <job-id> [working-directory]` | `[DONE]` | Ask the detached runner to cancel an owned job in the specified workspace. Use status to see its final outcome. |
+| `agentdeck relay stage <working-directory> <allowed-file> ...` | `[DONE]` | Claim explicit relative files and copy their existing contents to an AgentDeck staging directory. Record hashes, permissions, and absent targets. |
+| `agentdeck relay inspect-stage <working-directory> <stage-id>` | `[DONE]` | Compare the allowed files with the staged and original versions. Report scope violations or drift without changing the working tree. |
+| `agentdeck relay abandon-stage <working-directory> <stage-id>` | `[DONE]` | Release an offline stage's claims and remove its private copies. |
 | `agentdeck accounts <list\|switch\|import\|import-legacy\|backup\|restore> <provider> [...]` | `[DONE]` | List, import, and switch saved accounts, verify Antigravity sign-in after switching in Antigravity, and back up or restore file-based sign-ins. |
 | `agentdeck accounts sign-in codex [--label <label>]` | `[DONE]` | Add a saved account through the installed Codex CLI and local browser. Cancel with Ctrl+C. |
 | `agentdeck accounts diagnostics` | `[DONE]` | Report credential storage compatibility and Windows vault placement as redacted JSON. |

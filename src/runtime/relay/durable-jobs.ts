@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { lstat, mkdir, realpath, rm, unlink } from 'node:fs/promises';
-import { isAbsolute, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
 import type { Provider } from '../../shared/providers';
 import { isRelayProvider, maxRelayPromptBytes, routeForProvider, type RelayProvider, type RelayTerminalStatus } from '../../shared/relay';
@@ -21,6 +21,7 @@ import { WindowsWorkerSupervisor } from './windows-worker';
 import { PosixWorkerSupervisor } from './posix-worker';
 import type { ProcessSupervisor, WorkerActivity, WorkerExitProof, WorkerResult } from './process-supervisor';
 import { relayAdapters, type RelayProviderAdapter } from './provider-adapters';
+import { absoluteLocalPath, canonicalDirectory, jobDirectory } from './workspace-paths';
 
 interface WorkerCommand {
   executable: string;
@@ -371,34 +372,6 @@ function parseCommand(value: unknown): WorkerCommand | undefined {
       typeof timeoutSeconds !== 'number' || !Number.isSafeInteger(timeoutSeconds) ||
       timeoutSeconds < 0 || timeoutSeconds > maxRelayTimeoutSeconds) return;
   return { executable, args, timeoutSeconds };
-}
-
-async function canonicalDirectory(path: string): Promise<string> {
-  if (!absoluteLocalPath(path)) throw new RuntimeError('Relay requires an absolute local directory.');
-  const canonical = await realpath(path);
-  if (!absoluteLocalPath(canonical) || !(await lstat(canonical)).isDirectory()) {
-    throw new RuntimeError('Relay requires an absolute local directory.');
-  }
-  return canonical;
-}
-
-function absoluteLocalPath(path: string): boolean {
-  return !/[\0\r\n]/.test(path) && isAbsolute(path) &&
-    (process.platform !== 'win32' || /^[a-z]:[\\/][^:]*$/i.test(path));
-}
-
-async function jobDirectory(root: string, parts: readonly string[], create: boolean) {
-  let directory = root;
-  for (const part of parts) {
-    directory = join(directory, part);
-    if (create) await mkdir(directory, { mode: 0o700 }).catch(error => {
-      if (errorCode(error) !== 'EEXIST') throw error;
-    });
-    if (!(await lstat(directory)).isDirectory() || relative(directory, await realpath(directory)) !== '') {
-      throw new RuntimeError('Relay job directories must remain inside their workspace.');
-    }
-  }
-  return directory;
 }
 
 function workerEnvironment(home: string, parent: NodeJS.ProcessEnv, spec: Record<string, unknown>, jobId: string) {

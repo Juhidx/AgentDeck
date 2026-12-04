@@ -74,3 +74,10 @@ Standalone Relay status reads Fleet summaries for the selected route and
 workspace. The shared dashboard projection recognizes the stopped states
 recorded by the modified Frenemy installation and by AgentDeck. It exposes
 only the state and scope. Cancellation stays scoped to AgentDeck-owned runs.
+
+The staging implementation follows the modified
+`tools/worker-workspace.mjs` for exact-file claims, content and permission
+baselines, overlap rejection, and drift inspection. The standalone
+preparation command copies only the assigned files. Frenemy also copies
+project context and supports applying reviewed changes through its own
+workspace records.
