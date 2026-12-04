@@ -20,6 +20,11 @@ test('sidebar requests use a discriminator and validate payloads before dispatch
 
   const dismiss = { type: 'live:dismissSession', provider: 'shell', sessionId: 'fleet:one', lastOccurredAt: '2026-12-01T10:00:00Z' };
   assert.deepEqual(parseWebviewMessage(dismiss), dismiss);
+  const cancel = { type: 'relay:cancel', jobId: 'c'.repeat(16), cancelId: 'd'.repeat(16) };
+  assert.deepEqual(parseWebviewMessage(cancel), cancel);
+  assert.equal(parseWebviewMessage({ ...cancel, jobId: '../job' }), undefined);
+  assert.equal(parseWebviewMessage({ ...cancel, cancelId: null }), undefined);
+  assert.equal(parseWebviewMessage({ ...cancel, workspace: '/another/workspace' }), undefined);
   for (const update of [{ provider: 'constructor' }, { sessionId: 'private/path' }, { lastOccurredAt: 'recently' }]) {
     assert.equal(parseWebviewMessage({ ...dismiss, ...update }), undefined);
   }

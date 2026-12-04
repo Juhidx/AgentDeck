@@ -122,6 +122,10 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   request cancellation. Verify that a different workspace or provider cannot
   cancel it, and that the status response and sidebar show the recorded stop
   scope without exposing raw metadata.
+- **Relay sidebar cancellation**: Active AgentDeck cards can request
+  cancellation without sending a workspace path from the webview. A moved
+  Fleet pointer cannot redirect a request from the displayed card. Verify
+  that the card shows `Cancelling` until the runner publishes an outcome.
 - **All 5 CLI Adapters**: Stdio MCP servers via `launcher.cjs mcp {codex|claude|agy|copilot|kimi}` with per-call `model` and `reasoning_effort` overrides, Copilot piped-stdin support + best-effort MCP `notify` tool, and Kimi upgraded to full durable async parity.
 - **No-Kill Supervision Contract**:
   - `*_start` / `*_write_start` default to `timeout_seconds = 0` (no watchdog kill) and `maxSilenceS = 86400` (24h).

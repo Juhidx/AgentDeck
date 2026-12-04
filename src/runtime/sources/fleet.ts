@@ -8,6 +8,7 @@ import { errorCode, FileReplacedError, localDirectory, object, readBoundedFile, 
 import { fleetDir } from '../paths';
 import { workspaceLabel } from '../project-label';
 import { FileReadCache } from '../read-cache';
+import { relayJobOwner } from '../relay/run-metadata';
 import { activityRetentionMs } from '../stored-event';
 
 const maxMetadataBytes = 64 * 1024;
@@ -44,6 +45,12 @@ interface DurableSnapshot extends FleetSnapshot {
   timeoutSeconds?: number | undefined;
   supervisor?: DurableJobSummary['supervisor'];
   quiescence?: RelayQuiescence | undefined;
+  ownedRun?: { workspace: string; directory: string };
+}
+
+export interface RelayJobEntry {
+  summary: DurableJobSummary;
+  cancelWorkspace?: string;
 }
 
 interface FleetJobQuery {
@@ -88,37 +95,51 @@ export class FleetJobReader {
   }
 
   async readRelayJobs(query: FleetJobQuery = {}): Promise<DurableJobSummary[]> {
+    return (await this.readRelayEntries(query)).map(entry => entry.summary);
+  }
+
+  async readRelayEntries(query: FleetJobQuery = {}): Promise<RelayJobEntry[]> {
     const workspace = query.workspace === undefined ? undefined : await resolveWorkspace(query.workspace);
     if (query.jobId !== undefined) {
       const id = relayJobIdentifier(query.jobId);
       if (!id) throw new RuntimeError('The Relay job ID must contain 16 lowercase hexadecimal characters.');
       const directory = await this.jobsDirectory(true);
-      const summary = directory && await this.readRelaySummary(join(directory, `${id}.json`), id, workspace, query.provider);
-      return summary ? [summary] : [];
+      const entry = directory && await this.readRelayEntry(join(directory, `${id}.json`), id, workspace, query.provider);
+      return entry ? [entry] : [];
     }
     const cutoff = this.clock() - activityRetentionMs;
     const rows = await this.scan(async (path, id) => {
-      const summary = await this.readRelaySummary(path, id, workspace, query.provider);
+      const entry = await this.readRelayEntry(path, id, workspace, query.provider);
+      const summary = entry?.summary;
       if (summary && (summary.status === 'running' || summary.status === 'cancelling' ||
-          Date.parse(relayUpdatedAt(summary)) >= cutoff)) return summary;
+          Date.parse(relayUpdatedAt(summary)) >= cutoff)) return entry;
     }, true);
-    return rows.sort((a, b) => relayUpdatedAt(b).localeCompare(relayUpdatedAt(a)) || a.jobId.localeCompare(b.jobId))
+    return rows.sort((a, b) => relayUpdatedAt(b.summary).localeCompare(relayUpdatedAt(a.summary)) ||
+      a.summary.jobId.localeCompare(b.summary.jobId))
       .slice(0, maxRows);
   }
 
-  private async readRelaySummary(path: string, id: string, workspace?: string, expectedProvider?: RelayProvider) {
+  private async readRelayEntry(path: string, id: string, workspace?: string, expectedProvider?: RelayProvider): Promise<RelayJobEntry | undefined> {
     const pointer = await this.readMetadata(path);
     if (pointer?.jobId !== id) return;
     const job = await this.readDurable(pointer, id, workspace);
     if (!job) return;
     const provider = normalizeProviderAlias(job.agent);
     if (!isRelayProvider(provider) || (expectedProvider !== undefined && provider !== expectedProvider)) return;
+    const ownActive = job.ownedRun && (job.state === 'running' || job.state === 'queued') ? job.ownedRun : undefined;
+    const cancellationRequested = ownActive && await lstat(join(ownActive.directory, 'stop'))
+      .then(info => info.isFile(), () => false);
+    const cancelWorkspace = cancellationRequested ? undefined : ownActive?.workspace;
     return {
-      jobId: id, provider, parentProvider: isProvider(pointer.parentProvider) ? pointer.parentProvider : undefined,
-      workdirLabel: workspaceLabel(job.workdir), status: job.state === 'done' ? 'completed' : job.state,
-      startedAt: job.startedAt, lastHeartbeatAt: job.heartbeatAt, finishedAt: job.finishedAt,
-      timeoutSeconds: job.timeoutSeconds, supervisor: job.supervisor, quiescence: job.quiescence,
-    } satisfies DurableJobSummary;
+      summary: {
+        jobId: id, provider, parentProvider: isProvider(pointer.parentProvider) ? pointer.parentProvider : undefined,
+        workdirLabel: workspaceLabel(job.workdir), status: cancellationRequested ? 'cancelling' : job.state === 'done' ? 'completed' : job.state,
+        startedAt: job.startedAt, lastHeartbeatAt: job.heartbeatAt, finishedAt: job.finishedAt,
+        timeoutSeconds: job.timeoutSeconds, supervisor: job.supervisor, quiescence: job.quiescence,
+        ...(cancelWorkspace && { canCancel: true }),
+      },
+      ...(cancelWorkspace && { cancelWorkspace }),
+    };
   }
 
   private async jobsDirectory(strict: boolean): Promise<string | undefined> {
@@ -202,8 +223,13 @@ async function readDurableSnapshot(pointer: Record<string, unknown>, id: string,
   ]);
   // Frenemy 2.0.0 writes the status into jobs/<id>.json. AgentDeck's documented
   // per-run layout keeps it in meta.json.
+  const record = run ? await readMetadata(join(run, 'meta.json')) : undefined;
+  const current = record && durableSnapshot(record, id, workdir);
+  if (run && current && record?.owner === relayJobOwner && record.id === id && isRelayProvider(record.agent)) {
+    return { ...current, ownedRun: { workspace, directory: run } };
+  }
   const legacy = jobs && durableSnapshot(await readMetadata(join(jobs, `${id}.json`)), id, workdir);
-  return legacy || (run ? durableSnapshot(await readMetadata(join(run, 'meta.json')), id, workdir) : undefined);
+  return legacy || current;
 }
 
 async function regularChildDirectory(parent: string, parts: readonly string[]): Promise<string | undefined> {

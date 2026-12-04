@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { mkdir, rm, writeFile } = require('node:fs/promises');
+const { mkdir, readFile, rm, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const vscode = require('vscode');
 const { eventually } = require('../helpers/fixture.cjs');
@@ -59,7 +59,8 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
   const durableRunDir = join(relayWorkspace, '.worker-state', 'durable-jobs', 'runs', relayId);
   await mkdir(durableRunDir, { recursive: true });
   const relayMetadataPath = join(durableRunDir, 'meta.json');
-  const relayMetadata = { id: relayId, agent: 'agy', status: 'running', created_at: started, timeout_seconds: 0,
+  const relayMetadata = { id: relayId, agent: 'antigravity', owner: 'agentdeck-relay-v1',
+    status: 'running', created_at: started, timeout_seconds: 0,
     quiescence: { state: 'active', containment: 'windows_job_object_no_breakaway' } };
   await writeFile(relayMetadataPath, JSON.stringify(relayMetadata));
   await writeFile(join(jobs, `${relayId}.json`), JSON.stringify({
@@ -121,11 +122,19 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     assert.equal(relay.timeoutSeconds, 0);
     assert.equal(relay.status, 'running');
     assert.deepEqual(relay.quiescence, { state: 'active' });
-    await writeFile(relayMetadataPath, JSON.stringify({ ...relayMetadata, status: 'completed', finished_at: Date.now(),
+    assert.equal(relay.canCancel, true);
+    api.sendRequest({ type: 'relay:cancel', jobId: relayId, cancelId: relay.cancelId });
+    const cancellation = await eventually(() => messages.findLast(message =>
+      message.type === 'relay:cancelResult' && message.jobId === relayId));
+    assert.equal(cancellation.outcome, 'requested');
+    assert.equal(await readFile(join(durableRunDir, 'stop'), 'utf8'), '');
+    const cancelling = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.status === 'cancelling'));
+    assert.equal(cancelling.canCancel, undefined);
+    await writeFile(relayMetadataPath, JSON.stringify({ ...relayMetadata, status: 'cancelled', finished_at: Date.now(),
       quiescence: { state: 'verified_stopped', containment: 'windows_job_object_no_breakaway', scope: 'job_object' } }));
-    const completed = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.status === 'completed'));
-    assert.deepEqual(completed.quiescence, { state: 'verified_stopped', scope: 'job_object' });
-    console.log('AgentDeck discovered Relay jobs from Fleet and tracked a completion without a hook event.');
+    const stopped = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.status === 'cancelled'));
+    assert.deepEqual(stopped.quiescence, { state: 'verified_stopped', scope: 'job_object' });
+    console.log('AgentDeck discovered a Relay job, requested cancellation, and tracked its published outcome.');
   } finally {
     if (createdIndex) await rm(codexIndex);
   }

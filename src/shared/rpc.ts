@@ -2,7 +2,7 @@ import { AccountBackupSummary, AccountSummary, AccountSwitchRequest, AutoSwitchP
   FileAccountProvider, isAccountBackupId, isSavedAccountId, MultiAccountProvider, multiAccountProviders,
   readAutoSwitchSettings } from './accounts';
 import { AlertSettings, AlertSnapshot, parseAlertSettingsPatch } from './alerts';
-import { eventIdentifier } from './events';
+import { eventIdentifier, relayJobIdentifier } from './events';
 import { LiveTreeNode } from './live-tree';
 import { isLiveProvider, LiveProvider } from './providers';
 import { AccountQuotaCardSnapshot, QuotaPace, UsageQuotaSnapshot } from './quotas';
@@ -39,6 +39,7 @@ export type WebviewToExtension =
   | { type: 'live:titleSettings' }
   | { type: 'tab:select'; tab: SidebarTab }
   | { type: 'alerts:saveSettings'; settings: Partial<AlertSettings> }
+  | { type: 'relay:cancel'; jobId: string; cancelId: string }
   | LiveDismissRequest
   | AccountPanelRequest;
 
@@ -60,9 +61,17 @@ export type ActivityMessage =
   | { type: 'live:clearTitles' }
   | UiFeedback<ActivityFeedbackScope>;
 
+export type RelaySidebarJob = DurableJobSummary & { cancelId?: string };
+
 export type RelayJobsUpdate =
-  | { type: 'relay:update'; status: 'available'; jobs: DurableJobSummary[] }
+  | { type: 'relay:update'; status: 'available'; jobs: RelaySidebarJob[] }
   | { type: 'relay:update'; status: 'unavailable' };
+
+export interface RelayCancelResult {
+  type: 'relay:cancelResult';
+  jobId: string;
+  outcome: 'requested' | 'unavailable' | 'failed';
+}
 
 export type AccountPanelMessage =
   | ({ type: 'accounts:details'; provider: MultiAccountProvider; requestId: string } & (
@@ -88,6 +97,7 @@ export type ExtensionToWebview =
   | SavedQuotasUpdate
   | ActivityMessage
   | RelayJobsUpdate
+  | RelayCancelResult
   | AccountPanelMessage
   | UiFeedback<'quotas' | 'copilot'>;
 
@@ -106,6 +116,12 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
     case 'tab:select':
       if (isSidebarTab(value.tab)) return { type: value.type, tab: value.tab };
       return;
+    case 'relay:cancel': {
+      const jobId = relayJobIdentifier(value.jobId);
+      const cancelId = relayJobIdentifier(value.cancelId);
+      if (jobId && cancelId && Object.keys(value).length === 3) return { type: value.type, jobId, cancelId };
+      return;
+    }
     case 'alerts:saveSettings': {
       const { patch, issue } = parseAlertSettingsPatch(value.settings);
       if (!issue) return { type: value.type, settings: patch };

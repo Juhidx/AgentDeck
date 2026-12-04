@@ -247,10 +247,27 @@ test('Relay renders empty and unavailable states and updates a job card in place
   const card = list.firstElementChild;
   assert.equal(status.hidden, true);
   assert.equal(card.querySelector('i'), null);
+  assert.equal(card.querySelector('.relay-cancel'), null);
   assert.equal(card.querySelector('strong').textContent, 'Codex → Kimi Code');
   assert.match(card.textContent, /Running.*No timeout/);
   assert.match(card.textContent, /Recorded worker stateWorker active/);
   assert.equal(card.querySelector('time').dateTime, observedAt);
+  const cancelId = 'c'.repeat(16);
+  send({ type: 'relay:update', status: 'available', jobs: [{ ...job, canCancel: true, cancelId }] });
+  const cancel = card.querySelector('.relay-cancel');
+  cancel.click();
+  cancel.click();
+  assert.equal(cancel.getAttribute('aria-disabled'), 'true');
+  assert.deepEqual(requests.filter(request => request.type === 'relay:cancel'),
+    [{ type: 'relay:cancel', jobId: job.jobId, cancelId }]);
+  send({ type: 'relay:cancelResult', jobId: job.jobId, outcome: 'failed' });
+  assert.equal(cancel.getAttribute('aria-disabled'), 'false');
+  assert.equal(document.getElementById('relay-feedback').textContent, 'Could not request cancellation.');
+  cancel.click();
+  send({ type: 'relay:cancelResult', jobId: job.jobId, outcome: 'requested' });
+  send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'cancelling' }] });
+  assert.equal(card.querySelector('.badge').textContent, 'Cancelling');
+  assert.equal(card.querySelector('.relay-cancel'), null);
   send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'completed', finishedAt: observedAt,
     quiescence: { state: 'verified_stopped', scope: 'job_object' } }] });
   assert.equal(list.firstElementChild, card);

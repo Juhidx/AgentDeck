@@ -20,6 +20,7 @@ import { WindowsWorkerSupervisor } from './windows-worker';
 import { PosixWorkerSupervisor } from './posix-worker';
 import type { ProcessSupervisor, WorkerActivity, WorkerExitProof, WorkerResult } from './process-supervisor';
 import { relayAdapters, type RelayProviderAdapter } from './provider-adapters';
+import { relayJobOwner } from './run-metadata';
 
 interface WorkerCommand {
   executable: string;
@@ -64,7 +65,6 @@ const runParts = ['.worker-state', 'durable-jobs', 'runs'];
 const maxLaunchBytes = 64 * 1024;
 const maxProviderEnvelopeBytes = 2 * 1024 * 1024;
 const tokenFormat = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const jobOwner = 'agentdeck-relay-v1';
 const ansiControlSequence = new RegExp(`${String.fromCharCode(27)}\\[[0-?]*[ -/]*[@-~]`, 'g');
 export const maxRelayTimeoutSeconds = 2_147_483;
 export const relayIdempotencyKeyPattern = /^[\w.-]{1,128}$/;
@@ -141,8 +141,10 @@ export class DurableRelayJobs {
     const directory = await existingJobDirectory(workspacePath, jobId);
     const job = await ownedJob(directory, jobId, provider);
     if (job.status !== 'queued' && job.status !== 'running') return { jobId, cancellationRequested: false };
-    await writeAtomically(join(directory, 'stop'), '', { createOnly: true }).catch(error => {
+    const stop = join(directory, 'stop');
+    await writeAtomically(stop, '', { createOnly: true }).catch(async error => {
       if (errorCode(error) !== 'EEXIST') throw error;
+      if (!(await lstat(stop)).isFile()) throw new RuntimeError('The Relay cancellation marker must be a regular file.');
     });
     return { jobId, cancellationRequested: true };
   }
@@ -188,7 +190,7 @@ export class DurableRelayJobs {
 
     await mkdir(directory, { mode: 0o700 });
     const record = {
-      id: jobId, agent: provider, owner: jobOwner, status: 'queued', created_at: createdAt,
+      id: jobId, agent: provider, owner: relayJobOwner, status: 'queued', created_at: createdAt,
       timeout_seconds: command.timeoutSeconds, request_hash: requestHash,
     };
     const meta = join(directory, 'meta.json');
@@ -236,7 +238,7 @@ export class DurableRelayJobs {
       // Consuming the one-shot private spec before spawn prevents a second runner from launching the same job.
       await unlink(specPath);
       const record = {
-        id: jobId, agent: spec.provider, owner: jobOwner, created_at: spec.createdAt,
+        id: jobId, agent: spec.provider, owner: relayJobOwner, created_at: spec.createdAt,
         timeout_seconds: command.timeoutSeconds, request_hash: spec.requestHash,
       };
       const meta = join(directory, 'meta.json');
@@ -338,7 +340,7 @@ function jobLineage(input: JobLineage): JobLineage {
 async function ownedJob(directory: string, id: string, provider: RelayProvider) {
   const { bytes } = await readBoundedFile(join(directory, 'meta.json'), { maxBytes: maxLaunchBytes, whole: true, stable: true });
   const record = object(JSON.parse(bytes.toString('utf8')));
-  if (record?.owner !== jobOwner || record.id !== id || record.agent !== provider) {
+  if (record?.owner !== relayJobOwner || record.id !== id || record.agent !== provider) {
     throw new RuntimeError('No AgentDeck Relay job matches this ID, workspace, and provider.');
   }
   return record;

@@ -69,4 +69,5 @@ export interface DurableJobSummary {
   timeoutSeconds?: number | undefined;
   supervisor?: 'windows-job-object' | 'posix-pgid' | undefined;
   quiescence?: RelayQuiescence | undefined;
+  canCancel?: true;
 }

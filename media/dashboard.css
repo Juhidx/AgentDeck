@@ -255,6 +255,7 @@ progress {
 .session-card dd { margin: 0.15rem 0 0.55rem; }
 .relay-job { overflow-wrap: anywhere; }
 .relay-job dl { margin-bottom: 0; }
+.relay-cancel { margin-top: 6px; }
 .worker-preview, .worker-rail {
   border: 1px solid var(--vscode-contrastBorder, var(--vscode-panel-border));
   border-radius: 0.35rem;

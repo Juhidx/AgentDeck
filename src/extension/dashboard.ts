@@ -96,6 +96,9 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       case 'live:dismissSession':
         void this.activity.dismissRow(request);
         break;
+      case 'relay:cancel':
+        void this.activity.cancelRelayJob(request.jobId, request.cancelId, reply => this.post(reply, view));
+        break;
       case 'copilot:signIn':
         void Promise.resolve(vscode.commands.executeCommand('agentDeck.copilot.signIn')).catch(error =>
           this.post(errorFeedback('copilot', 'Could not connect to GitHub.', error), view));
@@ -340,6 +343,7 @@ function dashboardHtml(source: string, script: string, style: string): string {
     <section id="relay" role="tabpanel" aria-labelledby="tab-relay" hidden>
       <h2>Durable jobs</h2>
       <p id="relay-status" class="muted" role="status">Reading local Relay jobs…</p>
+      <p id="relay-feedback" class="muted feedback" role="status"></p>
       <ul id="relay-jobs" class="session-list"></ul>
     </section>
   </main>

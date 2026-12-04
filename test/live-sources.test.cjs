@@ -60,6 +60,44 @@ test('Relay discovers both Fleet metadata layouts across workspaces without expo
   assert.deepEqual(failed.quiescence, { state: 'unverified' });
 });
 
+test('Relay panel refuses a cancellation when the Fleet pointer moves after the card is published', async t => {
+  const { home, env } = await tempHome(t);
+  const messages = [];
+  const clock = manualClock();
+  const panel = activityPanel(t, env, message => messages.push(message), undefined, undefined, clock);
+  const jobId = 'c'.repeat(16);
+  const jobs = join(env.FLEET_DIR, 'jobs');
+  await mkdir(jobs, { recursive: true });
+  const pointer = join(jobs, `${jobId}.json`);
+  const publish = async label => {
+    const workdir = join(home, label, 'Fixture workspace');
+    const durableRunDir = join(workdir, '.worker-state', 'durable-jobs', 'runs', jobId);
+    await mkdir(durableRunDir, { recursive: true });
+    await writeFile(join(durableRunDir, 'meta.json'), JSON.stringify({
+      id: jobId, owner: 'agentdeck-relay-v1', agent: 'codex', status: 'running', created_at: clock.now(),
+    }));
+    await writeFile(pointer, JSON.stringify({ jobId, workdir, durableRunDir }));
+    return join(durableRunDir, 'stop');
+  };
+  const original = await publish('Original');
+  panel.selectTab('relay');
+  panel.setVisible(true);
+  const first = await eventually(() => messages.find(message => message.type === 'relay:update'));
+  assert.equal(first.jobs[0].canCancel, true);
+  assert.doesNotMatch(JSON.stringify(first), /Original|durableRunDir|cancelWorkspace/);
+  const replacement = await publish('Replacement');
+  const originalCancelId = first.jobs[0].cancelId;
+  assert.match(originalCancelId, /^[0-9a-f]{16}$/);
+  await panel.cancelRelayJob(jobId, originalCancelId, message => messages.push(message));
+  assert.equal(messages.find(message => message.type === 'relay:cancelResult').outcome, 'unavailable');
+  const refreshed = await eventually(() => messages.findLast(message =>
+    message.type === 'relay:update' && message.jobs?.[0]?.cancelId !== originalCancelId));
+  assert.match(refreshed.jobs[0].cancelId, /^[0-9a-f]{16}$/);
+  await panel.cancelRelayJob(jobId, originalCancelId, message => messages.push(message));
+  assert.equal(messages.findLast(message => message.type === 'relay:cancelResult').outcome, 'unavailable');
+  for (const path of [original, replacement]) await assert.rejects(readFile(path), { code: 'ENOENT' });
+});
+
 test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook event', async t => {
   const { home, env } = await tempHome(t);
   const messages = [];
