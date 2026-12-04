@@ -16,7 +16,9 @@ function recoverAfterRunnerExit(recover) {
   // Under concurrent Windows tests a newly spawned CLI can briefly observe a recycled PID.
   return eventually(() => {
     const result = recover();
-    return result.status === 1 && JSON.parse(result.stdout).reason === 'runner_exit_unverified' ? undefined : result;
+    if (result.status !== 1) return result;
+    const { reason } = JSON.parse(result.stdout);
+    return reason === 'runner_exit_unverified' || reason === 'runner_lock_held' ? undefined : result;
   }, { attempts: 20, interval: 50, message: 'Fixture runner PID remained in use.' });
 }
 
