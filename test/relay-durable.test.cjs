@@ -8,10 +8,17 @@ const { test } = require('node:test');
 const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
 const { installRuntime } = require('../dist/runtime/install');
 const { withFileLock } = require('../dist/runtime/locks');
-const { processStatus } = require('../dist/runtime/processes');
 const { PosixWorkerSupervisor } = require('../dist/runtime/relay/posix-worker');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
 const { createTempHomes, eventually, preloadLauncher, runCli } = require('./helpers/fixture.cjs');
+
+function recoverAfterRunnerExit(recover) {
+  // Under concurrent Windows tests a newly spawned CLI can briefly observe a recycled PID.
+  return eventually(() => {
+    const result = recover();
+    return result.status === 1 && JSON.parse(result.stdout).reason === 'runner_exit_unverified' ? undefined : result;
+  }, { attempts: 20, interval: 50, message: 'Fixture runner PID remained in use.' });
+}
 
 test('Relay recovery changes only an owned run with a confirmed dead runner and absent worker group', async t => {
   const { env, root } = await createTempHomes(t, 'AgentDeck recovery ');
@@ -54,17 +61,16 @@ test('Relay recovery changes only an owned run with a confirmed dead runner and 
   expectBlocked(recover(), 'runner_exit_unverified');
   const runner = spawn(process.execPath, ['-e', ''], { env, stdio: 'ignore', windowsHide: true });
   await once(runner, 'exit');
-  await eventually(() => processStatus(runner.pid) === 'exited');
   job.runner.pid = runner.pid;
   await writeFile(meta, JSON.stringify(job));
-  expectBlocked(recover(), 'worker_exit_unverified');
+  expectBlocked(await recoverAfterRunnerExit(recover), 'worker_exit_unverified');
   assert.doesNotThrow(() => process.kill(worker.pid, 0));
   assert.deepEqual(JSON.parse(await readFile(meta, 'utf8')), job);
 
   worker.kill();
   await workerExit;
   if (windows) {
-    expectBlocked(recover(), 'worker_exit_unverified');
+    expectBlocked(await recoverAfterRunnerExit(recover), 'worker_exit_unverified');
     assert.equal(JSON.parse(await readFile(meta, 'utf8')).status, 'running');
     return;
   }
@@ -72,7 +78,7 @@ test('Relay recovery changes only an owned run with a confirmed dead runner and 
     try { process.kill(-worker.pid, 0); } catch (error) { return error.code === 'ESRCH'; }
     return false;
   });
-  const result = recover();
+  const result = await recoverAfterRunnerExit(recover);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), { job_id: jobId, outcome: 'recovered', scope: 'process_group' });
   const [discovered] = await new FleetJobReader(env.FLEET_DIR).readRelayJobs({ workspace, jobId });
@@ -147,25 +153,25 @@ test('Windows Relay recovery requires a matching native receipt after the fixtur
     for (const pid of [active.worker.pid, childPid]) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
     const launcher = join(env.AGENTDECK_HOME, 'launcher.cjs');
     const recover = () => runCli(launcher, env, ['relay', 'recover', 'codex', jobId, workspace]);
-    function expectBlocked() {
-      const result = recover();
+    async function expectBlocked() {
+      const result = await recoverAfterRunnerExit(recover);
       assert.equal(result.status, 1, result.stderr);
       assert.deepEqual(JSON.parse(result.stdout), { job_id: jobId, outcome: 'blocked', reason: 'worker_exit_unverified' });
     }
     await unlink(receiptPath);
-    expectBlocked();
+    await expectBlocked();
     await writeFile(receiptPath, 'invalid JSON');
-    expectBlocked();
+    await expectBlocked();
     for (const mismatch of [
       { launch_token: randomUUID() }, { supervisor_started: '1' }, { process_ids_in_list: 1 }, { breakaway_allowed: true },
     ]) {
       await writeFile(receiptPath, JSON.stringify({ ...receipt, ...mismatch }));
-      expectBlocked();
+      await expectBlocked();
     }
     assert.deepEqual(await readJson(meta), active);
     assert.equal(await readFile(input, 'utf8'), 'private fixture prompt');
     await writeFile(receiptPath, JSON.stringify(receipt));
-    const result = recover();
+    const result = await recoverAfterRunnerExit(recover);
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), { job_id: jobId, outcome: 'recovered', scope: 'job_object' });
     const ended = await readJson(meta);
