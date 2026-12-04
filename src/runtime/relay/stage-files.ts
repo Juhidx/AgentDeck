@@ -13,6 +13,8 @@ export interface StagedFile extends StageFingerprint {
 }
 
 export const maxStageFileBytes = 16 * 1024 * 1024;
+export const maxStageFiles = 128;
+export const maxStagePathBytes = 1024;
 export const stageDigestPattern = /^[a-f0-9]{64}$/;
 
 export async function scopedTarget(root: string, path: string): Promise<string> {

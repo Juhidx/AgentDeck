@@ -361,6 +361,14 @@ requires an existing destination directory. On failure, rollback restores
 only the originals that still match the journal. An interrupted apply
 retains its claim and backups for `relay recover-stage`.
 
+The Relay tool interface exposes the same stage controls. `crew_job_status`
+lists stages in one workspace or reviews one by `stage_id`.
+`crew_job_apply` and `crew_job_abandon` take a `stage_id`.
+`crew_job_recover` accepts a `stage_id` for interrupted apply or a
+`job_id` for worker recovery. A process launched as a Relay worker cannot
+apply, abandon, or recover through these tools. Apply refuses a contended
+stage lock immediately so a later lock release does not trigger a write.
+
 ---
 
 ## 8. Simple Sidebar → Deep Usage Explorer Handoff & UTC-Hour Worker Indexing

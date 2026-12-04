@@ -5,6 +5,7 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime, launcherPath } = require('../dist/runtime/install');
 const { RelayStatusTool } = require('../dist/runtime/relay/status');
+const { CrewStageTool } = require('../dist/runtime/relay/stage-tools');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
 const { version } = require('../package.json');
 const { createTempHomes, runCli } = require('./helpers/fixture.cjs');
@@ -67,6 +68,37 @@ test('Relay status retries a metadata revision replaced between listing and open
   assert.equal(replaced, true);
 });
 
+test('stage tool handlers validate scope and refuse worker mutations before reaching the runtime', async () => {
+  const stageId = 'a'.repeat(16);
+  const jobId = 'b'.repeat(16);
+  const selected = { stage_id: stageId, working_directory: '/fixture' };
+  const calls = [];
+  const stageMethods = Object.fromEntries(['list', 'inspect', 'apply', 'abandon', 'recover'].map(name =>
+    [name, async (...args) => { calls.push([name, ...args]); return { status: name }; }]));
+  const jobRecovery = { async run(args) { calls.push(['worker recovery', args]); return { outcome: 'unchanged' }; } };
+  const driver = name => new CrewStageTool(name, stageMethods, jobRecovery, () => '/default', {});
+
+  assert.deepEqual(await driver('status').run(), { status: 'list' });
+  assert.deepEqual(await driver('status').run(selected), { status: 'inspect' });
+  await assert.rejects(driver('apply').run({ ...selected, delete_files: [4] }), /Invalid Relay deletion paths/);
+  await assert.rejects(driver('apply').run({ ...selected, delete_files: ['owned.txt', 'owned.txt'] }), /Invalid Relay deletion paths/);
+  await assert.rejects(driver('apply').run({ working_directory: '/fixture' }), /stage ID is required/);
+  await driver('apply').run({ ...selected, delete_files: ['owned.txt'] });
+  await driver('abandon').run(selected);
+  await driver('recover').run(selected);
+  await driver('recover').run({ job_id: jobId });
+  await assert.rejects(driver('recover').run({ ...selected, job_id: jobId }), /only one Relay stage or job ID/);
+  for (const name of ['apply', 'abandon', 'recover']) {
+    const worker = new CrewStageTool(name, stageMethods, jobRecovery, () => '/fixture', { AGENTDECK_RELAY_JOB_ID: jobId });
+    await assert.rejects(worker.run(selected), /Relay workers cannot/);
+  }
+  assert.deepEqual(calls, [
+    ['list', '/default'], ['inspect', '/fixture', stageId], ['apply', '/fixture', stageId, ['owned.txt']],
+    ['abandon', '/fixture', stageId], ['recover', '/fixture', stageId],
+    ['worker recovery', { job_id: jobId, working_directory: '/default' }],
+  ]);
+});
+
 test('the installed launcher negotiates stdio and advertises the status tool for each Relay route', async t => {
   const { env } = await createTempHomes(t, 'AgentDeck Relay launcher ');
   await installRuntime(process.execPath, env.AGENTDECK_HOME);
@@ -93,9 +125,11 @@ test('the installed launcher negotiates stdio and advertises the status tool for
     });
     assert.equal(listed.id, 2);
     const execution = ['codex', 'claude', 'copilot'].includes(route) ?
-      [`ask_${route}_start`, `ask_${route}_job_cancel`, `ask_${route}`, 'crew_job_recover'] : [];
-    assert.deepEqual(listed.result.tools.map(tool => tool.name), [`ask_${route}_job_status`, ...execution]);
+      [`ask_${route}_start`, `ask_${route}_job_cancel`, `ask_${route}`] : [];
+    assert.deepEqual(listed.result.tools.map(tool => tool.name),
+      [`ask_${route}_job_status`, 'crew_job_status', 'crew_job_apply', 'crew_job_abandon', 'crew_job_recover', ...execution]);
     assert.equal(listed.result.tools[0].annotations.readOnlyHint, true);
+    assert.equal(listed.result.tools.find(tool => tool.name === 'crew_job_apply').annotations.destructiveHint, true);
     assert.deepEqual(unexpected, []);
   }
   const escaped = length => JSON.stringify(request(length, 'ping', { _meta: { fixture: '\u0001'.repeat(length) } }));

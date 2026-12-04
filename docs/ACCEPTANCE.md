@@ -147,6 +147,10 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   extra staged file prevents changes. Inject a mid-apply failure and verify
   rollback. Verify that recovery preserves interrupted journals and refuses
   to overwrite an original that has changed since the attempted apply.
+- **Stage tool registration**: All five Relay routes list `crew_job_status`,
+  `crew_job_apply`, `crew_job_abandon`, and `crew_job_recover`. Verify
+  that live workers cannot invoke mutations, stage recovery and worker
+  recovery select distinct ID types, and apply refuses a held stage lock.
 - **All 5 CLI Adapters**: Stdio MCP servers via `launcher.cjs mcp {codex|claude|agy|copilot|kimi}` with per-call `model` and `reasoning_effort` overrides, Copilot piped-stdin support + best-effort MCP `notify` tool, and Kimi upgraded to full durable async parity.
 - **No-Kill Supervision Contract**:
   - `*_start` / `*_write_start` default to `timeout_seconds = 0` (no watchdog kill) and `maxSilenceS = 86400` (24h).

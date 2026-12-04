@@ -97,3 +97,7 @@ Frenemy workspace guard's backups, write-ahead journal, and explicit
 deletion approval. AgentDeck freezes the intended file contents and checks
 current fingerprints during rollback. New files currently require existing
 destination directories.
+
+The stage tool names follow the modified Frenemy interface. AgentDeck uses
+separate `stage_id` and `job_id` arguments so the status, apply, abandonment,
+and recovery tools can distinguish private stage claims from worker records.

@@ -4,6 +4,7 @@ const { chmod, mkdir, open, readFile, readdir, realpath, symlink, unlink, writeF
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime, launcherPath } = require('../dist/runtime/install');
+const { withFileLock } = require('../dist/runtime/locks');
 const { StagedRelayWorkspaces } = require('../dist/runtime/relay/staged-workspaces');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
 const { createTempHomes, eventually, preloadLauncher, runCli } = require('./helpers/fixture.cjs');
@@ -25,6 +26,7 @@ test('the installed CLI stages exact files and reports scope violations and orig
   const staged = result('stage', 0, 'src/selected.txt', 'new-folder/new.txt');
   assert.equal(await readFile(join(workspace, '.worker-state', 'agentdeck-workspaces', '.gitignore'), 'utf8'), '*\n');
   const id = staged.stage_id;
+  assert.deepEqual(await new StagedRelayWorkspaces().list(workspace), { stages: [{ stage_id: id, status: 'staged' }] });
   assert.match(id, /^[0-9a-f]{16}$/);
   assert.deepEqual(staged.allowed_files, ['src/selected.txt', 'new-folder/new.txt']);
   assert.deepEqual(await readdir(join(staged.workspace, 'src')), ['selected.txt']);
@@ -234,9 +236,15 @@ test('a detached fixture writes from its linked stage while a rejected launch le
     const result = runCli(launcherPath(env.AGENTDECK_HOME), { ...env, ...extraEnv }, ['relay', mode, workspace, short.stage_id, ...flags]);
     if (!result.stdout) return /Another AgentDeck operation holds/.test(result.stderr) ? undefined : result;
     const { reason } = JSON.parse(result.stdout);
+    if (mode === 'recover-stage' && reason === 'stage_lock_held') return;
     return reason === 'runner_exit_unverified' || reason === 'runner_lock_held' ? undefined : result;
   });
   const apply = (...flags) => commandStage('apply-stage', flags);
+  await withFileLock(join(workspace, '.worker-state', 'agentdeck-workspaces', 'claims.lock'), async () => {
+    const busy = await apply('--delete', 'delete.txt');
+    assert.equal(busy.status, 1, busy.stderr);
+    assert.equal(JSON.parse(busy.stdout).reason, 'stage_lock_held');
+  });
   const refused = await apply();
   assert.equal(refused.status, 1, refused.stderr);
   assert.equal(JSON.parse(refused.stdout).reason, 'deletion_review_required');

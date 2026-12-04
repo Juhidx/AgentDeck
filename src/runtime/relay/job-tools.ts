@@ -4,7 +4,7 @@ import { object, RuntimeError } from '../files';
 import { DurableRelayJobs, maxRelayTimeoutSeconds, relayIdempotencyKeyPattern } from './durable-jobs';
 import type { RelayProviderAdapter } from './provider-adapters';
 
-const workspaceProperty = { type: 'string', description: 'Absolute workspace directory. Defaults to the server working directory.' };
+export const workspaceProperty = { type: 'string', description: 'Absolute workspace directory. Defaults to the server working directory.' };
 const modelPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
 export class RelayStartTool {
@@ -142,7 +142,7 @@ export class RelayRecoverTool {
   }
 }
 
-function workspaceArgument(value: unknown, currentDirectory: () => string): string {
+export function workspaceArgument(value: unknown, currentDirectory: () => string): string {
   if (value === undefined) return currentDirectory();
   if (typeof value !== 'string') throw new RuntimeError('The Relay working directory must be a string.');
   return value;

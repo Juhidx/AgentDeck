@@ -6,6 +6,8 @@ import { RelayStatusTool } from './status';
 import { DurableRelayJobs } from './durable-jobs';
 import { RelayCancelTool, RelayRecoverTool, RelayStartTool } from './job-tools';
 import { relayAdapters } from './provider-adapters';
+import { CrewStageTool } from './stage-tools';
+import { StagedRelayWorkspaces } from './staged-workspaces';
 
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
 // A one-byte character can become a six-byte JSON escape. Reserve room for
@@ -15,7 +17,7 @@ const maxPendingResponses = 32;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
 type RequestId = string | number;
-type RelayTool = RelayStatusTool | RelayStartTool | RelayCancelTool | RelayConsultTool | RelayRecoverTool;
+type RelayTool = RelayStatusTool | RelayStartTool | RelayCancelTool | RelayConsultTool | CrewStageTool;
 
 function rpcError(id: RequestId | null, code: number, message: string) {
   return { jsonrpc: '2.0', id, error: { code, message } };
@@ -137,13 +139,16 @@ export async function runRelayStdio(route: string | undefined): Promise<void | f
   const { version } = require('../../../package.json') as { version: string };
   const provider = providerForRoute(route);
   const adapter = relayAdapters.get(provider);
-  const jobs = adapter && new DurableRelayJobs();
-  const status = new RelayStatusTool(route, undefined, undefined, jobs);
-  const tools: RelayTool[] = [status];
-  if (adapter && jobs) {
+  const stages = new StagedRelayWorkspaces();
+  const jobs = new DurableRelayJobs();
+  const status = new RelayStatusTool(route, undefined, undefined, adapter ? jobs : undefined);
+  const recovery = new RelayRecoverTool(provider, jobs);
+  const controls = (['status', 'apply', 'abandon', 'recover'] as const)
+    .map(control => new CrewStageTool(control, stages, recovery));
+  const tools: RelayTool[] = [status, ...controls];
+  if (adapter) {
     const start = new RelayStartTool(route, adapter, jobs);
-    tools.push(start, new RelayCancelTool(route, provider, jobs), new RelayConsultTool(route, start, status),
-      new RelayRecoverTool(provider, jobs));
+    tools.push(start, new RelayCancelTool(route, provider, jobs), new RelayConsultTool(route, start, status));
   }
   const session = new RelayStdioSession(tools, version);
   const pending = new Set<Promise<void>>();

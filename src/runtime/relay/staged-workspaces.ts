@@ -1,13 +1,14 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { relayJobIdentifier } from '../../shared/events';
 import type { RelayTerminalStatus } from '../../shared/relay';
 import { recursiveCleanup, sweepStaleArtifacts } from '../artifact-cleanup';
 import { errorCode, json, localDirectory, object, readBoundedFile, renameWithRetry, RuntimeError,
   writeAtomically } from '../files';
-import { withFileLock } from '../locks';
-import { fileRecord, readScopedFile, sameFingerprint, stageDigestPattern, type StagedFile } from './stage-files';
+import { LockBusyError, withFileLock } from '../locks';
+import { fileRecord, maxStageFiles, maxStagePathBytes, readScopedFile, sameFingerprint, stageDigestPattern,
+  type StagedFile } from './stage-files';
 import { StageStopVerifier } from './stage-quiescence';
 import { applyStageTransaction, readStageJournal, recoverStageTransaction } from './stage-transaction';
 import { canonicalDirectory, jobDirectory } from './workspace-paths';
@@ -30,7 +31,6 @@ const storage = ['.worker-state', 'agentdeck-workspaces'];
 const manifestName = 'stage.json';
 const workspaceName = 'files';
 const manifestKind = 'agentdeck-relay-stage';
-const maxAllowedFiles = 128;
 const manifestBytes = 256 * 1024;
 const ignored = new Set(['.git', '.worker-state', '.attic', 'node_modules']);
 const lockOptions = { waitMs: 2000, verifyOwnerIdentity: true };
@@ -106,6 +106,35 @@ export class StagedRelayWorkspaces {
     return checkedStageDirectory(directory, manifest.files);
   }
 
+  async list(workspace: string) {
+    const root = await canonicalDirectory(workspace);
+    const store = await jobDirectory(root, storage, false).catch(error => {
+      if (errorCode(error) !== 'ENOENT') throw error;
+    });
+    if (!store) return { stages: [] };
+    const candidates = [];
+    for (const entry of await localDirectory(store)) {
+      if (!entry.isDirectory() || !relayJobIdentifier(entry.name)) continue;
+      const info = await lstat(join(store, entry.name)).catch(() => undefined);
+      if (info?.isDirectory()) candidates.push({ id: entry.name, updatedAt: info.mtimeMs });
+    }
+    candidates.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+    const stages = [];
+    for (const { id } of candidates.slice(0, 100)) {
+      try {
+        const directory = await jobDirectory(store, [id], false);
+        const { jobId, files } = await readManifest(directory, id);
+        const journal = await readStageJournal(directory, files);
+        const status = journal?.state === 'applied' ? 'applied' : journal?.state === 'applying' ? 'interrupted' :
+          jobId ? 'attached' : 'staged';
+        stages.push({ stage_id: id, status, ...(jobId && { job_id: jobId }) });
+      } catch {
+        stages.push({ stage_id: id, status: 'unavailable' });
+      }
+    }
+    return { stages, ...(candidates.length > stages.length && { truncated: true }) };
+  }
+
   async inspect(workspace: string, stageId: string) {
     const id = requireStageId(stageId);
     const root = await canonicalDirectory(workspace);
@@ -143,7 +172,7 @@ export class StagedRelayWorkspaces {
 
   async apply(workspace: string, stageId: string, deleteFiles: readonly string[] = []) {
     const deletes = deleteFiles.length ? normalizeScope(deleteFiles) : [];
-    return this.withLinkedStage(workspace, stageId, async ({ root, store, directory, id, files, jobStatus }) => {
+    return this.withLinkedStage(workspace, stageId, { waitMs: 0, verifyOwnerIdentity: false }, async ({ root, store, directory, id, files, jobStatus }) => {
       if (jobStatus === 'runner_lost') return { status: 'blocked', reason: 'runner_lost' };
       if (deletes.some(path => !files.some(file => file.path === path))) {
         return { status: 'blocked', reason: 'deletion_outside_scope' };
@@ -155,11 +184,11 @@ export class StagedRelayWorkspaces {
   }
 
   async recover(workspace: string, stageId: string) {
-    return this.withLinkedStage(workspace, stageId, ({ root, directory, files }) =>
+    return this.withLinkedStage(workspace, stageId, lockOptions, ({ root, directory, files }) =>
       recoverStageTransaction(root, directory, files));
   }
 
-  private async withLinkedStage<T extends { status: string }>(workspace: string, stageId: string,
+  private async withLinkedStage<T extends { status: string }>(workspace: string, stageId: string, options: typeof lockOptions,
     operation: (stage: LinkedStage) => Promise<T>) {
     const id = requireStageId(stageId);
     const root = await canonicalDirectory(workspace);
@@ -171,7 +200,10 @@ export class StagedRelayWorkspaces {
       const result = await this.stop.whileStopped(root, id, jobId, jobStatus => operation({ root, store, directory, id, files, jobStatus }));
       if (result.outcome === 'blocked') return { stage_id: id, job_id: jobId, status: 'blocked', reason: result.reason };
       return { stage_id: id, job_id: jobId, ...result.value };
-    }, lockOptions);
+    }, options).catch(error => {
+      if (error instanceof LockBusyError) return { stage_id: id, status: 'blocked', reason: 'stage_lock_held' };
+      throw error;
+    });
   }
 }
 
@@ -218,11 +250,11 @@ function requireStageId(value: string) {
 }
 
 function normalizeScope(paths: readonly string[]): string[] {
-  if (!paths.length || paths.length > maxAllowedFiles) throw new RuntimeError('Provide between 1 and 128 allowed file paths.');
+  if (!paths.length || paths.length > maxStageFiles) throw new RuntimeError(`Provide between 1 and ${maxStageFiles} allowed file paths.`);
   const normalized: string[] = [];
   const directories = new Map<string, string>();
   for (const value of paths) {
-    if (typeof value !== 'string' || Buffer.byteLength(value) > 1024) throw new RuntimeError('Invalid Relay stage file path.');
+    if (typeof value !== 'string' || Buffer.byteLength(value) > maxStagePathBytes) throw new RuntimeError('Invalid Relay stage file path.');
     const parts = value.split(/[\\/]/);
     if (parts.some(part => !part || part === '.' || /[ .]$/.test(part) || /[\p{Cc}<>:"|?*]/u.test(part) ||
         ignored.has(part.toLowerCase()) || /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?: *\.|$)/i.test(part))) {
@@ -278,7 +310,7 @@ async function readManifest(directory: string, id: string): Promise<StageManifes
     throw invalid();
   }
   if (manifest?.kind !== manifestKind || manifest.version !== 1 || manifest.id !== id || !Array.isArray(manifest.files) ||
-      manifest.files.length > maxAllowedFiles) throw invalid();
+      manifest.files.length > maxStageFiles) throw invalid();
   const jobId = relayJobIdentifier(manifest.job_id);
   if (manifest.job_id !== undefined && !jobId) throw invalid();
   const files = manifest.files.map((value: unknown) => {
