@@ -1,12 +1,14 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { mkdir, readFile, realpath, writeFile } = require('node:fs/promises');
+const { mkdir, readFile, realpath, unlink, writeFile } = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
 const { installRuntime } = require('../dist/runtime/install');
 const { withFileLock } = require('../dist/runtime/locks');
+const { processStatus } = require('../dist/runtime/processes');
 const { PosixWorkerSupervisor } = require('../dist/runtime/relay/posix-worker');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
 const { createTempHomes, eventually, preloadLauncher, runCli } = require('./helpers/fixture.cjs');
@@ -23,8 +25,6 @@ test('Relay recovery changes only an owned run with a confirmed dead runner and 
   const input = join(directory, 'stdin');
   await writeFile(input, 'private fixture prompt');
   await writeFile(join(fleetJobs, `${jobId}.json`), JSON.stringify({ jobId, workdir: workspace, durableRunDir: directory }));
-  const runner = spawn(process.execPath, ['-e', ''], { env, stdio: 'ignore', windowsHide: true });
-  await once(runner, 'exit');
   const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'],
     { env, stdio: 'ignore', windowsHide: true, detached: true });
   const workerExit = once(worker, 'exit');
@@ -52,6 +52,9 @@ test('Relay recovery changes only an owned run with a confirmed dead runner and 
     expectBlocked(recover(), 'runner_lock_held');
   });
   expectBlocked(recover(), 'runner_exit_unverified');
+  const runner = spawn(process.execPath, ['-e', ''], { env, stdio: 'ignore', windowsHide: true });
+  await once(runner, 'exit');
+  await eventually(() => processStatus(runner.pid) === 'exited');
   job.runner.pid = runner.pid;
   await writeFile(meta, JSON.stringify(job));
   expectBlocked(recover(), 'worker_exit_unverified');
@@ -79,6 +82,98 @@ test('Relay recovery changes only an owned run with a confirmed dead runner and 
   assert.deepEqual(JSON.parse(recover().stdout), { job_id: jobId, outcome: 'unchanged' });
   await assert.rejects(readFile(input), { code: 'ENOENT' });
 });
+
+test('Windows Relay recovery requires a matching native receipt after the fixture runner exits',
+  { skip: process.platform !== 'win32' }, async t => {
+    const { env, root } = await createTempHomes(t, 'AgentDeck Windows recovery ');
+    const install = await installRuntime(process.execPath, env.AGENTDECK_HOME);
+    const workspace = await realpath(root);
+    const jobId = 'c5c8e2374cc34a67';
+    const directory = join(workspace, '.worker-state', 'durable-jobs', 'runs', jobId);
+    const meta = join(directory, 'meta.json');
+    const input = join(directory, 'stdin');
+    const receiptPath = join(directory, 'supervisor-receipt.json');
+    const workerScript = join(root, 'fixture worker.cjs');
+    const childMarker = join(root, 'fixture child.json');
+    const token = randomUUID();
+    await mkdir(directory, { recursive: true });
+    await writeFile(input, 'private fixture prompt');
+    await writeFile(workerScript, [
+      'const { spawn } = require("node:child_process");',
+      'const { writeFileSync } = require("node:fs");',
+      'const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: "ignore", windowsHide: true });',
+      'child.once("spawn", () => writeFileSync(process.argv[2], JSON.stringify(child.pid)));',
+      'setTimeout(() => {}, 20000);',
+    ].join('\n'));
+    await writeFile(join(directory, 'launch.json'), JSON.stringify({
+      token, provider: 'codex', createdAt: Date.now(), timeoutSeconds: 0,
+      executable: process.execPath, args: [workerScript, childMarker],
+    }));
+
+    const runtime = join(env.AGENTDECK_HOME, 'runtime', 'releases', install.release, 'dist', 'runtime', 'cli.js');
+    const runner = spawn(process.execPath, [runtime, 'relay-run', workspace, jobId, token],
+      { cwd: workspace, env, stdio: 'ignore', windowsHide: true, detached: true });
+    const runnerExit = once(runner, 'exit');
+    const readJson = async path => JSON.parse(await readFile(path, 'utf8').catch(error => {
+      if (error.code === 'ENOENT') return 'null';
+      throw error;
+    }));
+    let active;
+    let childPid;
+    try {
+      active = await eventually(async () => {
+        const job = await readJson(meta);
+        assert.ok(!job || job.status === 'queued' || job.status === 'running', 'Fixture runner stopped before recovery');
+        return job?.status === 'running' && job;
+      }, { message: 'Fixture runner did not publish native launch evidence.' });
+      assert.equal(active.runner.pid, runner.pid);
+      assert.match(active.worker.windows_launch.launch_token_hash, /^[a-f0-9]{64}$/);
+      assert.ok(!JSON.stringify(active).includes(token));
+      childPid = await eventually(() => readJson(childMarker));
+    } finally {
+      if (runner.exitCode === null && runner.signalCode === null) runner.kill();
+      await runnerExit;
+    }
+
+    const receipt = await eventually(() => readJson(receiptPath), {
+      message: 'Native supervisor did not publish a receipt.',
+    }).catch(async error => {
+      const stderr = await readFile(join(directory, 'stderr.log'), 'utf8');
+      throw new Error(`${error.message} ${stderr.trim()}`, { cause: error });
+    });
+    assert.equal(receipt.terminated_by, 'parent_exit');
+    assert.equal(receipt.job_empty_verified, true);
+    assert.ok(receipt.total_processes >= 2);
+    for (const pid of [active.worker.pid, childPid]) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    const launcher = join(env.AGENTDECK_HOME, 'launcher.cjs');
+    const recover = () => runCli(launcher, env, ['relay', 'recover', 'codex', jobId, workspace]);
+    function expectBlocked() {
+      const result = recover();
+      assert.equal(result.status, 1, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout), { job_id: jobId, outcome: 'blocked', reason: 'worker_exit_unverified' });
+    }
+    await unlink(receiptPath);
+    expectBlocked();
+    await writeFile(receiptPath, 'invalid JSON');
+    expectBlocked();
+    for (const mismatch of [
+      { launch_token: randomUUID() }, { supervisor_started: '1' }, { process_ids_in_list: 1 }, { breakaway_allowed: true },
+    ]) {
+      await writeFile(receiptPath, JSON.stringify({ ...receipt, ...mismatch }));
+      expectBlocked();
+    }
+    assert.deepEqual(await readJson(meta), active);
+    assert.equal(await readFile(input, 'utf8'), 'private fixture prompt');
+    await writeFile(receiptPath, JSON.stringify(receipt));
+    const result = recover();
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { job_id: jobId, outcome: 'recovered', scope: 'job_object' });
+    const ended = await readJson(meta);
+    assert.equal(ended.status, 'runner_lost');
+    assert.deepEqual(ended.quiescence, { state: 'verified_stopped', containment: 'windows_job_object_no_breakaway', scope: 'job_object' });
+    assert.deepEqual(JSON.parse(recover().stdout), { job_id: jobId, outcome: 'unchanged' });
+    await assert.rejects(readFile(input), { code: 'ENOENT' });
+  });
 
 test('POSIX teardown rechecks a transient permissions response before declaring the group stopped',
   { skip: process.platform === 'win32' }, async t => {

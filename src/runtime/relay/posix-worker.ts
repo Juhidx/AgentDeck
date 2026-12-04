@@ -6,7 +6,7 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { errorCode, RuntimeError } from '../files';
 import { isProcessId } from '../processes';
-import { type ProcessSupervisor, type WorkerActivity, type WorkerHeartbeat, type WorkerRequest, type WorkerResult,
+import { type OrphanedWorker, type ProcessSupervisor, type WorkerHeartbeat, type WorkerRequest, type WorkerResult,
   withWorkerStdio } from './process-supervisor';
 
 const monitorInterval = 100;
@@ -18,8 +18,9 @@ type GroupObservation = 'observed' | 'absent' | 'unknown';
 export class PosixWorkerSupervisor implements ProcessSupervisor {
   readonly containment = 'posix_process_group';
 
-  verifyOrphanedWorker({ pid, processGroupId }: WorkerActivity) {
-    if (pid === processGroupId && isProcessId(pid) && signalGroup(pid, 0) === 'absent') {
+  verifyOrphanedWorker({ worker }: OrphanedWorker) {
+    const pid = worker?.pid;
+    if (isProcessId(pid) && pid === worker?.process_group_id && signalGroup(pid, 0) === 'absent') {
       return { containment: this.containment, scope: 'process_group' } as const;
     }
   }
@@ -41,7 +42,7 @@ export class PosixWorkerSupervisor implements ProcessSupervisor {
 
       // On POSIX, detached spawn starts a session with the child's PID as its PGID.
       // Use only this live runner's child identity, never a PID read from job metadata.
-      const worker = { pid, processGroupId: pid };
+      const worker = { pid, process_group_id: pid };
       const deadline = request.timeoutSeconds ? performance.now() + request.timeoutSeconds * 1000 : Infinity;
       let interrupted: 'cancelled' | 'timed_out' | undefined;
       try {

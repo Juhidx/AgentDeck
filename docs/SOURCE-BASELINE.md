@@ -66,3 +66,6 @@ The Windows Job Object helper in `src/runtime/relay/native/` matches
 Its source and upstream MIT license ship together in both
 packages and installed releases. AgentDeck compiles it on demand through
 `agentdeck runtime prepare-supervisor` and caches it by build hash.
+On Windows the runtime starts the supervisor outside Node's default child Job
+Object, so the helper can verify teardown and publish a receipt if the detached
+runner crashes. The helper uses its own non-breakaway Job Object for workers.

@@ -18,7 +18,23 @@ export interface WorkerRequest {
 
 export interface WorkerActivity {
   pid: number;
-  processGroupId?: number;
+  process_group_id?: number;
+  windows_launch?: {
+    supervisor_pid: number;
+    supervisor_started: string;
+    worker_started: string;
+    launch_token_hash: string;
+  };
+}
+
+export type WorkerExitProof =
+  { containment: 'posix_process_group'; scope: 'process_group' } |
+  { containment: 'windows_job_object_no_breakaway'; scope: 'job_object' };
+
+export interface OrphanedWorker {
+  directory: string;
+  jobId: string;
+  worker: Record<string, unknown> | undefined;
 }
 
 export interface WorkerResult {
@@ -33,7 +49,7 @@ export type WorkerHeartbeat = (worker?: WorkerActivity) => Promise<void>;
 export interface ProcessSupervisor {
   readonly containment: WorkerContainment;
   run(request: WorkerRequest, heartbeat: WorkerHeartbeat): Promise<WorkerResult>;
-  verifyOrphanedWorker?(worker: WorkerActivity): { containment: WorkerContainment; scope: 'process_group' } | undefined;
+  verifyOrphanedWorker(run: OrphanedWorker): WorkerExitProof | undefined | Promise<WorkerExitProof | undefined>;
 }
 
 export async function withWorkerStdio<T>(directory: string, run: (descriptors: number[]) => Promise<T>): Promise<T> {

@@ -315,7 +315,7 @@ stateDiagram-v2
   running --> quiescing : Worker exits / cancel requested / explicit timeout reached
   running --> orphaned : Runner heartbeat expired or host rebooted
 
-  orphaned --> quiescing : crew_job_recover (verify OS PID/JobObject dead & terminate stragglers)
+  orphaned --> quiescing : crew_job_recover (verify runner exit and worker containment)
   quiescing --> verified_stopped : 0 live processes verified in process tree
 
   verified_stopped --> preflight : crew_job_apply

@@ -18,7 +18,7 @@ import { isProcessId, processStatus } from '../processes';
 import { WindowsJobSupervisor } from './windows-supervisor';
 import { WindowsWorkerSupervisor } from './windows-worker';
 import { PosixWorkerSupervisor } from './posix-worker';
-import type { ProcessSupervisor, WorkerActivity, WorkerResult } from './process-supervisor';
+import type { ProcessSupervisor, WorkerActivity, WorkerExitProof, WorkerResult } from './process-supervisor';
 import { relayAdapters, type RelayProviderAdapter } from './provider-adapters';
 
 interface WorkerCommand {
@@ -57,7 +57,7 @@ type JobStatus = 'queued' | 'running' | WorkerResult['status'];
 type RecoveryResult = { job_id: string } & (
   { outcome: 'unchanged' } |
   { outcome: 'blocked'; reason: 'runner_exit_unverified' | 'worker_exit_unverified' | 'runner_lock_held' } |
-  { outcome: 'recovered'; scope: 'process_group' }
+  { outcome: 'recovered'; scope: WorkerExitProof['scope'] }
 );
 
 const runParts = ['.worker-state', 'durable-jobs', 'runs'];
@@ -158,11 +158,9 @@ export class DurableRelayJobs {
         return { job_id: jobId, outcome: 'blocked', reason: 'runner_exit_unverified' };
       }
 
-      const worker = object(job.worker);
       const recordedContainment = object(job.quiescence)?.containment;
-      const proof = recordedContainment === this.supervisor.containment && isProcessId(worker?.pid) &&
-        isProcessId(worker.process_group_id) &&
-        this.supervisor.verifyOrphanedWorker?.({ pid: worker.pid, processGroupId: worker.process_group_id });
+      const proof = recordedContainment === this.supervisor.containment &&
+        await this.supervisor.verifyOrphanedWorker({ directory, jobId, worker: object(job.worker) });
       if (!proof) return { job_id: jobId, outcome: 'blocked', reason: 'worker_exit_unverified' };
 
       await unlink(join(directory, 'stdin')).catch(error => {
@@ -251,7 +249,7 @@ export class DurableRelayJobs {
         heartbeatAt = Date.now();
         return writeAtomically(meta, json({
           ...record, status, runner: { pid: process.pid, heartbeat_at: heartbeatAt },
-          ...(activity && { worker: { pid: activity.pid, process_group_id: activity.processGroupId } }),
+          worker: activity,
           ...(!result && status === 'running' && {
             quiescence: { state: 'active', containment: this.supervisor.containment },
           }),
