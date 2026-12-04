@@ -10,7 +10,7 @@ import { queueDesktopAlert } from '../alerts/desktop';
 import { routeRelayJob } from '../alerts/router';
 import { recursiveCleanup } from '../artifact-cleanup';
 import { runtimeChildEnv } from '../child-environment';
-import { errorCode, hash, json, object, readBoundedFile, RuntimeError, writeAtomically } from '../files';
+import { errorCode, FileReplacedError, hash, json, object, readBoundedFile, RuntimeError, writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
 import { agentDeckHome, fleetDir } from '../paths';
 import { redactCredentials } from '../private-text';
@@ -361,7 +361,12 @@ function jobLineage(input: JobLineage): JobLineage {
 }
 
 async function ownedJob(directory: string, id: string, provider: RelayProvider) {
-  const { bytes } = await readBoundedFile(join(directory, 'meta.json'), { maxBytes: maxLaunchBytes, whole: true, stable: true });
+  const read = () => readBoundedFile(join(directory, 'meta.json'), { maxBytes: maxLaunchBytes, whole: true, stable: true });
+  const { bytes } = await read().catch(error => {
+    // The detached runner can atomically replace metadata during a status or retry read.
+    if (error instanceof FileReplacedError) return read();
+    throw error;
+  });
   const record = object(JSON.parse(bytes.toString('utf8')));
   if (record?.owner !== relayJobOwner || record.id !== id || record.agent !== provider) {
     throw new RuntimeError('No AgentDeck Relay job matches this ID, workspace, and provider.');

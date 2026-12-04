@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
-const { chmod, mkdir, readFile, readdir, realpath, symlink, unlink, writeFile } = require('node:fs/promises');
+const files = require('node:fs/promises');
+const { chmod, mkdir, open, readFile, readdir, realpath, symlink, unlink, writeFile } = files;
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime, launcherPath } = require('../dist/runtime/install');
@@ -107,7 +108,9 @@ test('a detached fixture writes from its linked stage while a rejected launch le
   const second = await stages.prepare(workspace, ['drift.txt']);
   await writeFile(drift, 'changed before launch');
   const { release } = await installRuntime(process.execPath, env.AGENTDECK_HOME);
-  const { DurableRelayJobs } = require(join(env.AGENTDECK_HOME, 'runtime', 'releases', release, 'dist', 'runtime', 'relay', 'durable-jobs'));
+  const installed = join(env.AGENTDECK_HOME, 'runtime', 'releases', release, 'dist', 'runtime');
+  const { DurableRelayJobs } = require(join(installed, 'relay', 'durable-jobs'));
+  const { FileReplacedError } = require(join(installed, 'files'));
   const durable = new DurableRelayJobs(env.AGENTDECK_HOME, env.FLEET_DIR,
     { ...env, PWD: workspace, GIT_DIR: join(workspace, '.git') });
   const fleet = new FleetJobReader(env.FLEET_DIR);
@@ -127,7 +130,21 @@ test('a detached fixture writes from its linked stage while a rejected launch le
     assert.equal(observed.gitCeiling, join(first.workspace, '..'));
     assert.equal(await readFile(original, 'utf8'), 'original');
     assert.equal(await readFile(join(first.workspace, 'target.txt'), 'utf8'), 'staged edit');
-    assert.equal(await durable.submit(request), jobId);
+    const meta = join(workspace, '.worker-state', 'durable-jobs', 'runs', jobId, 'meta.json');
+    let replaced = false;
+    const replacement = t.mock.method(files, 'open', (path, ...args) => {
+      if (path === meta && !replaced) {
+        replaced = true;
+        throw new FileReplacedError('Fixture replaced metadata during the retry.');
+      }
+      return open(path, ...args);
+    });
+    try {
+      assert.equal(await durable.submit(request), jobId);
+      assert.equal(replaced, true);
+    } finally {
+      replacement.mock.restore();
+    }
     await assert.rejects(durable.submit({ ...command, stageId: first.stage_id }), /already attached/);
     await assert.rejects(durable.submit({ ...command, idempotencyKey: 'fixture' }), /different request/);
     const running = await eventually(async () => {
