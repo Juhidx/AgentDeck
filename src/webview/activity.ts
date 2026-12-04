@@ -4,7 +4,7 @@ import { relayJobLabel } from '../shared/relay.js';
 import type { LiveTreeNode } from '../shared/live-tree.js';
 import type { ActivityFeedbackScope, ActivityMessage, LiveRow, UiFeedback } from '../shared/rpc.js';
 import type { SessionStatus } from '../shared/sessions.js';
-import { element, feedbackText, type PostMessage } from './dom.js';
+import { durationLabel, element, feedbackText, type PostMessage } from './dom.js';
 
 import { keyed, patch } from './patch.js';
 import { isAlertFilter, type DashboardState } from './state.js';
@@ -286,14 +286,6 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
       details.append(remove);
     }
     return details;
-  }
-
-  function durationLabel(milliseconds: number) {
-    const seconds = Math.max(0, Math.floor(milliseconds / 1000));
-    if (seconds < 60) return `${seconds}s`;
-    const minutes = Math.floor(seconds / 60);
-    if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
-    return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
   }
 
   window.setInterval(() => {

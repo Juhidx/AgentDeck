@@ -126,6 +126,9 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   cancellation without sending a workspace path from the webview. A moved
   Fleet pointer cannot redirect a request from the displayed card. Verify
   that the card shows `Cancelling` until the runner publishes an outcome.
+- **Relay timing**: Active cards update elapsed time and heartbeat age locally
+  without polling for metadata or moving keyboard focus. A terminal card with
+  a finish time keeps its elapsed duration fixed.
 - **Standalone write staging**: Prepare explicit file copies and record
   their original content digests and permission bits. Verify that overlapping
   claims, traversal, links, and extra files in staging are refused. Inspection

@@ -5,7 +5,7 @@ const { test } = require('node:test');
 const { pathToFileURL } = require('node:url');
 const { JSDOM } = require('jsdom');
 const { parseWebviewMessage } = require('../dist/shared/rpc');
-const { tempDirectory } = require('./helpers/fixture.cjs');
+const { eventually, tempDirectory } = require('./helpers/fixture.cjs');
 const { loadExtensionModule, webviewFixture } = require('./helpers/vscode.cjs');
 
 async function sidebar(t, initialState) {
@@ -234,6 +234,9 @@ test('RPC error replies unblock refresh and account actions without losing the a
 
 test('Relay renders empty and unavailable states and updates a job card in place', async t => {
   const { document, requests, send, click } = await sidebar(t);
+  const start = Date.parse(observedAt);
+  let clock = start + 5000;
+  t.mock.method(Date, 'now', () => clock);
   click('tab-relay');
   assert.deepEqual(requests.at(-1), { type: 'tab:select', tab: 'relay' });
   assert.equal(document.getElementById('relay').hidden, false);
@@ -242,7 +245,8 @@ test('Relay renders empty and unavailable states and updates a job card in place
   send({ type: 'relay:update', status: 'available', jobs: [] });
   assert.equal(status.textContent, 'No recent Relay jobs.');
   const job = { jobId: 'a'.repeat(16), provider: 'kimi', parentProvider: 'codex', workdirLabel: '<i>Text only</i>',
-    status: 'running', startedAt: observedAt, timeoutSeconds: 0, quiescence: { state: 'active' } };
+    status: 'running', startedAt: observedAt, lastHeartbeatAt: new Date(start + 3000).toISOString(),
+    timeoutSeconds: 0, quiescence: { state: 'active' } };
   send({ type: 'relay:update', status: 'available', jobs: [job] });
   const card = list.firstElementChild;
   assert.equal(status.hidden, true);
@@ -252,9 +256,19 @@ test('Relay renders empty and unavailable states and updates a job card in place
   assert.match(card.textContent, /Running.*No timeout/);
   assert.match(card.textContent, /Recorded worker stateWorker active/);
   assert.equal(card.querySelector('time').dateTime, observedAt);
+  const detail = label => [...card.querySelectorAll('dt')].find(term => term.textContent === label)?.nextElementSibling;
+  assert.equal(detail('Elapsed').textContent, '5s');
+  assert.equal(detail('Heartbeat age').textContent, '2s');
   const cancelId = 'c'.repeat(16);
   send({ type: 'relay:update', status: 'available', jobs: [{ ...job, canCancel: true, cancelId }] });
   const cancel = card.querySelector('.relay-cancel');
+  cancel.focus();
+  clock = start + 65_000;
+  const requestCount = requests.length;
+  await eventually(() => detail('Elapsed').textContent === '1m 5s' && detail('Heartbeat age').textContent === '1m 2s');
+  assert.equal(detail('Elapsed').querySelector('time').dateTime, 'PT65S');
+  assert.equal(document.activeElement, cancel);
+  assert.equal(requests.length, requestCount);
   cancel.click();
   cancel.click();
   assert.equal(cancel.getAttribute('aria-disabled'), 'true');
@@ -268,11 +282,15 @@ test('Relay renders empty and unavailable states and updates a job card in place
   send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'cancelling' }] });
   assert.equal(card.querySelector('.badge').textContent, 'Cancelling');
   assert.equal(card.querySelector('.relay-cancel'), null);
-  send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'completed', finishedAt: observedAt,
+  send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'completed', finishedAt: new Date(start + 20_000).toISOString(),
     quiescence: { state: 'verified_stopped', scope: 'job_object' } }] });
   assert.equal(list.firstElementChild, card);
   assert.equal(card.querySelector('.badge').textContent, 'Completed');
   assert.match(card.textContent, /Recorded worker stateJob Object empty/);
+  assert.equal(detail('Elapsed').textContent, '20s');
+  assert.equal(detail('Heartbeat age'), undefined);
+  assert.equal(detail('Last heartbeat').querySelector('time').dateTime, job.lastHeartbeatAt);
+  assert.equal(card.querySelector('time[data-relay-since]'), null);
   send({ type: 'relay:update', status: 'unavailable' });
   assert.equal(list.children.length, 0);
   assert.equal(status.hidden, false);

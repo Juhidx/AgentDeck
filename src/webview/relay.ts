@@ -1,7 +1,7 @@
 import { PROVIDER_CATALOG } from '../shared/providers.js';
 import type { DurableJobSummary, RelayJobStatus, RelayQuiescence } from '../shared/relay.js';
 import type { RelayCancelResult, RelayJobsUpdate, RelaySidebarJob } from '../shared/rpc.js';
-import { element, type PostMessage } from './dom.js';
+import { durationLabel, element, type PostMessage } from './dom.js';
 import { keyed, patch } from './patch.js';
 
 const statusNames: Record<RelayJobStatus, string> = {
@@ -16,10 +16,19 @@ const stoppedScopes: Record<Extract<RelayQuiescence, { state: 'verified_stopped'
 
 export class RelayPanel {
   private readonly feedback = element('relay-feedback', HTMLElement);
+  private readonly list = element('relay-jobs', HTMLElement);
   private readonly pending = new Set<string>();
   private jobs: RelaySidebarJob[] = [];
 
-  constructor(private readonly post: PostMessage) {}
+  constructor(private readonly post: PostMessage) {
+    window.setInterval(() => {
+      if (document.hidden || this.list.closest('[hidden]')) return;
+      const now = Date.now();
+      for (const time of this.list.querySelectorAll<HTMLTimeElement>('time[data-relay-since]')) {
+        updateDuration(time, now - Number(time.dataset.relaySince));
+      }
+    }, 1000);
+  }
 
   handle(message: RelayJobsUpdate | RelayCancelResult): void {
     if (message.type === 'relay:cancelResult') {
@@ -38,8 +47,9 @@ export class RelayPanel {
   }
 
   private render(): void {
-    patch(element('relay-jobs', HTMLElement), this.jobs.map(job => {
-      const card = renderJob(job);
+    const now = Date.now();
+    patch(this.list, this.jobs.map(job => {
+      const card = renderJob(job, now);
       const { cancelId } = job;
       if (cancelId) {
         const cancel = document.createElement('button');
@@ -63,7 +73,7 @@ export class RelayPanel {
   }
 }
 
-function renderJob(job: DurableJobSummary): HTMLLIElement {
+function renderJob(job: DurableJobSummary, now: number): HTMLLIElement {
   const item = keyed(document.createElement('li'), job.jobId);
   item.className = 'session-card relay-job';
   const heading = document.createElement('strong');
@@ -80,8 +90,14 @@ function renderJob(job: DurableJobSummary): HTMLLIElement {
   }
 
   const details = document.createElement('dl');
+  const active = job.status === 'queued' || job.status === 'running' || job.status === 'cancelling';
   appendTime(details, 'Started', job.startedAt);
-  if (job.lastHeartbeatAt) appendTime(details, 'Last heartbeat', job.lastHeartbeatAt);
+  if (job.lastHeartbeatAt) {
+    if (active) appendDuration(details, 'Heartbeat age', job.lastHeartbeatAt, now, true);
+    else appendTime(details, 'Last heartbeat', job.lastHeartbeatAt);
+  }
+  if (active) appendDuration(details, 'Elapsed', job.startedAt, now, true);
+  else if (job.finishedAt) appendDuration(details, 'Elapsed', job.startedAt, Date.parse(job.finishedAt), false);
   if (job.finishedAt) appendTime(details, 'Finished', job.finishedAt);
   if (job.timeoutSeconds !== undefined) {
     appendDetail(details, 'Timeout', job.timeoutSeconds === 0 ? 'No timeout' : `${job.timeoutSeconds} s`);
@@ -95,6 +111,22 @@ function renderJob(job: DurableJobSummary): HTMLLIElement {
   }
   item.append(details);
   return item;
+}
+
+function appendDuration(list: HTMLDListElement, label: string, since: string, end: number, live: boolean): void {
+  const start = Date.parse(since);
+  const time = document.createElement('time');
+  if (live) time.dataset.relaySince = String(start);
+  updateDuration(time, end - start);
+  appendDetail(list, label, time);
+}
+
+function updateDuration(time: HTMLTimeElement, milliseconds: number): void {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
+  const dateTime = `PT${seconds}S`;
+  if (time.dateTime !== dateTime) time.dateTime = dateTime;
+  const label = durationLabel(milliseconds);
+  if (time.textContent !== label) time.textContent = label;
 }
 
 function appendTime(list: HTMLDListElement, label: string, timestamp: string) {
