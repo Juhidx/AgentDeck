@@ -5,6 +5,9 @@ import { redactCredentials } from './private-text';
 
 export const relayJobOwner = 'agentdeck-relay-v1';
 export const relayRunParts = ['.worker-state', 'durable-jobs', 'runs'] as const;
+export const relayStageParts = ['.worker-state', 'agentdeck-workspaces'] as const;
+export const relayStageKind = 'agentdeck-relay-stage';
+export const maxRelayStageManifestBytes = 256 * 1024;
 
 const knownEfforts = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 

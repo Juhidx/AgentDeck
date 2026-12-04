@@ -64,6 +64,13 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     stage_id: 'a'.repeat(16),
     requested_overrides: { model: 'fixture-model', reasoningEffort: 'high' },
     quiescence: { state: 'active', containment: 'windows_job_object_no_breakaway' } };
+  const stageDirectory = join(relayWorkspace, '.worker-state', 'agentdeck-workspaces', relayMetadata.stage_id);
+  await mkdir(stageDirectory, { recursive: true });
+  const stageManifest = join(stageDirectory, 'stage.json');
+  await writeFile(stageManifest, JSON.stringify({
+    kind: 'agentdeck-relay-stage', version: 1, id: relayMetadata.stage_id, job_id: relayId,
+    files: [{ path: 'example.txt', hash: null, mode: null }],
+  }));
   await writeFile(relayMetadataPath, JSON.stringify(relayMetadata));
   await writeFile(join(jobs, `${relayId}.json`), JSON.stringify({
     jobId: relayId, workdir: relayWorkspace, durableRunDir, parentProvider: 'codex', parentSessionId: codexContext.sessionId,
@@ -146,6 +153,13 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     const apply = await eventually(() => messages.findLast(message =>
       message.type === 'relay:applyResult' && message.jobId === relayId));
     assert.equal(apply.outcome, 'unavailable', 'A synthetic stop report cannot authorize an apply');
+    api.sendRequest({ type: 'relay:abandon', jobId: relayId, reviewId: stopped.reviewId });
+    const abandon = await eventually(() => messages.findLast(message =>
+      message.type === 'relay:abandonResult' && message.jobId === relayId));
+    assert.equal(abandon.outcome, 'unavailable', 'A synthetic stop report cannot authorize abandonment');
+    await readFile(stageManifest);
+    await rm(stageManifest);
+    await eventually(() => latestRelay()?.jobs?.some(job => job.jobId === relayId && !job.reviewId));
     const { RelayReview } = moduleAt(extension, 'extension/relay-review.js');
     const diff = new RelayReview({
       inspect: async () => ({ status: 'verified_stopped', updated: ['example.txt'], missing: [], drifted: [] }),

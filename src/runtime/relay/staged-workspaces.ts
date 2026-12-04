@@ -7,6 +7,7 @@ import { recursiveCleanup, sweepStaleArtifacts } from '../artifact-cleanup';
 import { errorCode, json, localDirectory, object, readBoundedFile, renameWithRetry, RuntimeError,
   writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
+import { maxRelayStageManifestBytes, relayStageKind as manifestKind, relayStageParts as storage } from '../relay-metadata';
 import { fileRecord, maxStageFiles, maxStagePathBytes, readScopedFile, sameFingerprint, stageDigestPattern,
   type StagedFile } from './stage-files';
 import { StageStopVerifier } from './stage-quiescence';
@@ -28,11 +29,8 @@ interface LinkedStage {
   jobStatus: RelayTerminalStatus | 'runner_lost';
 }
 
-const storage = ['.worker-state', 'agentdeck-workspaces'];
 const manifestName = 'stage.json';
 const workspaceName = 'files';
-const manifestKind = 'agentdeck-relay-stage';
-const manifestBytes = 256 * 1024;
 const reviewTextBytes = 512 * 1024;
 const ignored = new Set(['.git', '.worker-state', '.attic', 'node_modules']);
 const lockOptions = { waitMs: 2000, verifyOwnerIdentity: true };
@@ -175,20 +173,27 @@ export class StagedRelayWorkspaces {
     }, expectedJobId);
   }
 
-  async abandon(workspace: string, stageId: string) {
+  async planAbandon(workspace: string, stageId: string, expectedJobId: string) {
+    return this.withLinkedStage(workspace, stageId, lockOptions, async ({ directory, files }) => {
+      const reason = await stageAbandonBlock(directory, files, true);
+      return reason ? { status: 'blocked', reason } as const : { status: 'ready' } as const;
+    }, expectedJobId);
+  }
+
+  async abandon(workspace: string, stageId: string, expectedJobId?: string) {
     const id = requireStageId(stageId);
     const root = await canonicalDirectory(workspace);
     const store = await jobDirectory(root, storage, false);
     return withFileLock(join(store, 'claims.lock'), async () => {
       const directory = await jobDirectory(store, [id], false);
       const { files, jobId } = await readManifest(directory, id);
-      if ((await readStageJournal(directory, files))?.state === 'applying') {
-        return { stage_id: id, status: 'blocked', reason: 'recovery_required' };
-      }
+      if (expectedJobId !== undefined && jobId !== expectedJobId) return { stage_id: id, status: 'blocked', reason: 'job_unavailable' } as const;
+      const reason = await stageAbandonBlock(directory, files, expectedJobId !== undefined);
+      if (reason) return { stage_id: id, status: 'blocked', reason } as const;
       if (!jobId) return abandonStage(store, directory, id);
       const abandoned = await this.stop.whileStopped(root, id, jobId, () => abandonStage(store, directory, id));
       if (abandoned.outcome === 'verified') return abandoned.value;
-      return { stage_id: id, status: 'blocked', job_id: jobId, reason: abandoned.reason };
+      return { stage_id: id, status: 'blocked', job_id: jobId, reason: abandoned.reason } as const;
     }, lockOptions);
   }
 
@@ -234,6 +239,12 @@ export class StagedRelayWorkspaces {
   }
 }
 
+async function stageAbandonBlock(directory: string, files: StagedFile[], preserveApplied: boolean) {
+  const { state } = await readStageJournal(directory, files) ?? {};
+  if (state === 'applying') return 'recovery_required';
+  if (state === 'applied' && preserveApplied) return 'already_applied';
+}
+
 function reviewText(bytes: Buffer | undefined): string | undefined {
   if (!bytes) return '';
   if (bytes.length > reviewTextBytes || bytes.includes(0)) return;
@@ -273,7 +284,7 @@ async function abandonStage(store: string, directory: string, id: string) {
   // cannot leave a partial manifest blocking unrelated prepares.
   await renameWithRetry(directory, abandoned);
   const cleanupPending = await removeStage(store, abandoned).then(() => false, () => true);
-  return { stage_id: id, status: 'abandoned', cleanup_pending: cleanupPending };
+  return { stage_id: id, status: 'abandoned', cleanup_pending: cleanupPending } as const;
 }
 
 async function checkedStageDirectory(directory: string, files: StagedFile[]) {
@@ -342,7 +353,7 @@ async function assertUnclaimed(store: string, paths: string[], skip?: string) {
 }
 
 async function readManifest(directory: string, id: string): Promise<StageManifest> {
-  const { bytes } = await readBoundedFile(join(directory, manifestName), { maxBytes: manifestBytes, whole: true, stable: true });
+  const { bytes } = await readBoundedFile(join(directory, manifestName), { maxBytes: maxRelayStageManifestBytes, whole: true, stable: true });
   const invalid = () => new RuntimeError('Invalid Relay staging manifest.');
   let manifest: Record<string, unknown> | undefined;
   try {

@@ -1,6 +1,7 @@
 import { PROVIDER_CATALOG } from '../shared/providers.js';
 import type { DurableJobSummary, RelayJobStatus, RelayQuiescence } from '../shared/relay.js';
-import type { RelayApplyResult, RelayCancelResult, RelayJobsUpdate, RelayReviewResult, RelaySidebarJob, WebviewToExtension } from '../shared/rpc.js';
+import type { RelayAbandonResult, RelayApplyResult, RelayCancelResult, RelayJobsUpdate, RelayReviewResult,
+  RelaySidebarJob, WebviewToExtension } from '../shared/rpc.js';
 import { durationLabel, element, type PostMessage } from './dom.js';
 import { keyed, patch } from './patch.js';
 
@@ -30,6 +31,14 @@ const applyMessages: Record<RelayApplyResult['outcome'], string> = {
   recovery_required: 'An interrupted apply must be recovered before continuing.',
 };
 
+const abandonMessages: Record<RelayAbandonResult['outcome'], string> = {
+  abandoned: 'Relay stage abandoned and file claims released.',
+  cleanup_pending: 'Relay stage abandoned and file claims released. Cleanup is pending.',
+  dismissed: '', unavailable: 'This Relay stage is unavailable to abandon.', failed: 'Could not abandon the Relay stage.',
+  already_applied: 'Relay preserved the recovery files for this applied stage.',
+  recovery_required: 'An interrupted apply must be recovered before continuing.',
+};
+
 export class RelayPanel {
   private readonly feedback = element('relay-feedback', HTMLElement);
   private readonly list = element('relay-jobs', HTMLElement);
@@ -46,7 +55,7 @@ export class RelayPanel {
     }, 1000);
   }
 
-  handle(message: RelayJobsUpdate | RelayCancelResult | RelayReviewResult | RelayApplyResult): void {
+  handle(message: RelayJobsUpdate | RelayCancelResult | RelayReviewResult | RelayApplyResult | RelayAbandonResult): void {
     if (message.type === 'relay:cancelResult') {
       if (!this.pending.delete(message.jobId)) return;
       this.feedback.textContent = message.outcome === 'requested' ? 'Cancellation requested.' :
@@ -57,6 +66,9 @@ export class RelayPanel {
     } else if (message.type === 'relay:applyResult') {
       if (!this.pending.delete(message.jobId)) return;
       this.feedback.textContent = applyMessages[message.outcome];
+    } else if (message.type === 'relay:abandonResult') {
+      if (!this.pending.delete(message.jobId)) return;
+      this.feedback.textContent = abandonMessages[message.outcome];
     } else {
       const status = element('relay-status', HTMLElement);
       this.jobs = message.status === 'available' ? message.jobs : [];
@@ -80,6 +92,7 @@ export class RelayPanel {
         card.append(
           this.actionButton(job, 'Review Diff', { type: 'relay:review', jobId: job.jobId, reviewId }),
           this.actionButton(job, 'Apply Changes', { type: 'relay:apply', jobId: job.jobId, reviewId }),
+          this.actionButton(job, 'Abandon', { type: 'relay:abandon', jobId: job.jobId, reviewId }),
         );
       }
       return card;
@@ -87,7 +100,7 @@ export class RelayPanel {
   }
 
   private actionButton(job: RelaySidebarJob, label: string,
-    action: Extract<WebviewToExtension, { type: 'relay:cancel' | 'relay:review' | 'relay:apply' }>) {
+    action: Extract<WebviewToExtension, { type: 'relay:cancel' | 'relay:review' | 'relay:apply' | 'relay:abandon' }>) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = action.type.replace(':', '-');

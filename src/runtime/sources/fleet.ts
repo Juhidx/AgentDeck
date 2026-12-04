@@ -8,7 +8,7 @@ import { errorCode, FileReplacedError, localDirectory, object, readBoundedFile, 
 import { fleetDir } from '../paths';
 import { workspaceLabel } from '../project-label';
 import { FileReadCache } from '../read-cache';
-import { readRelayOverrides, relayJobOwner } from '../relay-metadata';
+import { maxRelayStageManifestBytes, readRelayOverrides, relayJobOwner, relayStageKind, relayStageParts } from '../relay-metadata';
 import { activityRetentionMs } from '../stored-event';
 
 const maxMetadataBytes = 64 * 1024;
@@ -65,14 +65,14 @@ interface FleetJobQuery {
 /** Reads published Fleet snapshots and durable job metadata. */
 export class FleetJobReader {
   private readonly metadata = new FileReadCache<Record<string, unknown> | undefined>(maxRows * 3);
-  private readonly loadMetadata = async (path: string) => {
-    const { bytes } = await readBoundedFile(path, { maxBytes: maxMetadataBytes, whole: true });
+  private readonly loadMetadata = async (path: string, maxBytes: number) => {
+    const { bytes } = await readBoundedFile(path, { maxBytes, whole: true });
     const data: unknown = JSON.parse(bytes.toString('utf8'));
     return object(data);
   };
 
-  private readonly readMetadata = async (path: string) => {
-    const read = () => this.metadata.read(path, () => this.loadMetadata(path));
+  private readonly readMetadata = async (path: string, maxBytes = maxMetadataBytes) => {
+    const read = () => this.metadata.read(path, () => this.loadMetadata(path, maxBytes));
     try {
       return await read();
     } catch (error) {
@@ -133,9 +133,7 @@ export class FleetJobReader {
     const cancellationRequested = ownActive && await lstat(join(ownActive.directory, 'stop'))
       .then(info => info.isFile(), () => false);
     const cancelWorkspace = cancellationRequested ? undefined : ownActive?.workspace;
-    const reviewWorkspace = job.stageId && job.quiescence?.state === 'verified_stopped' &&
-      job.quiescence.scope === 'job_object' && job.state !== 'queued' && job.state !== 'running' && job.state !== 'cancelling'
-      ? job.ownedRun?.workspace : undefined;
+    const reviewWorkspace = await this.reviewWorkspace(job, id);
     return {
       summary: {
         jobId: id, provider, parentProvider: isProvider(pointer.parentProvider) ? pointer.parentProvider : undefined,
@@ -149,6 +147,19 @@ export class FleetJobReader {
       ...(cancelWorkspace && { cancelWorkspace }),
       ...(reviewWorkspace && { reviewWorkspace }),
     };
+  }
+
+  private async reviewWorkspace(job: DurableSnapshot, jobId: string): Promise<string | undefined> {
+    if (!job.stageId || !job.ownedRun || job.quiescence?.state !== 'verified_stopped' || job.quiescence.scope !== 'job_object' ||
+        job.state === 'queued' || job.state === 'running' || job.state === 'cancelling') return;
+    const { workspace } = job.ownedRun;
+    const stage = await regularChildDirectory(workspace, [...relayStageParts, job.stageId]).catch(() => undefined);
+    if (!stage) return;
+    const manifest = await this.readMetadata(join(stage, 'stage.json'), maxRelayStageManifestBytes);
+    if (manifest?.kind !== relayStageKind || manifest.version !== 1 || manifest.id !== job.stageId || manifest.job_id !== jobId) return;
+    // This is a display hint. The runtime checks the journal and stop receipt under lock for every action.
+    const transaction = await regularChildDirectory(stage, ['transaction']).catch(() => undefined);
+    if (!transaction || (await this.readMetadata(join(transaction, 'journal.json')))?.state === 'rolled_back') return workspace;
   }
 
   private async jobsDirectory(strict: boolean): Promise<string | undefined> {

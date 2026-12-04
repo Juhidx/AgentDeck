@@ -79,6 +79,29 @@ test('Relay apply confirms exact deletions and passes the preview revision after
   assert.deepEqual(writes, [[target.workspace, target.stageId, ['old.txt'], { jobId: target.jobId, reviewRevision: revision }]]);
 });
 
+test('Relay abandon confirms the bound stage and preserves it when selection becomes stale', async t => {
+  const target = { stageId: 'a'.repeat(16), jobId: 'b'.repeat(16), workspace: '/private/workspace' };
+  let answer;
+  const calls = [];
+  const { RelayReview } = loadExtensionModule(t, 'relay-review', {
+    window: { async showWarningMessage(...args) { calls.push(['confirm', ...args]); return answer; } },
+  });
+  const review = new RelayReview({
+    async planAbandon() { return { status: 'ready' }; },
+    async abandon(...args) { calls.push(['abandon', ...args]); return { status: 'abandoned', cleanup_pending: true }; },
+  });
+  t.after(() => review.dispose());
+  assert.equal(await review.abandon(async () => target), 'dismissed');
+  assert.equal(calls[0][2].modal, true);
+  assert.match(calls[0][2].detail, new RegExp(target.stageId));
+  answer = 'Abandon Stage';
+  let resolutions = 0;
+  assert.equal(await review.abandon(async () => ++resolutions === 1 ? target : undefined), 'unavailable');
+  assert.equal(calls.length, 2);
+  assert.equal(await review.abandon(async () => target), 'cleanup_pending');
+  assert.deepEqual(calls.at(-1), ['abandon', target.workspace, target.stageId, target.jobId]);
+});
+
 test('one workspace listener classifies related settings changes and disposes with the service', t => {
   const changes = new EventEmitter();
   const values = new Map([

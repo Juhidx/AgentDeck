@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import { errorCode } from '../runtime/files';
 import { StagedRelayWorkspaces } from '../runtime/relay/staged-workspaces';
-import type { RelayApplyResult, RelayReviewResult } from '../shared/rpc';
+import type { RelayAbandonResult, RelayApplyResult, RelayReviewResult } from '../shared/rpc';
 
 interface ReviewTarget {
   workspace: string;
@@ -19,15 +19,14 @@ export class RelayReview implements vscode.Disposable {
   private disposed = false;
 
   constructor(
-    private readonly stages: Pick<StagedRelayWorkspaces, 'inspect' | 'reviewFile' | 'apply'> = new StagedRelayWorkspaces(),
+    private readonly stages: Pick<StagedRelayWorkspaces, 'inspect' | 'reviewFile' | 'apply' | 'planAbandon' | 'abandon'> =
+      new StagedRelayWorkspaces(),
     private readonly chooseFile = (paths: string[], title: string) =>
       vscode.window.showQuickPick(paths, { title, placeHolder: 'Choose a changed file' }),
   ) {}
 
   async open(resolveTarget: () => Promise<ReviewTarget | undefined>): Promise<RelayReviewResult['outcome']> {
-    if (this.reviewing || this.disposed) return 'unavailable';
-    this.reviewing = true;
-    try {
+    return this.runStageAction(async () => {
       const target = await resolveTarget();
       if (!target) return 'unavailable';
       const { workspace, stageId, jobId } = target;
@@ -49,17 +48,11 @@ export class RelayReview implements vscode.Disposable {
         default:
           return 'unavailable';
       }
-    } catch (error) {
-      return errorCode(error) === 'ENOENT' ? 'unavailable' : 'failed';
-    } finally {
-      this.reviewing = false;
-    }
+    });
   }
 
   async apply(resolveTarget: () => Promise<ReviewTarget | undefined>): Promise<RelayApplyResult['outcome']> {
-    if (this.reviewing || this.disposed) return 'unavailable';
-    this.reviewing = true;
-    try {
+    return this.runStageAction(async () => {
       const target = await resolveTarget();
       if (!target) return 'unavailable';
       const { workspace, stageId, jobId } = target;
@@ -81,17 +74,43 @@ export class RelayReview implements vscode.Disposable {
         return 'review_changed';
       }
       return result.status === 'blocked' ? 'unavailable' : 'failed';
-    } catch (error) {
-      return errorCode(error) === 'ENOENT' ? 'unavailable' : 'failed';
-    } finally {
-      this.reviewing = false;
-    }
+    });
+  }
+
+  async abandon(resolveTarget: () => Promise<ReviewTarget | undefined>): Promise<RelayAbandonResult['outcome']> {
+    return this.runStageAction(async () => {
+      const target = await resolveTarget();
+      if (!target) return 'unavailable';
+      const { workspace, stageId, jobId } = target;
+      const plan = await this.stages.planAbandon(workspace, stageId, jobId);
+      if (plan.status === 'blocked') return abandonBlockOutcome(plan.reason);
+      const confirm = 'Abandon Stage';
+      const answer = await vscode.window.showWarningMessage('Discard this Relay stage and release its file claims?',
+        { modal: true, detail: `${workspace}\n\nStage ${stageId}. This discards the staged copies.` }, confirm);
+      if (answer !== confirm) return 'dismissed';
+      if (this.disposed || !await resolveTarget()) return 'unavailable';
+      const result = await this.stages.abandon(workspace, stageId, jobId);
+      if (result.status === 'blocked') return abandonBlockOutcome(result.reason);
+      return result.cleanup_pending ? 'cleanup_pending' : 'abandoned';
+    });
   }
 
   dispose(): void {
     this.disposed = true;
     this.provider?.dispose();
     this.content.clear();
+  }
+
+  private async runStageAction<T extends string>(action: () => Promise<T>): Promise<T | 'unavailable' | 'failed'> {
+    if (this.reviewing || this.disposed) return 'unavailable';
+    this.reviewing = true;
+    try {
+      return await action();
+    } catch (error) {
+      return errorCode(error) === 'ENOENT' ? 'unavailable' : 'failed';
+    } finally {
+      this.reviewing = false;
+    }
   }
 
   private async diff(path: string, snapshot: {
@@ -121,4 +140,8 @@ export class RelayReview implements vscode.Disposable {
       this.content.delete(after.toString());
     }
   }
+}
+
+function abandonBlockOutcome(reason: string): 'already_applied' | 'recovery_required' | 'unavailable' {
+  return reason === 'already_applied' || reason === 'recovery_required' ? reason : 'unavailable';
 }

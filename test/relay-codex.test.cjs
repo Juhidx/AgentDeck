@@ -128,6 +128,7 @@ test('Windows Codex write start links the staged fixture and deduplicates before
       return result.status === 'verified_stopped' && result;
     });
     assert.deepEqual(reviewed.updated, ['owned.txt']);
+    assert.equal((await fleet.readRelayEntries({ workspace: root, jobId }))[0].reviewWorkspace, root);
     const snapshot = await stages.reviewFile(root, stageId, jobId, 'owned.txt');
     assert.equal(snapshot.status, 'available');
     assert.equal(snapshot.before, 'original');
@@ -158,6 +159,8 @@ test('Windows Codex write start links the staged fixture and deduplicates before
     const applied = await stages.apply(root, stageId, [], approval);
     assert.equal(applied.status, 'applied');
     assert.equal(await readFile(target, 'utf8'), 'staged edit');
+    assert.equal((await fleet.readRelayEntries({ workspace: root, jobId }))[0].reviewWorkspace, undefined);
+    assert.equal((await stages.abandon(root, stageId, jobId)).reason, 'already_applied');
 
     await writeFile(join(root, 'exec'), [
       'const { writeFileSync } = require("node:fs");',
@@ -175,6 +178,7 @@ test('Windows Codex write start links the staged fixture and deduplicates before
       assert.equal((await status.run({ job_id: pending.jobId })).status, 'running');
       assert.equal((await stages.inspect(root, pending.stageId)).reason, 'worker_active');
       assert.equal((await stages.reviewFile(root, pending.stageId, pending.jobId, 'owned.txt')).reason, 'worker_active');
+      assert.equal((await stages.planAbandon(root, pending.stageId, pending.jobId)).reason, 'worker_active');
       assert.equal(await readFile(target, 'utf8'), 'staged edit');
       await assert.rejects(readFile(join(root, '.worker-state', 'durable-jobs', 'runs', pending.jobId, 'stop')), { code: 'ENOENT' });
     } finally {
@@ -182,6 +186,15 @@ test('Windows Codex write start links the staged fixture and deduplicates before
       await jobs.requestCancellation(root, pending.jobId, 'codex');
       await eventually(async () => (await status.run({ job_id: pending.jobId })).status === 'cancelled');
     }
+    await eventually(async () => (await stages.planAbandon(root, pending.stageId, pending.jobId)).status === 'ready');
+    assert.equal((await stages.abandon(root, pending.stageId, jobId)).reason, 'job_unavailable');
+    const abandoned = await eventually(async () => {
+      const result = await stages.abandon(root, pending.stageId, pending.jobId);
+      return result.reason === 'runner_exit_unverified' || result.reason === 'runner_lock_held' ? undefined : result;
+    });
+    assert.equal(abandoned.status, 'abandoned');
+    assert.equal((await fleet.readRelayEntries({ workspace: root, jobId: pending.jobId }))[0].reviewWorkspace, undefined);
+    assert.equal(await readFile(target, 'utf8'), 'staged edit');
   });
 
 test('Codex Relay deduplicates fixture launches and scopes cancellation and result output', async t => {
