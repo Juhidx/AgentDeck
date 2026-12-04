@@ -10,17 +10,18 @@ import { queueDesktopAlert } from '../alerts/desktop';
 import { routeRelayJob } from '../alerts/router';
 import { recursiveCleanup } from '../artifact-cleanup';
 import { runtimeChildEnv } from '../child-environment';
-import { errorCode, FileReplacedError, hash, json, object, readBoundedFile, RuntimeError, writeAtomically } from '../files';
+import { errorCode, hash, json, object, readBoundedFile, RuntimeError, writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
 import { agentDeckHome, fleetDir } from '../paths';
 import { redactCredentials } from '../private-text';
 import { isProcessId, processStatus } from '../processes';
-import { relayJobOwner } from '../relay-metadata';
+import { relayJobOwner, relayRunParts } from '../relay-metadata';
 import { WindowsJobSupervisor } from './windows-supervisor';
 import { WindowsWorkerSupervisor } from './windows-worker';
 import { PosixWorkerSupervisor } from './posix-worker';
 import type { ProcessSupervisor, WorkerActivity, WorkerExitProof, WorkerResult } from './process-supervisor';
 import { relayAdapters, type RelayProviderAdapter } from './provider-adapters';
+import { readOwnedRun } from './run-record';
 import { StagedRelayWorkspaces } from './staged-workspaces';
 import { absoluteLocalPath, canonicalDirectory, jobDirectory } from './workspace-paths';
 
@@ -65,7 +66,6 @@ type RecoveryResult = { job_id: string } & (
   { outcome: 'recovered'; scope: WorkerExitProof['scope'] }
 );
 
-const runParts = ['.worker-state', 'durable-jobs', 'runs'];
 const maxLaunchBytes = 64 * 1024;
 const maxProviderEnvelopeBytes = 2 * 1024 * 1024;
 const tokenFormat = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -97,7 +97,7 @@ export class DurableRelayJobs {
     const input = job.input ?? '';
     if (Buffer.byteLength(input) > maxRelayPromptBytes) throw new RuntimeError('Relay worker input exceeds the supported size.');
     const workspace = await canonicalDirectory(job.workspace);
-    const runs = await jobDirectory(workspace, runParts, true);
+    const runs = await jobDirectory(workspace, relayRunParts, true);
     const lineage = jobLineage(job);
     const common = { workspace, provider: job.provider, command, input, lineage, stageId };
     if (job.idempotencyKey === undefined) {
@@ -119,7 +119,7 @@ export class DurableRelayJobs {
       if (!existing.isDirectory() || relative(directory, await realpath(directory)) !== '') {
         throw new RuntimeError('The Relay idempotency key conflicts with an existing run.');
       }
-      const saved = await ownedJob(directory, id, job.provider);
+      const saved = await readOwnedRun(directory, id, job.provider);
       if (saved.request_hash !== requestHash) throw new RuntimeError('The Relay idempotency key was already used for a different request.');
       return id;
     }, { waitMs: 2000, verifyOwnerIdentity: true }).catch(error => {
@@ -130,7 +130,7 @@ export class DurableRelayJobs {
 
   async readOutput(workspacePath: string, jobId: string, provider: RelayProvider) {
     const directory = await existingJobDirectory(workspacePath, jobId);
-    const job = await ownedJob(directory, jobId, provider);
+    const job = await readOwnedRun(directory, jobId, provider);
     if (job.status !== 'completed') return;
     if (relayAdapters.get(provider)?.completedAnswer) {
       const { bytes } = await readBoundedFile(join(directory, 'result.json'), { maxBytes: 128 * 1024, whole: true, stable: true });
@@ -147,7 +147,7 @@ export class DurableRelayJobs {
 
   async requestCancellation(workspacePath: string, jobId: string, provider: RelayProvider) {
     const directory = await existingJobDirectory(workspacePath, jobId);
-    const job = await ownedJob(directory, jobId, provider);
+    const job = await readOwnedRun(directory, jobId, provider);
     if (job.status !== 'queued' && job.status !== 'running') return { jobId, cancellationRequested: false };
     const stop = join(directory, 'stop');
     await writeAtomically(stop, '', { createOnly: true }).catch(async error => {
@@ -159,9 +159,9 @@ export class DurableRelayJobs {
 
   async recover(workspacePath: string, jobId: string, provider: RelayProvider): Promise<RecoveryResult> {
     const directory = await existingJobDirectory(workspacePath, jobId);
-    await ownedJob(directory, jobId, provider);
+    await readOwnedRun(directory, jobId, provider);
     return withFileLock<RecoveryResult>(join(directory, 'runner.lock'), async () => {
-      const job = await ownedJob(directory, jobId, provider);
+      const job = await readOwnedRun(directory, jobId, provider);
       if (job.status !== 'queued' && job.status !== 'running') return { job_id: jobId, outcome: 'unchanged' };
       const runner = object(job.runner);
       if (!isProcessId(runner?.pid) || processStatus(runner.pid) !== 'exited') {
@@ -170,7 +170,7 @@ export class DurableRelayJobs {
 
       const recordedContainment = object(job.quiescence)?.containment;
       const proof = recordedContainment === this.supervisor.containment &&
-        await this.supervisor.verifyOrphanedWorker({ directory, jobId, worker: object(job.worker) });
+        await this.supervisor.verifyWorkerExit({ directory, jobId, worker: object(job.worker) });
       if (!proof) return { job_id: jobId, outcome: 'blocked', reason: 'worker_exit_unverified' };
 
       await unlink(join(directory, 'stdin')).catch(error => {
@@ -239,7 +239,7 @@ export class DurableRelayJobs {
     requireSupportedPlatform();
     if (!relayJobIdentifier(jobId) || !tokenFormat.test(token)) throw new RuntimeError('Invalid Relay launch identity.');
     const workspace = await canonicalDirectory(workspacePath);
-    const directory = await jobDirectory(workspace, [...runParts, jobId], false);
+    const directory = await jobDirectory(workspace, [...relayRunParts, jobId], false);
     await withFileLock(join(directory, 'runner.lock'), async () => {
       const specPath = join(directory, 'launch.json');
       const { bytes } = await readBoundedFile(specPath, { maxBytes: maxLaunchBytes, whole: true, stable: true });
@@ -251,7 +251,7 @@ export class DurableRelayJobs {
           typeof spec.createdAt !== 'number' || !Number.isSafeInteger(spec.createdAt) || spec.createdAt <= 0) {
         throw new RuntimeError('Invalid Relay launch specification.');
       }
-      const saved = await ownedJob(directory, jobId, spec.provider);
+      const saved = await readOwnedRun(directory, jobId, spec.provider);
       if (saved.status !== 'queued' || saved.stage_id !== stageId) {
         throw new RuntimeError('The Relay launch specification does not match the queued job.');
       }
@@ -360,24 +360,10 @@ function jobLineage(input: JobLineage): JobLineage {
     ...(parentJobId && { parentJobId }) };
 }
 
-async function ownedJob(directory: string, id: string, provider: RelayProvider) {
-  const read = () => readBoundedFile(join(directory, 'meta.json'), { maxBytes: maxLaunchBytes, whole: true, stable: true });
-  const { bytes } = await read().catch(error => {
-    // The detached runner can atomically replace metadata during a status or retry read.
-    if (error instanceof FileReplacedError) return read();
-    throw error;
-  });
-  const record = object(JSON.parse(bytes.toString('utf8')));
-  if (record?.owner !== relayJobOwner || record.id !== id || record.agent !== provider) {
-    throw new RuntimeError('No AgentDeck Relay job matches this ID, workspace, and provider.');
-  }
-  return record;
-}
-
 async function existingJobDirectory(workspacePath: string, jobId: string) {
   if (!relayJobIdentifier(jobId)) throw new RuntimeError('The Relay job ID must contain 16 lowercase hexadecimal characters.');
   const workspace = await canonicalDirectory(workspacePath);
-  return jobDirectory(workspace, [...runParts, jobId], false).catch(error => {
+  return jobDirectory(workspace, [...relayRunParts, jobId], false).catch(error => {
     if (errorCode(error) === 'ENOENT') throw new RuntimeError('No AgentDeck Relay job matches this ID and workspace.');
     throw error;
   });

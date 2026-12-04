@@ -31,7 +31,7 @@ export type WorkerExitProof =
   { containment: 'posix_process_group'; scope: 'process_group' } |
   { containment: 'windows_job_object_no_breakaway'; scope: 'job_object' };
 
-export interface OrphanedWorker {
+export interface RecordedWorker {
   directory: string;
   jobId: string;
   worker: Record<string, unknown> | undefined;
@@ -49,7 +49,7 @@ export type WorkerHeartbeat = (worker?: WorkerActivity) => Promise<void>;
 export interface ProcessSupervisor {
   readonly containment: WorkerContainment;
   run(request: WorkerRequest, heartbeat: WorkerHeartbeat): Promise<WorkerResult>;
-  verifyOrphanedWorker(run: OrphanedWorker): WorkerExitProof | undefined | Promise<WorkerExitProof | undefined>;
+  verifyWorkerExit(run: RecordedWorker): WorkerExitProof | undefined | Promise<WorkerExitProof | undefined>;
 }
 
 export async function withWorkerStdio<T>(directory: string, run: (descriptors: number[]) => Promise<T>): Promise<T> {

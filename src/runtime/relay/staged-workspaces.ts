@@ -6,6 +6,7 @@ import { recursiveCleanup, sweepStaleArtifacts } from '../artifact-cleanup';
 import { errorCode, hash, json, localDirectory, object, readBoundedFile, renameWithRetry, RuntimeError,
   writeAtomically } from '../files';
 import { withFileLock } from '../locks';
+import { StageStopVerifier } from './stage-quiescence';
 import { canonicalDirectory, jobDirectory } from './workspace-paths';
 
 interface StagedFile {
@@ -33,6 +34,8 @@ const transientStage = /^\.(?:preparing-[\w-]{6}|abandoned-[a-f0-9]{16})$/;
 
 /** Owns isolated workspaces and serializes changes to their file claims. */
 export class StagedRelayWorkspaces {
+  constructor(private readonly stop = new StageStopVerifier()) {}
+
   async prepare(workspace: string, allowedFiles: readonly string[]) {
     const paths = normalizeScope(allowedFiles);
     const root = await canonicalDirectory(workspace);
@@ -106,41 +109,54 @@ export class StagedRelayWorkspaces {
     return withFileLock(join(store, 'claims.lock'), async () => {
       const directory = await jobDirectory(store, [id], false);
       const { files, jobId } = await readManifest(directory, id);
-      if (jobId) return { stage_id: id, status: 'attached', job_id: jobId };
-      const staged = await jobDirectory(directory, [workspaceName], false);
-      if (!await withinScope(staged, '', files.map(file => file.path))) {
-        return { stage_id: id, status: 'scope_rejected' };
-      }
-      const drifted: string[] = [];
-      const updated: string[] = [];
-      const missing: string[] = [];
-      for (const baseline of files) {
-        const { path } = baseline;
-        if (!await matchesOriginal(root, baseline)) drifted.push(path);
-        const stagedFile = fileRecord(path, await readScopedFile(staged, path));
-        if (stagedFile.hash !== baseline.hash || stagedFile.mode !== baseline.mode) {
-          (stagedFile.hash === null ? missing : updated).push(path);
-        }
-      }
-      return { stage_id: id, status: drifted.length ? 'drift_blocked' : 'staged', updated, missing, drifted };
+      if (!jobId) return inspectFiles(root, directory, id, files);
+      const reviewed = await this.stop.whileStopped(root, id, jobId, () => inspectFiles(root, directory, id, files, jobId));
+      if (reviewed.outcome === 'verified') return reviewed.value;
+      return { stage_id: id, status: 'attached', job_id: jobId, reason: reviewed.reason };
     }, lockOptions);
   }
 
   async abandon(workspace: string, stageId: string) {
     const id = requireStageId(stageId);
-    const store = await jobDirectory(await canonicalDirectory(workspace), storage, false);
+    const root = await canonicalDirectory(workspace);
+    const store = await jobDirectory(root, storage, false);
     return withFileLock(join(store, 'claims.lock'), async () => {
       const directory = await jobDirectory(store, [id], false);
       const { jobId } = await readManifest(directory, id);
-      if (jobId) throw new RuntimeError('A stage attached to a Relay job cannot be abandoned by the offline command.');
-      const abandoned = join(store, `.abandoned-${id}`);
-      // Remove the claim atomically before recursing, so an interrupted cleanup
-      // cannot leave a partial manifest blocking unrelated prepares.
-      await renameWithRetry(directory, abandoned);
-      const cleanupPending = await removeStage(store, abandoned).then(() => false, () => true);
-      return { stage_id: id, status: 'abandoned', cleanup_pending: cleanupPending };
+      if (!jobId) return abandonStage(store, directory, id);
+      const abandoned = await this.stop.whileStopped(root, id, jobId, () => abandonStage(store, directory, id));
+      if (abandoned.outcome === 'verified') return abandoned.value;
+      return { stage_id: id, status: 'blocked', job_id: jobId, reason: abandoned.reason };
     }, lockOptions);
   }
+}
+
+async function inspectFiles(root: string, directory: string, id: string, files: StagedFile[], jobId?: string) {
+  const identity = { stage_id: id, ...(jobId && { job_id: jobId, stop_scope: 'job_object' }) };
+  const staged = await jobDirectory(directory, [workspaceName], false);
+  if (!await withinScope(staged, '', files.map(file => file.path))) return { ...identity, status: 'scope_rejected' };
+  const drifted: string[] = [];
+  const updated: string[] = [];
+  const missing: string[] = [];
+  for (const baseline of files) {
+    const { path } = baseline;
+    if (!await matchesOriginal(root, baseline)) drifted.push(path);
+    const stagedFile = fileRecord(path, await readScopedFile(staged, path));
+    if (stagedFile.hash !== baseline.hash || stagedFile.mode !== baseline.mode) {
+      (stagedFile.hash === null ? missing : updated).push(path);
+    }
+  }
+  const status = drifted.length ? 'drift_blocked' : jobId ? 'verified_stopped' : 'staged';
+  return { ...identity, status, updated, missing, drifted };
+}
+
+async function abandonStage(store: string, directory: string, id: string) {
+  const abandoned = join(store, `.abandoned-${id}`);
+  // Remove the claim atomically before recursing, so an interrupted cleanup
+  // cannot leave a partial manifest blocking unrelated prepares.
+  await renameWithRetry(directory, abandoned);
+  const cleanupPending = await removeStage(store, abandoned).then(() => false, () => true);
+  return { stage_id: id, status: 'abandoned', cleanup_pending: cleanupPending };
 }
 
 async function checkedStageDirectory(directory: string, files: StagedFile[]) {

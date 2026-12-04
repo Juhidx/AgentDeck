@@ -86,3 +86,8 @@ The detached runner follows the modified Frenemy durable workspace linkage
 by recording the job ID in the stage before spawn. AgentDeck verifies the
 reciprocal stage ID and runs the fixture worker from the staged copy. The
 public Relay consultation tools retain their read-only adapters.
+
+The modified Frenemy guard verifies both the process tree and process group
+on POSIX before operating on an attached stage. AgentDeck currently has
+process-group evidence on POSIX. Attached stage review and abandonment
+currently require Windows Job Object evidence.

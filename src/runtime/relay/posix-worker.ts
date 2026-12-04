@@ -6,7 +6,7 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { errorCode, RuntimeError } from '../files';
 import { isProcessId } from '../processes';
-import { type OrphanedWorker, type ProcessSupervisor, type WorkerHeartbeat, type WorkerRequest, type WorkerResult,
+import { type RecordedWorker, type ProcessSupervisor, type WorkerHeartbeat, type WorkerRequest, type WorkerResult,
   withWorkerStdio } from './process-supervisor';
 
 const monitorInterval = 100;
@@ -18,7 +18,7 @@ type GroupObservation = 'observed' | 'absent' | 'unknown';
 export class PosixWorkerSupervisor implements ProcessSupervisor {
   readonly containment = 'posix_process_group';
 
-  verifyOrphanedWorker({ worker }: OrphanedWorker) {
+  verifyWorkerExit({ worker }: RecordedWorker) {
     const pid = worker?.pid;
     if (isProcessId(pid) && pid === worker?.process_group_id && signalGroup(pid, 0) === 'absent') {
       return { containment: this.containment, scope: 'process_group' } as const;

@@ -153,9 +153,11 @@ test('a detached fixture writes from its linked stage while a rejected launch le
     });
     assert.equal(running.stageId, first.stage_id);
     assert.deepEqual(await stages.inspect(workspace, first.stage_id), {
-      stage_id: first.stage_id, status: 'attached', job_id: jobId,
+      stage_id: first.stage_id, status: 'attached', job_id: jobId, reason: 'worker_active',
     });
-    await assert.rejects(stages.abandon(workspace, first.stage_id), /cannot be abandoned/);
+    assert.deepEqual(await stages.abandon(workspace, first.stage_id), {
+      stage_id: first.stage_id, status: 'blocked', job_id: jobId, reason: 'worker_active',
+    });
     await assert.rejects(stages.prepare(workspace, ['target.txt']), /overlaps active Relay stage/);
   } finally {
     await durable.requestCancellation(workspace, jobId, 'codex');
@@ -163,4 +165,64 @@ test('a detached fixture writes from its linked stage while a rejected launch le
   }
   assert.equal(await readFile(original, 'utf8'), 'original');
   assert.equal((await status()).stageId, first.stage_id);
+
+  const inspect = () => stages.inspect(workspace, first.stage_id);
+  if (process.platform !== 'win32') {
+    const result = await eventually(async () => {
+      const current = await inspect();
+      return current.reason === 'worker_exit_unverified' && current;
+    });
+    assert.deepEqual(result, { stage_id: first.stage_id, status: 'attached', job_id: jobId, reason: 'worker_exit_unverified' });
+    assert.equal((await stages.abandon(workspace, first.stage_id)).status, 'blocked');
+    assert.equal(await readFile(join(first.workspace, 'target.txt'), 'utf8'), 'staged edit');
+    return;
+  }
+
+  const inspected = await eventually(async () => {
+    const current = await inspect();
+    return current.status === 'verified_stopped' && current;
+  });
+  assert.deepEqual(inspected, {
+    stage_id: first.stage_id, status: 'verified_stopped', job_id: jobId, stop_scope: 'job_object',
+    updated: ['target.txt'], missing: [], drifted: [],
+  });
+  const run = join(workspace, '.worker-state', 'durable-jobs', 'runs', jobId);
+  const receiptPath = join(run, 'supervisor-receipt.json');
+  const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+  await unlink(receiptPath);
+  await eventually(async () => (await inspect()).reason === 'worker_exit_unverified');
+  await writeFile(receiptPath, JSON.stringify({ ...receipt, active_processes: 1 }));
+  await eventually(async () => (await inspect()).reason === 'worker_exit_unverified');
+  assert.equal((await stages.abandon(workspace, first.stage_id)).status, 'blocked');
+  assert.equal(await readFile(join(first.workspace, 'target.txt'), 'utf8'), 'staged edit');
+  await writeFile(receiptPath, JSON.stringify(receipt));
+  const jobRecord = join(run, 'meta.json');
+  const metadata = JSON.parse(await readFile(jobRecord, 'utf8'));
+  await writeFile(jobRecord, JSON.stringify({ ...metadata, stage_id: jobId }));
+  assert.equal((await inspect()).reason, 'job_unavailable');
+  assert.equal((await stages.abandon(workspace, first.stage_id)).status, 'blocked');
+  await writeFile(jobRecord, JSON.stringify(metadata));
+
+  await writeFile(original, 'changed after the worker stopped');
+  const cli = mode => eventually(() => {
+    const result = runCli(launcherPath(env.AGENTDECK_HOME), env, ['relay', mode, workspace, first.stage_id]);
+    const { reason } = JSON.parse(result.stdout);
+    // A concurrent fixture can temporarily reuse the exited runner's PID.
+    return reason === 'runner_exit_unverified' || reason === 'runner_lock_held' ? undefined : result;
+  });
+  const drifted = await cli('inspect-stage');
+  assert.equal(drifted.status, 1, drifted.stderr);
+  assert.deepEqual(JSON.parse(drifted.stdout).drifted, ['target.txt']);
+  const abandoned = await cli('abandon-stage');
+  assert.equal(abandoned.status, 0, abandoned.stderr);
+  assert.equal(JSON.parse(abandoned.stdout).status, 'abandoned');
+  await assert.rejects(readdir(first.workspace), { code: 'ENOENT' });
+  assert.equal(await readFile(original, 'utf8'), 'changed after the worker stopped');
+
+  // A Windows worker can complete before the first scheduled heartbeat.
+  const short = await stages.prepare(workspace, ['target.txt']);
+  const shortId = await durable.submit({ ...command, stageId: short.stage_id, args: ['-e', 'console.log("done")'] });
+  await eventually(async () => (await fleet.readRelayJobs({ workspace, jobId: shortId }))[0]?.status === 'completed');
+  await eventually(async () => (await stages.inspect(workspace, short.stage_id)).status === 'verified_stopped');
+  assert.equal((await stages.abandon(workspace, short.stage_id)).status, 'abandoned');
 });

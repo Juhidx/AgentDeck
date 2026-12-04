@@ -346,8 +346,11 @@ Inspection compares staged files and original fingerprints. Submission checks
 the scope and originals again, records the job ID in the stage, and starts the
 detached runner. Before spawning a worker, the runner matches the queued job,
 launch specification, and stage claim. It uses the staged directory as the
-worker's working directory. Inspection of an attached stage returns its job ID.
-The offline abandon command refuses attached stages.
+worker's working directory. Inspection and abandonment of attached stages
+check the reciprocal job link under the stage and runner locks. On Windows,
+the commands require an exited runner and fresh validation of its native
+Job Object receipt. Active, missing, or unverifiable runs retain their claims.
+POSIX process-group exit alone leaves attached stages blocked.
 
 Provider write tools and transactional apply require the remaining
 worker-containment and change-review checks.

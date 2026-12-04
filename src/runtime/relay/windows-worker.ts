@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { errorCode, hash, object, readBoundedFile, writeAtomically } from '../files';
 import { isProcessId } from '../processes';
 import { WindowsJobSupervisor } from './windows-supervisor';
-import { type OrphanedWorker, type ProcessSupervisor, type WorkerActivity, type WorkerHeartbeat, type WorkerRequest,
+import { type RecordedWorker, type ProcessSupervisor, type WorkerActivity, type WorkerHeartbeat, type WorkerRequest,
   type WorkerResult, withWorkerStdio } from './process-supervisor';
 
 type WindowsLaunch = NonNullable<WorkerActivity['windows_launch']>;
@@ -22,7 +22,7 @@ export class WindowsWorkerSupervisor implements ProcessSupervisor {
 
   constructor(private readonly native = new WindowsJobSupervisor()) {}
 
-  async verifyOrphanedWorker({ directory, jobId, worker }: OrphanedWorker) {
+  async verifyWorkerExit({ directory, jobId, worker }: RecordedWorker) {
     const saved = object(worker?.windows_launch);
     if (!isProcessId(worker?.pid) || !isProcessId(saved?.supervisor_pid) ||
         typeof saved.launch_token_hash !== 'string' || !/^[a-f0-9]{64}$/.test(saved.launch_token_hash) ||
@@ -73,7 +73,10 @@ export class WindowsWorkerSupervisor implements ProcessSupervisor {
           if (!exit) await delay(monitorInterval);
           const pid = child.pid;
           if (!launch && pid !== undefined) launch = await readLaunch(ready, request.jobId, tokenHash, pid);
-          if (exit) return readResult(receipt, request.jobId, tokenHash, pid, launch, exit.code, expired);
+          if (exit) {
+            if (launch) await heartbeat(launch);
+            return readResult(receipt, request.jobId, tokenHash, pid, launch, exit.code, expired);
+          }
           if (performance.now() >= deadline) {
             deadline = Infinity;
             expired = await writeAtomically(stop, '', { createOnly: true }).then(() => true).catch(error => {
