@@ -150,7 +150,8 @@ export class StagedRelayWorkspaces {
         return { stage_id: id, job_id: jobId, status: journal.state === 'applied' ? 'applied' : 'interrupted' } as const;
       }
       if (!jobId) return inspectFiles(root, directory, id, files);
-      const reviewed = await this.stop.whileStopped(root, id, jobId, () => inspectFiles(root, directory, id, files, jobId));
+      const reviewed = await this.stop.whileStopped(root, id, jobId,
+        () => inspectFiles(root, directory, id, files, jobId, expectedJobId !== undefined));
       if (reviewed.outcome === 'verified') return reviewed.value;
       return { stage_id: id, status: 'attached', job_id: jobId, reason: reviewed.reason } as const;
     }, lockOptions);
@@ -243,7 +244,8 @@ function reviewText(bytes: Buffer | undefined): string | undefined {
   }
 }
 
-async function inspectFiles(root: string, directory: string, id: string, files: StagedFile[], jobId?: string) {
+async function inspectFiles(root: string, directory: string, id: string, files: StagedFile[],
+  jobId?: string, includeReviewRevision = false) {
   const identity = { stage_id: id, ...(jobId && { job_id: jobId, stop_scope: 'job_object' }) };
   const staged = await jobDirectory(directory, [workspaceName], false);
   if (!await withinScope(staged, '', files.map(file => file.path))) return { ...identity, status: 'scope_rejected' } as const;
@@ -257,11 +259,11 @@ async function inspectFiles(root: string, directory: string, id: string, files: 
     const stagedFile = fileRecord(path, await readScopedFile(staged, path));
     if (!sameFingerprint(stagedFile, baseline)) {
       (stagedFile.hash === null ? missing : updated).push(path);
-      changes.push({ index, next: { hash: stagedFile.hash, mode: stagedFile.mode } });
+      if (includeReviewRevision) changes.push({ index, next: { hash: stagedFile.hash, mode: stagedFile.mode } });
     }
   }
   const status = drifted.length ? 'drift_blocked' : jobId ? 'verified_stopped' : 'staged';
-  const reviewRevision = status === 'verified_stopped' ? stageReviewRevision(files, changes) : undefined;
+  const reviewRevision = includeReviewRevision && status === 'verified_stopped' ? stageReviewRevision(files, changes) : undefined;
   return { ...identity, status, updated, missing, drifted, ...(reviewRevision && { review_revision: reviewRevision }) };
 }
 

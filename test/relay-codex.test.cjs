@@ -124,7 +124,7 @@ test('Windows Codex write start links the staged fixture and deduplicates before
     const stages = new StagedRelayWorkspaces();
     assert.deepEqual((await stages.list(root)).stages, [{ stage_id: stageId, status: 'attached', job_id: jobId }]);
     const reviewed = await eventually(async () => {
-      const result = await stages.inspect(root, stageId);
+      const result = await stages.inspect(root, stageId, jobId);
       return result.status === 'verified_stopped' && result;
     });
     assert.deepEqual(reviewed.updated, ['owned.txt']);
