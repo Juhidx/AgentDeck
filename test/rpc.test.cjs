@@ -28,6 +28,9 @@ test('sidebar requests use a discriminator and validate payloads before dispatch
   const review = { type: 'relay:review', jobId: cancel.jobId, reviewId: 'e'.repeat(16) };
   assert.deepEqual(parseWebviewMessage(review), review);
   assert.equal(parseWebviewMessage({ ...review, stageId: 'f'.repeat(16) }), undefined);
+  const apply = { ...review, type: 'relay:apply' };
+  assert.deepEqual(parseWebviewMessage(apply), apply);
+  assert.equal(parseWebviewMessage({ ...apply, deleteFiles: ['old.txt'] }), undefined);
   for (const update of [{ provider: 'constructor' }, { sessionId: 'private/path' }, { lastOccurredAt: 'recently' }]) {
     assert.equal(parseWebviewMessage({ ...dismiss, ...update }), undefined);
   }

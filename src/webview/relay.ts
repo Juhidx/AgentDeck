@@ -1,6 +1,6 @@
 import { PROVIDER_CATALOG } from '../shared/providers.js';
 import type { DurableJobSummary, RelayJobStatus, RelayQuiescence } from '../shared/relay.js';
-import type { RelayCancelResult, RelayJobsUpdate, RelayReviewResult, RelaySidebarJob } from '../shared/rpc.js';
+import type { RelayApplyResult, RelayCancelResult, RelayJobsUpdate, RelayReviewResult, RelaySidebarJob, WebviewToExtension } from '../shared/rpc.js';
 import { durationLabel, element, type PostMessage } from './dom.js';
 import { keyed, patch } from './patch.js';
 
@@ -21,6 +21,15 @@ const reviewMessages: Record<RelayReviewResult['outcome'], string> = {
   unchanged: 'There are no staged changes to review.',
 };
 
+const applyMessages: Record<RelayApplyResult['outcome'], string> = {
+  applied: 'Relay changes applied.', dismissed: '', unavailable: 'This Relay stage is unavailable to apply.',
+  failed: 'Could not apply the Relay stage.', unchanged: 'There are no staged changes to apply.',
+  review_changed: 'The stage changed during confirmation. Review it again before applying.',
+  drift_blocked: 'An original file changed after staging. Relay preserved the staged changes.',
+  rolled_back: 'Relay could not apply all changes and rolled back the operation.',
+  recovery_required: 'An interrupted apply must be recovered before continuing.',
+};
+
 export class RelayPanel {
   private readonly feedback = element('relay-feedback', HTMLElement);
   private readonly list = element('relay-jobs', HTMLElement);
@@ -37,7 +46,7 @@ export class RelayPanel {
     }, 1000);
   }
 
-  handle(message: RelayJobsUpdate | RelayCancelResult | RelayReviewResult): void {
+  handle(message: RelayJobsUpdate | RelayCancelResult | RelayReviewResult | RelayApplyResult): void {
     if (message.type === 'relay:cancelResult') {
       if (!this.pending.delete(message.jobId)) return;
       this.feedback.textContent = message.outcome === 'requested' ? 'Cancellation requested.' :
@@ -45,6 +54,9 @@ export class RelayPanel {
     } else if (message.type === 'relay:reviewResult') {
       if (!this.pending.delete(message.jobId)) return;
       this.feedback.textContent = reviewMessages[message.outcome];
+    } else if (message.type === 'relay:applyResult') {
+      if (!this.pending.delete(message.jobId)) return;
+      this.feedback.textContent = applyMessages[message.outcome];
     } else {
       const status = element('relay-status', HTMLElement);
       this.jobs = message.status === 'available' ? message.jobs : [];
@@ -61,29 +73,36 @@ export class RelayPanel {
     patch(this.list, this.jobs.map(job => {
       const card = renderJob(job, now);
       const { cancelId, reviewId } = job;
-      const action = cancelId ? { type: 'relay:cancel', jobId: job.jobId, cancelId } as const :
-        reviewId ? { type: 'relay:review', jobId: job.jobId, reviewId } as const : undefined;
-      if (action) {
-        const button = document.createElement('button');
-        const cancel = action.type === 'relay:cancel';
-        const label = cancel ? 'Cancel' : 'Review Diff';
-        button.type = 'button';
-        button.className = cancel ? 'relay-cancel' : 'relay-review';
-        button.dataset.focusId = `${button.className}-${job.jobId}`;
-        button.textContent = label;
-        button.setAttribute('aria-label', `${cancel ? 'Cancel' : 'Review diff for'} ${PROVIDER_CATALOG[job.provider].name} Relay job ${job.jobId}`);
-        button.setAttribute('aria-disabled', String(this.pending.has(job.jobId)));
-        button.onclick = () => {
-          if (this.pending.has(job.jobId)) return;
-          this.pending.add(job.jobId);
-          this.feedback.textContent = '';
-          this.render();
-          this.post(action);
-        };
-        card.append(button);
+      if (cancelId) {
+        card.append(this.actionButton(job, 'Cancel', { type: 'relay:cancel', jobId: job.jobId, cancelId }));
+      }
+      if (reviewId) {
+        card.append(
+          this.actionButton(job, 'Review Diff', { type: 'relay:review', jobId: job.jobId, reviewId }),
+          this.actionButton(job, 'Apply Changes', { type: 'relay:apply', jobId: job.jobId, reviewId }),
+        );
       }
       return card;
     }));
+  }
+
+  private actionButton(job: RelaySidebarJob, label: string,
+    action: Extract<WebviewToExtension, { type: 'relay:cancel' | 'relay:review' | 'relay:apply' }>) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = action.type.replace(':', '-');
+    button.dataset.focusId = `${button.className}-${job.jobId}`;
+    button.textContent = label;
+    button.setAttribute('aria-label', `${label} for ${PROVIDER_CATALOG[job.provider].name} Relay job ${job.jobId}`);
+    button.setAttribute('aria-disabled', String(this.pending.has(job.jobId)));
+    button.onclick = () => {
+      if (this.pending.has(job.jobId)) return;
+      this.pending.add(job.jobId);
+      this.feedback.textContent = '';
+      this.render();
+      this.post(action);
+    };
+    return button;
   }
 }
 

@@ -148,7 +148,14 @@ test('Windows Codex write start links the staged fixture and deduplicates before
     assert.equal((await stages.apply(root, stageId)).status, 'drift_blocked');
     assert.equal(await readFile(target, 'utf8'), 'changed after staging');
     await writeFile(target, 'original');
-    const applied = await stages.apply(root, stageId);
+    const approval = { jobId, reviewRevision: reviewed.review_revision };
+    assert.match(approval.reviewRevision, /^[a-f0-9]{64}$/);
+    await writeFile(stageFile, 'edit made while confirming');
+    const changedReview = await stages.apply(root, stageId, [], approval);
+    assert.equal(changedReview.reason, 'review_changed');
+    assert.equal(await readFile(target, 'utf8'), 'original');
+    await writeFile(stageFile, 'staged edit');
+    const applied = await stages.apply(root, stageId, [], approval);
     assert.equal(applied.status, 'applied');
     assert.equal(await readFile(target, 'utf8'), 'staged edit');
 

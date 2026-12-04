@@ -40,7 +40,7 @@ export type WebviewToExtension =
   | { type: 'tab:select'; tab: SidebarTab }
   | { type: 'alerts:saveSettings'; settings: Partial<AlertSettings> }
   | { type: 'relay:cancel'; jobId: string; cancelId: string }
-  | { type: 'relay:review'; jobId: string; reviewId: string }
+  | { type: 'relay:review' | 'relay:apply'; jobId: string; reviewId: string }
   | LiveDismissRequest
   | AccountPanelRequest;
 
@@ -80,6 +80,13 @@ export interface RelayReviewResult {
   outcome: 'opened' | 'dismissed' | 'unavailable' | 'failed' | 'unsupported_content' | 'unchanged';
 }
 
+export interface RelayApplyResult {
+  type: 'relay:applyResult';
+  jobId: string;
+  outcome: 'applied' | 'dismissed' | 'unavailable' | 'failed' | 'unchanged' | 'review_changed' |
+    'drift_blocked' | 'rolled_back' | 'recovery_required';
+}
+
 export type AccountPanelMessage =
   | ({ type: 'accounts:details'; provider: MultiAccountProvider; requestId: string } & (
     { status: 'available'; accounts: AccountSummary[]; backups: AccountBackupSummary[];
@@ -106,6 +113,7 @@ export type ExtensionToWebview =
   | RelayJobsUpdate
   | RelayCancelResult
   | RelayReviewResult
+  | RelayApplyResult
   | AccountPanelMessage
   | UiFeedback<'quotas' | 'copilot'>;
 
@@ -130,7 +138,8 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
       if (jobId && cancelId && Object.keys(value).length === 3) return { type: value.type, jobId, cancelId };
       return;
     }
-    case 'relay:review': {
+    case 'relay:review':
+    case 'relay:apply': {
       const jobId = relayJobIdentifier(value.jobId);
       const reviewId = relayJobIdentifier(value.reviewId);
       if (jobId && reviewId && Object.keys(value).length === 3) return { type: value.type, jobId, reviewId };

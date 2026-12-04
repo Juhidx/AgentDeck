@@ -10,7 +10,8 @@ import { LockBusyError, withFileLock } from '../locks';
 import { fileRecord, maxStageFiles, maxStagePathBytes, readScopedFile, sameFingerprint, stageDigestPattern,
   type StagedFile } from './stage-files';
 import { StageStopVerifier } from './stage-quiescence';
-import { applyStageTransaction, readStageJournal, recoverStageTransaction } from './stage-transaction';
+import { applyStageTransaction, readStageJournal, recoverStageTransaction, stageReviewRevision,
+  type StageChange } from './stage-transaction';
 import { canonicalDirectory, jobDirectory } from './workspace-paths';
 
 interface StageManifest {
@@ -190,7 +191,8 @@ export class StagedRelayWorkspaces {
     }, lockOptions);
   }
 
-  async apply(workspace: string, stageId: string, deleteFiles: readonly string[] = []) {
+  async apply(workspace: string, stageId: string, deleteFiles: readonly string[] = [],
+    approval?: { jobId: string; reviewRevision: string }) {
     const deletes = deleteFiles.length ? normalizeStageScope(deleteFiles) : [];
     return this.withLinkedStage(workspace, stageId, { waitMs: 0, verifyOwnerIdentity: false }, async ({ root, store, directory, id, files, jobStatus }) => {
       if (jobStatus === 'runner_lost') return { status: 'blocked', reason: 'runner_lost' };
@@ -199,8 +201,8 @@ export class StagedRelayWorkspaces {
       }
       await assertUnclaimed(store, [], id);
       const staged = await checkedStageDirectory(directory, files);
-      return applyStageTransaction(root, directory, staged, files, deletes);
-    });
+      return applyStageTransaction(root, directory, staged, files, deletes, approval?.reviewRevision);
+    }, approval?.jobId);
   }
 
   async recover(workspace: string, stageId: string) {
@@ -248,16 +250,19 @@ async function inspectFiles(root: string, directory: string, id: string, files: 
   const drifted: string[] = [];
   const updated: string[] = [];
   const missing: string[] = [];
-  for (const baseline of files) {
+  const changes: StageChange[] = [];
+  for (const [index, baseline] of files.entries()) {
     const { path } = baseline;
     if (!await matchesOriginal(root, baseline)) drifted.push(path);
     const stagedFile = fileRecord(path, await readScopedFile(staged, path));
     if (!sameFingerprint(stagedFile, baseline)) {
       (stagedFile.hash === null ? missing : updated).push(path);
+      changes.push({ index, next: { hash: stagedFile.hash, mode: stagedFile.mode } });
     }
   }
   const status = drifted.length ? 'drift_blocked' : jobId ? 'verified_stopped' : 'staged';
-  return { ...identity, status, updated, missing, drifted };
+  const reviewRevision = status === 'verified_stopped' ? stageReviewRevision(files, changes) : undefined;
+  return { ...identity, status, updated, missing, drifted, ...(reviewRevision && { review_revision: reviewRevision }) };
 }
 
 async function abandonStage(store: string, directory: string, id: string) {

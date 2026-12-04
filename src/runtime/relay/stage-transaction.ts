@@ -7,7 +7,7 @@ import { fileRecord, readScopedFile, sameFingerprint, scopedTarget, stageDigestP
   type StageFingerprint, type StagedFile } from './stage-files';
 import { jobDirectory } from './workspace-paths';
 
-interface Change {
+export interface StageChange {
   index: number;
   next: StageFingerprint;
 }
@@ -17,16 +17,20 @@ interface Journal {
   scopeHash: string;
   state: 'applying' | 'applied' | 'rolled_back';
   started: number;
-  changes: Change[];
+  changes: StageChange[];
 }
 
 const transactionName = 'transaction';
 const journalName = 'journal.json';
 const transientTransaction = /^\.(?:transaction-[a-zA-Z0-9]{6}|rolled-back-[a-f0-9]{16})$/;
 
+export function stageReviewRevision(files: readonly StagedFile[], changes: readonly StageChange[]): string {
+  return hash(json([files, changes]));
+}
+
 /** Call while holding the project claims lock and the verified worker's runner lock. */
 export async function applyStageTransaction(root: string, directory: string, staged: string, files: StagedFile[],
-  deleteFiles: readonly string[]) {
+  deleteFiles: readonly string[], reviewRevision?: string) {
   const previous = await readStageJournal(directory, files);
   if (previous?.state === 'applied') return { status: 'applied', already_applied: true };
   if (previous?.state === 'applying') return { status: 'blocked', reason: 'recovery_required' };
@@ -42,7 +46,7 @@ export async function applyStageTransaction(root: string, directory: string, sta
   let published = false;
   try {
     const deletes = new Set(deleteFiles);
-    const changes: Change[] = [];
+    const changes: StageChange[] = [];
     for (const [index, baseline] of files.entries()) {
       const { path } = baseline;
       const original = await readScopedFile(root, path);
@@ -64,6 +68,9 @@ export async function applyStageTransaction(root: string, directory: string, sta
       changes.push({ index, next: { hash: next.hash, mode: next.mode } });
     }
 
+    if (reviewRevision !== undefined && reviewRevision !== stageReviewRevision(files, changes)) {
+      return { status: 'blocked', reason: 'review_changed' };
+    }
     const journal: Journal = { version: 1, scopeHash: hash(json(files)), state: 'applying', started: 0, changes };
     await writeJournal(pending, journal);
     await renameWithRetry(pending, transaction);
@@ -98,7 +105,7 @@ export async function recoverStageTransaction(root: string, directory: string, f
   const journal = await readStageJournal(directory, files);
   if (!journal || journal.state !== 'applying') return { status: journal?.state ?? 'no_transaction' };
   const transaction = join(directory, transactionName);
-  const restore: Change[] = [];
+  const restore: StageChange[] = [];
   try {
     // Validate all affected paths and backups before replacing any original.
     for (const change of journal.changes.slice(0, journal.started)) {

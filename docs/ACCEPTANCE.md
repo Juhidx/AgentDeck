@@ -160,6 +160,11 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   extra staged file prevents changes. Inject a mid-apply failure and verify
   rollback. Verify that recovery preserves interrupted journals and refuses
   to overwrite an original that has changed since the attempted apply.
+- **Relay sidebar apply**: List the original workspace and exact files to
+  write or delete in an editor confirmation. Declining or moving the Fleet
+  pointer before confirming leaves originals untouched. Freeze and compare
+  the confirmed revision before publishing the apply transaction. Reject a
+  modified stage and require another confirmation.
 - **Stage tool registration**: All five Relay routes list `crew_job_status`,
   `crew_job_apply`, `crew_job_abandon`, and `crew_job_recover`. Verify
   that live workers cannot invoke mutations, stage recovery and worker

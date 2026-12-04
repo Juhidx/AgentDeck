@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import { errorCode } from '../runtime/files';
 import { StagedRelayWorkspaces } from '../runtime/relay/staged-workspaces';
-import type { RelayReviewResult } from '../shared/rpc';
+import type { RelayApplyResult, RelayReviewResult } from '../shared/rpc';
 
 interface ReviewTarget {
   workspace: string;
@@ -19,7 +19,7 @@ export class RelayReview implements vscode.Disposable {
   private disposed = false;
 
   constructor(
-    private readonly stages: Pick<StagedRelayWorkspaces, 'inspect' | 'reviewFile'> = new StagedRelayWorkspaces(),
+    private readonly stages: Pick<StagedRelayWorkspaces, 'inspect' | 'reviewFile' | 'apply'> = new StagedRelayWorkspaces(),
     private readonly chooseFile = (paths: string[], title: string) =>
       vscode.window.showQuickPick(paths, { title, placeHolder: 'Choose a changed file' }),
   ) {}
@@ -49,6 +49,38 @@ export class RelayReview implements vscode.Disposable {
         default:
           return 'unavailable';
       }
+    } catch (error) {
+      return errorCode(error) === 'ENOENT' ? 'unavailable' : 'failed';
+    } finally {
+      this.reviewing = false;
+    }
+  }
+
+  async apply(resolveTarget: () => Promise<ReviewTarget | undefined>): Promise<RelayApplyResult['outcome']> {
+    if (this.reviewing || this.disposed) return 'unavailable';
+    this.reviewing = true;
+    try {
+      const target = await resolveTarget();
+      if (!target) return 'unavailable';
+      const { workspace, stageId, jobId } = target;
+      const stage = await this.stages.inspect(workspace, stageId, jobId);
+      if (stage.status === 'applied' || stage.status === 'drift_blocked') return stage.status;
+      if (stage.status === 'interrupted') return 'recovery_required';
+      if (stage.status !== 'verified_stopped' || !stage.review_revision) return 'unavailable';
+      const paths = [...stage.updated.map(path => `Write ${path}`), ...stage.missing.map(path => `Delete ${path}`)];
+      if (!paths.length) return 'unchanged';
+      const confirm = 'Apply Changes';
+      const answer = await vscode.window.showWarningMessage('Apply these Relay changes to the original workspace?',
+        { modal: true, detail: [workspace, '', ...paths].join('\n') }, confirm);
+      if (answer !== confirm) return 'dismissed';
+      if (this.disposed || !await resolveTarget()) return 'unavailable';
+      const result = await this.stages.apply(workspace, stageId, stage.missing, { jobId, reviewRevision: stage.review_revision });
+      if (result.status === 'applied' || result.status === 'drift_blocked' || result.status === 'rolled_back') return result.status;
+      if (result.status === 'interrupted' || ('reason' in result && result.reason === 'recovery_required')) return 'recovery_required';
+      if ('reason' in result && (result.reason === 'review_changed' || result.reason === 'deletion_review_required')) {
+        return 'review_changed';
+      }
+      return result.status === 'blocked' ? 'unavailable' : 'failed';
     } catch (error) {
       return errorCode(error) === 'ENOENT' ? 'unavailable' : 'failed';
     } finally {

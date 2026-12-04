@@ -53,6 +53,32 @@ test('Relay review opens read-only snapshots and rechecks the target after file 
   assert.equal(provider.provideTextDocumentContent(after), undefined);
 });
 
+test('Relay apply confirms exact deletions and passes the preview revision after rechecking the target', async t => {
+  const target = { stageId: 'a'.repeat(16), jobId: 'b'.repeat(16), workspace: '/private/workspace' };
+  const revision = 'c'.repeat(64);
+  let answer;
+  const dialogs = [];
+  const writes = [];
+  const { RelayReview } = loadExtensionModule(t, 'relay-review', {
+    window: { async showWarningMessage(...args) { dialogs.push(args); return answer; } },
+  });
+  const review = new RelayReview({
+    async inspect() { return { status: 'verified_stopped', updated: ['new.txt'], missing: ['old.txt'], review_revision: revision }; },
+    async apply(...args) { writes.push(args); return { status: 'blocked', reason: 'review_changed' }; },
+  });
+  t.after(() => review.dispose());
+  assert.equal(await review.apply(async () => target), 'dismissed');
+  assert.equal(dialogs[0][1].modal, true);
+  assert.equal(dialogs[0][1].detail, '/private/workspace\n\nWrite new.txt\nDelete old.txt');
+  assert.deepEqual(writes, []);
+  answer = 'Apply Changes';
+  let resolutions = 0;
+  assert.equal(await review.apply(async () => ++resolutions === 1 ? target : undefined), 'unavailable');
+  assert.deepEqual(writes, []);
+  assert.equal(await review.apply(async () => target), 'review_changed');
+  assert.deepEqual(writes, [[target.workspace, target.stageId, ['old.txt'], { jobId: target.jobId, reviewRevision: revision }]]);
+});
+
 test('one workspace listener classifies related settings changes and disposes with the service', t => {
   const changes = new EventEmitter();
   const values = new Map([

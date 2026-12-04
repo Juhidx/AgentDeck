@@ -142,6 +142,10 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     const review = await eventually(() => messages.findLast(message =>
       message.type === 'relay:reviewResult' && message.jobId === relayId));
     assert.equal(review.outcome, 'unavailable', 'A synthetic stop report cannot open a stage diff');
+    api.sendRequest({ type: 'relay:apply', jobId: relayId, reviewId: stopped.reviewId });
+    const apply = await eventually(() => messages.findLast(message =>
+      message.type === 'relay:applyResult' && message.jobId === relayId));
+    assert.equal(apply.outcome, 'unavailable', 'A synthetic stop report cannot authorize an apply');
     const { RelayReview } = moduleAt(extension, 'extension/relay-review.js');
     const diff = new RelayReview({
       inspect: async () => ({ status: 'verified_stopped', updated: ['example.txt'], missing: [], drifted: [] }),

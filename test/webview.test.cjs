@@ -300,6 +300,10 @@ test('Relay renders empty and unavailable states and updates a job card in place
   assert.deepEqual(requests.at(-1), { type: 'relay:review', jobId: job.jobId, reviewId });
   send({ type: 'relay:reviewResult', jobId: job.jobId, outcome: 'unsupported_content' });
   assert.match(document.getElementById('relay-feedback').textContent, /unsupported encoding/);
+  card.querySelector('.relay-apply').click();
+  assert.deepEqual(requests.at(-1), { type: 'relay:apply', jobId: job.jobId, reviewId });
+  send({ type: 'relay:applyResult', jobId: job.jobId, outcome: 'review_changed' });
+  assert.match(document.getElementById('relay-feedback').textContent, /changed during confirmation/);
   send({ type: 'relay:update', status: 'unavailable' });
   assert.equal(list.children.length, 0);
   assert.equal(status.hidden, false);
