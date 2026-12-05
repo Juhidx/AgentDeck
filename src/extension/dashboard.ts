@@ -108,15 +108,15 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
           .then(outcome => this.post({ type: 'relay:logsResult', jobId: request.jobId, outcome }, view));
         break;
       case 'relay:review':
-        void this.relayReview.open(() => this.activity.relayReviewTarget(request.jobId, request.reviewId))
+        void this.relayReview.open(() => this.activity.relayReviewTarget(request.jobId, request.reviewId, 'review'))
           .then(outcome => this.post({ type: 'relay:reviewResult', jobId: request.jobId, outcome }, view));
         break;
       case 'relay:apply':
-        void this.relayReview.apply(() => this.activity.relayReviewTarget(request.jobId, request.reviewId))
+        void this.relayReview.apply(() => this.activity.relayReviewTarget(request.jobId, request.reviewId, 'apply'))
           .then(outcome => this.post({ type: 'relay:applyResult', jobId: request.jobId, outcome }, view));
         break;
       case 'relay:abandon':
-        void this.relayReview.abandon(() => this.activity.relayReviewTarget(request.jobId, request.reviewId))
+        void this.relayReview.abandon(() => this.activity.relayReviewTarget(request.jobId, request.reviewId, 'abandon'))
           .then(outcome => this.post({ type: 'relay:abandonResult', jobId: request.jobId, outcome }, view));
         break;
       case 'copilot:signIn':

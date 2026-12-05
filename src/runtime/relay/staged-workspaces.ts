@@ -152,7 +152,7 @@ export class StagedRelayWorkspaces {
       }
       if (!jobId) return inspectFiles(root, directory, id, files);
       const reviewed = await this.stop.whileStopped(root, id, jobId,
-        () => inspectFiles(root, directory, id, files, jobId, expectedJobId !== undefined));
+        jobStatus => inspectFiles(root, directory, id, files, jobId, expectedJobId !== undefined && jobStatus !== 'runner_lost'));
       if (reviewed.outcome === 'verified') return reviewed.value;
       return { stage_id: id, status: 'attached', job_id: jobId, reason: reviewed.reason } as const;
     }, lockOptions);

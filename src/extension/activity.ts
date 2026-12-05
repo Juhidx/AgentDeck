@@ -200,12 +200,13 @@ export class ActivityPanel {
     await this.poll();
   }
 
-  async relayReviewTarget(jobId: string, reviewId: string) {
+  async relayReviewTarget(jobId: string, reviewId: string, action: 'review' | 'apply' | 'abandon') {
     const target = this.relayTargets.get(jobId);
     if (!this.watching || !this.showingRelay || !target?.stageId || target.actionId !== reviewId) return;
     const { workspace, provider, startedAt, stageId } = target;
     const [current] = await this.fleet.readRelayEntries({ jobId, workspace, provider });
     if (current?.reviewWorkspace === workspace && current.summary.stageId === stageId &&
+        (action !== 'apply' || current.summary.status !== 'runner_lost') &&
         current.summary.startedAt === startedAt && this.relayTargets.get(jobId)?.actionId === reviewId) {
       return { workspace, stageId, jobId };
     }

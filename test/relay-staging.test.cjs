@@ -319,6 +319,15 @@ test('a detached fixture writes from its linked stage while a rejected launch le
   await writeFile(jobRecord, JSON.stringify({ ...metadata, stage_id: jobId }));
   assert.equal((await inspect()).reason, 'job_unavailable');
   assert.equal((await stages.abandon(workspace, first.stage_id)).status, 'blocked');
+  await writeFile(jobRecord, JSON.stringify({ ...metadata, status: 'runner_lost' }));
+  const recoveredReview = await stages.inspect(workspace, first.stage_id, jobId);
+  assert.equal(recoveredReview.status, 'verified_stopped');
+  assert.deepEqual(recoveredReview.updated, ['target.txt']);
+  assert.equal(recoveredReview.review_revision, undefined);
+  assert.deepEqual(await stages.apply(workspace, first.stage_id), {
+    stage_id: first.stage_id, job_id: jobId, status: 'blocked', reason: 'runner_lost',
+  });
+  assert.equal((await stages.planAbandon(workspace, first.stage_id, jobId)).status, 'ready');
   await writeFile(jobRecord, JSON.stringify(metadata));
 
   await writeFile(original, 'changed after the worker stopped');

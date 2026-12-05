@@ -312,6 +312,10 @@ test('Relay renders empty and unavailable states and updates a job card in place
   assert.deepEqual(requests.at(-1), { type: 'relay:apply', jobId: job.jobId, reviewId });
   send({ type: 'relay:applyResult', jobId: job.jobId, outcome: 'review_changed' });
   assert.match(document.getElementById('relay-feedback').textContent, /changed during confirmation/);
+  send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'runner_lost', reviewId,
+    quiescence: { state: 'verified_stopped', scope: 'job_object' } }] });
+  assert.ok(card.querySelector('.relay-review'));
+  assert.equal(card.querySelector('.relay-apply'), null);
   card.querySelector('.relay-abandon').click();
   assert.deepEqual(requests.at(-1), { type: 'relay:abandon', jobId: job.jobId, reviewId });
   send({ type: 'relay:abandonResult', jobId: job.jobId, outcome: 'abandoned' });
