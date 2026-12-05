@@ -104,29 +104,30 @@ function adoptProfileCycles(cycles: LowQuotaCycle[], history: AlertRecord[], rea
   return changed;
 }
 
-export function routeQuotaReset(id: string, event: QuotaResetEvent, home: string): Promise<AlertRecord> {
-  return routeOnce(id, event, 'quotaReset', home);
+export async function routeQuotaReset(id: string, event: QuotaResetEvent, home: string): Promise<AlertRecord> {
+  return (await routeOnce(id, event, 'quotaReset', home)).alert;
 }
 
-export function routeAutoSwitch(event: AutoSwitchEvent, home: string): Promise<AlertRecord> {
-  return routeOnce(event.switchId, event, 'autoSwitch', home);
+export async function routeAutoSwitch(event: AutoSwitchEvent, home: string): Promise<AlertRecord> {
+  return (await routeOnce(event.switchId, event, 'autoSwitch', home)).alert;
 }
 
-export function routeRelayJob(event: RelayJobEvent, home: string): Promise<AlertRecord> {
-  return routeOnce(relayAlertId(event.jobId, event.status), event, 'relayJob', home);
+export async function routeRelayJob(event: RelayJobEvent, home: string): Promise<AlertRecord | undefined> {
+  const { alert, created } = await routeOnce(relayAlertId(event.jobId, event.status), event, 'relayJob', home);
+  if (created) return alert;
 }
 
 async function routeOnce(id: string, event: QuotaResetEvent | AutoSwitchEvent | RelayJobEvent,
   category: 'quotaReset' | 'autoSwitch' | 'relayJob',
-  home: string): Promise<AlertRecord> {
+  home: string): Promise<{ alert: AlertRecord; created: boolean }> {
   const focused = await hasFocusedEditor(home);
-  return editAlerts(home, async state => {
+  return editAlerts<{ alert: AlertRecord; created: boolean }>(home, async state => {
     const previous = state.history.find(record => record.id === id);
-    if (previous) return { value: previous, changed: false };
+    if (previous) return { value: { alert: previous, created: false }, changed: false };
     const delivery = suppressed(category, state.settings, focused) ?? 'queued';
     const alert: AlertRecord = { id, event, category, delivery };
     state.history.unshift(alert);
-    return { value: alert, changed: true };
+    return { value: { alert, created: true }, changed: true };
   });
 }
 

@@ -49,10 +49,12 @@ test('Relay outcomes deduplicate by job and status and can be claimed only once'
   await updateAlertSettings({ desktopEnabled: true }, home);
   const event = { kind: 'relay.job', provider: 'antigravity', route: 'agy', jobId: '0123456789abcdef',
     status: 'failed', occurredAt: new Date().toISOString() };
-  const [first, second] = await Promise.all([routeRelayJob(event, home), routeRelayJob(event, home)]);
-  assert.equal(first.id, second.id);
+  const routed = await Promise.all([routeRelayJob(event, home), routeRelayJob(event, home)]);
+  const queued = routed.filter(alert => alert?.delivery === 'queued');
+  assert.equal(queued.length, 1);
   assert.deepEqual((await readAlerts(home)).history.map(alert => alert.event), [event]);
-  const claims = await Promise.all([claimAlert(first.id, home), claimAlert(first.id, home)]);
+  const { id } = queued[0];
+  const claims = await Promise.all([claimAlert(id, home), claimAlert(id, home)]);
   assert.equal(claims.filter(Boolean).length, 1);
   await updateAlertSettings({ relayJob: false }, home);
   assert.equal((await routeRelayJob({ ...event, status: 'completed' }, home)).delivery, 'filtered');

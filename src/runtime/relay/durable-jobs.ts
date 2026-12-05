@@ -383,7 +383,7 @@ export class DurableRelayJobs {
         kind: 'relay.job', provider, route: routeForProvider(provider), jobId, status,
         occurredAt: new Date(finishedAt).toISOString(),
       }, this.home);
-      if (alert.delivery === 'queued') await queueDesktopAlert(alert.id, this.home);
+      if (alert?.delivery === 'queued') await queueDesktopAlert(alert.id, this.home);
     } catch {
       // Alert delivery is best-effort once the terminal result is committed.
     }
