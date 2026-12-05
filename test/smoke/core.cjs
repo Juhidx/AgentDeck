@@ -66,13 +66,16 @@ async function verifyRelayRuntime(extension, node, root) {
   const { DurableRelayJobs } = moduleAt(extension, 'runtime/relay/durable-jobs.js');
   const { FleetJobReader } = moduleAt(extension, 'runtime/sources/fleet.js');
   const workspace = join(root, 'extension host Relay fixture');
+  const fleetDirectory = join(root, 'extension host Relay Fleet');
   await mkdir(workspace);
-  const jobs = new DurableRelayJobs();
+  const jobs = new DurableRelayJobs(process.env.AGENTDECK_HOME, fleetDirectory, {
+    ...process.env, FLEET_DIR: fleetDirectory,
+  });
   const jobId = await jobs.submit({
     provider: 'codex', workspace, executable: node,
     args: ['-e', 'console.log("Relay ran outside the extension host");'],
   });
-  const fleet = new FleetJobReader();
+  const fleet = new FleetJobReader(fleetDirectory);
   const finished = await eventually(async () => {
     const [job] = await fleet.readRelayJobs({ workspace, jobId });
     return job?.finishedAt && job;
