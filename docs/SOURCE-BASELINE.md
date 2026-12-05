@@ -138,5 +138,16 @@ Kimi Code's print-mode arguments alongside a Markdown consult profile.
 An isolated probe of Kimi Code 2.9.0 confirmed that print mode exposes a
 prompt argument and an explicit profile selector. Its ACP subcommand
 accepts JSON-RPC on stdin and exposes no profile selector in its command
-options. Kimi Relay execution still needs a verified way to combine private
-prompt delivery with enforceable consult restrictions.
+options.
+
+The Kimi Agent Protocol (KAP) server in Kimi Code 2.9.0 accepted authenticated
+loopback requests for session creation and prompt submission. The native
+fixture verified that an unknown profile fails and a session bound to the
+consult profile offers only Read, Grep, and Glob to the local fixture model.
+The fixture retrieved the completed assistant reply from turn history.
+A project profile with the same name took precedence over the profile in
+the isolated Kimi home. AgentDeck therefore needs to establish the origin of
+the selected profile before sending work into a real workspace. Production
+authentication, durable-worker integration, and hook and plugin isolation remain
+unverified. See the [KAP documentation](https://moonshotai.github.io/kimi-code/en/customization/other-agents.html)
+and [profile precedence](https://moonshotai.github.io/kimi-code/en/customization/agents.html).
