@@ -43,6 +43,8 @@ test('pre-launch stage abandonment releases claims after spawn failure, cancella
   const spawnWithFault = (executable, args, options) => {
     if (args[1] !== 'relay-run') return spawn(executable, args, options);
     assert.equal(args[0], launcherPath(env.AGENTDECK_HOME));
+    assert.equal(args.length, 4);
+    assert.match(options.env.AGENTDECK_RELAY_LAUNCH_TOKEN, /^[a-f0-9-]{36}$/);
     if (fault === 'spawn') throw Object.assign(new Error('Fixture spawn failure'), { code: 'ENOENT' });
     if (fault === 'crash') {
       crashedRunner = spawn(executable, ['-r', preload, ...args], options);

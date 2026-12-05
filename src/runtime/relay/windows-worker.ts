@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
+import { relayLaunchTokenEnv, sanitizedChildEnv } from '../child-environment';
 import { errorCode, hash, object, readBoundedFile, writeAtomically } from '../files';
 import { isProcessId } from '../processes';
 import { WindowsJobSupervisor } from './windows-supervisor';
@@ -58,7 +59,7 @@ export class WindowsWorkerSupervisor implements ProcessSupervisor {
     const tokenHash = hash(request.token);
     const stop = join(request.directory, 'stop');
     const args = [
-      '--job-id', request.jobId, '--token', request.token,
+      '--job-id', request.jobId,
       '--ready-file', ready, '--receipt-file', receipt, '--stop-file', stop,
       '--parent-pid', String(process.pid), '--cwd', request.workspace, '--', request.executable, ...request.args,
     ];
@@ -68,7 +69,8 @@ export class WindowsWorkerSupervisor implements ProcessSupervisor {
       // that exit so it can observe the parent handle, empty its own Job Object, and write proof.
       spawnAttempted = true;
       const child = spawn(executable, args, {
-        cwd: request.workspace, env: request.env, detached: true, windowsHide: true, stdio,
+        cwd: request.workspace, env: { ...sanitizedChildEnv(request.env), [relayLaunchTokenEnv]: request.token },
+        detached: true, windowsHide: true, stdio,
       });
       let exit: { code: number | null } | undefined;
       const completion = new Promise<void>(resolve => {
@@ -110,12 +112,14 @@ export class WindowsWorkerSupervisor implements ProcessSupervisor {
   }
 }
 
-async function readEvidence(path: string, jobId: string, tokenHash: string, pid: number) {
+async function readEvidence(path: string, jobId: string, tokenHash: string, pid: number, kind: 'receipt' | 'ready' = 'receipt') {
   try {
     const { bytes } = await readBoundedFile(path, { maxBytes: 64 * 1024, whole: true, stable: true });
     const evidence = object(JSON.parse(bytes.toString('utf8')));
-    if (evidence?.schema_version === 1 && evidence.job_id === jobId && evidence.supervisor_pid === pid &&
-        typeof evidence.launch_token === 'string' && hash(evidence.launch_token) === tokenHash) return evidence;
+    if (evidence?.schema_version !== 1 || evidence.job_id !== jobId || evidence.supervisor_pid !== pid) return;
+    const evidenceHash = kind === 'ready' ? evidence.launch_token_hash :
+      typeof evidence.launch_token === 'string' && hash(evidence.launch_token);
+    if (evidenceHash === tokenHash) return evidence;
   } catch {
     // Missing or malformed evidence never establishes containment or quiescence.
   }
@@ -132,7 +136,7 @@ function isFileTime(value: unknown): value is string {
 }
 
 async function readLaunch(path: string, jobId: string, tokenHash: string, pid: number): Promise<LaunchEvidence | undefined> {
-  const ready = await readEvidence(path, jobId, tokenHash, pid);
+  const ready = await readEvidence(path, jobId, tokenHash, pid, 'ready');
   if (ready && isNonBreakaway(ready) && isProcessId(ready.worker_pid) &&
       isFileTime(ready.supervisor_started) && isFileTime(ready.worker_started)) {
     return {

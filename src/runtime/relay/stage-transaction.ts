@@ -51,7 +51,7 @@ export async function applyStageTransaction(root: string, directory: string, sta
       const { path } = baseline;
       const original = await readScopedFile(root, path);
       if (!sameFingerprint(fileRecord(path, original), baseline)) return { status: 'drift_blocked', path };
-      const changed = await readScopedFile(staged, path);
+      const changed = await readScopedFile(staged, path, { requireSingleLink: true });
       const next = fileRecord(path, changed);
       const deletion = !!original && !changed;
       if (deletes.has(path) !== deletion) return { status: 'blocked', reason: 'deletion_review_required', path };

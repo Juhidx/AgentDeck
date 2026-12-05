@@ -1,11 +1,35 @@
 const assert = require('node:assert/strict');
 const files = require('node:fs/promises');
-const { chmod, readFile, realpath, rename, writeFile } = files;
+const { chmod, link, readFile, realpath, rename, unlink, writeFile } = files;
 const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { applyStageTransaction, recoverStageTransaction } = require('../dist/runtime/relay/stage-transaction');
 const { StagedRelayWorkspaces } = require('../dist/runtime/relay/staged-workspaces');
 const { createTempHomes } = require('./helpers/fixture.cjs');
+
+test('stage inspection and apply reject hard links and ignore stray claim files', async t => {
+  const { root: fixtureRoot } = await createTempHomes(t, 'AgentDeck stage links ');
+  const root = await realpath(fixtureRoot);
+  const original = join(root, 'target.txt');
+  const other = join(root, 'outside-scope.txt');
+  await writeFile(original, 'original');
+  await writeFile(other, 'outside scope');
+  const stages = new StagedRelayWorkspaces();
+  const stage = await stages.prepare(root, ['target.txt']);
+  const directory = dirname(stage.workspace);
+  const { files: baseline } = JSON.parse(await readFile(join(directory, 'stage.json'), 'utf8'));
+  await writeFile(join(dirname(directory), '0123456789abcdef'), 'stray file');
+  await stages.prepare(root, ['other-target.txt']);
+  await assert.rejects(stages.prepare(root, ['target.txt']), /overlaps active Relay stage/);
+
+  const stagedFile = join(stage.workspace, 'target.txt');
+  await unlink(stagedFile);
+  await link(other, stagedFile);
+  assert.equal((await stages.inspect(root, stage.stage_id)).status, 'scope_rejected');
+  await assert.rejects(applyStageTransaction(root, directory, stage.workspace, baseline, []), /unshared Relay staged file/);
+  assert.equal(await readFile(original, 'utf8'), 'original');
+  assert.equal(await readFile(other, 'utf8'), 'outside scope');
+});
 
 test('stage apply restores earlier replacements after failure and protects interrupted recovery from drift', async t => {
   const { root: fixtureRoot } = await createTempHomes(t, 'AgentDeck apply transaction ');

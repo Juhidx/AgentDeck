@@ -5,6 +5,7 @@ const { once } = require('node:events');
 const { readFile, stat, writeFile } = require('node:fs/promises');
 const { dirname, join } = require('node:path');
 const { test } = require('node:test');
+const { relayLaunchTokenEnv } = require('../dist/runtime/child-environment');
 const { hash } = require('../dist/runtime/files');
 const { installRuntime, launcherPath } = require('../dist/runtime/install');
 const { createTempHomes, eventually, runCli } = require('./helpers/fixture.cjs');
@@ -40,17 +41,17 @@ test('the installed Windows supervisor caches its build and cancels a complete f
       'const { spawn } = require("node:child_process");',
       'const { writeFileSync } = require("node:fs");',
       'const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });',
-      'child.once("spawn", () => writeFileSync(process.argv[2], JSON.stringify({ worker: process.pid, child: child.pid, argument: process.argv[3] })));',
+      'child.once("spawn", () => writeFileSync(process.argv[2], JSON.stringify({ worker: process.pid, child: child.pid, argument: process.argv[3], hasLaunchToken: "AGENTDECK_RELAY_LAUNCH_TOKEN" in process.env })));',
       'setInterval(() => {}, 1000);',
     ].join('\n'));
     const token = randomUUID();
     const jobId = 'c'.repeat(16);
     const argument = 'space " quote and trailing slash \\';
     const supervisor = spawn(compiled.path, [
-      '--job-id', jobId, '--token', token, '--ready-file', ready, '--receipt-file', receipt,
+      '--job-id', jobId, '--ready-file', ready, '--receipt-file', receipt,
       '--stop-file', stop, '--cwd', root, '--parent-pid', String(process.pid),
       '--', process.execPath, script, workerReady, argument,
-    ], { env, windowsHide: true, timeout: 20_000, stdio: ['ignore', 'ignore', 'pipe'] });
+    ], { env: { ...env, [relayLaunchTokenEnv]: token }, windowsHide: true, timeout: 20_000, stdio: ['ignore', 'ignore', 'pipe'] });
     const completion = once(supervisor, 'close');
     let stderr = '';
     supervisor.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
@@ -58,7 +59,9 @@ test('the installed Windows supervisor caches its build and cancels a complete f
       const worker = await eventually(async () => readFile(workerReady, 'utf8').then(JSON.parse).catch(() => undefined));
       const launch = JSON.parse(await readFile(ready, 'utf8'));
       assert.equal(launch.job_id, jobId);
-      assert.equal(launch.launch_token, token);
+      assert.equal(launch.launch_token_hash, hash(token));
+      assert.ok(!JSON.stringify(launch).includes(token));
+      assert.equal(worker.hasLaunchToken, false);
       assert.equal(launch.worker_pid, worker.worker);
       assert.equal(launch.assigned_before_resume, true);
       assert.equal(launch.breakaway_allowed, false);

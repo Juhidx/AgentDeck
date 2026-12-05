@@ -11,7 +11,7 @@ import { isRelayProvider, maxRelayPromptBytes, routeForProvider, type RelayModel
 import { queueDesktopAlert } from '../alerts/desktop';
 import { routeRelayJob } from '../alerts/router';
 import { recursiveCleanup } from '../artifact-cleanup';
-import { runtimeChildEnv } from '../child-environment';
+import { relayLaunchTokenEnv, runtimeChildEnv } from '../child-environment';
 import { errorCode, hash, json, object, readBoundedFile, RuntimeError, writeAtomically } from '../files';
 import { installedRuntime, launcherPath } from '../install';
 import { LockBusyError, withFileLock } from '../locks';
@@ -261,8 +261,9 @@ export class DurableRelayJobs {
     }
 
     try {
-      const child = spawn(runner.node, [runner.script, 'relay-run', workspace, jobId, token], {
-        cwd: workspace, env: runtimeChildEnv(this.home, this.env), detached: true, stdio: 'ignore', windowsHide: true,
+      const child = spawn(runner.node, [runner.script, 'relay-run', workspace, jobId], {
+        cwd: workspace, env: { ...runtimeChildEnv(this.home, this.env), [relayLaunchTokenEnv]: token },
+        detached: true, stdio: 'ignore', windowsHide: true,
       });
       await once(child, 'spawn');
       child.unref();

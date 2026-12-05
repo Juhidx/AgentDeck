@@ -1,5 +1,6 @@
 import { print } from './output';
 import { cliAccountVaults, runAccounts } from './accounts';
+import { relayLaunchTokenEnv } from '../child-environment';
 
 // Commands return false for invalid arguments. Operational failures reach the CLI error handler.
 export type CliCommand = (options: string[]) => Promise<void | false>;
@@ -53,8 +54,10 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
     return runRelayCommand(options);
   }],
   ['relay-run', async options => {
-    const [workspace, jobId, token] = options;
-    if (options.length !== 3 || !workspace || !jobId || !token) return false;
+    const [workspace, jobId] = options;
+    const token = process.env[relayLaunchTokenEnv];
+    delete process.env[relayLaunchTokenEnv];
+    if (options.length !== 2 || !workspace || !jobId || !token) return false;
     const { DurableRelayJobs } = require('../relay/durable-jobs') as typeof import('../relay/durable-jobs');
     await new DurableRelayJobs().run(workspace, jobId, token);
   }],

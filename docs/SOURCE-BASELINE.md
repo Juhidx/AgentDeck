@@ -63,9 +63,12 @@ resolves the standalone Windows or native npm executable directly.
 
 When reusing upstream code or vendored dependencies, preserve each project's full license text and copyright notice in the repository, VSIX, runtime tarball, and staged `~/.agentdeck/runtime/releases/<sha256>/` bundles (`LICENSE` + `THIRD-PARTY-NOTICES.md`). Carry over applicable Frenemy third-party notices and check media rights before including any assets.
 
-The Windows Job Object helper in `src/runtime/relay/native/` matches
-`tools/windows-job-supervisor.cs` in the modified installation byte for byte.
-Its source and upstream MIT license ship together in both
+The Windows Job Object helper in `src/runtime/relay/native/` is derived from
+`tools/windows-job-supervisor.cs` in the modified installation. AgentDeck passes
+the launch token in a dedicated environment variable, clears it before launching
+the worker, and records only its hash in the ready file. The final stop receipt
+retains the token so recovery can verify it against the recorded hash. Its
+source and upstream MIT license ship together in both
 packages and installed releases. AgentDeck compiles it on demand through
 `agentdeck runtime prepare-supervisor` and caches it by build hash.
 On Windows the runtime starts the supervisor outside Node's default child Job

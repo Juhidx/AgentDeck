@@ -32,6 +32,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 
@@ -530,7 +531,10 @@ namespace FrenemyWinJobSupervisor
         private static int Main(string[] args)
         {
             string jobId = null;
-            string token = null;
+            const string tokenVariable = "AGENTDECK_RELAY_LAUNCH_TOKEN";
+            string token = Environment.GetEnvironmentVariable(tokenVariable);
+            // CreateProcessW inherits this process's environment.
+            Environment.SetEnvironmentVariable(tokenVariable, null);
             string readyFile = null;
             string receiptFile = null;
             string stopFile = null;
@@ -547,7 +551,6 @@ namespace FrenemyWinJobSupervisor
                     break;
                 }
                 if (a == "--job-id" && i + 1 < args.Length) jobId = args[++i];
-                else if (a == "--token" && i + 1 < args.Length) token = args[++i];
                 else if (a == "--ready-file" && i + 1 < args.Length) readyFile = args[++i];
                 else if (a == "--receipt-file" && i + 1 < args.Length) receiptFile = args[++i];
                 else if (a == "--stop-file" && i + 1 < args.Length) stopFile = args[++i];
@@ -559,7 +562,7 @@ namespace FrenemyWinJobSupervisor
                 || string.IsNullOrEmpty(readyFile) || string.IsNullOrEmpty(receiptFile)
                 || string.IsNullOrEmpty(stopFile) || sepIdx < 0 || sepIdx + 1 >= args.Length)
             {
-                Console.Error.WriteLine("usage: windows-job-supervisor --job-id ID --token TOKEN --ready-file F --receipt-file F --stop-file F [--parent-pid PID] [--cwd DIR] -- EXE [ARGS...]");
+                Console.Error.WriteLine("usage: windows-job-supervisor --job-id ID --ready-file F --receipt-file F --stop-file F [--parent-pid PID] [--cwd DIR] -- EXE [ARGS...]");
                 return EXIT_USAGE;
             }
 
@@ -767,10 +770,16 @@ namespace FrenemyWinJobSupervisor
                 }
 
                 // 4. Persist ready-file atomically BEFORE resuming worker main thread.
+                string tokenHash;
+                using (SHA256 sha256 = SHA256.Create())
+                {
+                    tokenHash = BitConverter.ToString(sha256.ComputeHash(Encoding.UTF8.GetBytes(token)))
+                        .Replace("-", "").ToLowerInvariant();
+                }
                 string readyJson = "{\n"
                     + "  \"schema_version\": 1,\n"
                     + "  \"job_id\": " + JsonEscape(jobId) + ",\n"
-                    + "  \"launch_token\": " + JsonEscape(token) + ",\n"
+                    + "  \"launch_token_hash\": " + JsonEscape(tokenHash) + ",\n"
                     + "  \"supervisor_pid\": " + selfPid + ",\n"
                     + "  \"supervisor_started\": " + JsonEscape(selfStarted) + ",\n"
                     + "  \"worker_pid\": " + workerPid + ",\n"

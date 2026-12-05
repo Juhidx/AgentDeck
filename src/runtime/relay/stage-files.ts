@@ -23,7 +23,7 @@ export async function scopedTarget(root: string, path: string): Promise<string> 
   return join(parent, parts.at(-1)!);
 }
 
-export async function readScopedFile(root: string, path: string) {
+export async function readScopedFile(root: string, path: string, { requireSingleLink = false } = {}) {
   let target: string;
   try {
     target = await scopedTarget(root, path);
@@ -33,7 +33,14 @@ export async function readScopedFile(root: string, path: string) {
     return;
   }
   if (relative(target, await realpath(target)) !== '') throw new RuntimeError('Relay stage files must remain inside their workspace.');
-  const { bytes, info } = await readBoundedFile(target, { maxBytes: maxStageFileBytes, whole: true, stable: true });
+  const { bytes, info } = await readBoundedFile(target, {
+    maxBytes: maxStageFileBytes,
+    whole: true,
+    stable: true,
+    validate: file => {
+      if (requireSingleLink && file.nlink !== 1) throw new RuntimeError('Expected an unshared Relay staged file.');
+    },
+  });
   return { bytes, mode: info.mode & 0o777 };
 }
 

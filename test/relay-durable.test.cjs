@@ -123,8 +123,8 @@ test('Windows Relay recovery requires a matching native receipt after the fixtur
     }));
 
     const runtime = join(env.AGENTDECK_HOME, 'runtime', 'releases', install.release, 'dist', 'runtime', 'cli.js');
-    const runner = spawn(process.execPath, [runtime, 'relay-run', workspace, jobId, token],
-      { cwd: workspace, env, stdio: 'ignore', windowsHide: true, detached: true });
+    const runner = spawn(process.execPath, [runtime, 'relay-run', workspace, jobId],
+      { cwd: workspace, env: { ...env, AGENTDECK_RELAY_LAUNCH_TOKEN: token }, stdio: 'ignore', windowsHide: true, detached: true });
     const runnerExit = once(runner, 'exit');
     const readJson = async path => JSON.parse(await readFile(path, 'utf8').catch(error => {
       if (error.code === 'ENOENT') return 'null';
@@ -168,6 +168,9 @@ test('Windows Relay recovery requires a matching native receipt after the fixtur
     await unlink(receiptPath);
     await expectBlocked();
     await writeFile(receiptPath, 'invalid JSON');
+    await expectBlocked();
+    const { launch_token, ...receiptFacts } = receipt;
+    await writeFile(receiptPath, JSON.stringify({ ...receiptFacts, launch_token_hash: active.worker.windows_launch.launch_token_hash }));
     await expectBlocked();
     for (const mismatch of [
       { launch_token: randomUUID() }, { supervisor_started: '1' }, { process_ids_in_list: 1 }, { breakaway_allowed: true },

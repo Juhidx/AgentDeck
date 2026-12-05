@@ -166,7 +166,7 @@ export class StagedRelayWorkspaces {
       if (!baseline) return { status: 'unavailable' } as const;
       const staged = await checkedStageDirectory(directory, files);
       const original = await readScopedFile(root, path);
-      const changed = await readScopedFile(staged, path);
+      const changed = await readScopedFile(staged, path, { requireSingleLink: true });
       if (sameFingerprint(baseline, fileRecord(path, changed))) return { status: 'unchanged' } as const;
       const before = reviewText(original?.bytes);
       const after = reviewText(changed?.bytes);
@@ -270,7 +270,7 @@ async function inspectFiles(root: string, directory: string, id: string, files: 
   for (const [index, baseline] of files.entries()) {
     const { path } = baseline;
     if (!await matchesOriginal(root, baseline)) drifted.push(path);
-    const stagedFile = fileRecord(path, await readScopedFile(staged, path));
+    const stagedFile = fileRecord(path, await readScopedFile(staged, path, { requireSingleLink: true }));
     if (!sameFingerprint(stagedFile, baseline)) {
       (stagedFile.hash === null ? missing : updated).push(path);
       if (includeReviewRevision) changes.push({ index, next: { hash: stagedFile.hash, mode: stagedFile.mode } });
@@ -343,7 +343,7 @@ function pathKey(path: string) {
 async function assertUnclaimed(store: string, paths: string[], skip?: string) {
   for (const entry of await localDirectory(store)) {
     const id = relayJobIdentifier(entry.name);
-    if (!id || id === skip) continue;
+    if (!id || id === skip || !entry.isDirectory()) continue;
     const directory = await jobDirectory(store, [id], false);
     const { files } = await readManifest(directory, id);
     const journal = await readStageJournal(directory, files);
@@ -391,7 +391,11 @@ async function withinScope(root: string, prefix: string, paths: string[]): Promi
   const directory = prefix ? await jobDirectory(root, prefix.split('/'), false) : root;
   for (const entry of await localDirectory(directory)) {
     const path = prefix ? `${prefix}/${entry.name}` : entry.name;
-    if (entry.isFile() && paths.includes(path)) continue;
+    if (entry.isFile() && paths.includes(path)) {
+      const info = await lstat(join(directory, entry.name));
+      if (!info.isFile() || info.nlink !== 1) return false;
+      continue;
+    }
     if (!entry.isDirectory() || !paths.some(file => file.startsWith(`${path}/`)) ||
         !await withinScope(root, path, paths)) return false;
   }
