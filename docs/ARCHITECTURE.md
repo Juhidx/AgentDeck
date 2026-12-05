@@ -117,6 +117,13 @@ AgentDeck uses idiomatic, extensible TypeScript OOP for all multi-provider subsy
 - **Lazy heavy imports on hot paths**: Adapters must lazy-load heavy optional dependencies (such as `smol-toml`, alert delivery, or network clients) inside the methods that use them — never at module top level — so hook dispatch stays under the `<150ms` budget.
 - **Pure shared domain**: Keep `src/shared/` as plain TypeScript interfaces, discriminated unions, and pure helper functions (no ceremonial getter/setter wrapper classes around JSON payloads).
 
+Relay's provider registry supplies the same adapter contract to stdio, the
+durable runner, and registration migration. The adapter validates overrides
+before building native CLI arguments and can contribute tools through the stdio
+tool interface. The process supervisor supplies its exit proof and staged-write
+capability. Currently the Windows Job Object supervisor authorizes attached
+stage operations after receipt verification.
+
 ---
 
 ## 3. Current-vs-Target Module Map & Canonical Contracts

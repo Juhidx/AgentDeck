@@ -5,7 +5,7 @@ const { test } = require('node:test');
 const { installRuntime } = require('../dist/runtime/install');
 const { RelayConsultSlots, RelayConsultTool } = require('../dist/runtime/relay/consult');
 const { RelayCancelTool, RelayStartTool, RelayWriteStartTool } = require('../dist/runtime/relay/job-tools');
-const { CodexRelayAdapter } = require('../dist/runtime/relay/provider-adapters');
+const { CodexRelayAdapter } = require('../dist/runtime/relay/providers/codex');
 const { DurableRelayJobs } = require('../dist/runtime/relay/durable-jobs');
 const { RelayStatusTool } = require('../dist/runtime/relay/status');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
@@ -256,7 +256,7 @@ test('Codex Relay deduplicates fixture launches and scopes cancellation and resu
   await writeFile(submitter, [
     `const { DurableRelayJobs } = require(${JSON.stringify(join(runtime, 'durable-jobs.js'))});`,
     `const { RelayStartTool } = require(${JSON.stringify(join(runtime, 'job-tools.js'))});`,
-    `const { CodexRelayAdapter } = require(${JSON.stringify(join(runtime, 'provider-adapters.js'))});`,
+    `const { CodexRelayAdapter } = require(${JSON.stringify(join(runtime, 'providers', 'codex.js'))});`,
     'const [workspace, key] = process.argv.slice(2);',
     'const prompt = require("node:fs").readFileSync(0, "utf8");',
     'const start = new RelayStartTool("codex", new CodexRelayAdapter(async () => process.execPath), new DurableRelayJobs());',

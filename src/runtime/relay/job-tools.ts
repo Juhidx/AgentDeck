@@ -2,7 +2,7 @@ import { eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/ev
 import { maxRelayPromptBytes, relayModelPattern, type RelayProvider, type RelayRoute } from '../../shared/relay';
 import { object, RuntimeError } from '../files';
 import { DurableRelayJobs, maxRelayTimeoutSeconds, relayIdempotencyKeyPattern } from './durable-jobs';
-import type { RelayProviderAdapter } from './provider-adapters';
+import { readRelayOverrides, type RelayProviderAdapter } from './providers/adapter';
 import { maxStageFiles, maxStagePathBytes } from './stage-files';
 import { normalizeStageScope } from './staged-workspaces';
 
@@ -114,10 +114,7 @@ function readStart(input: unknown, properties: object, adapter: RelayProviderAda
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.includes('\0') || Buffer.byteLength(prompt) > maxBytes) {
     throw new RuntimeError(`Relay requires a non-empty prompt of at most ${maxBytes} UTF-8 bytes.`);
   }
-  if ((model !== undefined && (typeof model !== 'string' || !relayModelPattern.test(model))) ||
-      (effort !== undefined && (typeof effort !== 'string' || !adapter.reasoningEfforts.includes(effort)))) {
-    throw new RuntimeError('Invalid Relay model or reasoning effort.');
-  }
+  const overrides = readRelayOverrides(model, effort, adapter.reasoningEfforts);
   if (timeout !== undefined && (typeof timeout !== 'number' || !Number.isSafeInteger(timeout) ||
       timeout < 0 || timeout > maxRelayTimeoutSeconds)) throw new RuntimeError('Invalid Relay timeout.');
   if (key !== undefined && (typeof key !== 'string' || !relayIdempotencyKeyPattern.test(key))) {
@@ -128,7 +125,7 @@ function readStart(input: unknown, properties: object, adapter: RelayProviderAda
   const parentSessionId = eventIdentifier(env.AGENTDECK_PARENT_SESSION_ID);
   const parentJobId = relayJobIdentifier(env.AGENTDECK_RELAY_JOB_ID ?? env.AGENTDECK_PARENT_JOB_ID);
   return {
-    args, prompt, overrides: { ...(model && { model }), ...(effort && { reasoningEffort: effort }) },
+    args, prompt, overrides,
     job: { workspace, provider: adapter.provider, timeoutSeconds: timeout ?? 0,
       ...(key && { idempotencyKey: key }), ...(parentProvider && { parentProvider }),
       ...(parentSessionId && { parentSessionId }), ...(parentJobId && { parentJobId }) },

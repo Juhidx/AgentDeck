@@ -3,7 +3,7 @@ const { mkdir, readFile, realpath, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime } = require('../dist/runtime/install');
-const { ClaudeRelayAdapter } = require('../dist/runtime/relay/provider-adapters');
+const { ClaudeRelayAdapter } = require('../dist/runtime/relay/providers/claude');
 const { RelayCancelTool, RelayStartTool } = require('../dist/runtime/relay/job-tools');
 const { RelayStatusTool } = require('../dist/runtime/relay/status');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
@@ -13,6 +13,7 @@ test('Claude checks the explicit override and resolves the native Windows npm en
   const { root } = await createTempHomes(t, 'AgentDeck Claude tools ');
   withEnvOverrides(t, { CLAUDE_BIN: process.execPath, PATH: root });
   const adapter = new ClaudeRelayAdapter();
+  await assert.rejects(adapter.prepare({ model: '--unsafe' }), /Invalid Relay model or reasoning effort/);
   assert.equal(adapter.completedAnswer('{"result":"usable","is_error":{}}'), 'usable');
   assert.equal(adapter.completedAnswer('{"result":"unusable","is_error":{"status":1}}'), undefined);
   assert.equal((await adapter.prepare({})).executable, await realpath(process.execPath));

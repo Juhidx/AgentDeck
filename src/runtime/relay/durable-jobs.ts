@@ -19,13 +19,13 @@ import { agentDeckHome, fleetDir } from '../paths';
 import { redactCredentials } from '../private-text';
 import { windowsProcessStartedAt } from '../processes';
 import { readRelayOverrides, relayJobOwner, relayRunParts } from '../relay-metadata';
-import { WindowsJobSupervisor } from './windows-supervisor';
-import { WindowsWorkerSupervisor } from './windows-worker';
-import { PosixWorkerSupervisor } from './posix-worker';
 import type { ProcessSupervisor, WorkerActivity, WorkerExitProof, WorkerResult } from './process-supervisor';
-import { relayAdapters, type RelayProviderAdapter } from './provider-adapters';
+import type { RelayProviderAdapter } from './providers/adapter';
+import { defaultRelayAdapters } from './providers/registry';
 import { launchSpecConsumed, readOwnedRun, recordedRunnerExited } from './run-record';
+import { StageStopVerifier } from './stage-quiescence';
 import { normalizeStageScope, StagedRelayWorkspaces } from './staged-workspaces';
+import { createProcessSupervisor } from './supervisor-factory';
 import { absoluteLocalPath, canonicalDirectory, jobDirectory } from './workspace-paths';
 
 interface WorkerCommand {
@@ -80,25 +80,21 @@ export const relayIdempotencyKeyPattern = /^[\w.-]{1,128}$/;
 
 /** Publishes a Fleet pointer and hands a prepared worker to a detached runtime. */
 export class DurableRelayJobs {
-  private readonly supervisor: ProcessSupervisor;
-
   constructor(
     private readonly home = agentDeckHome(),
     private readonly fleet = fleetDir(),
     private readonly env = process.env,
-    supervisor?: ProcessSupervisor,
-    private readonly stages = new StagedRelayWorkspaces(),
-  ) {
-    this.supervisor = supervisor ?? (process.platform === 'win32' ?
-      new WindowsWorkerSupervisor(new WindowsJobSupervisor(home)) : new PosixWorkerSupervisor());
-  }
+    private readonly supervisor: ProcessSupervisor = createProcessSupervisor(home),
+    private readonly stages = new StagedRelayWorkspaces(new StageStopVerifier(supervisor)),
+    private readonly adapters = defaultRelayAdapters,
+  ) {}
 
   async submit(job: SubmitJob): Promise<string> {
     return (await this.submitJob(job)).jobId;
   }
 
   async submitWrite(job: Omit<SubmitJob, 'stageId'>, allowedFiles: readonly string[]) {
-    if (process.platform !== 'win32') throw new RuntimeError('Relay write starts require Windows stage verification.');
+    if (!this.supervisor.supportsStagedWrites) throw new RuntimeError('Relay write starts require Windows stage verification.');
     const result = await this.submitJob(job, normalizeStageScope(allowedFiles));
     if (!result.stageId) throw new RuntimeError('The Relay job has no staged workspace.');
     return { jobId: result.jobId, stageId: result.stageId };
@@ -163,7 +159,7 @@ export class DurableRelayJobs {
     const directory = await existingJobDirectory(workspacePath, jobId);
     const job = await readOwnedRun(directory, jobId, provider);
     if (job.status !== 'completed') return;
-    if (relayAdapters.get(provider)?.completedAnswer) {
+    if (this.adapters.get(provider)?.completedAnswer) {
       const { bytes } = await readBoundedFile(join(directory, 'result.json'), { maxBytes: 128 * 1024, whole: true, stable: true });
       const result = object(JSON.parse(bytes.toString('utf8')));
       if (typeof result?.output !== 'string' || typeof result.output_truncated !== 'boolean') {
@@ -206,7 +202,7 @@ export class DurableRelayJobs {
           return { job_id: jobId, outcome: 'blocked', reason: 'runner_exit_unverified' };
         }
         const recordedContainment = object(job.quiescence)?.containment;
-        const workerExit = recordedContainment === this.supervisor.containment &&
+        const workerExit = recordedContainment === this.supervisor.exitProof.containment &&
           await this.supervisor.verifyWorkerExit({ directory, jobId, worker: object(job.worker) });
         if (!workerExit) return { job_id: jobId, outcome: 'blocked', reason: 'worker_exit_unverified' };
         proof = workerExit;
@@ -334,13 +330,14 @@ export class DurableRelayJobs {
           worker: activity,
           worker_launch: starting ? 'starting' : 'pending',
           ...(!result && status === 'running' && {
-            quiescence: { state: 'active', containment: this.supervisor.containment },
+            quiescence: { state: 'active', containment: this.supervisor.exitProof.containment },
           }),
           ...(result && {
             finished_at: heartbeatAt, exit_code: result.exitCode, result_issue: outputIssue,
             quiescence: {
               state: result.quiescence, containment: result.containment,
-              scope: result.quiescence === 'verified_stopped' ? stoppedScope(result.containment) : undefined,
+              scope: result.quiescence === 'verified_stopped' ?
+                (result.containment ? this.supervisor.exitProof.scope : 'not_launched') : undefined,
               no_worker: result.noWorker,
             },
           }),
@@ -365,7 +362,7 @@ export class DurableRelayJobs {
       } finally {
         await unlink(join(directory, 'stdin')).catch(() => undefined);
       }
-      const adapter = relayAdapters.get(spec.provider);
+      const adapter = this.adapters.get(spec.provider);
       if (result.status === 'completed' && adapter?.completedAnswer) {
         try {
           await publishProviderAnswer(directory, adapter);
@@ -391,12 +388,6 @@ export class DurableRelayJobs {
       // Alert delivery is best-effort once the terminal result is committed.
     }
   }
-}
-
-function stoppedScope(containment: WorkerResult['containment']) {
-  if (containment === 'posix_process_group') return 'process_group';
-  if (containment === 'windows_job_object_no_breakaway') return 'job_object';
-  return 'not_launched';
 }
 
 async function publishProviderAnswer(directory: string, adapter: RelayProviderAdapter): Promise<void> {

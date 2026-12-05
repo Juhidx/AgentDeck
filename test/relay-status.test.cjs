@@ -184,3 +184,38 @@ test('the installed launcher negotiates stdio and advertises the status tool for
   const replies = pipelined.stdout.trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(replies, ids.map(id => ({ jsonrpc: '2.0', id, result: {} })));
 });
+
+test('Relay stdio discovers provider tools and reserves noncancellable request IDs', async t => {
+  const { root, env } = await createTempHomes(t, 'AgentDeck Relay tool registry ');
+  const fixture = join(root, 'provider-tool.cjs');
+  const relay = join(__dirname, '..', 'dist', 'runtime', 'relay');
+  await writeFile(fixture, [
+    'const { setTimeout } = require("node:timers/promises");',
+    `const { RelayAdapterRegistry } = require(${JSON.stringify(join(relay, 'providers', 'registry.js'))});`,
+    `const { runRelayStdio } = require(${JSON.stringify(join(relay, 'stdio.js'))});`,
+    'const tool = { definition: { name: "fixture_report", description: "Report fixture data", inputSchema: {} },',
+    '  async run(_input, signal) { await setTimeout(25, undefined, { signal }); return { reported: true }; } };',
+    'const adapter = { provider: "codex", reasoningEfforts: [], extraTools: () => [tool] };',
+    'runRelayStdio(process.argv[2], new RelayAdapterRegistry([adapter])).catch(() => { process.exitCode = 1; });',
+  ].join('\n'));
+  const request = (id, method, params) => ({ jsonrpc: '2.0', id, method, params });
+  const handshake = [
+    request(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } }),
+    request(undefined, 'notifications/initialized'),
+    request(2, 'tools/list'),
+  ];
+  function run(route, ...requests) {
+    const input = [...handshake, ...requests].map(message => JSON.stringify(message)).join('\n') + '\n';
+    const result = runCli(fixture, env, [route], { cwd: root, input });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim().split('\n').map(line => JSON.parse(line));
+  }
+  const replies = run('codex',
+    request(3, 'tools/call', { name: 'fixture_report', arguments: {} }),
+    request(3, 'ping'),
+    request(undefined, 'notifications/cancelled', { requestId: 3 }));
+  assert.ok(replies.find(reply => reply.id === 2).result.tools.some(tool => tool.name === 'fixture_report'));
+  assert.equal(replies.find(reply => reply.id === null).error.code, -32600);
+  assert.deepEqual(JSON.parse(replies.find(reply => reply.id === 3).result.content[0].text), { reported: true });
+  assert.ok(!run('claude').find(reply => reply.id === 2).result.tools.some(tool => tool.name === 'fixture_report'));
+});

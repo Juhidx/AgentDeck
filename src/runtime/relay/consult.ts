@@ -22,6 +22,7 @@ export class RelayConsultSlots {
 
 /** Waits for the durable job while its independent runner owns the worker lifecycle. */
 export class RelayConsultTool {
+  readonly cancellable = true;
   readonly definition;
 
   constructor(

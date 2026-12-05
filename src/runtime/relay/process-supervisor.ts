@@ -55,9 +55,11 @@ export interface WorkerResult {
 export type WorkerHeartbeat = (worker?: WorkerActivity) => Promise<void>;
 
 export interface ProcessSupervisor {
-  readonly containment: WorkerContainment;
+  readonly exitProof: WorkerExitProof;
+  readonly supportsStagedWrites: boolean;
   run(request: WorkerRequest, heartbeat: WorkerHeartbeat): Promise<WorkerResult>;
   verifyWorkerExit(run: RecordedWorker): WorkerExitProof | undefined | Promise<WorkerExitProof | undefined>;
+  verifyNeverLaunched?(directory: string, jobId: string, evidence: Record<string, unknown>): Promise<boolean>;
 }
 
 export async function withWorkerStdio<T>(directory: string, run: (descriptors: number[]) => Promise<T>): Promise<T> {

@@ -5,9 +5,12 @@ import { RelayConsultSlots, RelayConsultTool } from './consult';
 import { RelayStatusTool } from './status';
 import { DurableRelayJobs } from './durable-jobs';
 import { RelayCancelTool, RelayRecoverTool, RelayStartTool, RelayWriteStartTool } from './job-tools';
-import { relayAdapters } from './provider-adapters';
+import type { RelayMcpTool } from './mcp-tool';
+import { defaultRelayAdapters } from './providers/registry';
+import { StageStopVerifier } from './stage-quiescence';
 import { CrewStageTool } from './stage-tools';
 import { StagedRelayWorkspaces } from './staged-workspaces';
+import { createProcessSupervisor } from './supervisor-factory';
 
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
 // A one-byte character can become a six-byte JSON escape. Reserve room for
@@ -17,7 +20,6 @@ const maxPendingResponses = 32;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
 type RequestId = string | number;
-type RelayTool = RelayStatusTool | RelayStartTool | RelayWriteStartTool | RelayCancelTool | RelayConsultTool | CrewStageTool;
 
 function rpcError(id: RequestId | null, code: number, message: string) {
   return { jsonrpc: '2.0', id, error: { code, message } };
@@ -29,15 +31,16 @@ function rpcResult(id: RequestId, result: object) {
 
 class RelayStdioSession {
   private phase: 'new' | 'initializing' | 'ready' = 'new';
-  private readonly tools: Map<string, RelayTool>;
-  private readonly consultations = new Map<RequestId, AbortController>();
+  private readonly tools: Map<string, RelayMcpTool>;
+  private readonly inFlightTools = new Map<RequestId, AbortController | undefined>();
 
-  constructor(tools: RelayTool[], private readonly version: string) {
+  constructor(tools: RelayMcpTool[], private readonly version: string) {
     this.tools = new Map(tools.map(tool => [tool.definition.name, tool]));
+    if (this.tools.size !== tools.length) throw new RuntimeError('Duplicate Relay tool names.');
   }
 
   disconnect() {
-    for (const controller of this.consultations.values()) controller.abort();
+    for (const controller of this.inFlightTools.values()) controller?.abort();
   }
 
   async receive(frame: Buffer | null) {
@@ -60,11 +63,11 @@ class RelayStdioSession {
       if (request.method === 'notifications/initialized' && this.phase === 'initializing') this.phase = 'ready';
       if (request.method === 'notifications/cancelled') {
         const requestId = object(request.params)?.requestId;
-        if (typeof requestId === 'string' || typeof requestId === 'number') this.consultations.get(requestId)?.abort();
+        if (typeof requestId === 'string' || typeof requestId === 'number') this.inFlightTools.get(requestId)?.abort();
       }
       return;
     }
-    if (this.consultations.has(id)) return rpcError(null, -32600, 'This request ID is already in use.');
+    if (this.inFlightTools.has(id)) return rpcError(null, -32600, 'This request ID is already in use.');
     if (request.params !== undefined && !object(request.params)) return rpcError(id, -32602, 'Invalid parameters.');
     if (request.method === 'ping') return rpcResult(id, {});
     if (request.method === 'initialize') return this.initialize(id, object(request.params));
@@ -79,10 +82,9 @@ class RelayStdioSession {
     return rpcError(id, -32601, 'Unknown method.');
   }
 
-  private async callTool(id: RequestId, tool: RelayTool, args: unknown) {
+  private async callTool(id: RequestId, tool: RelayMcpTool, args: unknown) {
     const controller = new AbortController();
-    const waiting = tool instanceof RelayConsultTool;
-    if (waiting) this.consultations.set(id, controller);
+    this.inFlightTools.set(id, tool.cancellable ? controller : undefined);
     try {
       const result = await tool.run(args, controller.signal);
       if (controller.signal.aborted) return;
@@ -92,7 +94,7 @@ class RelayStdioSession {
       const message = error instanceof RuntimeError ? error.message : 'Could not complete the Relay request.';
       return rpcResult(id, { isError: true, content: [{ type: 'text', text: message }] });
     } finally {
-      if (waiting) this.consultations.delete(id);
+      this.inFlightTools.delete(id);
     }
   }
 
@@ -137,26 +139,28 @@ async function* readFrames(input: AsyncIterable<Buffer | string>): AsyncGenerato
   if (remaining === null || remaining.toString('utf8').trim()) yield remaining;
 }
 
-export async function runRelayStdio(route: string | undefined): Promise<void | false> {
+export async function runRelayStdio(route: string | undefined, adapters = defaultRelayAdapters,
+  supervisor = createProcessSupervisor()): Promise<void | false> {
   if (!isRelayRoute(route)) return false;
   const { version } = require('../../../package.json') as { version: string };
   const provider = providerForRoute(route);
-  const adapter = relayAdapters.get(provider);
-  const stages = new StagedRelayWorkspaces();
-  const jobs = new DurableRelayJobs();
+  const adapter = adapters.get(provider);
+  const stages = new StagedRelayWorkspaces(new StageStopVerifier(supervisor));
+  const jobs = new DurableRelayJobs(undefined, undefined, undefined, supervisor, stages, adapters);
   const status = new RelayStatusTool(route, undefined, undefined, adapter ? jobs : undefined);
   const recovery = new RelayRecoverTool(provider, jobs);
   const controls = (['status', 'apply', 'abandon', 'recover'] as const)
     .map(control => new CrewStageTool(control, stages, recovery));
-  const tools: RelayTool[] = [status, ...controls];
+  const tools: RelayMcpTool[] = [status, ...controls];
   if (adapter) {
     const slots = new RelayConsultSlots();
     const start = new RelayStartTool(route, adapter, jobs);
     tools.push(start, new RelayCancelTool(route, provider, jobs), new RelayConsultTool(route, start, status, undefined, 'read', slots));
-    if (adapter.prepareWrite && process.platform === 'win32') {
+    if (adapter.prepareWrite && supervisor.supportsStagedWrites) {
       const write = new RelayWriteStartTool(route, adapter, jobs);
       tools.push(write, new RelayConsultTool(route, write, status, undefined, 'write', slots));
     }
+    tools.push(...(adapter.extraTools?.() ?? []));
   }
   const session = new RelayStdioSession(tools, version);
   const pending = new Set<Promise<void>>();

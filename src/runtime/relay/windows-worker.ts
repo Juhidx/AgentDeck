@@ -19,7 +19,8 @@ const fileTime = /^[1-9][0-9]{0,19}$/;
 
 /** Owns a native supervisor process until it reports the Windows job empty. */
 export class WindowsWorkerSupervisor implements ProcessSupervisor {
-  readonly containment = containment;
+  readonly exitProof = { containment, scope: 'job_object' } as const;
+  readonly supportsStagedWrites = true;
 
   constructor(private readonly native = new WindowsJobSupervisor()) {}
 
@@ -39,13 +40,13 @@ export class WindowsWorkerSupervisor implements ProcessSupervisor {
     const receipt = await readEvidence(join(directory, receiptName), jobId, saved.launch_token_hash, saved.supervisor_pid);
     if (isEmptyJob(receipt) && matchesLaunch(receipt, launch) &&
         (receipt.terminated_by === 'parent_exit' || receipt.terminated_by === 'worker_exit' || receipt.terminated_by === 'cancel')) {
-      return { containment, scope: 'job_object' } as const;
+      return this.exitProof;
     }
   }
 
   async verifyNeverLaunched(directory: string, jobId: string, value: Record<string, unknown>): Promise<boolean> {
     const { supervisorPid, supervisorStarted, tokenHash } = value;
-    if (!isProcessId(supervisorPid) || !isFileTime(supervisorStarted) ||
+    if (value.kind !== 'windows_receipt' || !isProcessId(supervisorPid) || !isFileTime(supervisorStarted) ||
         typeof tokenHash !== 'string' || !/^[a-f0-9]{64}$/.test(tokenHash)) return false;
     const receipt = await readEvidence(join(directory, receiptName), jobId, tokenHash, supervisorPid);
     return cancelledBeforeLaunch(receipt) && receipt.supervisor_started === supervisorStarted;

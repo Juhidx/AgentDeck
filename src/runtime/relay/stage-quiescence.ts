@@ -5,7 +5,7 @@ import { object } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
 import { relayRunParts } from '../relay-metadata';
 import { launchSpecConsumed, readOwnedRun, recordedRunnerExited } from './run-record';
-import { WindowsWorkerSupervisor } from './windows-worker';
+import { createProcessSupervisor } from './supervisor-factory';
 import { jobDirectory } from './workspace-paths';
 
 type StageStopBlockReason = 'job_unavailable' | 'worker_active' | 'runner_exit_unverified' |
@@ -17,7 +17,7 @@ type StageStopResult<T> =
 
 /** Revalidates stop evidence before reviewing or removing a linked stage. */
 export class StageStopVerifier {
-  constructor(private readonly windows = process.platform === 'win32' ? new WindowsWorkerSupervisor() : undefined) {}
+  constructor(private readonly supervisor = createProcessSupervisor()) {}
 
   async whileStopped<T>(root: string, stageId: string, jobId: string,
     operation: (status: RelayTerminalStatus | 'runner_lost') => Promise<T>,
@@ -47,8 +47,9 @@ export class StageStopVerifier {
       }
 
       // POSIX group disappearance does not prove that descendants never left that group.
-      if (!this.windows || report?.scope !== 'job_object' || report.containment !== this.windows.containment ||
-          !await this.windows.verifyWorkerExit({ directory, jobId, worker: object(job.worker) })) {
+      const { exitProof, supportsStagedWrites } = this.supervisor;
+      if (!supportsStagedWrites || report?.scope !== exitProof.scope || report.containment !== exitProof.containment ||
+          !await this.supervisor.verifyWorkerExit({ directory, jobId, worker: object(job.worker) })) {
         return { outcome: 'blocked', reason: 'worker_exit_unverified' };
       }
       return { outcome: 'verified', value: await operation(job.status as RelayTerminalStatus | 'runner_lost') };
@@ -64,10 +65,7 @@ export class StageStopVerifier {
     if (job.worker_launch !== 'starting') return false;
     const evidence = object(report.no_worker);
     if (evidence?.kind === 'not_spawned') return true;
-    if (evidence?.kind === 'windows_receipt' && this.windows) {
-      return this.windows.verifyNeverLaunched(directory, jobId, evidence);
-    }
-    return false;
+    return !!evidence && (await this.supervisor.verifyNeverLaunched?.(directory, jobId, evidence) ?? false);
   }
 }
 

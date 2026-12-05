@@ -16,12 +16,13 @@ type GroupObservation = 'observed' | 'absent' | 'unknown';
 
 /** Owns a new POSIX session and verifies the original worker process group is gone. */
 export class PosixWorkerSupervisor implements ProcessSupervisor {
-  readonly containment = 'posix_process_group';
+  readonly exitProof = { containment: 'posix_process_group', scope: 'process_group' } as const;
+  readonly supportsStagedWrites = false;
 
   verifyWorkerExit({ worker }: RecordedWorker) {
     const pid = worker?.pid;
     if (isProcessId(pid) && pid === worker?.process_group_id && signalGroup(pid, 0) === 'absent') {
-      return { containment: this.containment, scope: 'process_group' } as const;
+      return this.exitProof;
     }
   }
 
@@ -66,13 +67,13 @@ export class PosixWorkerSupervisor implements ProcessSupervisor {
       }
 
       if (!(await terminateGroup(pid))) {
-        return { status: 'failed', quiescence: 'unknown', containment: this.containment };
+        return { status: 'failed', quiescence: 'unknown', containment: this.exitProof.containment };
       }
       const code = child.exitCode;
       return {
         status: interrupted ?? (code === 0 ? 'completed' : 'failed'),
         quiescence: 'verified_stopped',
-        containment: this.containment,
+        containment: this.exitProof.containment,
         exitCode: code ?? undefined,
       };
     });

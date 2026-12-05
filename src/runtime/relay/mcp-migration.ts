@@ -8,7 +8,7 @@ import { installedRuntime, launcherPath } from '../install';
 import { agentDeckHome, antigravityConfigDirectory, claudeHome, kimiHome } from '../paths';
 import { JsonMcpConfig } from './mcp-json';
 import { CodexMcpConfig } from './mcp-toml';
-import { relayAdapters } from './provider-adapters';
+import { defaultRelayAdapters } from './providers/registry';
 
 type McpMode = 'plan' | 'apply' | 'remove';
 
@@ -47,6 +47,7 @@ export class McpMigrationService {
   constructor(
     private readonly registry = configs,
     private readonly migrator = new ConfigFileMigrator(() => join(agentDeckHome(), 'mcp-backups'), 'MCP'),
+    private readonly adapters = defaultRelayAdapters,
   ) {}
 
   async configure(driver: RelayRoute, mode: McpMode, replaceLegacy = false): Promise<McpPlan> {
@@ -82,7 +83,7 @@ export class McpMigrationService {
             continue;
           }
           if (route === driver) continue;
-          if (!relayAdapters.has(providerForRoute(route))) {
+          if (!this.adapters.get(providerForRoute(route))) {
             unavailable.push(route);
             continue;
           }
