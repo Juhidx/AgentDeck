@@ -181,6 +181,8 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   `crew_job_apply`, `crew_job_abandon`, and `crew_job_recover`. Verify
   that live workers cannot invoke mutations, stage recovery and worker
   recovery select distinct ID types, and apply refuses a held stage lock.
+  Verify that a review revision from stage status blocks apply if the staged
+  changes have changed since inspection.
 - **Codex staged write start**: Windows advertises `ask_codex_write_start`.
   Require an absolute workspace and exact allowed files. Check that the
   Codex command requests the workspace-write sandbox for the staged copies,

@@ -156,7 +156,7 @@ export class StagedRelayWorkspaces {
       }
       if (!jobId) return inspectFiles(root, directory, id, files);
       const reviewed = await this.stop.whileStopped(root, id, jobId,
-        jobStatus => inspectFiles(root, directory, id, files, jobId, expectedJobId !== undefined && jobStatus !== 'runner_lost'));
+        jobStatus => inspectFiles(root, directory, id, files, jobId, jobStatus !== 'runner_lost'));
       if (reviewed.outcome === 'verified') return reviewed.value;
       return { stage_id: id, status: 'attached', job_id: jobId, reason: reviewed.reason } as const;
     }, lockOptions).catch(error => stageLockFailure(id, error));
@@ -205,7 +205,7 @@ export class StagedRelayWorkspaces {
   }
 
   async apply(workspace: string, stageId: string, deleteFiles: readonly string[] = [],
-    approval?: { jobId: string; reviewRevision: string }) {
+    approval?: { jobId?: string; reviewRevision: string }) {
     const deletes = deleteFiles.length ? normalizeStageScope(deleteFiles) : [];
     return this.withLinkedStage(workspace, stageId, { waitMs: 0, verifyOwnerIdentity: false }, async ({ root, store, directory, id, files, jobStatus }) => {
       if (jobStatus === 'runner_lost') return { status: 'blocked', reason: 'runner_lost' };

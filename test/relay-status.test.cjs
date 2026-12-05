@@ -117,6 +117,7 @@ test('stage tool handlers validate scope and refuse worker mutations before reac
   assert.deepEqual(await driver('status').run(selected), { status: 'inspect' });
   await assert.rejects(driver('apply').run({ ...selected, delete_files: [4] }), /Invalid Relay deletion paths/);
   await assert.rejects(driver('apply').run({ ...selected, delete_files: ['owned.txt', 'owned.txt'] }), /Invalid Relay deletion paths/);
+  await assert.rejects(driver('apply').run({ ...selected, review_revision: 'stale' }), /Invalid Relay stage review revision/);
   await assert.rejects(driver('apply').run({ working_directory: '/fixture' }), /stage ID is required/);
   await driver('apply').run({ ...selected, delete_files: ['owned.txt'] });
   await driver('abandon').run(selected);
@@ -128,7 +129,7 @@ test('stage tool handlers validate scope and refuse worker mutations before reac
     await assert.rejects(worker.run(selected), /Relay workers cannot/);
   }
   assert.deepEqual(calls, [
-    ['list', '/default'], ['inspect', '/fixture', stageId], ['apply', '/fixture', stageId, ['owned.txt']],
+    ['list', '/default'], ['inspect', '/fixture', stageId], ['apply', '/fixture', stageId, ['owned.txt'], undefined],
     ['abandon', '/fixture', stageId], ['recover', '/fixture', stageId],
     ['worker recovery', { job_id: jobId, working_directory: '/default' }],
   ]);

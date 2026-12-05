@@ -8,6 +8,7 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime, launcherPath } = require('../dist/runtime/install');
 const { withFileLock } = require('../dist/runtime/locks');
+const { CrewStageTool } = require('../dist/runtime/relay/stage-tools');
 const { StagedRelayWorkspaces } = require('../dist/runtime/relay/staged-workspaces');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
 const { createTempHomes, eventually, preloadLauncher, runCli } = require('./helpers/fixture.cjs');
@@ -324,8 +325,9 @@ test('a detached fixture writes from its linked stage while a rejected launch le
   });
   assert.deepEqual(inspected, {
     stage_id: first.stage_id, status: 'verified_stopped', job_id: jobId, stop_scope: 'job_object',
-    updated: ['target.txt'], missing: [], drifted: [],
+    updated: ['target.txt'], missing: [], drifted: [], review_revision: inspected.review_revision,
   });
+  assert.match(inspected.review_revision, /^[a-f0-9]{64}$/);
   const run = join(workspace, '.worker-state', 'durable-jobs', 'runs', jobId);
   const receiptPath = join(run, 'supervisor-receipt.json');
   const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
@@ -378,6 +380,17 @@ test('a detached fixture writes from its linked stage while a rejected launch le
   const shortId = await durable.submit({ ...command, stageId: short.stage_id, args: ['-e', shortScript] });
   await eventually(async () => (await fleet.readRelayJobs({ workspace, jobId: shortId }))[0]?.status === 'completed');
   await eventually(async () => (await stages.inspect(workspace, short.stage_id)).status === 'verified_stopped');
+  const stageArgs = { stage_id: short.stage_id, working_directory: workspace };
+  const stageTool = mode => new CrewStageTool(mode, stages, {}, () => workspace, {});
+  const { review_revision: reviewRevision } = await stageTool('status').run(stageArgs);
+  assert.match(reviewRevision, /^[a-f0-9]{64}$/);
+  const stagedTarget = join(short.workspace, 'target.txt');
+  await writeFile(stagedTarget, 'changed after review');
+  const staleReview = await stageTool('apply').run({ ...stageArgs, delete_files: ['delete.txt'], review_revision: reviewRevision });
+  assert.equal(staleReview.reason, 'review_changed');
+  assert.equal(await readFile(original, 'utf8'), 'changed after the worker stopped');
+  assert.equal(await readFile(deletion, 'utf8'), 'review before deleting');
+  await writeFile(stagedTarget, 'applied replacement');
   const commandStage = (mode, flags, extraEnv = {}) => eventually(() => {
     const result = runCli(launcherPath(env.AGENTDECK_HOME), { ...env, ...extraEnv }, ['relay', mode, workspace, short.stage_id, ...flags]);
     if (!result.stdout) return /Another AgentDeck operation holds/.test(result.stderr) ? undefined : result;
