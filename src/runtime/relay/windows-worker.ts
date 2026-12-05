@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { errorCode, hash, object, readBoundedFile, writeAtomically } from '../files';
 import { isProcessId } from '../processes';
 import { WindowsJobSupervisor } from './windows-supervisor';
-import { type RecordedWorker, type ProcessSupervisor, type WorkerActivity, type WorkerHeartbeat, type WorkerRequest,
+import { type NoWorkerEvidence, type RecordedWorker, type ProcessSupervisor, type WorkerActivity, type WorkerHeartbeat, type WorkerRequest,
   type WorkerResult, withWorkerStdio } from './process-supervisor';
 
 type WindowsLaunch = NonNullable<WorkerActivity['windows_launch']>;
@@ -42,8 +42,17 @@ export class WindowsWorkerSupervisor implements ProcessSupervisor {
     }
   }
 
+  async verifyNeverLaunched(directory: string, jobId: string, value: Record<string, unknown>): Promise<boolean> {
+    const { supervisorPid, supervisorStarted, tokenHash } = value;
+    if (!isProcessId(supervisorPid) || !isFileTime(supervisorStarted) ||
+        typeof tokenHash !== 'string' || !/^[a-f0-9]{64}$/.test(tokenHash)) return false;
+    const receipt = await readEvidence(join(directory, receiptName), jobId, tokenHash, supervisorPid);
+    return cancelledBeforeLaunch(receipt) && receipt.supervisor_started === supervisorStarted;
+  }
+
   async run(request: WorkerRequest, heartbeat: WorkerHeartbeat): Promise<WorkerResult> {
-    const executable = await this.native.prepare();
+    const executable = await this.native.prepare().catch(() => undefined);
+    if (!executable) return { status: 'failed', quiescence: 'verified_stopped', noWorker: { kind: 'not_spawned' } };
     const ready = join(request.directory, 'supervisor-ready.json');
     const receipt = join(request.directory, receiptName);
     const tokenHash = hash(request.token);
@@ -53,9 +62,11 @@ export class WindowsWorkerSupervisor implements ProcessSupervisor {
       '--ready-file', ready, '--receipt-file', receipt, '--stop-file', stop,
       '--parent-pid', String(process.pid), '--cwd', request.workspace, '--', request.executable, ...request.args,
     ];
+    let spawnAttempted = false;
     return withWorkerStdio(request.directory, async stdio => {
       // libuv's default child job closes with the runner. The native supervisor must survive
       // that exit so it can observe the parent handle, empty its own Job Object, and write proof.
+      spawnAttempted = true;
       const child = spawn(executable, args, {
         cwd: request.workspace, env: request.env, detached: true, windowsHide: true, stdio,
       });
@@ -92,6 +103,9 @@ export class WindowsWorkerSupervisor implements ProcessSupervisor {
         await completion;
         throw error;
       }
+    }).catch((error): WorkerResult => {
+      if (spawnAttempted) throw error;
+      return { status: 'failed', quiescence: 'verified_stopped', noWorker: { kind: 'not_spawned' } };
     });
   }
 }
@@ -136,6 +150,13 @@ function isEmptyJob(receipt: Record<string, unknown> | undefined): receipt is Re
     receipt.assigned_processes === 0 && receipt.process_ids_in_list === 0;
 }
 
+function cancelledBeforeLaunch(receipt: Record<string, unknown> | undefined):
+  receipt is Record<string, unknown> & { supervisor_started: string } {
+  return isEmptyJob(receipt) && receipt.never_launched === true && receipt.containment === 'none_launched' &&
+    receipt.terminated_by === 'cancel_before_launch' && receipt.worker_pid === null && receipt.worker_started === null &&
+    isFileTime(receipt.supervisor_started);
+}
+
 function matchesLaunch(receipt: Record<string, unknown>, launch: LaunchEvidence): boolean {
   return receipt.never_launched === false && isNonBreakaway(receipt) && receipt.worker_pid === launch.pid &&
     receipt.supervisor_started === launch.windows_launch.supervisor_started &&
@@ -148,9 +169,11 @@ async function readResult(path: string, jobId: string, tokenHash: string, pid: n
   if (pid === undefined || code === null) return unknown;
   const receipt = await readEvidence(path, jobId, tokenHash, pid);
   if (!isEmptyJob(receipt)) return unknown;
-  if (receipt.never_launched === true && receipt.containment === 'none_launched' &&
-      receipt.terminated_by === 'cancel_before_launch' && !launch) {
-    return { status: expired ? 'timed_out' : 'cancelled', quiescence: 'verified_stopped' };
+  if (!launch && cancelledBeforeLaunch(receipt)) {
+    const noWorker: NoWorkerEvidence = {
+      kind: 'windows_receipt', supervisorPid: pid, supervisorStarted: receipt.supervisor_started, tokenHash,
+    };
+    return { status: expired ? 'timed_out' : 'cancelled', quiescence: 'verified_stopped', noWorker };
   }
   if (!launch || !matchesLaunch(receipt, launch)) return unknown;
   if (receipt.terminated_by === 'cancel') {

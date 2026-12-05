@@ -1,6 +1,7 @@
+import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isRelayProvider, type RelayProvider } from '../../shared/relay';
-import { FileReplacedError, object, readBoundedFile, RuntimeError } from '../files';
+import { errorCode, FileReplacedError, object, readBoundedFile, RuntimeError } from '../files';
 import { relayJobOwner } from '../relay-metadata';
 
 export async function readOwnedRun(directory: string, id: string, provider?: RelayProvider) {
@@ -16,4 +17,16 @@ export async function readOwnedRun(directory: string, id: string, provider?: Rel
     throw new RuntimeError('No AgentDeck Relay job matches this ID, workspace, and provider.');
   }
   return record;
+}
+
+// Check under the runner lock. A spec that still exists could be consumed by
+// a queued runner after the lock is released.
+export async function launchSpecConsumed(directory: string): Promise<boolean> {
+  try {
+    await lstat(join(directory, 'launch.json'));
+    return false;
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return true;
+    throw error;
+  }
 }

@@ -30,7 +30,7 @@ export class PosixWorkerSupervisor implements ProcessSupervisor {
       throw new RuntimeError('POSIX Relay supervision requires Linux or macOS.');
     }
     const stop = join(request.directory, 'stop');
-    if (await stopRequested(stop)) return { status: 'cancelled', quiescence: 'verified_stopped' };
+    if (await stopRequested(stop)) return { status: 'cancelled', quiescence: 'verified_stopped', noWorker: { kind: 'not_spawned' } };
 
     return withWorkerStdio(request.directory, async stdio => {
       const child = spawn(request.executable, request.args, {

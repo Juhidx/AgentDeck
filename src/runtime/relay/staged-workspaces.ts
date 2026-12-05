@@ -180,7 +180,7 @@ export class StagedRelayWorkspaces {
     return this.withLinkedStage(workspace, stageId, lockOptions, async ({ directory, files }) => {
       const reason = await stageAbandonBlock(directory, files, true);
       return reason ? { status: 'blocked', reason } as const : { status: 'ready' } as const;
-    }, expectedJobId);
+    }, expectedJobId, 'abandon');
   }
 
   async abandon(workspace: string, stageId: string, expectedJobId?: string) {
@@ -194,7 +194,7 @@ export class StagedRelayWorkspaces {
       const reason = await stageAbandonBlock(directory, files, expectedJobId !== undefined);
       if (reason) return { stage_id: id, status: 'blocked', reason } as const;
       if (!jobId) return abandonStage(store, directory, id);
-      const abandoned = await this.stop.whileStopped(root, id, jobId, () => abandonStage(store, directory, id));
+      const abandoned = await this.stop.whileStopped(root, id, jobId, () => abandonStage(store, directory, id), 'abandon');
       if (abandoned.outcome === 'verified') return abandoned.value;
       return { stage_id: id, status: 'blocked', job_id: jobId, reason: abandoned.reason } as const;
     }, lockOptions);
@@ -220,7 +220,7 @@ export class StagedRelayWorkspaces {
   }
 
   private async withLinkedStage<T extends { status: string }>(workspace: string, stageId: string, options: typeof lockOptions,
-    operation: (stage: LinkedStage) => Promise<T>, expectedJobId?: string) {
+    operation: (stage: LinkedStage) => Promise<T>, expectedJobId?: string, purpose?: 'abandon') {
     const id = requireStageId(stageId);
     const root = await canonicalDirectory(workspace);
     const store = await jobDirectory(root, storage, false);
@@ -232,7 +232,7 @@ export class StagedRelayWorkspaces {
         return { stage_id: id, status: 'blocked', reason: 'job_unavailable' } as const;
       }
       const result = await this.stop.whileStopped(root, id, jobId,
-        jobStatus => operation({ root, store, directory, id, files, jobStatus }));
+        jobStatus => operation({ root, store, directory, id, files, jobStatus }), purpose);
       if (result.outcome === 'blocked') return { stage_id: id, job_id: jobId, status: 'blocked', reason: result.reason } as const;
       return { stage_id: id, job_id: jobId, ...result.value };
     }, options).catch(error => {

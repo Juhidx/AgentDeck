@@ -148,6 +148,12 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   Verify that a missing or invalid receipt preserves the claim and staged
   files. A POSIX process-group record alone provides insufficient evidence
   for attached stage review and abandonment.
+- **Pre-launch abandonment**: Release a linked file claim after a failed
+  runner spawn, a verified cancellation before worker launch, or recovery of
+  a runner that crashed before handing off to the supervisor. Recheck a
+  native pre-launch receipt when one was recorded. Refuse review and apply
+  on never-launched stages and preserve claims if supervision may have begun
+  without verified stop evidence.
 - **Relay sidebar diff**: Use Review Diff to select a changed file and open
   read-only original and staged snapshots in the editor. Verify that a
   stale card, an invalid stop receipt, an unassigned path, or unsupported

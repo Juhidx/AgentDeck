@@ -37,11 +37,19 @@ export interface RecordedWorker {
   worker: Record<string, unknown> | undefined;
 }
 
+export type NoWorkerEvidence = { kind: 'not_spawned' } | {
+  kind: 'windows_receipt';
+  supervisorPid: number;
+  supervisorStarted: string;
+  tokenHash: string;
+};
+
 export interface WorkerResult {
   status: RelayTerminalStatus;
   quiescence: 'verified_stopped' | 'unknown';
   exitCode?: number | undefined;
   containment?: WorkerContainment;
+  noWorker?: NoWorkerEvidence;
 }
 
 export type WorkerHeartbeat = (worker?: WorkerActivity) => Promise<void>;

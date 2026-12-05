@@ -1,4 +1,7 @@
 const assert = require('node:assert/strict');
+const children = require('node:child_process');
+const { writeFileSync } = require('node:fs');
+const { once } = require('node:events');
 const files = require('node:fs/promises');
 const { chmod, mkdir, open, readFile, readdir, realpath, symlink, unlink, writeFile } = files;
 const { join } = require('node:path');
@@ -8,6 +11,112 @@ const { withFileLock } = require('../dist/runtime/locks');
 const { StagedRelayWorkspaces } = require('../dist/runtime/relay/staged-workspaces');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
 const { createTempHomes, eventually, preloadLauncher, runCli } = require('./helpers/fixture.cjs');
+
+test('pre-launch stage abandonment releases claims after spawn failure, cancellation, and runner recovery', async t => {
+  const { root, env } = await createTempHomes(t, 'AgentDeck pre-launch stage ');
+  const workspace = await realpath(root);
+  const marker = join(workspace, 'worker-ran');
+  const original = join(workspace, 'target.txt');
+  await writeFile(original, 'original');
+  const { release } = await installRuntime(process.execPath, env.AGENTDECK_HOME);
+  const installed = join(env.AGENTDECK_HOME, 'runtime', 'releases', release, 'dist', 'runtime');
+  const { DurableRelayJobs } = require(join(installed, 'relay', 'durable-jobs'));
+  const durable = new DurableRelayJobs(env.AGENTDECK_HOME, env.FLEET_DIR, env);
+  const stages = new StagedRelayWorkspaces();
+  const fleet = new FleetJobReader(env.FLEET_DIR);
+  const command = { workspace, provider: 'codex', executable: process.execPath,
+    args: ['-e', `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "unexpected worker")`] };
+  const runDirectory = jobId => join(workspace, '.worker-state', 'durable-jobs', 'runs', jobId);
+  const { spawn } = children;
+  const preload = join(workspace, 'crash-after-consuming-spec.cjs');
+  await writeFile(preload, [
+    'const files = require("node:fs/promises");',
+    'const unlink = files.unlink;',
+    'files.unlink = async path => {',
+    '  await unlink(path);',
+    '  if (path.endsWith("launch.json")) process.exit(78);',
+    '};',
+  ].join('\n'));
+  let detachedExit;
+  let fault = 'spawn';
+  const spawnWithFault = (executable, args, options) => {
+    if (args[1] !== 'relay-run') return spawn(executable, args, options);
+    if (fault === 'spawn') throw Object.assign(new Error('Fixture spawn failure'), { code: 'ENOENT' });
+    if (fault === 'crash') {
+      const child = spawn(executable, ['-r', preload, ...args], options);
+      detachedExit = once(child, 'exit');
+      return child;
+    }
+    writeFileSync(join(runDirectory(args[3]), 'stop'), '');
+    return spawn(executable, args, options);
+  };
+  const intercept = t.mock.method(children, 'spawn', spawnWithFault);
+  let stage;
+  let jobId;
+  try {
+    if (process.platform === 'win32') {
+      await assert.rejects(durable.submitWrite(command, ['target.txt']), /Could not start the detached Relay runner/);
+      assert.deepEqual((await stages.list(workspace)).stages, []);
+    } else {
+      const { stage_id: failedStage } = await stages.prepare(workspace, ['target.txt']);
+      await assert.rejects(durable.submit({ ...command, stageId: failedStage }), /Could not start the detached Relay runner/);
+      assert.equal((await stages.abandon(workspace, failedStage)).status, 'abandoned');
+    }
+
+    fault = 'cancel';
+    stage = await stages.prepare(workspace, ['target.txt']);
+    jobId = await durable.submit({ ...command, stageId: stage.stage_id });
+  } finally {
+    intercept.mock.restore();
+  }
+  const stopped = await eventually(async () => {
+    const [job] = await fleet.readRelayJobs({ workspace, jobId });
+    return job?.status === 'cancelled' && job;
+  });
+  assert.deepEqual(stopped.quiescence, { state: 'verified_stopped', scope: 'not_launched' });
+  assert.equal((await stages.apply(workspace, stage.stage_id)).reason, 'worker_exit_unverified');
+  assert.equal((await stages.planAbandon(workspace, stage.stage_id, jobId)).status, 'ready');
+  if (process.platform === 'win32') {
+    const path = join(runDirectory(jobId), 'supervisor-receipt.json');
+    const receipt = JSON.parse(await readFile(path, 'utf8'));
+    assert.equal(receipt.terminated_by, 'cancel_before_launch');
+    await writeFile(path, JSON.stringify({ ...receipt, supervisor_started: '1' }));
+    assert.equal((await stages.abandon(workspace, stage.stage_id)).reason, 'worker_exit_unverified');
+    await writeFile(path, JSON.stringify(receipt));
+  }
+  const launcher = launcherPath(env.AGENTDECK_HOME);
+  const abandoned = runCli(launcher, env, ['relay', 'abandon-stage', workspace, stage.stage_id]);
+  assert.equal(abandoned.status, 0, abandoned.stderr);
+  assert.equal(JSON.parse(abandoned.stdout).status, 'abandoned');
+
+  fault = 'crash';
+  const crashing = t.mock.method(children, 'spawn', spawnWithFault);
+  const crashedStage = await stages.prepare(workspace, ['target.txt']);
+  let crashedJob;
+  try {
+    crashedJob = await durable.submit({ ...command, stageId: crashedStage.stage_id });
+    assert.deepEqual(await detachedExit, [78, null]);
+  } finally {
+    crashing.mock.restore();
+  }
+  const crashDirectory = runDirectory(crashedJob);
+  const meta = join(crashDirectory, 'meta.json');
+  const pending = JSON.parse(await readFile(meta, 'utf8'));
+  assert.equal(pending.worker_launch, 'pending');
+  const recover = () => runCli(launcher, env, ['relay', 'recover', 'codex', crashedJob, workspace]);
+  // Once handed to the supervisor, missing ready evidence alone never proves no launch.
+  await writeFile(meta, JSON.stringify({ ...pending, worker_launch: 'starting' }));
+  assert.equal(recover().status, 1);
+  assert.equal((await stages.abandon(workspace, crashedStage.stage_id)).reason, 'worker_active');
+  await writeFile(meta, JSON.stringify(pending));
+  const recovered = recover();
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.deepEqual(JSON.parse(recovered.stdout), { job_id: crashedJob, outcome: 'recovered', scope: 'not_launched' });
+  assert.equal((await stages.abandon(workspace, crashedStage.stage_id)).status, 'abandoned');
+  assert.deepEqual((await stages.list(workspace)).stages, []);
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+  assert.equal(await readFile(original, 'utf8'), 'original');
+});
 
 test('the installed CLI stages exact files and reports scope violations and original drift without applying', async t => {
   const { env, root } = await createTempHomes(t, 'AgentDeck isolated workspace ');

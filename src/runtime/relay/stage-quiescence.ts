@@ -5,7 +5,7 @@ import { object } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
 import { isProcessId, processStatus } from '../processes';
 import { relayRunParts } from '../relay-metadata';
-import { readOwnedRun } from './run-record';
+import { launchSpecConsumed, readOwnedRun } from './run-record';
 import { WindowsWorkerSupervisor } from './windows-worker';
 import { jobDirectory } from './workspace-paths';
 
@@ -21,7 +21,8 @@ export class StageStopVerifier {
   constructor(private readonly windows = process.platform === 'win32' ? new WindowsWorkerSupervisor() : undefined) {}
 
   async whileStopped<T>(root: string, stageId: string, jobId: string,
-    operation: (status: RelayTerminalStatus | 'runner_lost') => Promise<T>): Promise<StageStopResult<T>> {
+    operation: (status: RelayTerminalStatus | 'runner_lost') => Promise<T>,
+    purpose: 'stage_access' | 'abandon' = 'stage_access'): Promise<StageStopResult<T>> {
     if (!relayJobIdentifier(jobId)) return { outcome: 'blocked', reason: 'job_unavailable' };
     const directory = await jobDirectory(root, [...relayRunParts, jobId], false).catch(() => undefined);
     if (!directory) return { outcome: 'blocked', reason: 'job_unavailable' };
@@ -35,22 +36,40 @@ export class StageStopVerifier {
       const job = await read();
       const blocked = blockedReason(job, stageId);
       if (blocked || !job) return { outcome: 'blocked', reason: blocked ?? 'job_unavailable' };
+      const report = object(job.quiescence);
+      if (report?.scope === 'not_launched') {
+        if (purpose === 'abandon' && await this.neverLaunched(directory, jobId, job, report)) {
+          return { outcome: 'verified', value: await operation(job.status as RelayTerminalStatus | 'runner_lost') };
+        }
+        return { outcome: 'blocked', reason: 'worker_exit_unverified' };
+      }
       const runner = object(job.runner);
       if (!isProcessId(runner?.pid) || processStatus(runner.pid) !== 'exited') {
         return { outcome: 'blocked', reason: 'runner_exit_unverified' };
       }
 
-      const report = object(job.quiescence);
       // POSIX group disappearance does not prove that descendants never left that group.
       if (!this.windows || report?.scope !== 'job_object' || report.containment !== this.windows.containment ||
           !await this.windows.verifyWorkerExit({ directory, jobId, worker: object(job.worker) })) {
         return { outcome: 'blocked', reason: 'worker_exit_unverified' };
       }
       return { outcome: 'verified', value: await operation(job.status as RelayTerminalStatus | 'runner_lost') };
-    }).catch((error): StageStopResult<T> => {
+    }, { waitMs: 300, verifyOwnerIdentity: true }).catch((error): StageStopResult<T> => {
       if (error instanceof LockBusyError) return { outcome: 'blocked', reason: 'runner_lock_held' };
       throw error;
     });
+  }
+
+  private async neverLaunched(directory: string, jobId: string, job: Record<string, unknown>, report: Record<string, unknown>) {
+    if (job.status === 'completed' || job.worker !== undefined || !await launchSpecConsumed(directory)) return false;
+    if (job.worker_launch === 'pending') return true;
+    if (job.worker_launch !== 'starting') return false;
+    const evidence = object(report.no_worker);
+    if (evidence?.kind === 'not_spawned') return true;
+    if (evidence?.kind === 'windows_receipt' && this.windows) {
+      return this.windows.verifyNeverLaunched(directory, jobId, evidence);
+    }
+    return false;
   }
 }
 

@@ -23,7 +23,7 @@ import { WindowsWorkerSupervisor } from './windows-worker';
 import { PosixWorkerSupervisor } from './posix-worker';
 import type { ProcessSupervisor, WorkerActivity, WorkerExitProof, WorkerResult } from './process-supervisor';
 import { relayAdapters, type RelayProviderAdapter } from './provider-adapters';
-import { readOwnedRun } from './run-record';
+import { launchSpecConsumed, readOwnedRun } from './run-record';
 import { normalizeStageScope, StagedRelayWorkspaces } from './staged-workspaces';
 import { absoluteLocalPath, canonicalDirectory, jobDirectory } from './workspace-paths';
 
@@ -67,7 +67,7 @@ type JobStatus = 'queued' | 'running' | WorkerResult['status'];
 type RecoveryResult = { job_id: string } & (
   { outcome: 'unchanged' } |
   { outcome: 'blocked'; reason: 'runner_exit_unverified' | 'worker_exit_unverified' | 'runner_lock_held' } |
-  { outcome: 'recovered'; scope: WorkerExitProof['scope'] }
+  { outcome: 'recovered'; scope: WorkerExitProof['scope'] | 'not_launched' }
 );
 
 const maxLaunchBytes = 64 * 1024;
@@ -196,15 +196,21 @@ export class DurableRelayJobs {
     return withFileLock<RecoveryResult>(join(directory, 'runner.lock'), async () => {
       const job = await readOwnedRun(directory, jobId, provider);
       if (job.status !== 'queued' && job.status !== 'running') return { job_id: jobId, outcome: 'unchanged' };
-      const runner = object(job.runner);
-      if (!isProcessId(runner?.pid) || processStatus(runner.pid) !== 'exited') {
-        return { job_id: jobId, outcome: 'blocked', reason: 'runner_exit_unverified' };
+      let proof: WorkerExitProof | { scope: 'not_launched' };
+      if (job.status === 'queued' && job.worker_launch === 'pending' && job.worker === undefined &&
+          await launchSpecConsumed(directory)) {
+        proof = { scope: 'not_launched' };
+      } else {
+        const runner = object(job.runner);
+        if (!isProcessId(runner?.pid) || processStatus(runner.pid) !== 'exited') {
+          return { job_id: jobId, outcome: 'blocked', reason: 'runner_exit_unverified' };
+        }
+        const recordedContainment = object(job.quiescence)?.containment;
+        const workerExit = recordedContainment === this.supervisor.containment &&
+          await this.supervisor.verifyWorkerExit({ directory, jobId, worker: object(job.worker) });
+        if (!workerExit) return { job_id: jobId, outcome: 'blocked', reason: 'worker_exit_unverified' };
+        proof = workerExit;
       }
-
-      const recordedContainment = object(job.quiescence)?.containment;
-      const proof = recordedContainment === this.supervisor.containment &&
-        await this.supervisor.verifyWorkerExit({ directory, jobId, worker: object(job.worker) });
-      if (!proof) return { job_id: jobId, outcome: 'blocked', reason: 'worker_exit_unverified' };
 
       await unlink(join(directory, 'stdin')).catch(error => {
         if (errorCode(error) !== 'ENOENT') throw error;
@@ -214,7 +220,7 @@ export class DurableRelayJobs {
         quiescence: { state: 'verified_stopped', ...proof },
       }));
       return { job_id: jobId, outcome: 'recovered', scope: proof.scope };
-    }).catch((error): RecoveryResult => {
+    }, { verifyOwnerIdentity: true }).catch((error): RecoveryResult => {
       if (error instanceof LockBusyError) return { job_id: jobId, outcome: 'blocked', reason: 'runner_lock_held' };
       throw error;
     });
@@ -233,6 +239,7 @@ export class DurableRelayJobs {
     const record = {
       id: jobId, agent: provider, owner: relayJobOwner, status: 'queued', created_at: createdAt,
       timeout_seconds: command.timeoutSeconds, request_hash: requestHash, stage_id: stageId, requested_overrides: requestedOverrides,
+      worker_launch: 'pending',
     };
     const meta = join(directory, 'meta.json');
     const pointer = join(fleetJobs, `${jobId}.json`);
@@ -252,16 +259,18 @@ export class DurableRelayJobs {
       throw error;
     }
 
-    const child = spawn(process.execPath, [join(__dirname, '..', 'cli.js'), 'relay-run', workspace, jobId, token], {
-      cwd: workspace, env: runtimeChildEnv(this.home, this.env), detached: true, stdio: 'ignore', windowsHide: true,
-    });
     try {
+      const child = spawn(process.execPath, [join(__dirname, '..', 'cli.js'), 'relay-run', workspace, jobId, token], {
+        cwd: workspace, env: runtimeChildEnv(this.home, this.env), detached: true, stdio: 'ignore', windowsHide: true,
+      });
       await once(child, 'spawn');
       child.unref();
     } catch {
       await Promise.allSettled(['stdin', 'launch.json'].map(name => unlink(join(directory, name))));
       const finishedAt = Date.now();
-      await writeAtomically(meta, json({ ...record, status: 'failed', finished_at: finishedAt, quiescence: { state: 'unknown' } }));
+      await writeAtomically(meta, json({
+        ...record, status: 'failed', finished_at: finishedAt, quiescence: { state: 'verified_stopped', scope: 'not_launched' },
+      }));
       await this.alertOutcome(jobId, provider, 'failed', finishedAt);
       throw new RuntimeError('Could not start the detached Relay runner.');
     }
@@ -273,7 +282,7 @@ export class DurableRelayJobs {
     if (!relayJobIdentifier(jobId) || !tokenFormat.test(token)) throw new RuntimeError('Invalid Relay launch identity.');
     const workspace = await canonicalDirectory(workspacePath);
     const directory = await jobDirectory(workspace, [...relayRunParts, jobId], false);
-    await withFileLock(join(directory, 'runner.lock'), async () => {
+    const outcome = await withFileLock(join(directory, 'runner.lock'), async () => {
       const specPath = join(directory, 'launch.json');
       const { bytes } = await readBoundedFile(specPath, { maxBytes: maxLaunchBytes, whole: true, stable: true });
       const spec = object(JSON.parse(bytes.toString('utf8')));
@@ -300,12 +309,14 @@ export class DurableRelayJobs {
       let outputIssue: 'unusable_provider_answer' | undefined;
       let heartbeatAt = 0;
       let activity: WorkerActivity | undefined;
-      const publish = (next: JobStatus, result?: WorkerResult) => {
+      let handedToSupervisor = false;
+      const publish = (next: JobStatus, result?: WorkerResult, starting = handedToSupervisor) => {
         status = next;
         heartbeatAt = Date.now();
         return writeAtomically(meta, json({
           ...record, status, runner: { pid: process.pid, heartbeat_at: heartbeatAt },
           worker: activity,
+          worker_launch: starting ? 'starting' : 'pending',
           ...(!result && status === 'running' && {
             quiescence: { state: 'active', containment: this.supervisor.containment },
           }),
@@ -314,16 +325,19 @@ export class DurableRelayJobs {
             quiescence: {
               state: result.quiescence, containment: result.containment,
               scope: result.quiescence === 'verified_stopped' ? stoppedScope(result.containment) : undefined,
+              no_worker: result.noWorker,
             },
           }),
         }));
       };
       let result: WorkerResult;
-      let handedToSupervisor = false;
       try {
         await publish('queued');
         const workingDirectory = stageId ? await this.stages.workerDirectory(workspace, stageId, jobId) : workspace;
         const env = workerEnvironment(this.home, this.env, spec, jobId, stageId ? workingDirectory : undefined);
+        // Publish the handoff before any worker can launch. A crashed runner
+        // can only be recovered as never launched while this marker is pending.
+        await publish('queued', undefined, true);
         handedToSupervisor = true;
         result = await this.supervisor.run({ ...command, jobId, token, workspace: workingDirectory, directory, env }, async worker => {
           activity = worker ?? activity;
@@ -345,8 +359,9 @@ export class DurableRelayJobs {
         }
       }
       await publish(result.status, result);
-      await this.alertOutcome(jobId, spec.provider, result.status, heartbeatAt);
+      return { provider: spec.provider, status: result.status, finishedAt: heartbeatAt };
     });
+    await this.alertOutcome(jobId, outcome.provider, outcome.status, outcome.finishedAt);
   }
 
   private async alertOutcome(jobId: string, provider: RelayProvider, status: RelayTerminalStatus, finishedAt: number) {
