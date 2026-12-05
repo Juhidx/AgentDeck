@@ -71,6 +71,7 @@ namespace FrenemyWinJobSupervisor
         private const uint MOVEFILE_REPLACE_EXISTING = 0x00000001;
         private const uint MOVEFILE_WRITE_THROUGH = 0x00000008;
 
+        private const int ERROR_INVALID_PARAMETER = 87;
         private const int ERROR_MORE_DATA = 234;
 
         private const int EXIT_USAGE = 2;
@@ -210,7 +211,7 @@ namespace FrenemyWinJobSupervisor
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool CreateProcessW(
             string lpApplicationName,
-            string lpCommandLine,
+            StringBuilder lpCommandLine,
             IntPtr lpProcessAttributes,
             IntPtr lpThreadAttributes,
             bool bInheritHandles,
@@ -310,11 +311,10 @@ namespace FrenemyWinJobSupervisor
         {
             try
             {
-                if (!File.Exists(path) && !Directory.Exists(path)) return false;
                 FileAttributes attrs = File.GetAttributes(path);
                 return (attrs & FileAttributes.ReparsePoint) != 0;
             }
-            catch
+            catch (FileNotFoundException)
             {
                 return false;
             }
@@ -572,8 +572,7 @@ namespace FrenemyWinJobSupervisor
 
             uint selfPid = GetCurrentProcessId();
             string selfStarted = GetProcessCreationFileTime(GetCurrentProcess());
-            ulong selfStartedNum = 0;
-            if (!string.IsNullOrEmpty(selfStarted)) ulong.TryParse(selfStarted, out selfStartedNum);
+            ulong selfStartedNum;
 
             IntPtr hParent = IntPtr.Zero;
             IntPtr hJob = IntPtr.Zero;
@@ -586,30 +585,39 @@ namespace FrenemyWinJobSupervisor
 
             try
             {
+                if (!ulong.TryParse(selfStarted, out selfStartedNum) || selfStartedNum == 0)
+                    throw new InvalidOperationException("could not verify supervisor creation time");
+
                 // Monitor parent runner process handle (verified created at or before us so a recycled PID cannot fool us).
                 if (parentPid > 0)
                 {
                     hParent = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, parentPid);
                     if (hParent == IntPtr.Zero)
                     {
+                        int parentError = Marshal.GetLastWin32Error();
+                        if (parentError != ERROR_INVALID_PARAMETER) throw new Win32Exception(parentError);
                         // Parent already exited before worker launch.
                         WriteNeverLaunchedReceipt(receiptFile, jobId, token, selfPid, selfStarted, "parent_already_exited");
                         return 0;
                     }
                     string parentStarted = GetProcessCreationFileTime(hParent);
-                    ulong parentStartedNum = 0;
-                    if (!string.IsNullOrEmpty(parentStarted) && ulong.TryParse(parentStarted, out parentStartedNum)
-                        && selfStartedNum > 0 && parentStartedNum > selfStartedNum)
+                    ulong parentStartedNum;
+                    if (!ulong.TryParse(parentStarted, out parentStartedNum) || parentStartedNum == 0)
+                        throw new InvalidOperationException("could not verify parent creation time");
+                    if (parentStartedNum > selfStartedNum)
                     {
                         // PID was recycled after we started -> original parent already exited!
                         WriteNeverLaunchedReceipt(receiptFile, jobId, token, selfPid, selfStarted, "parent_pid_recycled");
                         return 0;
                     }
-                    if (WaitForSingleObject(hParent, 0) == WAIT_OBJECT_0)
+                    uint parentState = WaitForSingleObject(hParent, 0);
+                    if (parentState == WAIT_OBJECT_0)
                     {
                         WriteNeverLaunchedReceipt(receiptFile, jobId, token, selfPid, selfStarted, "parent_already_exited");
                         return 0;
                     }
+                    if (parentState != WAIT_TIMEOUT)
+                        throw new InvalidOperationException("could not verify parent process is running");
                 }
 
                 // Honor pre-launch stop request before creating worker process.
@@ -721,7 +729,7 @@ namespace FrenemyWinJobSupervisor
                 uint flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
                 if (!CreateProcessW(
                     targetExe,
-                    cmdSb.ToString(),
+                    cmdSb,
                     IntPtr.Zero,
                     IntPtr.Zero,
                     true,
@@ -981,20 +989,23 @@ namespace FrenemyWinJobSupervisor
             finally
             {
                 Interlocked.Exchange(ref stopIocpLoop, 1);
-                if (hIocp != IntPtr.Zero)
+                bool iocpStopped = iocpThread == null;
+                if (iocpThread != null)
                 {
-                    try { PostQueuedCompletionStatus(hIocp, 0, UIntPtr.Zero, IntPtr.Zero); } catch { }
-                    if (iocpThread != null)
-                    {
-                        try { iocpThread.Join(300); } catch { }
-                    }
-                    CloseHandle(hIocp);
+                    PostQueuedCompletionStatus(hIocp, 0, UIntPtr.Zero, IntPtr.Zero);
+                    try { iocpStopped = iocpThread.Join(300); } catch (ThreadStateException) { }
                 }
                 if (hWorkerThread != IntPtr.Zero) CloseHandle(hWorkerThread);
                 if (hWorkerProcess != IntPtr.Zero) CloseHandle(hWorkerProcess);
                 if (hParent != IntPtr.Zero) CloseHandle(hParent);
                 if (hJob != IntPtr.Zero) CloseHandle(hJob);
-                activeZeroEvent.Dispose();
+                // A background wait can still access these resources after the join deadline.
+                // Leave them to process teardown in that case.
+                if (iocpStopped)
+                {
+                    if (hIocp != IntPtr.Zero) CloseHandle(hIocp);
+                    activeZeroEvent.Dispose();
+                }
             }
         }
 

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, parse } from 'node:path';
 import { promisify } from 'node:util';
-import { recursiveCleanup } from '../artifact-cleanup';
+import { recursiveCleanup, sweepStaleArtifacts } from '../artifact-cleanup';
 import { sanitizedChildEnv } from '../child-environment';
 import { executablePath } from '../executables';
 import { errorCodeSuffix, hash, readBoundedFile, RuntimeError, writeAtomically } from '../files';
@@ -13,6 +13,7 @@ const compile = promisify(execFile);
 const sourceFile = 'windows-job-supervisor.cs';
 const maxExecutableBytes = 1024 * 1024;
 const compilerArguments = ['/nologo', '/target:exe', '/optimize+', '/platform:anycpu'];
+const buildStageName = /^\.supervisor-build-[a-zA-Z0-9]{6}$/;
 
 /** Builds the native Job Object supervisor lazily and shares it across workspaces. */
 export class WindowsJobSupervisor {
@@ -33,6 +34,7 @@ export class WindowsJobSupervisor {
     await mkdir(directory, { recursive: true, mode: 0o700 });
     if (!(await lstat(directory)).isDirectory()) throw new RuntimeError('The AgentDeck supervisor cache must be a local directory.');
     return withFileLock(`${binary}.lock`, async () => {
+      await sweepStaleArtifacts(directory, buildStageName, 'directory').catch(() => undefined);
       if (await verifiedCacheEntry(binary, checksum)) return binary;
       const compiler = await findCompiler();
       if (!compiler) throw new RuntimeError('The .NET Framework C# compiler is required for Windows Relay supervision.');
@@ -51,7 +53,7 @@ export class WindowsJobSupervisor {
         await writeAtomically(checksum, hash(executable) + '\n');
         return binary;
       } finally {
-        await rm(stage, recursiveCleanup);
+        await rm(stage, recursiveCleanup).catch(() => undefined);
       }
     }, { waitMs: 35_000, verifyOwnerIdentity: true });
   }

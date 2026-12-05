@@ -1,19 +1,43 @@
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { readFile, stat, writeFile } = require('node:fs/promises');
-const { dirname, join } = require('node:path');
+const files = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, stat, symlink, utimes, writeFile } = files;
+const { basename, dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { relayLaunchTokenEnv } = require('../dist/runtime/child-environment');
 const { hash } = require('../dist/runtime/files');
 const { installRuntime, launcherPath } = require('../dist/runtime/install');
+const { WindowsJobSupervisor } = require('../dist/runtime/relay/windows-supervisor');
 const { createTempHomes, eventually, runCli } = require('./helpers/fixture.cjs');
 
 test('the installed Windows supervisor caches its build and cancels a complete fixture process tree',
   { skip: process.platform !== 'win32' }, async t => {
     const { env, root } = await createTempHomes(t, 'AgentDeck supervisor fixture ');
     await installRuntime(process.execPath, env.AGENTDECK_HOME);
+    const bin = join(env.AGENTDECK_HOME, 'bin');
+    await mkdir(bin, { recursive: true });
+    const stale = await mkdtemp(join(bin, '.supervisor-build-'));
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    await utimes(stale, old, old);
+    const { rm } = files;
+    let cleanupFailed = false;
+    const removeStage = t.mock.method(files, 'rm', async (path, options) => {
+      if (path !== stale && basename(path).startsWith('.supervisor-build-')) {
+        cleanupFailed = true;
+        throw Object.assign(new Error('Fixture cleanup lock'), { code: 'EBUSY' });
+      }
+      return rm(path, options);
+    });
+    let built;
+    try {
+      built = await new WindowsJobSupervisor(env.AGENTDECK_HOME).prepare();
+    } finally {
+      removeStage.mock.restore();
+    }
+    assert.ok(cleanupFailed);
+    await assert.rejects(stat(stale), { code: 'ENOENT' });
     const prepare = () => {
       const completed = runCli(launcherPath(env.AGENTDECK_HOME), env, ['runtime', 'prepare-supervisor'], { timeout: 45_000 });
       assert.equal(completed.status, 0, completed.stderr);
@@ -21,6 +45,7 @@ test('the installed Windows supervisor caches its build and cancels a complete f
       return JSON.parse(completed.stdout);
     };
     const compiled = prepare();
+    assert.equal(compiled.path, built);
     assert.equal(compiled.supervisor, 'windows-job-object');
     assert.equal(dirname(compiled.path), join(env.AGENTDECK_HOME, 'bin'));
     assert.match(compiled.path, /windows-job-supervisor-[a-f0-9]{64}\.exe$/);
@@ -78,6 +103,22 @@ test('the installed Windows supervisor caches its build and cancels a complete f
       assert.equal(stopped.process_ids_in_list, 0);
       assert.equal(stopped.job_empty_verified, true);
       for (const pid of [worker.worker, worker.child]) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+
+      const evidence = join(root, 'evidence');
+      const redirect = join(root, 'redirected evidence');
+      const marker = join(root, 'unexpected worker');
+      await mkdir(evidence);
+      await symlink(evidence, redirect, 'junction');
+      const refused = spawnSync(compiled.path, [
+        '--job-id', jobId, '--ready-file', join(redirect, 'ready.json'), '--receipt-file', join(root, 'unused-receipt.json'),
+        '--stop-file', join(root, 'unused-stop'), '--parent-pid', String(process.pid), '--cwd', root,
+        '--', process.execPath, '-e', `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "unexpected")`,
+      ], { env: { ...env, [relayLaunchTokenEnv]: token }, encoding: 'utf8', windowsHide: true, timeout: 10_000 });
+      assert.ifError(refused.error);
+      assert.equal(refused.status, 95, refused.stderr);
+      assert.match(refused.stderr, /refusing to write into reparse point directory/);
+      await assert.rejects(stat(join(evidence, 'ready.json')), { code: 'ENOENT' });
+      await assert.rejects(stat(marker), { code: 'ENOENT' });
     } finally {
       if (supervisor.exitCode === null && supervisor.signalCode === null) await writeFile(stop, '');
       await completion;
