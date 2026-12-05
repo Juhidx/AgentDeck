@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { mkdir, readFile, readdir, realpath, writeFile } = require('node:fs/promises');
+const { mkdir, readFile, readdir, realpath, symlink, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime, launcherPath } = require('../dist/runtime/install');
@@ -151,6 +151,39 @@ test('JSON driver cutover preserves user values and makes reversible edits throu
     call('rollback', applied.backup);
     assert.equal(await readFile(path, 'utf8'), source);
   }
+});
+
+test('MCP apply repairs recognized launcher aliases and fills missing driver defaults', async t => {
+  const { root, env } = await createTempHomes(t, 'AgentDeck MCP repair ');
+  const { node } = await installRuntime(process.execPath, env.AGENTDECK_HOME);
+  const canonicalHome = await realpath(env.AGENTDECK_HOME);
+  const alias = join(root, 'runtime alias');
+  await symlink(canonicalHome, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const canonicalLauncher = launcherPath(canonicalHome);
+  const path = join(env.COPILOT_HOME, 'mcp-config.json');
+  await mkdir(env.COPILOT_HOME, { recursive: true });
+  const codex = { command: node, args: [launcherPath(alias), 'mcp', 'codex'], env: { EXAMPLE: 'fixture' } };
+  const claude = { command: node, args: [canonicalLauncher, 'mcp', 'claude'], tools: ['ask_claude'] };
+  const notes = { url: 'https://fixture.invalid/mcp' };
+  const source = JSON.stringify({ mcpServers: { codex, claude, notes } });
+  await writeFile(path, source);
+  const command = mode => {
+    const result = runCli(cli, { ...env, AGENTDECK_HOME: alias }, ['mcp', mode, 'copilot']);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const changes = [{ name: 'codex', action: 'replace' }, { name: 'claude', action: 'replace' }];
+  assert.deepEqual(command('plan').changes, changes);
+  assert.equal(await readFile(path, 'utf8'), source);
+  assert.deepEqual(command('apply').changes, changes);
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')).mcpServers, {
+    codex: { ...codex, args: [canonicalLauncher, 'mcp', 'codex'], type: 'local', tools: ['*'] },
+    claude: { ...claude, type: 'local' },
+    notes,
+  });
+  const repeated = command('apply');
+  assert.deepEqual(repeated.changes, []);
+  assert.equal(repeated.backup, undefined);
 });
 
 test('JSON MCP migration rejects duplicate entries and preserves same-name remote transports', async t => {

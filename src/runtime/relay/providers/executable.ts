@@ -6,7 +6,7 @@ const relayExecutableNames = { CODEX_BIN: 'Codex', CLAUDE_BIN: 'Claude', COPILOT
 
 export async function resolveRelayBinary(variable: keyof typeof relayExecutableNames,
   discover: () => Promise<string | undefined>): Promise<string | undefined> {
-  const override = process.env[variable];
+  const override = process.env[variable]?.trim();
   if (!override) return discover();
   const native = await executablePath(resolve(override), true);
   if (!native || (process.platform === 'win32' && !/\.exe$/i.test(native))) {

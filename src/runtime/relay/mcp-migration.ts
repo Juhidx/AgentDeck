@@ -1,6 +1,7 @@
 import { access, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { providerForRoute, type RelayRoute } from '../../shared/relay';
 import { ConfigFileMigrator } from '../config-migrator';
 import { errorCode, type FileSnapshot, object, readSnapshot, RuntimeError } from '../files';
@@ -87,7 +88,6 @@ export class McpMigrationService {
             unavailable.push(route);
             continue;
           }
-          if (owned && owned.command === (runtime?.node ?? process.execPath)) continue;
           if (isFrenemyServer(entry, route)) {
             legacy.push(route);
             if (!replaceLegacy) continue;
@@ -95,12 +95,14 @@ export class McpMigrationService {
             conflicts.push(route);
             continue;
           }
-          servers[route] = {
+          const target = {
             ...adapter.registrationDefaults,
             ...object(entry),
             command: runtime?.node ?? process.execPath,
             args: [launcher, 'mcp', route],
           };
+          if (owned && isDeepStrictEqual({ ...owned }, target)) continue;
+          servers[route] = target;
           changes.push({ name: route, action: entry === undefined ? 'add' : 'replace' });
         }
       });

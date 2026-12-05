@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { mkdir, readFile, realpath, writeFile } = require('node:fs/promises');
-const { join } = require('node:path');
+const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime } = require('../dist/runtime/install');
 const { ClaudeRelayAdapter } = require('../dist/runtime/relay/providers/claude');
@@ -11,7 +11,7 @@ const { createTempHomes, eventually, withEnvOverrides } = require('./helpers/fix
 
 test('Claude checks the explicit override and resolves the native Windows npm entry', async t => {
   const { root } = await createTempHomes(t, 'AgentDeck Claude tools ');
-  withEnvOverrides(t, { CLAUDE_BIN: process.execPath, PATH: root });
+  withEnvOverrides(t, { CLAUDE_BIN: `  ${process.execPath}  `, PATH: root, HOME: root, USERPROFILE: root });
   const adapter = new ClaudeRelayAdapter();
   await assert.rejects(adapter.prepare({ model: '--unsafe' }), /Invalid Relay model or reasoning effort/);
   assert.equal(adapter.completedAnswer('{"result":"usable","is_error":{}}'), 'usable');
@@ -25,6 +25,7 @@ test('Claude checks the explicit override and resolves the native Windows npm en
   await mkdir(directory, { recursive: true });
   const native = join(directory, 'claude.exe');
   await writeFile(native, 'Discovery fixture. Do not execute.');
+  await writeFile(join(dirname(directory), 'cli.js'), 'Discovery fixture. Do not execute.');
   await writeFile(join(root, 'claude.cmd'), '@exit /b 99\r\n');
   assert.equal((await adapter.prepare({})).executable, native);
 });
@@ -32,7 +33,14 @@ test('Claude checks the explicit override and resolves the native Windows npm en
 test('durable Claude consults preserve stdin and publish only a usable redacted answer', async t => {
   const { root, env } = await createTempHomes(t, 'AgentDeck Claude Relay fixture ');
   const install = await installRuntime(process.execPath, env.AGENTDECK_HOME);
-  const fixture = join(root, 'Claude CLI fixture.cjs');
+  const windows = process.platform === 'win32';
+  const fixture = windows ? join(root, 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js') :
+    join(root, 'Claude CLI fixture.cjs');
+  if (windows) {
+    await mkdir(dirname(fixture), { recursive: true });
+    withEnvOverrides(t, { PATH: root, CLAUDE_BIN: ' ', HOME: root, USERPROFILE: root });
+    await writeFile(join(root, 'claude.cmd'), '@exit /b 99\r\n');
+  }
   const secret = 'sk-fixture_claude_123456789';
   await writeFile(fixture, [
     'const { readFileSync, writeFileSync } = require("node:fs");',
@@ -49,14 +57,8 @@ test('durable Claude consults preserve stdin and publish only a usable redacted 
   const installed = join(env.AGENTDECK_HOME, 'runtime', 'releases', install.release, 'dist', 'runtime', 'relay');
   const { DurableRelayJobs: InstalledJobs } = require(join(installed, 'durable-jobs.js'));
   const jobs = new InstalledJobs(env.AGENTDECK_HOME, env.FLEET_DIR, env);
-  const claude = new ClaudeRelayAdapter(async () => process.execPath);
-  const adapter = {
-    provider: claude.provider, reasoningEfforts: claude.reasoningEfforts,
-    prepare: async options => {
-      const command = await claude.prepare(options);
-      return { ...command, args: [fixture, ...command.args] };
-    },
-  };
+  const adapter = windows ? new ClaudeRelayAdapter() :
+    new ClaudeRelayAdapter(async () => ({ executable: process.execPath, args: [fixture] }));
   const start = new RelayStartTool('claude', adapter, jobs, () => root, env);
   const status = new RelayStatusTool('claude', new FleetJobReader(env.FLEET_DIR), () => root, jobs);
   const finished = id => eventually(async () => {
