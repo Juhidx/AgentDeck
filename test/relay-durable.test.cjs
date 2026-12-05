@@ -139,6 +139,7 @@ test('Windows Relay recovery requires a matching native receipt after the fixtur
         return job?.status === 'running' && job;
       }, { message: 'Fixture runner did not publish native launch evidence.' });
       assert.equal(active.runner.pid, runner.pid);
+      assert.ok(Number.isSafeInteger(active.runner.started_at));
       assert.match(active.worker.windows_launch.launch_token_hash, /^[a-f0-9]{64}$/);
       assert.ok(!JSON.stringify(active).includes(token));
       childPid = await eventually(() => readJson(childMarker));
@@ -177,9 +178,21 @@ test('Windows Relay recovery requires a matching native receipt after the fixtur
     assert.deepEqual(await readJson(meta), active);
     assert.equal(await readFile(input, 'utf8'), 'private fixture prompt');
     await writeFile(receiptPath, JSON.stringify(receipt));
-    const result = await recoverAfterRunnerExit(recover);
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), { job_id: jobId, outcome: 'recovered', scope: 'job_object' });
+    const differentProcess = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'],
+      { env, stdio: 'ignore', windowsHide: true });
+    const differentExit = once(differentProcess, 'exit');
+    try {
+      await once(differentProcess, 'spawn');
+      await writeFile(meta, JSON.stringify({ ...active, runner: { ...active.runner, pid: differentProcess.pid } }));
+      // Model a recycled PID by substituting the PID of a process born after the original runner.
+      const result = recover();
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout), { job_id: jobId, outcome: 'recovered', scope: 'job_object' });
+      assert.doesNotThrow(() => process.kill(differentProcess.pid, 0));
+    } finally {
+      if (differentProcess.exitCode === null && differentProcess.signalCode === null) differentProcess.kill();
+      await differentExit;
+    }
     const ended = await readJson(meta);
     assert.equal(ended.status, 'runner_lost');
     assert.deepEqual(ended.quiescence, { state: 'verified_stopped', containment: 'windows_job_object_no_breakaway', scope: 'job_object' });

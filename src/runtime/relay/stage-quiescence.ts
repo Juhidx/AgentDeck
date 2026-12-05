@@ -3,9 +3,8 @@ import { relayJobIdentifier } from '../../shared/events';
 import { isRelayTerminalStatus, type RelayTerminalStatus } from '../../shared/relay';
 import { object } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
-import { isProcessId, processStatus } from '../processes';
 import { relayRunParts } from '../relay-metadata';
-import { launchSpecConsumed, readOwnedRun } from './run-record';
+import { launchSpecConsumed, readOwnedRun, recordedRunnerExited } from './run-record';
 import { WindowsWorkerSupervisor } from './windows-worker';
 import { jobDirectory } from './workspace-paths';
 
@@ -43,8 +42,7 @@ export class StageStopVerifier {
         }
         return { outcome: 'blocked', reason: 'worker_exit_unverified' };
       }
-      const runner = object(job.runner);
-      if (!isProcessId(runner?.pid) || processStatus(runner.pid) !== 'exited') {
+      if (!await recordedRunnerExited(job.runner)) {
         return { outcome: 'blocked', reason: 'runner_exit_unverified' };
       }
 

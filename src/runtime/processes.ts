@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { isAbsolute, join } from 'node:path';
 import { errorCode } from './files';
 
 export function isProcessId(value: unknown): value is number {
@@ -20,4 +22,18 @@ export function processStatus(pid: number): 'running' | 'denied' | 'exited' | 'u
 export function isPidAlive(pid: number): boolean {
   const status = processStatus(pid);
   return status === 'running' || status === 'denied';
+}
+
+export async function windowsProcessStartedAt(pid: number): Promise<number | undefined> {
+  const systemRoot = process.env.SystemRoot;
+  if (process.platform !== 'win32' || !isProcessId(pid) || !systemRoot || !isAbsolute(systemRoot)) return;
+  const powershell = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const command = `([DateTimeOffset](Get-Process -Id ${pid} -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds()`;
+  return new Promise<number | undefined>(resolve => {
+    execFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', command],
+      { encoding: 'utf8', timeout: 4000, windowsHide: true }, (error, stdout) => {
+        const startedAt = Number(stdout?.trim());
+        resolve(!error && Number.isSafeInteger(startedAt) && startedAt > 0 ? startedAt : undefined);
+      });
+  }).catch(() => undefined);
 }

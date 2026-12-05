@@ -202,8 +202,9 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   - **Windows recovery**: Verify the runner has exited and the native receipt
     confirms the original non-breakaway Job Object is empty. Match the receipt
     against the supervisor and worker identities and launch-token digest
-    recorded by the runner. Verify that missing or mismatched receipts and
-    nonzero process counts leave the run unchanged.
+    recorded by the runner. Compare the runner's recorded creation time if
+    its PID now belongs to another process. Verify that missing or mismatched
+    receipts and nonzero process counts leave the run unchanged.
   - Durable job completion/failure routes through the unified Alert Router (`relayJob` category, deduplicated by `(jobId, status)`), and Copilot's best-effort MCP `notify` tool writes sanitized `AgentEvent` records without blocking the worker.
 - **MCP Migration**: `agentdeck mcp plan|apply|remove|rollback` migrates legacy Frenemy MCP registrations in `~/.codex/config.toml` and equivalent Claude/Antigravity/Copilot/Kimi configs to `launcher.cjs` while preserving unrelated servers.
   - **Codex config**: Preview and migrate eligible peer registrations through

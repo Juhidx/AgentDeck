@@ -16,14 +16,14 @@ import { errorCode, hash, json, object, readBoundedFile, RuntimeError, writeAtom
 import { LockBusyError, withFileLock } from '../locks';
 import { agentDeckHome, fleetDir } from '../paths';
 import { redactCredentials } from '../private-text';
-import { isProcessId, processStatus } from '../processes';
+import { windowsProcessStartedAt } from '../processes';
 import { readRelayOverrides, relayJobOwner, relayRunParts } from '../relay-metadata';
 import { WindowsJobSupervisor } from './windows-supervisor';
 import { WindowsWorkerSupervisor } from './windows-worker';
 import { PosixWorkerSupervisor } from './posix-worker';
 import type { ProcessSupervisor, WorkerActivity, WorkerExitProof, WorkerResult } from './process-supervisor';
 import { relayAdapters, type RelayProviderAdapter } from './provider-adapters';
-import { launchSpecConsumed, readOwnedRun } from './run-record';
+import { launchSpecConsumed, readOwnedRun, recordedRunnerExited } from './run-record';
 import { normalizeStageScope, StagedRelayWorkspaces } from './staged-workspaces';
 import { absoluteLocalPath, canonicalDirectory, jobDirectory } from './workspace-paths';
 
@@ -201,8 +201,7 @@ export class DurableRelayJobs {
           await launchSpecConsumed(directory)) {
         proof = { scope: 'not_launched' };
       } else {
-        const runner = object(job.runner);
-        if (!isProcessId(runner?.pid) || processStatus(runner.pid) !== 'exited') {
+        if (!await recordedRunnerExited(job.runner)) {
           return { job_id: jobId, outcome: 'blocked', reason: 'runner_exit_unverified' };
         }
         const recordedContainment = object(job.quiescence)?.containment;
@@ -305,6 +304,7 @@ export class DurableRelayJobs {
         requested_overrides: readRelayOverrides(saved.requested_overrides),
       };
       const meta = join(directory, 'meta.json');
+      const runner = { pid: process.pid, started_at: await windowsProcessStartedAt(process.pid) };
       let status: JobStatus = 'queued';
       let outputIssue: 'unusable_provider_answer' | undefined;
       let heartbeatAt = 0;
@@ -314,7 +314,7 @@ export class DurableRelayJobs {
         status = next;
         heartbeatAt = Date.now();
         return writeAtomically(meta, json({
-          ...record, status, runner: { pid: process.pid, heartbeat_at: heartbeatAt },
+          ...record, status, runner: { ...runner, heartbeat_at: heartbeatAt },
           worker: activity,
           worker_launch: starting ? 'starting' : 'pending',
           ...(!result && status === 'running' && {
