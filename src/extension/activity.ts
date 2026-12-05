@@ -212,6 +212,10 @@ export class ActivityPanel {
     }
   }
 
+  async refreshRelayJobs(): Promise<void> {
+    if (this.showingRelay) await this.poll();
+  }
+
   dispose(): void {
     this.setVisible(false);
     this.disposed = true;

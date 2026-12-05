@@ -50,15 +50,30 @@ export class RelayPanel {
   private readonly list = element('relay-jobs', HTMLElement);
   private readonly pending = new Set<string>();
   private jobs: RelaySidebarJob[] = [];
+  private durationTimer: number | undefined;
 
   constructor(private readonly post: PostMessage) {
-    window.setInterval(() => {
+    window.addEventListener('pagehide', () => this.stopDurationTimer());
+    window.addEventListener('pageshow', () => this.syncDurationTimer());
+  }
+
+  private syncDurationTimer(): void {
+    if (!this.jobs.some(job => isActive(job.status))) {
+      this.stopDurationTimer();
+      return;
+    }
+    this.durationTimer ??= window.setInterval(() => {
       if (document.hidden || this.list.closest('[hidden]')) return;
       const now = Date.now();
       for (const time of this.list.querySelectorAll<HTMLTimeElement>('time[data-relay-since]')) {
         updateDuration(time, now - Number(time.dataset.relaySince));
       }
     }, 1000);
+  }
+
+  private stopDurationTimer(): void {
+    if (this.durationTimer !== undefined) window.clearInterval(this.durationTimer);
+    this.durationTimer = undefined;
   }
 
   handle(message: RelayJobsUpdate | RelayCancelResult | RelayReviewResult | RelayApplyResult | RelayAbandonResult | RelayLogsResult): void {
@@ -81,6 +96,7 @@ export class RelayPanel {
     } else {
       const status = element('relay-status', HTMLElement);
       this.jobs = message.status === 'available' ? message.jobs : [];
+      this.syncDurationTimer();
       const text = message.status === 'unavailable' ? 'Could not read local Relay jobs.' :
         this.jobs.length === 0 ? 'No recent Relay jobs.' : '';
       if (status.textContent !== text) status.textContent = text;
@@ -94,6 +110,8 @@ export class RelayPanel {
     patch(this.list, this.jobs.map(job => {
       const card = renderJob(job, now);
       const { cancelId, reviewId, logsId, logSizes } = job;
+      const actions = document.createElement('div');
+      actions.className = 'relay-actions';
       if (logSizes?.length) {
         const activity = document.createElement('p');
         activity.className = 'relay-log-activity';
@@ -101,28 +119,34 @@ export class RelayPanel {
         card.append(activity);
       }
       if (logsId) {
-        card.append(this.actionButton(job, 'View Logs', { type: 'relay:logs', jobId: job.jobId, logsId }));
+        actions.append(this.actionButton(job, 'View Logs', { type: 'relay:logs', jobId: job.jobId, logsId }));
       }
       if (cancelId) {
-        card.append(this.actionButton(job, 'Cancel', { type: 'relay:cancel', jobId: job.jobId, cancelId }));
+        actions.append(this.actionButton(job, 'Cancel', { type: 'relay:cancel', jobId: job.jobId, cancelId }));
       }
       if (reviewId) {
-        card.append(this.actionButton(job, 'Review Diff', { type: 'relay:review', jobId: job.jobId, reviewId }));
+        actions.append(this.actionButton(job, 'Review Diff', { type: 'relay:review', jobId: job.jobId, reviewId }));
         if (job.status !== 'runner_lost') {
-          card.append(this.actionButton(job, 'Apply Changes', { type: 'relay:apply', jobId: job.jobId, reviewId }));
+          actions.append(this.actionButton(job, 'Apply Changes', { type: 'relay:apply', jobId: job.jobId, reviewId }));
         }
-        card.append(this.actionButton(job, 'Abandon', { type: 'relay:abandon', jobId: job.jobId, reviewId }));
+        actions.append(this.actionButton(job, 'Abandon', { type: 'relay:abandon', jobId: job.jobId, reviewId }));
       }
+      if (actions.childElementCount) card.append(actions);
       return card;
-    }));
+    }), id => {
+      const jobId = id.slice(id.lastIndexOf('-') + 1);
+      return [...this.list.querySelectorAll<HTMLButtonElement>('.relay-logs')]
+        .find(button => button.dataset.focusId === `relay-logs-${jobId}`) ?? element('tab-relay', HTMLButtonElement);
+    });
   }
 
   private actionButton(job: RelaySidebarJob, label: string,
     action: Extract<WebviewToExtension, { type: 'relay:cancel' | 'relay:review' | 'relay:apply' | 'relay:abandon' | 'relay:logs' }>) {
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = action.type.replace(':', '-');
-    button.dataset.focusId = `${button.className}-${job.jobId}`;
+    const actionClass = action.type.replace(':', '-');
+    button.className = `dashboard-button ${actionClass}`;
+    button.dataset.focusId = `${actionClass}-${job.jobId}`;
     button.textContent = label;
     button.setAttribute('aria-label', `${label} for ${PROVIDER_CATALOG[job.provider].name} Relay job ${job.jobId}`);
     button.setAttribute('aria-disabled', String(this.pending.has(job.jobId)));
@@ -163,7 +187,7 @@ function renderJob(job: DurableJobSummary, now: number): HTMLLIElement {
   }
 
   const details = document.createElement('dl');
-  const active = job.status === 'queued' || job.status === 'running' || job.status === 'cancelling';
+  const active = isActive(job.status);
   appendTime(details, 'Started', job.startedAt);
   if (job.lastHeartbeatAt) {
     if (active) appendDuration(details, 'Heartbeat age', job.lastHeartbeatAt, now, true);
@@ -184,6 +208,10 @@ function renderJob(job: DurableJobSummary, now: number): HTMLLIElement {
   }
   item.append(details);
   return item;
+}
+
+function isActive(status: RelayJobStatus): boolean {
+  return status === 'queued' || status === 'running' || status === 'cancelling';
 }
 
 function appendDuration(list: HTMLDListElement, label: string, since: string, end: number, live: boolean): void {
