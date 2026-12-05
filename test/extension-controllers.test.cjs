@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { mkdir, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { projectQuotaPace } = require('../dist/extension/quota-presentation');
@@ -7,6 +8,157 @@ const { updateAlertSettings } = require('../dist/runtime/alerts/store');
 const { hasFocusedEditor } = require('../dist/runtime/focus');
 const { eventually, tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
 const { EventEmitter, loadExtensionModule, webviewFixture } = require('./helpers/vscode.cjs');
+
+test('Relay logs open a bounded read-only preview and release its contents', async t => {
+  const workspace = await tempDirectory(t, 'AgentDeck log controller ');
+  const target = { workspace, jobId: 'b'.repeat(16), provider: 'codex', startedAt: new Date().toISOString() };
+  const directory = join(workspace, '.worker-state', 'durable-jobs', 'runs', target.jobId);
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, 'meta.json'), JSON.stringify({
+    owner: 'agentdeck-relay-v1', id: target.jobId, agent: target.provider, created_at: Date.parse(target.startedAt),
+  }));
+  const showTextDocument = t.mock.fn(async () => {});
+  const dispose = t.mock.fn();
+  let provider;
+  let lastUri;
+  let openError;
+  const { RelayLogs } = loadExtensionModule(t, 'relay-logs', {
+    Uri: { from: ({ scheme, path, query }) => `${scheme}:${path}?${query}` },
+    workspace: {
+      registerTextDocumentContentProvider(scheme, contentProvider) {
+        assert.equal(scheme, 'agentdeck-relay-logs');
+        provider = contentProvider;
+        return { dispose };
+      },
+      async openTextDocument(uri) {
+        lastUri = uri;
+        if (openError) throw openError;
+        return { uri, text: provider.provideTextDocumentContent(uri) };
+      },
+    },
+    window: { showTextDocument },
+  });
+  const logs = new RelayLogs();
+  const resolveTarget = async () => target;
+  assert.equal(await logs.open(resolveTarget), 'empty');
+
+  const token = 'sk-fixture_log_secret_123456789';
+  await writeFile(join(directory, 'stdout.log'), `${'x'.repeat(20_000)}\nWorker token ${token}\n`);
+  let resolutions = 0;
+  assert.equal(await logs.open(async () => ++resolutions === 1 ? target : undefined), 'unavailable');
+  assert.equal(showTextDocument.mock.callCount(), 0);
+
+  const opening = logs.open(resolveTarget);
+  assert.equal(await logs.open(resolveTarget), 'unavailable');
+  assert.equal(await opening, 'opened');
+  const [{ text, uri }, options] = showTextDocument.mock.calls[0].arguments;
+  assert.deepEqual(options, { preview: true });
+  assert.match(uri, /^agentdeck-relay-logs:/);
+  assert.match(text, /\[Earlier output omitted\]\nWorker token \[redacted\]/);
+  assert.ok(!text.includes(token));
+  assert.equal(provider.provideTextDocumentContent(uri), undefined);
+
+  openError = new Error('Fixture editor failure');
+  assert.equal(await logs.open(resolveTarget), 'failed');
+  assert.equal(provider.provideTextDocumentContent(lastUri), undefined);
+  logs.dispose();
+  assert.equal(dispose.mock.callCount(), 1);
+  assert.equal(await logs.open(resolveTarget), 'unavailable');
+});
+
+test('Relay review opens read-only snapshots and rechecks the target after file selection', async t => {
+  const target = { stageId: 'a'.repeat(16), jobId: 'b'.repeat(16), workspace: '/private/workspace' };
+  let provider;
+  const opened = new Map();
+  const diffs = [];
+  const { RelayReview } = loadExtensionModule(t, 'relay-review', {
+    Uri: { from: ({ scheme, path, query }) => `${scheme}:${path}?${query}` },
+    workspace: {
+      registerTextDocumentContentProvider(scheme, contentProvider) {
+        assert.equal(scheme, 'agentdeck-relay-review');
+        provider = contentProvider;
+        return { dispose() {} };
+      },
+      async openTextDocument(uri) { opened.set(uri, provider.provideTextDocumentContent(uri)); },
+    },
+    window: {
+      async showQuickPick(paths) {
+        assert.deepEqual(paths, ['src/example.ts']);
+        return paths[0];
+      },
+    },
+    commands: { async executeCommand(...args) { diffs.push(args); } },
+  });
+  let reads = 0;
+  const review = new RelayReview({
+    async inspect() { return { status: 'drift_blocked', updated: ['src/example.ts'], missing: [], drifted: ['src/example.ts'] }; },
+    async reviewFile(workspace, stageId, jobId, path) {
+      assert.deepEqual({ workspace, stageId, jobId }, target);
+      assert.equal(path, 'src/example.ts');
+      reads++;
+      return { status: 'available', before: 'old', after: 'new', beforeMode: 0o644, afterMode: 0o644, originalDrifted: true };
+    },
+  });
+  t.after(() => review.dispose());
+  let resolutions = 0;
+  assert.equal(await review.open(async () => ++resolutions === 1 ? target : undefined), 'unavailable');
+  assert.equal(reads, 0);
+  assert.equal(await review.open(async () => target), 'opened');
+  const [[command, before, after, title]] = diffs;
+  assert.equal(command, 'vscode.diff');
+  assert.deepEqual([opened.get(before), opened.get(after)], ['old', 'new']);
+  assert.match(title, /against current original/);
+  assert.equal(provider.provideTextDocumentContent(after), undefined);
+});
+
+test('Relay apply confirms exact deletions and passes the preview revision after rechecking the target', async t => {
+  const target = { stageId: 'a'.repeat(16), jobId: 'b'.repeat(16), workspace: '/private/workspace' };
+  const revision = 'c'.repeat(64);
+  let answer;
+  const dialogs = [];
+  const writes = [];
+  const { RelayReview } = loadExtensionModule(t, 'relay-review', {
+    window: { async showWarningMessage(...args) { dialogs.push(args); return answer; } },
+  });
+  const review = new RelayReview({
+    async inspect() { return { status: 'verified_stopped', updated: ['new.txt'], missing: ['old.txt'], review_revision: revision }; },
+    async apply(...args) { writes.push(args); return { status: 'blocked', reason: 'review_changed' }; },
+  });
+  t.after(() => review.dispose());
+  assert.equal(await review.apply(async () => target), 'dismissed');
+  assert.equal(dialogs[0][1].modal, true);
+  assert.equal(dialogs[0][1].detail, '/private/workspace\n\nWrite new.txt\nDelete old.txt');
+  assert.deepEqual(writes, []);
+  answer = 'Apply Changes';
+  let resolutions = 0;
+  assert.equal(await review.apply(async () => ++resolutions === 1 ? target : undefined), 'unavailable');
+  assert.deepEqual(writes, []);
+  assert.equal(await review.apply(async () => target), 'review_changed');
+  assert.deepEqual(writes, [[target.workspace, target.stageId, ['old.txt'], { jobId: target.jobId, reviewRevision: revision }]]);
+});
+
+test('Relay abandon confirms the bound stage and preserves it when selection becomes stale', async t => {
+  const target = { stageId: 'a'.repeat(16), jobId: 'b'.repeat(16), workspace: '/private/workspace' };
+  let answer;
+  const calls = [];
+  const { RelayReview } = loadExtensionModule(t, 'relay-review', {
+    window: { async showWarningMessage(...args) { calls.push(['confirm', ...args]); return answer; } },
+  });
+  const review = new RelayReview({
+    async planAbandon() { return { status: 'ready' }; },
+    async abandon(...args) { calls.push(['abandon', ...args]); return { status: 'abandoned', cleanup_pending: true }; },
+  });
+  t.after(() => review.dispose());
+  assert.equal(await review.abandon(async () => target), 'dismissed');
+  assert.equal(calls[0][2].modal, true);
+  assert.match(calls[0][2].detail, new RegExp(target.stageId));
+  answer = 'Abandon Stage';
+  let resolutions = 0;
+  assert.equal(await review.abandon(async () => ++resolutions === 1 ? target : undefined), 'unavailable');
+  assert.equal(calls.length, 2);
+  assert.equal(await review.abandon(async () => target), 'cleanup_pending');
+  assert.deepEqual(calls.at(-1), ['abandon', target.workspace, target.stageId, target.jobId]);
+});
 
 test('one workspace listener classifies related settings changes and disposes with the service', t => {
   const changes = new EventEmitter();

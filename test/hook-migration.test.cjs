@@ -276,25 +276,55 @@ test('legacy matching accepts installed Node paths and rejects appended shell co
   assert.ok(matchesWindowsShellArguments(direct, args.slice(1)));
 });
 
-test('uninstall removes owned user and selected workspace hooks and preserves unrelated config', async t => {
+test('uninstall removes owned hooks and MCP registrations, reporting files that could not be updated', async t => {
   const { env, home } = await temporaryHomes(t);
   env.CURSOR_HOME = join(home, 'cursor');
   env.KIMI_CODE_HOME = join(home, 'kimi');
   const workspaceHome = join(home, 'project');
   await fs.mkdir(workspaceHome);
   const config = join(env.CLAUDE_CONFIG_DIR, 'settings.json');
+  const claudeMcp = join(env.CLAUDE_CONFIG_DIR, '.claude.json');
+  const codexMcp = join(env.CODEX_HOME, 'config.toml');
+  const antigravityMcp = join(env.ANTIGRAVITY_CONFIG_DIR, 'mcp_config.json');
+  const copilotMcp = join(env.COPILOT_HOME, 'mcp-config.json');
   const original = { permissions: { allow: ['Read'] }, hooks: { Stop: [{ hooks: [{ type: 'command', command: 'user-only' }] }] } };
-  await fs.writeFile(config, JSON.stringify(original));
+  const originalMcp = { mcpServers: {
+    notes: { url: 'https://fixture.invalid/mcp' },
+    agy: { command: 'node', args: [join(home, 'frenemy', '2.0.0', 'tools', 'ask-agy-mcp.mjs')] },
+  } };
+  await Promise.all([fs.writeFile(config, JSON.stringify(original)), fs.writeFile(claudeMcp, JSON.stringify(originalMcp)),
+    fs.writeFile(codexMcp, '[mcp_servers.notes]\nurl = "https://fixture.invalid/mcp"\n')]);
   success(run(env, 'runtime', 'install'));
   success(run(env, 'hooks', 'apply', 'claude'));
   success(run(env, 'hooks', 'apply', 'cursor', '--workspace', workspaceHome));
+  success(run(env, 'mcp', 'apply', 'claude'));
+  success(run(env, 'mcp', 'apply', 'codex'));
+  success(run(env, 'mcp', 'apply', 'copilot'));
   const installed = await fs.readFile(config, 'utf8');
+  const installedMcp = await fs.readFile(claudeMcp, 'utf8');
   assert.notEqual(run(env, 'uninstall', '--workspace', join(home, 'missing project')).status, 0);
   assert.equal(await fs.readFile(config, 'utf8'), installed);
-  const removed = success(run(env, 'uninstall', '--workspace', workspaceHome));
-  assert.equal(removed.length, 2);
+  assert.equal(await fs.readFile(claudeMcp, 'utf8'), installedMcp);
+  await fs.mkdir(env.ANTIGRAVITY_CONFIG_DIR);
+  await fs.writeFile(antigravityMcp, '{"invalid":');
+  const partial = run(env, 'uninstall', '--workspace', workspaceHome);
+  assert.equal(partial.status, 1);
+  assert.match(partial.stderr, /MCP cleanup failed for agy/);
+  assert.equal(await fs.readFile(antigravityMcp, 'utf8'), '{"invalid":');
+  const removed = JSON.parse(partial.stdout);
+  assert.equal(removed.length, 5);
   assert.ok(removed.every(plan => plan.backup));
+  assert.deepEqual(removed.filter(plan => plan.kind === 'mcp').map(plan => plan.driver), ['codex', 'claude', 'copilot']);
   assert.deepEqual(await readJson(config), original);
+  assert.deepEqual(await readJson(claudeMcp), originalMcp);
+  assert.doesNotMatch(await fs.readFile(codexMcp, 'utf8'), /launcher\.cjs/);
+  assert.deepEqual(await readJson(copilotMcp), { mcpServers: {} });
+  const claudeRemoval = removed.find(plan => plan.driver === 'claude');
+  success(run(env, 'mcp', 'rollback', 'claude', claudeRemoval.backup));
+  assert.equal(await fs.readFile(claudeMcp, 'utf8'), installedMcp);
+  await fs.writeFile(antigravityMcp, '{"mcpServers":{}}\n');
+  const retried = success(run(env, 'uninstall', '--workspace', workspaceHome));
+  assert.deepEqual(retried.map(plan => plan.driver), ['claude']);
   assert.deepEqual(success(run(env, 'uninstall', '--workspace', workspaceHome)), []);
   await assert.rejects(fs.stat(env.KIMI_CODE_HOME), { code: 'ENOENT' });
 });

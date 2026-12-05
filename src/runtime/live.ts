@@ -135,9 +135,10 @@ export class SupplementalSessionReader implements LiveSessionSource {
   }
 }
 
-export function supplementalSessionSources(antigravityRoots = antigravityTranscriptHomes): readonly LiveSessionSource[] {
+export function supplementalSessionSources(antigravityRoots = antigravityTranscriptHomes,
+  fleet = new FleetJobReader()): readonly LiveSessionSource[] {
   // Later sources take precedence for the same session identity.
-  return [new FleetJobReader(), new CodexSubagentReader(), new AntigravitySubagentReader(antigravityRoots)];
+  return [fleet, new CodexSubagentReader(), new AntigravitySubagentReader(antigravityRoots)];
 }
 
 function sessionKey(row: Pick<LiveSession, 'provider' | 'sessionId'>): string {

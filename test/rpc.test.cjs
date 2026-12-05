@@ -12,14 +12,31 @@ test('sidebar requests use a discriminator and validate payloads before dispatch
     { type: 'ready', tab: 'unknown' },
     { type: 'tab:select', tab: 'analytics' }, { type: 'alerts:saveSettings', settings: { sound: 1 } },
     { type: 'alerts:saveSettings', settings: { minimumDurationSeconds: 3601 } },
-    { type: 'alerts:saveSettings', settings: { relayJob: true } }]) {
+    { type: 'alerts:saveSettings', settings: { relayJob: 'true' } }]) {
     assert.equal(parseWebviewMessage(message), undefined);
   }
-  const settings = { type: 'alerts:saveSettings', settings: { sound: true, minimumDurationSeconds: 5 } };
+  const settings = { type: 'alerts:saveSettings', settings: { sound: true, minimumDurationSeconds: 5, relayJob: false } };
   assert.deepEqual(parseWebviewMessage(settings), settings);
 
   const dismiss = { type: 'live:dismissSession', provider: 'shell', sessionId: 'fleet:one', lastOccurredAt: '2026-12-01T10:00:00Z' };
   assert.deepEqual(parseWebviewMessage(dismiss), dismiss);
+  const cancel = { type: 'relay:cancel', jobId: 'c'.repeat(16), cancelId: 'd'.repeat(16) };
+  assert.deepEqual(parseWebviewMessage(cancel), cancel);
+  assert.equal(parseWebviewMessage({ ...cancel, jobId: '../job' }), undefined);
+  assert.equal(parseWebviewMessage({ ...cancel, cancelId: null }), undefined);
+  assert.equal(parseWebviewMessage({ ...cancel, workspace: '/another/workspace' }), undefined);
+  const logs = { type: 'relay:logs', jobId: cancel.jobId, logsId: 'f'.repeat(16) };
+  assert.deepEqual(parseWebviewMessage(logs), logs);
+  assert.equal(parseWebviewMessage({ ...logs, path: '../stdout.log' }), undefined);
+  const review = { type: 'relay:review', jobId: cancel.jobId, reviewId: 'e'.repeat(16) };
+  assert.deepEqual(parseWebviewMessage(review), review);
+  assert.equal(parseWebviewMessage({ ...review, stageId: 'f'.repeat(16) }), undefined);
+  const apply = { ...review, type: 'relay:apply' };
+  assert.deepEqual(parseWebviewMessage(apply), apply);
+  assert.equal(parseWebviewMessage({ ...apply, deleteFiles: ['old.txt'] }), undefined);
+  const abandon = { ...review, type: 'relay:abandon' };
+  assert.deepEqual(parseWebviewMessage(abandon), abandon);
+  assert.equal(parseWebviewMessage({ ...abandon, workspace: '/another/workspace' }), undefined);
   for (const update of [{ provider: 'constructor' }, { sessionId: 'private/path' }, { lastOccurredAt: 'recently' }]) {
     assert.equal(parseWebviewMessage({ ...dismiss, ...update }), undefined);
   }

@@ -7,6 +7,7 @@ import { createActivityPanel } from './activity.js';
 import { element, feedbackText, type PostMessage } from './dom.js';
 
 import { keyed, patch } from './patch.js';
+import { RelayPanel } from './relay.js';
 import { DashboardState } from './state.js';
 
 declare function acquireVsCodeApi(): {
@@ -45,6 +46,7 @@ const contextSnapshots = new Map<ContextTitleProvider, QuotaFor<ContextTitleProv
 const contextTitles = new Map<ContextTitleProvider, Record<string, string>>();
 const accountPanel = new AccountPanel(postMessage, requestQuotaRefresh);
 const dashboardActivity = createActivityPanel(postMessage, state);
+const relayPanel = new RelayPanel(postMessage);
 
 function providerDisplayName(provider: LiveProvider) {
   return PROVIDER_CATALOG[provider].name;
@@ -178,6 +180,14 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
     case 'alerts:update':
     case 'alerts:settingsSaved':
       dashboardActivity.handle(message);
+      break;
+    case 'relay:update':
+    case 'relay:cancelResult':
+    case 'relay:reviewResult':
+    case 'relay:applyResult':
+    case 'relay:abandonResult':
+    case 'relay:logsResult':
+      relayPanel.handle(message);
       break;
     case 'ui:feedback':
       switch (message.scope) {

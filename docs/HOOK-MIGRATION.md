@@ -40,11 +40,14 @@ agentdeck hooks rollback codex <backup-id>
 agentdeck hooks rollback claude <backup-id>
 ```
 
-Use `agentdeck uninstall` to remove AgentDeck-owned user hook registrations
-across the supported providers. Add `--workspace <path>` to include that
-folder's Antigravity and Cursor hooks, or use **AgentDeck: Remove Hook
-Registrations** to include open local folders. Backups and shared runtime data
-remain available.
+Use `agentdeck uninstall` to remove AgentDeck-owned user hooks and MCP
+registrations. Add `--workspace <path>` to include that folder's Antigravity
+and Cursor hooks, or use **AgentDeck: Remove Hook and MCP Registrations** to
+include open local folders. Backups and shared runtime data remain available.
+If a config cannot be updated, the CLI reports the failure and exits nonzero
+after cleaning the other configs. Its output includes backup IDs for the
+files it changed. Restore an MCP backup with
+`agentdeck mcp rollback <driver> <backup-id>`.
 
 Remove deletes AgentDeck entries. Rollback restores the previous bytes using
 the backup ID returned by apply or remove. It skips restoration if the current
@@ -455,3 +458,19 @@ Kimi Code reports session activity, completions, failures and approval
 requests. Subagents appear when Kimi Code supplies a distinct identifier.
 The Quotas tab shows activity from this feed. These hooks add no output or
 blocking decisions to Kimi Code sessions.
+
+### Kimi Relay consultations
+
+Set `KIMI_MODEL_NAME` and `KIMI_MODEL_API_KEY` in the environment that starts
+the Relay server to enable `ask_kimi` and `ask_kimi_start`. Configure
+`KIMI_MODEL_PROVIDER_TYPE` and `KIMI_MODEL_BASE_URL` when needed. AgentDeck
+looks for the native `kimi` executable on PATH. Set `KIMI_BIN` to specify
+an executable or the npm distribution's `dist/main.mjs`.
+The npm distribution requires Node.js 22.19 or later.
+
+The worker supports model and reasoning overrides and uses only Read, Grep,
+and Glob from a private working directory. Prompts pass through stdin and
+the authenticated local Kimi API. Kimi account OAuth and staged writes
+remain pending. Organization-managed Kimi installations are ineligible
+because their hooks and plugins can run independently of the consult
+profile. [Kimi model environment variables](https://moonshotai.github.io/kimi-code/en/configuration/env-vars.html)

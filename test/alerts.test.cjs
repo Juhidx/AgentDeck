@@ -5,7 +5,7 @@ const { readFile, readdir, stat, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
-const { claimAlert, routeAgentEvent } = require('../dist/runtime/alerts/router');
+const { claimAlert, routeAgentEvent, routeRelayJob } = require('../dist/runtime/alerts/router');
 const { EditorFocusLease, hasFocusedEditor } = require('../dist/runtime/focus');
 const { recentEvents, storeEvent } = require('../dist/runtime/event-store');
 const { eventually, preloadLauncher } = require('./helpers/fixture.cjs');
@@ -30,17 +30,35 @@ test('alerts quarantine unreadable JSON and preserve future settings during edit
   };
   await writeFile(path, JSON.stringify({
     history: [alert, { ...alert, id: 'bad-delivery', delivery: 'unknown' }, { ...alert, id: '/invalid' }],
-    settings: { desktopEnabled: true, relayJob: false },
+    settings: { desktopEnabled: true, futureSetting: false },
   }));
   const { settings, history } = await readAlerts(home);
   assert.deepEqual(history.map(entry => entry.id), ['fixture']);
   assert.equal(Object.hasOwn(history[0].event, 'prompt'), false);
   assert.equal(settings.desktopEnabled, true);
   assert.equal(settings.quotaReset, true);
-  assert.equal(Object.hasOwn(settings, 'relayJob'), false);
-  await assert.rejects(updateAlertSettings({ relayJob: true }, home), /Unknown alert setting/);
+  assert.equal(settings.relayJob, true);
+  assert.equal(Object.hasOwn(settings, 'futureSetting'), false);
+  await assert.rejects(updateAlertSettings({ futureSetting: true }, home), /Unknown alert setting/);
   await updateAlertSettings({ muted: true }, home);
-  assert.equal(JSON.parse(await readFile(path, 'utf8')).settings.relayJob, false);
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).settings.futureSetting, false);
+});
+
+test('Relay outcomes deduplicate by job and status and can be claimed only once', async t => {
+  const { home } = await tempHome(t);
+  await updateAlertSettings({ desktopEnabled: true }, home);
+  const event = { kind: 'relay.job', provider: 'antigravity', route: 'agy', jobId: '0123456789abcdef',
+    status: 'failed', occurredAt: new Date().toISOString() };
+  const routed = await Promise.all([routeRelayJob(event, home), routeRelayJob(event, home)]);
+  const queued = routed.filter(alert => alert?.delivery === 'queued');
+  assert.equal(queued.length, 1);
+  assert.deepEqual((await readAlerts(home)).history.map(alert => alert.event), [event]);
+  const { id } = queued[0];
+  const claims = await Promise.all([claimAlert(id, home), claimAlert(id, home)]);
+  assert.equal(claims.filter(Boolean).length, 1);
+  await updateAlertSettings({ relayJob: false }, home);
+  assert.equal((await routeRelayJob({ ...event, status: 'completed' }, home)).delivery, 'filtered');
+  assert.equal((await readAlerts(home)).history.length, 2);
 });
 
 test('hook alerts coalesce overlapping Claude signals while separate sessions and tools stay independent', async t => {

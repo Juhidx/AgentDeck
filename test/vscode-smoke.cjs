@@ -3,7 +3,7 @@ const { isAbsolute, relative, sep } = require('node:path');
 const vscode = require('vscode');
 const { eventually } = require('./helpers/fixture.cjs');
 const { verifyAccountImport, verifySavedQuotas } = require('./smoke/accounts.cjs');
-const { verifyCore, verifyRuntime } = require('./smoke/core.cjs');
+const { verifyCore, verifyRelayRuntime, verifyRuntime } = require('./smoke/core.cjs');
 const { verifyActivity, verifyLiveSources } = require('./smoke/live.cjs');
 const { verifyAntigravity, verifyCopilot, verifyUsageGrants } = require('./smoke/providers.cjs');
 
@@ -11,7 +11,7 @@ exports.run = async function () {
   const root = process.env.AGENTDECK_SMOKE_ROOT;
   assert.ok(root && isAbsolute(root), 'Launch this smoke suite with scripts/smoke.cjs.');
   for (const name of ['AGENTDECK_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'ANTIGRAVITY_HOME',
-    'ANTIGRAVITY_CONFIG_DIR', 'CURSOR_HOME', 'KIMI_CODE_HOME', 'FLEET_DIR', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME']) {
+    'ANTIGRAVITY_CONFIG_DIR', 'CURSOR_HOME', 'KIMI_CODE_HOME', 'COPILOT_HOME', 'FLEET_DIR', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME']) {
     const home = process.env[name];
     assert.ok(home && isAbsolute(home), `Missing smoke fixture home ${name}.`);
     const inside = relative(root, home);
@@ -37,7 +37,10 @@ exports.run = async function () {
     const { snapshot, profiles } = await verifyCore(api, messages, root);
     const needsRuntime = scenarios.has('runtime') || scenarios.has('accounts');
     const companion = needsRuntime ? await verifyRuntime(extension) : undefined;
-    if (scenarios.has('runtime')) await verifyAccountImport(companion.node, companion.launcher);
+    if (scenarios.has('runtime')) {
+      await verifyAccountImport(companion.node, companion.launcher);
+      await verifyRelayRuntime(extension, companion.node, root);
+    }
     if (scenarios.has('providers')) {
       await verifyAntigravity(extension, profiles.antigravity, messages);
       await verifyUsageGrants(profiles);

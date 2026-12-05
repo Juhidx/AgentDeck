@@ -55,7 +55,10 @@ export class HookMigrationService {
     await this.migrator.rollback(path, id);
   }
 
-  async removeAll(workspaces: readonly string[] = []): Promise<HookPlan[]> {
+  async removeAll(
+    workspaces: readonly string[] = [],
+    onFailure?: (provider: HookProvider, error: unknown) => void,
+  ): Promise<HookPlan[]> {
     const adapters = this.registry.list();
     for (const adapter of adapters.filter(candidate => candidate.supportsWorkspace)) {
       for (const workspace of workspaces) await adapter.verifyWorkspace(workspace);
@@ -64,8 +67,13 @@ export class HookMigrationService {
     for (const adapter of adapters) {
       const scopes = adapter.supportsWorkspace ? [undefined, ...workspaces] : [undefined];
       for (const workspace of scopes) {
-        const result = await this.configure(adapter.provider, 'remove', false, workspace);
-        if (result.changes.length) removed.push(result);
+        try {
+          const result = await this.configure(adapter.provider, 'remove', false, workspace);
+          if (result.changes.length) removed.push(result);
+        } catch (error) {
+          if (!onFailure) throw error;
+          onFailure(adapter.provider, error);
+        }
       }
     }
     return removed;

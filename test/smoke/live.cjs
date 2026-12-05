@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { mkdir, rm, writeFile } = require('node:fs/promises');
+const { mkdir, readFile, rm, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const vscode = require('vscode');
 const { eventually } = require('../helpers/fixture.cjs');
@@ -58,9 +58,24 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
   const relayWorkspace = join(runtime, 'relay smoke workspace');
   const durableRunDir = join(relayWorkspace, '.worker-state', 'durable-jobs', 'runs', relayId);
   await mkdir(durableRunDir, { recursive: true });
-  await writeFile(join(durableRunDir, 'meta.json'), JSON.stringify({
-    id: relayId, agent: 'agy', status: 'running', created_at: started,
+  const relayMetadataPath = join(durableRunDir, 'meta.json');
+  const relayMetadata = { id: relayId, agent: 'antigravity', owner: 'agentdeck-relay-v1',
+    status: 'running', created_at: started, timeout_seconds: 0,
+    stage_id: 'a'.repeat(16),
+    requested_overrides: { model: 'fixture-model', reasoningEffort: 'high' },
+    quiescence: { state: 'active', containment: 'windows_job_object_no_breakaway' } };
+  const stageDirectory = join(relayWorkspace, '.worker-state', 'agentdeck-workspaces', relayMetadata.stage_id);
+  await mkdir(stageDirectory, { recursive: true });
+  const stageManifest = join(stageDirectory, 'stage.json');
+  await writeFile(stageManifest, JSON.stringify({
+    kind: 'agentdeck-relay-stage', version: 1, id: relayMetadata.stage_id, job_id: relayId,
+    files: [{ path: 'example.txt', hash: null, mode: null }],
   }));
+  await writeFile(relayMetadataPath, JSON.stringify(relayMetadata));
+  const fixtureToken = 'ghp_abcdefghijklmnopqrstuvwxyz';
+  const log = `private clipped prefix ${'x'.repeat(17_000)}\nWorker fixture output ${fixtureToken}\n`;
+  await writeFile(join(durableRunDir, 'stdout.log'), log);
+  await writeFile(join(durableRunDir, 'stderr.log'), 'Worker fixture stderr\n');
   await writeFile(join(jobs, `${relayId}.json`), JSON.stringify({
     jobId: relayId, workdir: relayWorkspace, durableRunDir, parentProvider: 'codex', parentSessionId: codexContext.sessionId,
   }));
@@ -109,6 +124,87 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     api.sendRequest({ type: 'live:dismissSession', provider: row.provider, sessionId: row.sessionId, lastOccurredAt: row.last.occurredAt });
     await eventually(() => latestRows()?.rows.every(row => row.sessionId !== 'fleet:smoke-build'));
     console.log('AgentDeck removed a dismissed Fleet row from the Live webview payload.');
+
+    const latestRelay = () => messages.findLast(message => message.type === 'relay:update');
+    api.sendRequest({ type: 'tab:select', tab: 'relay' });
+    const relay = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId));
+    assert.deepEqual(latestRelay().jobs.map(job => job.jobId), [relayId]);
+    assert.equal(relay.parentProvider, 'codex');
+    assert.equal(relay.provider, 'antigravity');
+    assert.equal(relay.workdirLabel, 'relay smoke workspace');
+    assert.equal(relay.timeoutSeconds, 0);
+    assert.equal(relay.status, 'running');
+    assert.deepEqual(relay.requestedOverrides, { model: 'fixture-model', reasoningEffort: 'high' });
+    assert.deepEqual(relay.quiescence, { state: 'active' });
+    assert.equal(relay.canCancel, true);
+    assert.deepEqual(relay.logSizes, [{ stream: 'stdout', bytes: Buffer.byteLength(log) },
+      { stream: 'stderr', bytes: Buffer.byteLength('Worker fixture stderr\n') }]);
+    api.sendRequest({ type: 'relay:logs', jobId: relayId, logsId: relay.logsId });
+    const logs = await eventually(() => messages.findLast(message =>
+      message.type === 'relay:logsResult' && message.jobId === relayId));
+    assert.equal(logs.outcome, 'opened');
+    const logEditor = await eventually(() => {
+      const editor = vscode.window.activeTextEditor;
+      return editor?.document.uri.scheme === 'agentdeck-relay-logs' && editor;
+    });
+    const logText = logEditor.document.getText();
+    assert.match(logText, /Earlier output omitted/);
+    assert.match(logText, /Worker fixture output \[redacted\]/);
+    assert.match(logText, /Worker fixture stderr/);
+    assert.ok(!logText.includes(fixtureToken));
+    assert.doesNotMatch(logText, /private clipped prefix/);
+    assert.doesNotMatch(JSON.stringify(messages.filter(message => message.type.startsWith('relay:'))),
+      /Worker fixture|stdout\.log|durableRunDir/);
+    await vscode.window.tabGroups.close(vscode.window.tabGroups.activeTabGroup.activeTab);
+    api.sendRequest({ type: 'relay:cancel', jobId: relayId, cancelId: relay.cancelId });
+    const cancellation = await eventually(() => messages.findLast(message =>
+      message.type === 'relay:cancelResult' && message.jobId === relayId));
+    assert.equal(cancellation.outcome, 'requested');
+    assert.equal(await readFile(join(durableRunDir, 'stop'), 'utf8'), '');
+    const cancelling = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.status === 'cancelling'));
+    assert.equal(cancelling.canCancel, undefined);
+    await writeFile(relayMetadataPath, JSON.stringify({ ...relayMetadata, status: 'cancelled', finished_at: Date.now(),
+      quiescence: { state: 'verified_stopped', containment: 'windows_job_object_no_breakaway', scope: 'job_object' } }));
+    const stopped = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.status === 'cancelled'));
+    assert.deepEqual(stopped.quiescence, { state: 'verified_stopped', scope: 'job_object' });
+    assert.match(stopped.reviewId, /^[a-f0-9]{16}$/);
+    api.sendRequest({ type: 'relay:review', jobId: relayId, reviewId: stopped.reviewId });
+    const review = await eventually(() => messages.findLast(message =>
+      message.type === 'relay:reviewResult' && message.jobId === relayId));
+    assert.equal(review.outcome, 'unavailable', 'A synthetic stop report cannot open a stage diff');
+    api.sendRequest({ type: 'relay:apply', jobId: relayId, reviewId: stopped.reviewId });
+    const apply = await eventually(() => messages.findLast(message =>
+      message.type === 'relay:applyResult' && message.jobId === relayId));
+    assert.equal(apply.outcome, 'unavailable', 'A synthetic stop report cannot authorize an apply');
+    api.sendRequest({ type: 'relay:abandon', jobId: relayId, reviewId: stopped.reviewId });
+    const abandon = await eventually(() => messages.findLast(message =>
+      message.type === 'relay:abandonResult' && message.jobId === relayId));
+    assert.equal(abandon.outcome, 'unavailable', 'A synthetic stop report cannot authorize abandonment');
+    await readFile(stageManifest);
+    await rm(stageManifest);
+    await eventually(() => latestRelay()?.jobs?.some(job => job.jobId === relayId && !job.reviewId));
+    const { RelayReview } = moduleAt(extension, 'extension/relay-review.js');
+    const diff = new RelayReview({
+      inspect: async () => ({ status: 'verified_stopped', updated: ['example.txt'], missing: [], drifted: [] }),
+      reviewFile: async () => ({ status: 'available', before: 'original example', after: 'staged example',
+        beforeMode: 0o644, afterMode: 0o644, originalDrifted: false }),
+    }, async paths => paths[0]);
+    try {
+      assert.equal(await diff.open(async () => ({ workspace: relayWorkspace, stageId: relayMetadata.stage_id, jobId: relayId })), 'opened');
+      const tab = await eventually(() => {
+        const active = vscode.window.tabGroups.activeTabGroup.activeTab;
+        return active?.input instanceof vscode.TabInputTextDiff && active;
+      });
+      const { original, modified } = tab.input;
+      assert.equal(original.scheme, 'agentdeck-relay-review');
+      assert.equal(modified.scheme, 'agentdeck-relay-review');
+      assert.equal((await vscode.workspace.openTextDocument(original)).getText(), 'original example');
+      assert.equal((await vscode.workspace.openTextDocument(modified)).getText(), 'staged example');
+      await vscode.window.tabGroups.close(tab);
+    } finally {
+      diff.dispose();
+    }
+    console.log('AgentDeck discovered a Relay job, requested cancellation, and tracked its published outcome.');
   } finally {
     if (createdIndex) await rm(codexIndex);
   }

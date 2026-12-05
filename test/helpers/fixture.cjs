@@ -6,7 +6,7 @@ const { join } = require('node:path');
 const { setTimeout } = require('node:timers/promises');
 
 const cleanupOptions = { recursive: true, force: true, maxRetries: 10, retryDelay: 50 };
-const fixtureFlags = /^(?:AGENTDECK_(?:RELAY_JOB_ID|ANTIGRAVITY_CLI|CODEX_RESET_GRANTS|CLAUDE_USAGE_LIMITS)|(?:GH|GITHUB)_(?:TOKEN|ENTERPRISE_TOKEN)|OPENAI_API_KEY|ANTHROPIC_API_KEY|(?:GOOGLE|GEMINI)_API_KEY|NODE_OPTIONS|ELECTRON_RUN_AS_NODE)$/i;
+const fixtureFlags = /^(?:AGENTDECK_(?:RELAY_JOB_ID|ANTIGRAVITY_CLI|CODEX_RESET_GRANTS|CLAUDE_USAGE_LIMITS)|(?:GH|GITHUB)_(?:TOKEN|ENTERPRISE_TOKEN)|OPENAI_API_KEY|ANTHROPIC_API_KEY|(?:GOOGLE|GEMINI)_API_KEY|KIMI_MODEL_.*|KIMI_BIN|NODE_OPTIONS|ELECTRON_RUN_AS_NODE)$/i;
 
 function fixtureEnvironment(root, overrides = {}) {
   const homes = {
@@ -14,7 +14,7 @@ function fixtureEnvironment(root, overrides = {}) {
     LOCALAPPDATA: join(root, 'local-app-data'), APPDATA: join(root, 'app-data'),
     AGENTDECK_HOME: join(root, 'agentdeck'), CODEX_HOME: join(root, 'codex'),
     CLAUDE_CONFIG_DIR: join(root, 'claude'), ANTIGRAVITY_CONFIG_DIR: join(root, 'antigravity-config'),
-    ANTIGRAVITY_HOME: join(root, 'antigravity'), CURSOR_HOME: join(root, 'cursor'),
+    ANTIGRAVITY_HOME: join(root, 'antigravity'), CURSOR_HOME: join(root, 'cursor'), COPILOT_HOME: join(root, 'copilot'),
     KIMI_CODE_HOME: join(root, 'kimi'), FLEET_DIR: join(root, 'fleet'),
   };
   const overridesByName = new Map(Object.entries(homes).map(([key, value]) => [key, [key, value]]));

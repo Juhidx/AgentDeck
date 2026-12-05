@@ -115,7 +115,8 @@ async function readScripts(base: string): Promise<Array<[string, Buffer]>> {
   for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
     const path = join(base, entry.name);
     if (entry.isDirectory()) files.push(...await readScripts(path));
-    if (entry.isFile() && (entry.name.endsWith('.js') || entry.name === 'LICENSE')) {
+    const supervisorSource = path === join('dist', 'runtime', 'relay', 'native', 'windows-job-supervisor.cs');
+    if (entry.isFile() && (entry.name.endsWith('.js') || entry.name === 'LICENSE' || supervisorSource)) {
       files.push([path, await readFile(join(sourceRoot, path))]);
     }
   }

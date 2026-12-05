@@ -3,7 +3,6 @@ import { AntigravityAccountVault } from '../runtime/accounts/antigravity';
 import { AutoSwitchCoordinator, publishAutoSwitchAlert } from '../runtime/accounts/auto-switch';
 import { accountDiagnostics } from '../runtime/accounts/diagnostics';
 import { createAccountVaultRegistry } from '../runtime/accounts/registry';
-import { defaultHookMigrationService } from '../runtime/hooks/config';
 import { syncInstalledRuntime } from '../runtime/install';
 import { antigravityHomes, antigravityTranscriptHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
@@ -170,15 +169,26 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
       }
     }),
     vscode.commands.registerCommand('agentDeck.uninstall', async () => {
-      const remove = 'Remove Hooks';
-      const choice = await vscode.window.showWarningMessage('Remove AgentDeck hooks from user settings and open local folders?', { modal: true }, remove);
-      if (choice !== remove) return;
+      const remove = 'Remove Registrations';
+      const choice = await vscode.window.showWarningMessage(
+        'Remove AgentDeck hooks and user MCP registrations? Hook cleanup includes open local folders.', { modal: true }, remove);
+      if (choice !== remove || disposed) return;
       const workspaces = vscode.workspace.workspaceFolders?.flatMap(folder => folder.uri.scheme === 'file' ? [folder.uri.fsPath] : []) ?? [];
       try {
-        const plans = await defaultHookMigrationService.removeAll(workspaces);
-        void vscode.window.showInformationMessage(plans.length ? `Removed AgentDeck hooks from ${plans.length} configuration files.` : 'No AgentDeck hooks were found.');
+        const { removeOwnedRegistrations } = await import('../runtime/registration-cleanup.js');
+        const { removed, failures } = await removeOwnedRegistrations(workspaces);
+        if (disposed) return;
+        const status = removed.length ? `Removed AgentDeck registrations from ${removed.length} configuration files.` :
+          'No AgentDeck registrations were removed.';
+        if (failures.length) {
+          failures.forEach(message => output.appendLine(message));
+          output.show(true);
+          void vscode.window.showWarningMessage(`${status} Some configurations could not be updated. See the AgentDeck output.`);
+          return;
+        }
+        void vscode.window.showInformationMessage(status);
       } catch {
-        void vscode.window.showErrorMessage('AgentDeck could not remove all hook registrations. Check your provider configurations and try again.');
+        if (!disposed) void vscode.window.showErrorMessage('AgentDeck could not remove registrations. Check your configuration and try again.');
       }
     }),
   );

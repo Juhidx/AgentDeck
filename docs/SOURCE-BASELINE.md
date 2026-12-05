@@ -4,6 +4,9 @@ AgentDeck bundles `smol-toml` for Kimi Code hook configuration and Codex
 `config.toml` credential-store parsing. Its
 BSD-3-Clause license accompanies the parser in the VSIX, runtime archive,
 and installed companion at `dist/runtime/vendor/smol-toml/LICENSE`.
+AgentDeck also bundles the MIT-licensed `jsonc-parser` to preserve unrelated
+JSON configuration text during MCP migration. Its license ships at
+`dist/runtime/vendor/jsonc-parser/LICENSE`.
 
 The installed versions below are the behavioral references for integration.
 Use local builds when verifying parity, especially where they differ from an
@@ -18,5 +21,142 @@ AgentDeck code and artwork.
 | Codex Accounts Manager 0.1.22 | MIT, wannanbigpig | Account imports, switching, per-account usage and resets, and backup/restore. |
 | Claude Code Usage 2.5.2 | MIT, GrowthJack | Incremental local log indexing (Claude JSONL, Codex `.jsonl`/`.jsonl.zst`, Antigravity transcripts), provider-truthful token/cache/pricing semantics, multi-scope drill-downs, Project Usage Matrix, content/structural insights, opt-in BYOK advice, non-summing Compare, preview-first SVG/Markdown/CSV/JSON exports, vector milestones, and Local Data Controls (excluding raster PNG artwork and Claude OAuth token write-back). |
 | `smol-toml` 1.9.1 (vendored dependency) | BSD-3-Clause, Cynthia Rey | TOML parsing for Kimi Code hooks and Codex credential-store configuration (`dist/runtime/vendor/smol-toml/`). |
+| `jsonc-parser` 3.3.1 (vendored dependency) | MIT, Microsoft Corporation | Targeted user MCP JSON edits that preserve unrelated literals (`dist/runtime/vendor/jsonc-parser/`). |
+
+## Modified Frenemy baseline for Relay and Snitch
+
+Use the files in the modified local `~/.local/share/frenemy/2.0.0`
+installation as the primary comparison. The upstream release and
+`MANIFEST.json` identify the install but do not replace its modified files.
+The SHA-256 comparison on 2026-12-03 found all 109 manifest entries present,
+with 17 differing from the manifest.
+
+| Area | Compare against the installed files |
+| --- | --- |
+| Provider command lines and environment | `tools/ask-*-mcp.mjs`, `tools/ask-*-wrapper.mjs`, `tools/platform.mjs`, `tools/wrapper-common.mjs`, `ask-agy.mjs`, `ask-kimi.mjs` |
+| Tool contracts, retries, and cancellation | `tools/relay-core.mjs`, `tools/durable-jobs.mjs`, `tools/durable-runner.mjs` |
+| Live projection and native hooks | `snitch/extension/extension.js`, `snitch/extension/lib/`, `snitch/hooks/beat-lib.mjs` |
+
+The Codex Relay adapter was compared against the locally modified
+`tools/ask-codex-mcp.mjs`, `tools/ask-codex-wrapper.mjs`,
+`tools/relay-core.mjs`, and `tools/durable-jobs.mjs`. It retains the
+read-only sandbox, stdin prompt, `CODEX_BIN` override, and model and effort
+flags. AgentDeck uses ephemeral sessions, sets approval to never, skips the
+Codex user configuration, and disables Apps, lifecycle hooks, and subagents.
+Read-only consultations mark the working directory untrusted for the current
+invocation to prevent project-defined MCP startup. Windows overrides must
+resolve to a native executable. AgentDeck accepts the same 200,000 UTF-8
+prompt bytes for Codex stdin. It returns opted-in, bounded completed stdout
+instead of Frenemy's broader output and log-tail response.
+
+The Claude consult route uses the locally modified `tools/ask-claude-mcp.mjs`
+and `tools/ask-claude-wrapper.mjs` as its comparison. It retains
+`CLAUDE_BIN`, stdin, model and effort overrides, safe mode, and JSON
+answer validation. AgentDeck restricts the available built-in tools to Read,
+Glob, and Grep, explicitly denies MCP tools, and appends the local
+no-delegation instruction as a system instruction. It stores a bounded,
+redacted completed answer separately from the private provider envelope.
+
+The Copilot consult route follows the locally modified
+`tools/ask-copilot-mcp.mjs` and `tools/ask-copilot-wrapper.mjs` for
+`COPILOT_BIN`, piped stdin, model and effort flags, and the guard text before
+and after the request. The 200,000-byte stdin budget includes that guard
+text. AgentDeck restricts the available tools to view, glob, and grep and
+resolves the standalone Windows or native npm executable directly.
+AgentDeck adds a session-only notification server through the installed launcher.
+The server exposes only `notify` and checks the active Copilot run's workspace
+and job ID. It records the notification kind with the Relay job identity and
+discards supplied summary text and provider session IDs. Requests for input
+use the normal alert policy. The durable runner owns completion and failure
+alerts. [Copilot CLI command reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)
 
 When reusing upstream code or vendored dependencies, preserve each project's full license text and copyright notice in the repository, VSIX, runtime tarball, and staged `~/.agentdeck/runtime/releases/<sha256>/` bundles (`LICENSE` + `THIRD-PARTY-NOTICES.md`). Carry over applicable Frenemy third-party notices and check media rights before including any assets.
+
+The Windows Job Object helper in `src/runtime/relay/native/` is derived from
+`tools/windows-job-supervisor.cs` in the modified installation. AgentDeck passes
+the launch token in a dedicated environment variable, clears it before launching
+the worker, and records only its hash in the ready file. The final stop receipt
+retains the token so recovery can verify it against the recorded hash. Its
+source and upstream MIT license ship together in both
+packages and installed releases. AgentDeck compiles it on demand through
+`agentdeck runtime prepare-supervisor` and caches it by build hash.
+On Windows the runtime starts the supervisor outside Node's default child Job
+Object, so the helper can verify teardown and publish a receipt if the detached
+runner crashes. The helper uses its own non-breakaway Job Object for workers.
+
+Standalone Relay status reads Fleet summaries for the selected route and
+workspace. The shared dashboard projection recognizes the stopped states
+recorded by the modified Frenemy installation and by AgentDeck. It exposes
+only the state and scope. Cancellation stays scoped to AgentDeck-owned runs.
+
+The staging implementation follows the modified
+`tools/worker-workspace.mjs` for exact-file claims, content and permission
+baselines, overlap rejection, and drift inspection. The standalone
+preparation command copies only the assigned files. Frenemy also copies
+project context and supports applying reviewed changes through its own
+workspace records.
+
+The detached runner follows the modified Frenemy durable workspace linkage
+by recording the job ID in the stage before spawn. AgentDeck verifies the
+reciprocal stage ID and runs the fixture worker from the staged copy. The
+public Relay consultation tools retain their read-only adapters.
+
+The modified Frenemy guard verifies both the process tree and process group
+on POSIX before operating on an attached stage. AgentDeck currently has
+process-group evidence on POSIX. Attached stage review and abandonment
+currently require Windows Job Object evidence.
+
+The standalone Windows apply and recovery commands follow the modified
+Frenemy workspace guard's backups, write-ahead journal, and explicit
+deletion approval. AgentDeck freezes the intended file contents and checks
+current fingerprints during rollback. Stage preparation requires existing
+destination directories, and inspection checks that those directories still
+exist before producing an apply revision.
+
+The stage tool names follow the modified Frenemy interface. AgentDeck uses
+separate `stage_id` and `job_id` arguments so the status, apply, abandonment,
+and recovery tools can distinguish private stage claims from worker records.
+
+The Windows Codex write start uses the installed wrapper's workspace-write
+mode and stdin delivery. AgentDeck adds an explicit file claim, disables
+hooks and subagent tools, requests zero additional writable roots, and
+requires a separate verified apply. See the [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference)
+and [Windows sandbox documentation](https://learn.chatgpt.com/docs/windows/windows-sandbox).
+
+The Windows synchronous Codex write tool waits on the same detached job and
+returns a stage receipt even if the answer cannot be read. The modified
+Frenemy wrapper documents a foreground backstop. AgentDeck leaves the
+detached job under its explicit timeout when the caller stops waiting.
+
+The detached runner follows the modified Frenemy convention of a 24-hour
+Fleet silence budget for unlimited jobs and a 60-second margin for explicit
+timeouts. AgentDeck publishes the budget in run metadata and status. Its
+`runner.log` records bounded lifecycle transitions using fixed event names.
+
+The modified Frenemy Kimi wrapper reads stdin and passes the prompt into
+Kimi Code's print-mode arguments alongside a Markdown consult profile.
+An isolated probe of Kimi Code 2.9.0 confirmed that print mode exposes a
+prompt argument and an explicit profile selector. Its ACP subcommand
+accepts JSON-RPC on stdin and exposes no profile selector in its command
+options.
+
+The Kimi Agent Protocol (KAP) server in Kimi Code 2.9.0 accepted authenticated
+loopback requests for session creation and prompt submission. The native
+fixture verified that an unknown profile fails and a session bound to the
+consult profile offers only Read, Grep, and Glob to the local fixture model.
+The fixture retrieved the completed assistant reply from turn history.
+A project profile with the same name took precedence over the profile in
+the isolated Kimi home when the session used the project as its working
+directory, even with a separate KAP workspace root. When both paths pointed
+to a private directory, the same native Read tool successfully read an
+absolute file path in the project and kept the consult allowlist. The
+fixture also verified that the loopback model can be configured through
+`KIMI_MODEL_*` environment variables without registering a persistent provider.
+
+The detached Kimi adapter uses that isolated launch with explicit model
+configuration. The runner removes Kimi session files after verified
+shutdown, including recovery after runner loss. AgentDeck requires the
+unmanaged Kimi launch path because organization-managed hooks and plugins
+can run outside the consult profile. Native account sign-in and staged
+Kimi writes remain open. See the [KAP documentation](https://moonshotai.github.io/kimi-code/en/customization/other-agents.html)
+and [profile precedence](https://moonshotai.github.io/kimi-code/en/customization/agents.html).

@@ -2,10 +2,11 @@ import { AccountBackupSummary, AccountSummary, AccountSwitchRequest, AutoSwitchP
   FileAccountProvider, isAccountBackupId, isSavedAccountId, MultiAccountProvider, multiAccountProviders,
   readAutoSwitchSettings } from './accounts';
 import { AlertSettings, AlertSnapshot, parseAlertSettingsPatch } from './alerts';
-import { eventIdentifier } from './events';
+import { eventIdentifier, relayJobIdentifier } from './events';
 import { LiveTreeNode } from './live-tree';
 import { isLiveProvider, LiveProvider } from './providers';
 import { AccountQuotaCardSnapshot, QuotaPace, UsageQuotaSnapshot } from './quotas';
+import type { DurableJobSummary, RelayLogStream } from './relay';
 import { LiveSession } from './sessions';
 import { object } from './validation';
 
@@ -38,6 +39,9 @@ export type WebviewToExtension =
   | { type: 'live:titleSettings' }
   | { type: 'tab:select'; tab: SidebarTab }
   | { type: 'alerts:saveSettings'; settings: Partial<AlertSettings> }
+  | { type: 'relay:cancel'; jobId: string; cancelId: string }
+  | { type: 'relay:logs'; jobId: string; logsId: string }
+  | { type: 'relay:review' | 'relay:apply' | 'relay:abandon'; jobId: string; reviewId: string }
   | LiveDismissRequest
   | AccountPanelRequest;
 
@@ -58,6 +62,48 @@ export type ActivityMessage =
   | { type: 'alerts:settingsSaved'; settings: AlertSettings }
   | { type: 'live:clearTitles' }
   | UiFeedback<ActivityFeedbackScope>;
+
+export type RelaySidebarJob = DurableJobSummary & {
+  cancelId?: string;
+  reviewId?: string;
+  logsId?: string;
+  logSizes?: { stream: RelayLogStream; bytes: number }[];
+};
+
+export type RelayJobsUpdate =
+  | { type: 'relay:update'; status: 'available'; jobs: RelaySidebarJob[] }
+  | { type: 'relay:update'; status: 'unavailable' };
+
+export interface RelayCancelResult {
+  type: 'relay:cancelResult';
+  jobId: string;
+  outcome: 'requested' | 'unavailable' | 'failed';
+}
+
+export interface RelayLogsResult {
+  type: 'relay:logsResult';
+  jobId: string;
+  outcome: 'opened' | 'empty' | 'unavailable' | 'failed';
+}
+
+export interface RelayReviewResult {
+  type: 'relay:reviewResult';
+  jobId: string;
+  outcome: 'opened' | 'dismissed' | 'unavailable' | 'failed' | 'unsupported_content' | 'unchanged';
+}
+
+export interface RelayApplyResult {
+  type: 'relay:applyResult';
+  jobId: string;
+  outcome: 'applied' | 'dismissed' | 'unavailable' | 'failed' | 'unchanged' | 'review_changed' |
+    'drift_blocked' | 'scope_rejected' | 'rolled_back' | 'recovery_required';
+}
+
+export interface RelayAbandonResult {
+  type: 'relay:abandonResult';
+  jobId: string;
+  outcome: 'abandoned' | 'cleanup_pending' | 'dismissed' | 'unavailable' | 'failed' | 'already_applied' | 'recovery_required';
+}
 
 export type AccountPanelMessage =
   | ({ type: 'accounts:details'; provider: MultiAccountProvider; requestId: string } & (
@@ -82,6 +128,12 @@ export type ExtensionToWebview =
   | { type: 'quotas:contextTitles'; provider: ContextTitleProvider; titles: Record<string, string> }
   | SavedQuotasUpdate
   | ActivityMessage
+  | RelayJobsUpdate
+  | RelayCancelResult
+  | RelayReviewResult
+  | RelayApplyResult
+  | RelayAbandonResult
+  | RelayLogsResult
   | AccountPanelMessage
   | UiFeedback<'quotas' | 'copilot'>;
 
@@ -100,6 +152,26 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
     case 'tab:select':
       if (isSidebarTab(value.tab)) return { type: value.type, tab: value.tab };
       return;
+    case 'relay:cancel': {
+      const jobId = relayJobIdentifier(value.jobId);
+      const cancelId = relayJobIdentifier(value.cancelId);
+      if (jobId && cancelId && Object.keys(value).length === 3) return { type: value.type, jobId, cancelId };
+      return;
+    }
+    case 'relay:logs': {
+      const jobId = relayJobIdentifier(value.jobId);
+      const logsId = relayJobIdentifier(value.logsId);
+      if (jobId && logsId && Object.keys(value).length === 3) return { type: value.type, jobId, logsId };
+      return;
+    }
+    case 'relay:review':
+    case 'relay:apply':
+    case 'relay:abandon': {
+      const jobId = relayJobIdentifier(value.jobId);
+      const reviewId = relayJobIdentifier(value.reviewId);
+      if (jobId && reviewId && Object.keys(value).length === 3) return { type: value.type, jobId, reviewId };
+      return;
+    }
     case 'alerts:saveSettings': {
       const { patch, issue } = parseAlertSettingsPatch(value.settings);
       if (!issue) return { type: value.type, settings: patch };
