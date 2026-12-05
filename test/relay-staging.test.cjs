@@ -37,15 +37,16 @@ test('pre-launch stage abandonment releases claims after spawn failure, cancella
     '  if (path.endsWith("launch.json")) process.exit(78);',
     '};',
   ].join('\n'));
+  let crashedRunner;
   let detachedExit;
   let fault = 'spawn';
   const spawnWithFault = (executable, args, options) => {
     if (args[1] !== 'relay-run') return spawn(executable, args, options);
     if (fault === 'spawn') throw Object.assign(new Error('Fixture spawn failure'), { code: 'ENOENT' });
     if (fault === 'crash') {
-      const child = spawn(executable, ['-r', preload, ...args], options);
-      detachedExit = once(child, 'exit');
-      return child;
+      crashedRunner = spawn(executable, ['-r', preload, ...args], options);
+      detachedExit = once(crashedRunner, 'exit');
+      return crashedRunner;
     }
     writeFileSync(join(runDirectory(args[3]), 'stop'), '');
     return spawn(executable, args, options);
@@ -95,6 +96,8 @@ test('pre-launch stage abandonment releases claims after spawn failure, cancella
   let crashedJob;
   try {
     crashedJob = await durable.submit({ ...command, stageId: crashedStage.stage_id });
+    // The production submitter unrefs the runner. This fixture waits for its exit.
+    crashedRunner.ref();
     assert.deepEqual(await detachedExit, [78, null]);
   } finally {
     crashing.mock.restore();
