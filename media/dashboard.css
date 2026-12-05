@@ -255,7 +255,8 @@ progress {
 .session-card dd { margin: 0.15rem 0 0.55rem; }
 .relay-job { overflow-wrap: anywhere; }
 .relay-job dl { margin-bottom: 0; }
-.relay-cancel, .relay-review, .relay-apply, .relay-abandon { margin-top: 6px; }
+.relay-cancel, .relay-review, .relay-apply, .relay-abandon, .relay-logs { margin-top: 6px; }
+.relay-log-activity { font-family: var(--vscode-editor-font-family, monospace); }
 .relay-apply, .relay-abandon { margin-inline-start: 6px; }
 .worker-preview, .worker-rail {
   border: 1px solid var(--vscode-contrastBorder, var(--vscode-panel-border));

@@ -72,6 +72,10 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     files: [{ path: 'example.txt', hash: null, mode: null }],
   }));
   await writeFile(relayMetadataPath, JSON.stringify(relayMetadata));
+  const fixtureToken = 'ghp_abcdefghijklmnopqrstuvwxyz';
+  const log = `private clipped prefix ${'x'.repeat(17_000)}\nWorker fixture output ${fixtureToken}\n`;
+  await writeFile(join(durableRunDir, 'stdout.log'), log);
+  await writeFile(join(durableRunDir, 'stderr.log'), 'Worker fixture stderr\n');
   await writeFile(join(jobs, `${relayId}.json`), JSON.stringify({
     jobId: relayId, workdir: relayWorkspace, durableRunDir, parentProvider: 'codex', parentSessionId: codexContext.sessionId,
   }));
@@ -133,6 +137,25 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     assert.deepEqual(relay.requestedOverrides, { model: 'fixture-model', reasoningEffort: 'high' });
     assert.deepEqual(relay.quiescence, { state: 'active' });
     assert.equal(relay.canCancel, true);
+    assert.deepEqual(relay.logSizes, [{ stream: 'stdout', bytes: Buffer.byteLength(log) },
+      { stream: 'stderr', bytes: Buffer.byteLength('Worker fixture stderr\n') }]);
+    api.sendRequest({ type: 'relay:logs', jobId: relayId, logsId: relay.logsId });
+    const logs = await eventually(() => messages.findLast(message =>
+      message.type === 'relay:logsResult' && message.jobId === relayId));
+    assert.equal(logs.outcome, 'opened');
+    const logEditor = await eventually(() => {
+      const editor = vscode.window.activeTextEditor;
+      return editor?.document.uri.scheme === 'agentdeck-relay-logs' && editor;
+    });
+    const logText = logEditor.document.getText();
+    assert.match(logText, /Earlier output omitted/);
+    assert.match(logText, /Worker fixture output \[redacted\]/);
+    assert.match(logText, /Worker fixture stderr/);
+    assert.ok(!logText.includes(fixtureToken));
+    assert.doesNotMatch(logText, /private clipped prefix/);
+    assert.doesNotMatch(JSON.stringify(messages.filter(message => message.type.startsWith('relay:'))),
+      /Worker fixture|stdout\.log|durableRunDir/);
+    await vscode.window.tabGroups.close(vscode.window.tabGroups.activeTabGroup.activeTab);
     api.sendRequest({ type: 'relay:cancel', jobId: relayId, cancelId: relay.cancelId });
     const cancellation = await eventually(() => messages.findLast(message =>
       message.type === 'relay:cancelResult' && message.jobId === relayId));

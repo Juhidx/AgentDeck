@@ -8,6 +8,7 @@ import { AccountPanelMessage, AccountPanelRequest, ContextTitleProvider, Dashboa
 import { object } from '../shared/validation';
 import { ActivityPanel } from './activity';
 import { projectQuotaPace } from './quota-presentation';
+import { RelayLogs } from './relay-logs';
 import { RelayReview } from './relay-review';
 import type { ChatTitleSettings } from './settings';
 import { errorFeedback } from './ui-feedback';
@@ -25,6 +26,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private accountActionBusy = false;
   private readonly activity: ActivityPanel;
   private readonly relayReview = new RelayReview();
+  private readonly relayLogs = new RelayLogs();
 
   constructor(private readonly extensionUri: vscode.Uri, antigravityRoots: () => string[], titleSettings: ChatTitleSettings,
     private readonly observeMessage?: (message: ExtensionToWebview) => void) {
@@ -101,6 +103,10 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       case 'relay:cancel':
         void this.activity.cancelRelayJob(request.jobId, request.cancelId, reply => this.post(reply, view));
         break;
+      case 'relay:logs':
+        void this.relayLogs.open(() => this.activity.relayLogsTarget(request.jobId, request.logsId))
+          .then(outcome => this.post({ type: 'relay:logsResult', jobId: request.jobId, outcome }, view));
+        break;
       case 'relay:review':
         void this.relayReview.open(() => this.activity.relayReviewTarget(request.jobId, request.reviewId))
           .then(outcome => this.post({ type: 'relay:reviewResult', jobId: request.jobId, outcome }, view));
@@ -173,6 +179,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     this.releaseView();
     this.activity.dispose();
     this.relayReview.dispose();
+    this.relayLogs.dispose();
     this.refreshRequested.dispose();
     this.accountActionRequested.dispose();
   }

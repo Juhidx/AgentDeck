@@ -220,7 +220,11 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 - **MCP Adapters Health Strip**: 5 status pills (`Codex`, `Claude`, `AG`, `Copilot`, `Kimi`) showing green/amber/red status dot and active account remaining quota % where known.
 - **Quota Advisory Banner** (shown when any active adapter is `>=80%` used): warns before heavy relay work and links to the Accounts drawer.
 - **Durable Jobs List (`No-kill supervised`)**: Discovered cross-workspace via `~/.fleet/jobs/` pointers; displays route (`agy → codex work`), model/effort pill (`gpt-6.2-sol · high`), live elapsed timer, `No timeout (∞)` (or explicit `timeout_seconds`), OS containment badge (`Windows Job Object` / `Process Group`), heartbeat age, monospace mini log tail, and actions:
-  - Running: `View Logs`, `Cancel`. The Cancel button is available for owned
+  - `View Logs` opens a bounded read-only editor snapshot for an owned
+    AgentDeck job. The running card shows live byte counts for available
+    streams. Worker output stays in the editor snapshot and known credential
+    patterns are redacted there.
+  - Running: `Cancel`. The Cancel button is available for owned
     AgentDeck jobs. After the request is recorded, show `Cancelling` until
     the runner publishes the outcome.
   - `quiescence.state === 'verified_stopped'` with staged writes: `Review Diff`, `Apply Changes`, `Abandon`.

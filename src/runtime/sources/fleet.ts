@@ -2,7 +2,8 @@ import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { AgentEvent, eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
 import { normalizeProviderAlias } from '../../shared/providers';
-import { DurableJobSummary, isRelayProvider, RelayModelOverrides, RelayProvider, RelayQuiescence } from '../../shared/relay';
+import { DurableJobSummary, isRelayProvider, relayLogStreams, RelayLogStream, RelayModelOverrides, RelayProvider,
+  RelayQuiescence } from '../../shared/relay';
 import { LiveSession, SessionStatus } from '../../shared/sessions';
 import { errorCode, FileReplacedError, localDirectory, object, readBoundedFile, RuntimeError } from '../files';
 import { fleetDir } from '../paths';
@@ -54,12 +55,15 @@ export interface RelayJobEntry {
   summary: DurableJobSummary;
   cancelWorkspace?: string;
   reviewWorkspace?: string;
+  ownedWorkspace?: string;
+  logSizes?: { stream: RelayLogStream; bytes: number }[];
 }
 
 interface FleetJobQuery {
   provider?: RelayProvider;
   workspace?: string;
   jobId?: string;
+  includeLogSizes?: boolean;
 }
 
 /** Reads published Fleet snapshots and durable job metadata. */
@@ -112,7 +116,7 @@ export class FleetJobReader {
     }
     const cutoff = this.clock() - activityRetentionMs;
     const rows = await this.scan(async (path, id) => {
-      const entry = await this.readRelayEntry(path, id, workspace, query.provider);
+      const entry = await this.readRelayEntry(path, id, workspace, query.provider, query.includeLogSizes);
       const summary = entry?.summary;
       if (summary && (summary.status === 'running' || summary.status === 'cancelling' ||
           Date.parse(relayUpdatedAt(summary)) >= cutoff)) return entry;
@@ -122,7 +126,8 @@ export class FleetJobReader {
       .slice(0, maxRows);
   }
 
-  private async readRelayEntry(path: string, id: string, workspace?: string, expectedProvider?: RelayProvider): Promise<RelayJobEntry | undefined> {
+  private async readRelayEntry(path: string, id: string, workspace?: string, expectedProvider?: RelayProvider,
+    includeLogSizes = false): Promise<RelayJobEntry | undefined> {
     const pointer = await this.readMetadata(path);
     if (pointer?.jobId !== id) return;
     const job = await this.readDurable(pointer, id, workspace);
@@ -133,7 +138,10 @@ export class FleetJobReader {
     const cancellationRequested = ownActive && await lstat(join(ownActive.directory, 'stop'))
       .then(info => info.isFile(), () => false);
     const cancelWorkspace = cancellationRequested ? undefined : ownActive?.workspace;
-    const reviewWorkspace = await this.reviewWorkspace(job, id);
+    const [reviewWorkspace, logSizes] = await Promise.all([
+      this.reviewWorkspace(job, id),
+      includeLogSizes && ownActive ? readLogSizes(ownActive.directory) : undefined,
+    ]);
     return {
       summary: {
         jobId: id, provider, parentProvider: isProvider(pointer.parentProvider) ? pointer.parentProvider : undefined,
@@ -146,6 +154,8 @@ export class FleetJobReader {
       },
       ...(cancelWorkspace && { cancelWorkspace }),
       ...(reviewWorkspace && { reviewWorkspace }),
+      ...(job.ownedRun && { ownedWorkspace: job.ownedRun.workspace }),
+      ...(logSizes?.length && { logSizes }),
     };
   }
 
@@ -223,6 +233,14 @@ export class FleetJobReader {
       feedSource: record.source, nativeSessionId: record.session_id,
     }, id, cutoff);
   }
+}
+
+async function readLogSizes(directory: string) {
+  const sizes = await Promise.all(relayLogStreams.map(async stream => {
+    const info = await lstat(join(directory, `${stream}.log`)).catch(() => undefined);
+    if (info?.isFile()) return { stream, bytes: info.size };
+  }));
+  return sizes.filter(size => size !== undefined);
 }
 
 async function readDurableSnapshot(pointer: Record<string, unknown>, id: string,

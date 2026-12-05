@@ -253,6 +253,7 @@ test('Relay renders empty and unavailable states and updates a job card in place
   assert.equal(status.hidden, true);
   assert.equal(card.querySelector('i'), null);
   assert.equal(card.querySelector('.relay-cancel'), null);
+  assert.equal(card.querySelector('.relay-logs'), null);
   assert.equal(card.querySelector('strong').textContent, 'Codex → Kimi Code');
   assert.match(card.textContent, /Running.*No timeout/);
   assert.match(card.textContent, /Recorded worker stateWorker active/);
@@ -264,7 +265,14 @@ test('Relay renders empty and unavailable states and updates a job card in place
   assert.equal(detail('Elapsed').textContent, '5s');
   assert.equal(detail('Heartbeat age').textContent, '2s');
   const cancelId = 'c'.repeat(16);
-  send({ type: 'relay:update', status: 'available', jobs: [{ ...job, canCancel: true, cancelId }] });
+  const logsId = 'f'.repeat(16);
+  send({ type: 'relay:update', status: 'available', jobs: [{ ...job, canCancel: true, cancelId, logsId,
+    logSizes: [{ stream: 'stdout', bytes: 42 }] }] });
+  assert.equal(card.querySelector('.relay-log-activity').textContent, 'stdout 42 B');
+  card.querySelector('.relay-logs').click();
+  assert.deepEqual(requests.at(-1), { type: 'relay:logs', jobId: job.jobId, logsId });
+  send({ type: 'relay:logsResult', jobId: job.jobId, outcome: 'empty' });
+  assert.match(document.getElementById('relay-feedback').textContent, /no log output/);
   const cancel = card.querySelector('.relay-cancel');
   cancel.focus();
   clock = start + 65_000;

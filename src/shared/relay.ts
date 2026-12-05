@@ -3,6 +3,8 @@ import type { Provider } from './providers';
 // The modified Frenemy Codex wrapper accepts this many UTF-8 bytes over stdin.
 export const maxRelayPromptBytes = 200_000;
 export const relayModelPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+export const relayLogStreams = ['stdout', 'stderr', 'runner'] as const;
+export type RelayLogStream = typeof relayLogStreams[number];
 
 export interface RelayModelOverrides {
   model?: string;

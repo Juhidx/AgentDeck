@@ -6,7 +6,7 @@ import { eventIdentifier, relayJobIdentifier } from './events';
 import { LiveTreeNode } from './live-tree';
 import { isLiveProvider, LiveProvider } from './providers';
 import { AccountQuotaCardSnapshot, QuotaPace, UsageQuotaSnapshot } from './quotas';
-import type { DurableJobSummary } from './relay';
+import type { DurableJobSummary, RelayLogStream } from './relay';
 import { LiveSession } from './sessions';
 import { object } from './validation';
 
@@ -40,6 +40,7 @@ export type WebviewToExtension =
   | { type: 'tab:select'; tab: SidebarTab }
   | { type: 'alerts:saveSettings'; settings: Partial<AlertSettings> }
   | { type: 'relay:cancel'; jobId: string; cancelId: string }
+  | { type: 'relay:logs'; jobId: string; logsId: string }
   | { type: 'relay:review' | 'relay:apply' | 'relay:abandon'; jobId: string; reviewId: string }
   | LiveDismissRequest
   | AccountPanelRequest;
@@ -62,7 +63,12 @@ export type ActivityMessage =
   | { type: 'live:clearTitles' }
   | UiFeedback<ActivityFeedbackScope>;
 
-export type RelaySidebarJob = DurableJobSummary & { cancelId?: string; reviewId?: string };
+export type RelaySidebarJob = DurableJobSummary & {
+  cancelId?: string;
+  reviewId?: string;
+  logsId?: string;
+  logSizes?: { stream: RelayLogStream; bytes: number }[];
+};
 
 export type RelayJobsUpdate =
   | { type: 'relay:update'; status: 'available'; jobs: RelaySidebarJob[] }
@@ -72,6 +78,12 @@ export interface RelayCancelResult {
   type: 'relay:cancelResult';
   jobId: string;
   outcome: 'requested' | 'unavailable' | 'failed';
+}
+
+export interface RelayLogsResult {
+  type: 'relay:logsResult';
+  jobId: string;
+  outcome: 'opened' | 'empty' | 'unavailable' | 'failed';
 }
 
 export interface RelayReviewResult {
@@ -121,6 +133,7 @@ export type ExtensionToWebview =
   | RelayReviewResult
   | RelayApplyResult
   | RelayAbandonResult
+  | RelayLogsResult
   | AccountPanelMessage
   | UiFeedback<'quotas' | 'copilot'>;
 
@@ -143,6 +156,12 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
       const jobId = relayJobIdentifier(value.jobId);
       const cancelId = relayJobIdentifier(value.cancelId);
       if (jobId && cancelId && Object.keys(value).length === 3) return { type: value.type, jobId, cancelId };
+      return;
+    }
+    case 'relay:logs': {
+      const jobId = relayJobIdentifier(value.jobId);
+      const logsId = relayJobIdentifier(value.logsId);
+      if (jobId && logsId && Object.keys(value).length === 3) return { type: value.type, jobId, logsId };
       return;
     }
     case 'relay:review':

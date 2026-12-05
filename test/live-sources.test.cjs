@@ -7,6 +7,7 @@ const { dismissibleAt } = require('../dist/shared/sessions');
 const { liveWorkerTree } = require('../dist/shared/live-tree');
 const { readAlerts } = require('../dist/runtime/alerts/store');
 const { eventChangePath, storeEvent } = require('../dist/runtime/event-store');
+const { readRelayLogTails } = require('../dist/runtime/relay/job-logs');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
 const { eventually } = require('./helpers/fixture.cjs');
 const { cli, tempHome, runCli, activityPanel, hook, manualClock } = require('./helpers/activity.cjs');
@@ -60,7 +61,7 @@ test('Relay discovers both Fleet metadata layouts across workspaces without expo
   assert.deepEqual(failed.quiescence, { state: 'unverified' });
 });
 
-test('Relay panel refuses a cancellation when the Fleet pointer moves after the card is published', async t => {
+test('Relay panel refuses old actions when the Fleet pointer moves after the card is published', async t => {
   const { home, env } = await tempHome(t);
   const messages = [];
   const clock = manualClock();
@@ -85,7 +86,17 @@ test('Relay panel refuses a cancellation when the Fleet pointer moves after the 
   const first = await eventually(() => messages.find(message => message.type === 'relay:update'));
   assert.equal(first.jobs[0].canCancel, true);
   assert.doesNotMatch(JSON.stringify(first), /Original|durableRunDir|cancelWorkspace/);
+  const { logsId } = first.jobs[0];
+  const logsTarget = await panel.relayLogsTarget(jobId, logsId);
+  assert.equal(logsTarget.jobId, jobId);
+  assert.deepEqual(await readRelayLogTails(logsTarget), []);
+  await assert.rejects(readRelayLogTails({ ...logsTarget, provider: 'claude' }), /No AgentDeck Relay job matches/);
+  assert.equal(await readRelayLogTails({ ...logsTarget, startedAt: new Date(0).toISOString() }), undefined);
+  const logPath = join(original, '..', 'stderr.log');
+  await mkdir(logPath);
+  await assert.rejects(readRelayLogTails(logsTarget), /Expected a regular file/);
   const replacement = await publish('Replacement');
+  assert.equal(await panel.relayLogsTarget(jobId, logsId), undefined);
   const originalCancelId = first.jobs[0].cancelId;
   assert.match(originalCancelId, /^[0-9a-f]{16}$/);
   await panel.cancelRelayJob(jobId, originalCancelId, message => messages.push(message));
@@ -93,6 +104,7 @@ test('Relay panel refuses a cancellation when the Fleet pointer moves after the 
   const refreshed = await eventually(() => messages.findLast(message =>
     message.type === 'relay:update' && message.jobs?.[0]?.cancelId !== originalCancelId));
   assert.match(refreshed.jobs[0].cancelId, /^[0-9a-f]{16}$/);
+  assert.notEqual(refreshed.jobs[0].logsId, logsId);
   await panel.cancelRelayJob(jobId, originalCancelId, message => messages.push(message));
   assert.equal(messages.findLast(message => message.type === 'relay:cancelResult').outcome, 'unavailable');
   for (const path of [original, replacement]) await assert.rejects(readFile(path), { code: 'ENOENT' });
