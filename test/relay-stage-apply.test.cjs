@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const files = require('node:fs/promises');
-const { readFile, realpath, rename, writeFile } = files;
+const { chmod, readFile, realpath, rename, writeFile } = files;
 const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { applyStageTransaction, recoverStageTransaction } = require('../dist/runtime/relay/stage-transaction');
@@ -61,6 +61,21 @@ test('stage apply restores earlier replacements after failure and protects inter
     mock.mock.restore();
   }
 
+  const journal = join(directory, 'transaction', 'journal.json');
+  const concurrentEdit = t.mock.method(files, 'rename', async (source, target) => {
+    if (target === journal && JSON.parse(await readFile(source, 'utf8')).started === 2) {
+      await writeFile(second, 'external edit before second publish');
+    }
+    return rename(source, target);
+  });
+  try {
+    assert.deepEqual(await apply(), { status: 'rolled_back', reason: 'apply_failed' });
+    assert.equal(await readFile(first, 'utf8'), 'first original');
+    assert.equal(await readFile(second, 'utf8'), 'external edit before second publish');
+  } finally {
+    concurrentEdit.mock.restore();
+  }
+
   const nested = await stages.prepare(root, ['new-directory/file.txt']);
   const nestedDirectory = dirname(nested.workspace);
   const { files: nestedBaseline } = JSON.parse(await readFile(join(nestedDirectory, 'stage.json'), 'utf8'));
@@ -68,4 +83,16 @@ test('stage apply restores earlier replacements after failure and protects inter
   assert.deepEqual(await applyStageTransaction(root, nestedDirectory, nested.workspace, nestedBaseline, []),
     { status: 'blocked', reason: 'missing_target_directory', path: 'new-directory/file.txt' });
   await assert.rejects(readFile(join(root, 'new-directory', 'file.txt')), { code: 'ENOENT' });
+
+  if (process.platform === 'win32') {
+    const readOnly = join(root, 'read-only.txt');
+    await writeFile(readOnly, 'read-only original');
+    await chmod(readOnly, 0o444);
+    try {
+      await assert.rejects(stages.prepare(root, ['read-only.txt']), /read-only Windows file/);
+    } finally {
+      await chmod(readOnly, 0o600);
+    }
+    await stages.prepare(root, ['read-only.txt']);
+  }
 });

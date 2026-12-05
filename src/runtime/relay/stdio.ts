@@ -126,12 +126,15 @@ async function* readFrames(input: AsyncIterable<Buffer | string>): AsyncGenerato
       else parts = [];
       if (end === -1) break;
       // Discard oversized frames through the next newline and resume at the next request.
-      yield size <= maxFrameBytes ? Buffer.concat(parts, size) : null;
+      const frame = size <= maxFrameBytes ? Buffer.concat(parts, size) : null;
+      if (frame === null || frame.toString('utf8').trim()) yield frame;
       size = 0;
       parts = [];
       offset = end + 1;
     }
   }
+  const remaining = size <= maxFrameBytes ? Buffer.concat(parts, size) : null;
+  if (remaining === null || remaining.toString('utf8').trim()) yield remaining;
 }
 
 export async function runRelayStdio(route: string | undefined): Promise<void | false> {

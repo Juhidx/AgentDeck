@@ -1,4 +1,5 @@
 import { setTimeout } from 'node:timers/promises';
+import { relayJobIdentifier } from '../../shared/events';
 import { isRelayTerminalStatus, type RelayRoute } from '../../shared/relay';
 import { object, RuntimeError } from '../files';
 import type { RelayStartTool, RelayWriteStartTool } from './job-tools';
@@ -46,25 +47,25 @@ export class RelayConsultTool {
     try {
       const submitted = await this.start.run(input);
       const { job_id: jobId } = submitted;
-      const stageId = 'stage_id' in submitted ? submitted.stage_id : undefined;
+      const stageId = 'stage_id' in submitted ? relayJobIdentifier(submitted.stage_id) : undefined;
       if (this.mode === 'write' && !stageId) throw new RuntimeError('The Relay write did not publish a stage ID.');
       const workspace = object(input)?.working_directory;
       const directory = typeof workspace === 'string' ? workspace : this.currentDirectory();
       for (;;) {
         signal.throwIfAborted();
-        const job = await this.status.readJob(directory, jobId, this.mode === 'read');
+        const job = await this.status.readJob(directory, jobId);
         signal.throwIfAborted();
         if (isRelayTerminalStatus(job.status) || job.status === 'runner_lost') {
-          if (!stageId) return job;
-          if (job.stageId !== stageId) throw new RuntimeError('The Relay write result does not match its stage.');
-          const receipt = { ...job, job_id: jobId, stage_id: stageId };
+          if (stageId && job.stageId !== stageId) throw new RuntimeError('The Relay write result does not match its stage.');
+          const ids = { job_id: jobId, ...(stageId && { stage_id: stageId }) };
+          const receipt = { ...job, ...ids };
           if (job.status !== 'completed') return receipt;
-          // A log read failure must not hide the receipt for an existing stage.
+          // A log read failure must not hide the receipt for an existing job.
           const answer = await this.status.readJob(directory, jobId, true).catch(() => undefined);
           signal.throwIfAborted();
           if (!answer) return { ...receipt, output_unavailable: true };
-          if (answer.stageId !== stageId) throw new RuntimeError('The Relay write result does not match its stage.');
-          return { ...answer, job_id: jobId, stage_id: stageId };
+          if (stageId && answer.stageId !== stageId) throw new RuntimeError('The Relay write result does not match its stage.');
+          return { ...answer, ...ids };
         }
         await setTimeout(consultPollMs, undefined, { signal });
       }

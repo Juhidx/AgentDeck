@@ -52,7 +52,9 @@ export class RelayStatusTool {
     const [job] = await this.fleet.readRelayJobs({ provider, workspace: directory, jobId });
     if (!job) throw new RuntimeError('No published Relay job matches this ID, workspace, and provider.');
     if (includeOutput && job.status === 'completed') {
-      return { ...job, ...await this.results?.readOutput(directory, jobId, provider) };
+      if (!this.results) return job;
+      const answer = await this.results.readOutput(directory, jobId, provider).catch(() => undefined);
+      return answer ? { ...job, ...answer } : { ...job, output_unavailable: true };
     }
     return job;
   }

@@ -58,9 +58,12 @@ export class StagedRelayWorkspaces {
         const files: StagedFile[] = [];
         for (const path of paths) {
           const original = await readScopedFile(root, path);
+          if (process.platform === 'win32' && original && !(original.mode & 0o200)) {
+            throw new RuntimeError('A read-only Windows file cannot be staged for Relay writes.');
+          }
           const target = join(staged, path);
           await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-          if (original) await writeAtomically(target, original.bytes, { createOnly: true, mode: original.mode });
+          if (original) await writeAtomically(target, original.bytes, { createOnly: true, mode: original.mode, tempDir: temporary });
           files.push(fileRecord(path, original));
         }
         await writeAtomically(join(temporary, manifestName), json({ kind: manifestKind, version: 1, id, files }), { createOnly: true });

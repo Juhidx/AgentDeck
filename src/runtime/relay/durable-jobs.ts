@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { lstat, mkdir, realpath, rm, unlink } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
 import type { Provider } from '../../shared/providers';
 import { isRelayProvider, maxRelayPromptBytes, routeForProvider, type RelayModelOverrides, type RelayProvider,
@@ -170,8 +171,11 @@ export class DurableRelayJobs {
       const answer = formatWorkerOutput(result.output);
       return { ...answer, output_truncated: answer.output_truncated || result.output_truncated };
     }
-    const { bytes } = await readBoundedFile(join(directory, 'stdout.log'), { maxBytes: 64 * 1024, whole: true, stable: true });
-    return formatWorkerOutput(bytes.toString('utf8'));
+    const { bytes, info } = await readBoundedFile(join(directory, 'stdout.log'), { maxBytes: 64 * 1024, stable: true });
+    const clipped = info.size > bytes.length;
+    const text = clipped ? new StringDecoder('utf8').write(bytes) : bytes.toString('utf8');
+    const answer = formatWorkerOutput(text);
+    return { ...answer, output_truncated: answer.output_truncated || clipped };
   }
 
   async requestCancellation(workspacePath: string, jobId: string, provider: RelayProvider) {

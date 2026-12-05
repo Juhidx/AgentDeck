@@ -79,10 +79,21 @@ export async function applyStageTransaction(root: string, directory: string, sta
       for (const [position, { index, next }] of changes.entries()) {
         const baseline = files[index]!;
         await assertMatch(root, baseline.path, baseline);
+        const snapshot = await readSnapshotBytes(transaction, `after-${index}`, next);
         journal.started = position + 1;
         await writeJournal(transaction, journal);
-        const snapshot = await readSnapshotBytes(transaction, `after-${index}`, next);
-        await publishFile(root, transaction, baseline.path, baseline, next, snapshot);
+        let attempted = false;
+        try {
+          await publishFile(root, transaction, baseline.path, baseline, next, snapshot, () => { attempted = true; });
+        } catch (error) {
+          if (!attempted) {
+            // The final verification failed before any mutation of this file.
+            // Keep the earlier writes in the journal so recovery can undo them.
+            journal.started = position;
+            await writeJournal(transaction, journal);
+          }
+          throw error;
+        }
       }
       await writeJournal(transaction, { ...journal, state: 'applied' });
       return { status: 'applied', changed: changes.length };
@@ -166,9 +177,12 @@ async function assertMatch(root: string, path: string, expected: StageFingerprin
 }
 
 async function publishFile(root: string, transaction: string, path: string, expected: StageFingerprint,
-  next: StageFingerprint, bytes?: Buffer) {
+  next: StageFingerprint, bytes: Buffer | undefined, markAttempt?: () => void) {
   const target = await scopedTarget(root, path);
-  const verify = () => assertMatch(root, path, expected);
+  const verify = async () => {
+    await assertMatch(root, path, expected);
+    markAttempt?.();
+  };
   if (bytes && next.mode !== null) {
     await writeAtomically(target, bytes, {
       tempDir: transaction, mode: next.mode, createOnly: expected.hash === null, beforePublish: verify,

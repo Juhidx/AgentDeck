@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { mkdir, readFile, readdir, realpath, writeFile } = require('node:fs/promises');
+const { mkdir, readFile, readdir, realpath, unlink, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime } = require('../dist/runtime/install');
@@ -55,10 +55,19 @@ test('a staged consult retains its receipt when output is unavailable and shares
   } };
   const slots = new RelayConsultSlots();
   const write = new RelayConsultTool('codex', starter, status, () => '/fixture', 'write', slots);
-  const read = new RelayConsultTool('codex', starter, status, () => '/fixture', 'read', slots);
+  const read = new RelayConsultTool('codex', { ...starter, run: async () => ({ job_id: jobId }) }, {
+    async readJob(_workspace, id, includeOutput) {
+      assert.equal(id, jobId);
+      if (includeOutput) throw new Error('Fixture answer unavailable.');
+      return { jobId, status: 'completed' };
+    },
+  }, () => '/fixture', 'read', slots);
   const signal = new AbortController().signal;
   assert.deepEqual(await write.run({}, signal), {
     jobId, stageId, status: 'completed', job_id: jobId, stage_id: stageId, output_unavailable: true,
+  });
+  assert.deepEqual(await read.run({}, signal), {
+    jobId, status: 'completed', job_id: jobId, output_unavailable: true,
   });
   const release = Array.from({ length: 8 }, () => slots.acquire());
   try {
@@ -286,5 +295,17 @@ test('Codex Relay deduplicates fixture launches and scopes cancellation and resu
   const answer = await reader.run({ job_id: resultId, include_output: true });
   assert.equal(answer.output, 'Fixture answer [redacted]');
   assert.equal(answer.output_truncated, false);
+  const stdout = join(workspace, '.worker-state', 'durable-jobs', 'runs', resultId, 'stdout.log');
+  await writeFile(stdout, `Fixture answer ${sensitive} ${'🧪'.repeat(20_000)}`);
+  const bounded = await reader.run({ job_id: resultId, include_output: true });
+  assert.equal(Array.from(bounded.output).length, 16_384);
+  assert.match(bounded.output, /^Fixture answer \[redacted\]/);
+  assert.doesNotMatch(bounded.output, /\uFFFD/);
+  assert.equal(bounded.output_truncated, true);
+  await unlink(stdout);
+  const unavailable = await reader.run({ job_id: resultId, include_output: true });
+  assert.equal(unavailable.jobId, resultId);
+  assert.equal(unavailable.status, 'completed');
+  assert.equal(unavailable.output_unavailable, true);
   await assert.rejects(reader.run({ include_output: true }), /requires a job ID/);
 });
