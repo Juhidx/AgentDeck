@@ -2,7 +2,7 @@
 
 This document defines the unified target architecture for **AgentDeck** so SOL 6.2 can extend the existing TypeScript scaffold cleanly without contradicting working contracts or bolting five separate extensions together.
 
-> **Design rule:** Preserve SOL 6.2's strict TypeScript (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`), vanilla ES2022 webview DOM/CSS, `node:test` suite, and zero-runtime-dependency discipline (only narrowly justified vendored helpers: `smol-toml` and Frenemy 2.0.0's minimal C# Windows Job Object supervisor compiled on-demand via built-in .NET `csc.exe`, zero `node-gyp`).
+> **Design rule:** Preserve SOL 6.2's strict TypeScript (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`), vanilla ES2022 webview DOM/CSS, `node:test` suite, and zero-runtime-dependency discipline. The vendored helpers are `smol-toml`, `jsonc-parser`, and the Frenemy 2.0.0 C# Windows Job Object supervisor, compiled on demand via built-in .NET `csc.exe`.
 
 ---
 
@@ -338,7 +338,7 @@ export interface AnalyticsUtcHourIndexV1 {
 │       ├── package.json
 │       ├── LICENSE
 │       ├── THIRD-PARTY-NOTICES.md
-│       └── dist/{runtime,shared}/...            # Includes vendor/smol-toml/{index.js,LICENSE}
+│       └── dist/{runtime,shared}/...            # Includes the vendored TOML and JSON parsers and their licenses
 ├── .tmp/                                        # Same-volume staging dir ONLY for AGENTDECK_HOME watched dirs
 ├── quotas/
 │   ├── codex-{profileHash}.json                 # accountId === 'default' (backward-compat with existing files)

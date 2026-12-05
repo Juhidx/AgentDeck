@@ -102,7 +102,9 @@ The tables below describe the target sidebar contract for later milestones.
 | `accounts:read` | `{ provider, requestId }` | Read drawer metadata on open, provider change, or completion of an account action. |
 | `accounts:action` | `{ action: 'switch' \| 'signIn' \| 'signInAntigravity' \| 'importCurrent' \| 'importLegacy' \| 'lock' \| 'unlock' \| 'backup' \| 'restore', provider, accountId?, backupId? }` | Execute a provider-supported account operation. |
 | `accounts:patchPolicy` | `{ provider, settings: AutoSwitchSettings }` | Save auto-switch opt-in, quota thresholds, and lock duration. |
-| `relay:action` | `{ action: 'viewLogs' \| 'cancel' \| 'reviewDiff' \| 'apply' \| 'abandon', jobId, workingDirectory? }` | Control or inspect a durable relay job. |
+| `relay:logs` | `{ jobId, logsId }` | Open the bounded log snapshot for the job. |
+| `relay:cancel` | `{ jobId, cancelId }` | Request cancellation of the job. |
+| `relay:review`, `relay:apply`, `relay:abandon` | `{ jobId, reviewId }` | Review, apply, or abandon the linked stage. |
 
 ---
 
@@ -219,7 +221,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 ### 5.6 Tab 4: `Relay` (see [tab-relay-and-accounts.jpg](./mockups/tab-relay-and-accounts.jpg), left)
 - **MCP Adapters Health Strip**: 5 status pills (`Codex`, `Claude`, `AG`, `Copilot`, `Kimi`) showing green/amber/red status dot and active account remaining quota % where known.
 - **Quota Advisory Banner** (shown when any active adapter is `>=80%` used): warns before heavy relay work and links to the Accounts drawer.
-- **Durable Jobs List (`No-kill supervised`)**: Discovered cross-workspace via `~/.fleet/jobs/` pointers; displays route (`agy → codex work`), model/effort pill (`gpt-6.2-sol · high`), live elapsed timer, `No timeout (∞)` (or explicit `timeout_seconds`), OS containment badge (`Windows Job Object` / `Process Group`), heartbeat age, monospace mini log tail, and actions:
+- **Durable Jobs List (`No-kill supervised`)**: Discovered cross-workspace via `~/.fleet/jobs/` pointers; displays route (`agy → codex work`), model/effort pill (`gpt-6.2-sol · high`), live elapsed timer, `No timeout (∞)` (or explicit `timeout_seconds`), OS containment badge (`Windows Job Object` / `Process Group`), heartbeat age, log byte counts, and actions:
   - `View Logs` opens a bounded read-only editor snapshot for an owned
     AgentDeck job. The running card shows live byte counts for available
     streams. Worker output stays in the editor snapshot and known credential

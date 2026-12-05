@@ -4,6 +4,9 @@ AgentDeck bundles `smol-toml` for Kimi Code hook configuration and Codex
 `config.toml` credential-store parsing. Its
 BSD-3-Clause license accompanies the parser in the VSIX, runtime archive,
 and installed companion at `dist/runtime/vendor/smol-toml/LICENSE`.
+AgentDeck also bundles the MIT-licensed `jsonc-parser` to preserve unrelated
+JSON configuration text during MCP migration. Its license ships at
+`dist/runtime/vendor/jsonc-parser/LICENSE`.
 
 The installed versions below are the behavioral references for integration.
 Use local builds when verifying parity, especially where they differ from an
