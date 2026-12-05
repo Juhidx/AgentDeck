@@ -12,6 +12,7 @@ const prompt = 'Read the AgentDeck KAP fixture';
 const profile = 'agentdeck-consult-fixture';
 const consultTools = ['Glob', 'Grep', 'Read'];
 const reply = 'Fixture reply';
+const fixtureReadMarker = 'AgentDeck isolated workspace fixture marker';
 
 test('native Kimi applies profile precedence before sending prompts', { timeout: 30_000 }, async t => {
   const command = process.env.AGENTDECK_TEST_KIMI;
@@ -19,13 +20,15 @@ test('native Kimi applies profile precedence before sending prompts', { timeout:
   const { root, env } = await createTempHomes(t, 'AgentDeck Kimi compatibility ');
   const workspace = join(root, 'workspace');
   const shadowWorkspace = join(root, 'project-profile');
+  const projectFile = join(shadowWorkspace, 'fixture.txt');
   const agents = join(env.KIMI_CODE_HOME, 'agents');
   await Promise.all([mkdir(workspace), writeProfile(agents, consultTools),
     writeProfile(join(shadowWorkspace, '.kimi-code', 'agents'), ['Read'])]);
+  await writeFile(projectFile, `${fixtureReadMarker}\n`);
 
   const requests = [];
   const model = createServer((request, response) => {
-    void replyAsFixtureModel(request, response, requests).catch(() => response.destroy());
+    void replyAsFixtureModel(request, response, requests, projectFile).catch(() => response.destroy());
   });
   model.listen(0, '127.0.0.1');
   await once(model, 'listening');
@@ -36,7 +39,9 @@ test('native Kimi applies profile precedence before sending prompts', { timeout:
     PATH: env.PATH, SystemRoot: env.SystemRoot, TEMP: root, TMP: root,
     HOME: root, USERPROFILE: root, APPDATA: env.APPDATA, LOCALAPPDATA: env.LOCALAPPDATA,
     XDG_CONFIG_HOME: env.XDG_CONFIG_HOME, XDG_DATA_HOME: join(root, 'xdg-data'),
-    KIMI_CODE_HOME: env.KIMI_CODE_HOME,
+    KIMI_CODE_HOME: env.KIMI_CODE_HOME, KIMI_DISABLE_TELEMETRY: '1',
+    KIMI_MODEL_NAME: 'fixture', KIMI_MODEL_API_KEY: 'fixture', KIMI_MODEL_PROVIDER_TYPE: 'openai',
+    KIMI_MODEL_BASE_URL: modelOrigin,
   };
   const args = ['web', '--json', '--no-open', '--host', '127.0.0.1', '--port', '0'];
   const useNode = command.endsWith('.mjs');
@@ -59,28 +64,23 @@ test('native Kimi applies profile precedence before sending prompts', { timeout:
     const anonymous = await call('/api/v1/sessions', {}, '');
     assert.equal(anonymous.status, 401);
 
-    const provider = await call('/api/v1/providers', {
-      id: 'fixture', type: 'openai', api_key: 'fixture', base_url: modelOrigin, default_model: 'fixture',
-      models: [{ model: 'fixture', max_context_size: 8192 }],
-    });
-    assert.equal(provider.code, 0);
-    const open = (selected, directory = workspace) => call('/api/v1/sessions', {
-      workspace_root: directory, environment_id: 'local', environment_cwd: directory,
-      agent_config: { profile: selected, model: 'fixture/fixture', permission_mode: 'manual' },
+    const open = (selected, directory = workspace, workspaceRoot = directory) => call('/api/v1/sessions', {
+      workspace_root: workspaceRoot, environment_id: 'local', environment_cwd: directory,
+      agent_config: { profile: selected, permission_mode: 'manual' },
     });
     const missing = await open('agentdeck-missing-fixture');
     assert.notEqual(missing.code, 0);
     assert.match(missing.msg, /Unknown agent profile/);
     assert.equal(requests.length, 0);
 
-    async function offeredTools(directory, input) {
-      const session = await open(profile, directory);
+    async function offeredTools(directory, input, workspaceRoot) {
+      const session = await open(profile, directory, workspaceRoot);
       assert.equal(session.code, 0);
       assert.ok(typeof session.data?.id === 'string' && session.data.id.length > 0);
       const path = `/api/v1/sessions/${encodeURIComponent(session.data.id)}`;
       const submitted = await call(`${path}/prompts`, { content: [{ type: 'text', text: input }] });
       assert.equal(submitted.code, 0);
-      const modelRequest = await eventually(() => requests.find(record => JSON.stringify(record.messages).includes(input)),
+      const modelRequest = await eventually(() => requests.find(record => hasFixtureMessage(record, input)),
         { message: 'Kimi did not send the fixture prompt to the local model.' });
       const turn = await eventually(async () => {
         const history = await call(`${path}/agents/main/turns`);
@@ -91,8 +91,11 @@ test('native Kimi applies profile precedence before sending prompts', { timeout:
       return modelRequest.tools.map(tool => tool.function.name).sort();
     }
 
-    assert.deepEqual(await offeredTools(workspace, prompt), consultTools);
-    assert.deepEqual(await offeredTools(shadowWorkspace, 'Read using the fixture project profile'), ['Read']);
+    assert.deepEqual(await offeredTools(workspace, `${prompt} at ${projectFile}`), consultTools);
+    assert.ok(requests.some(record => hasFixtureMessage(record, fixtureReadMarker)));
+    // The local environment's cwd is where the project profile is discovered,
+    // even if the request supplies a separate workspace registration root.
+    assert.deepEqual(await offeredTools(shadowWorkspace, 'Read using the fixture project profile', workspace), ['Read']);
   } finally {
     lines.close();
     child.kill();
@@ -127,12 +130,23 @@ async function requestKap(origin, token, path, body, signal) {
   return { ...await response.json().catch(() => undefined), status: response.status };
 }
 
-async function replyAsFixtureModel(request, response, requests) {
+function hasFixtureMessage(record, text) {
+  return JSON.stringify(record.messages).includes(JSON.stringify(text).slice(1, -1));
+}
+
+async function replyAsFixtureModel(request, response, requests, projectFile) {
   let input = '';
   for await (const chunk of request) input += chunk;
-  requests.push(JSON.parse(input));
+  const payload = JSON.parse(input);
+  requests.push(payload);
   response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-  for (const [delta, finish_reason] of [[{ role: 'assistant', content: reply }, null], [{}, 'stop']]) {
+  const readRequested = hasFixtureMessage(payload, prompt) && !payload.messages.some(message => message.role === 'tool');
+  const toolCall = { index: 0, id: 'fixture_read', type: 'function',
+    function: { name: 'Read', arguments: JSON.stringify({ path: projectFile }) } };
+  const chunks = readRequested
+    ? [[{ role: 'assistant', tool_calls: [toolCall] }, null], [{}, 'tool_calls']]
+    : [[{ role: 'assistant', content: reply }, null], [{}, 'stop']];
+  for (const [delta, finish_reason] of chunks) {
     const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture',
       choices: [{ index: 0, delta, finish_reason }] };
     response.write(`data: ${JSON.stringify(chunk)}\n\n`);

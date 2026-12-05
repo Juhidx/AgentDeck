@@ -146,8 +146,15 @@ fixture verified that an unknown profile fails and a session bound to the
 consult profile offers only Read, Grep, and Glob to the local fixture model.
 The fixture retrieved the completed assistant reply from turn history.
 A project profile with the same name took precedence over the profile in
-the isolated Kimi home. AgentDeck therefore needs to establish the origin of
-the selected profile before sending work into a real workspace. Production
-authentication, durable-worker integration, and hook and plugin isolation remain
-unverified. See the [KAP documentation](https://moonshotai.github.io/kimi-code/en/customization/other-agents.html)
+the isolated Kimi home when the session used the project as its working
+directory, even with a separate KAP workspace root. When both paths pointed
+to a private directory, the same native Read tool successfully read an
+absolute file path in the project and kept the consult allowlist. The
+fixture also verified that the loopback model can be configured through
+`KIMI_MODEL_*` environment variables without registering a persistent provider.
+
+The durable runner still needs to integrate the isolated launch and remove
+the provider's private session files after cancellation or runner recovery.
+Production authentication and behavior with managed hooks and plugins
+remain unverified. See the [KAP documentation](https://moonshotai.github.io/kimi-code/en/customization/other-agents.html)
 and [profile precedence](https://moonshotai.github.io/kimi-code/en/customization/agents.html).
