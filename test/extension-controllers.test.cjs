@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { mkdir, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { projectQuotaPace } = require('../dist/extension/quota-presentation');
@@ -7,6 +8,63 @@ const { updateAlertSettings } = require('../dist/runtime/alerts/store');
 const { hasFocusedEditor } = require('../dist/runtime/focus');
 const { eventually, tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
 const { EventEmitter, loadExtensionModule, webviewFixture } = require('./helpers/vscode.cjs');
+
+test('Relay logs open a bounded read-only preview and release its contents', async t => {
+  const workspace = await tempDirectory(t, 'AgentDeck log controller ');
+  const target = { workspace, jobId: 'b'.repeat(16), provider: 'codex', startedAt: new Date().toISOString() };
+  const directory = join(workspace, '.worker-state', 'durable-jobs', 'runs', target.jobId);
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, 'meta.json'), JSON.stringify({
+    owner: 'agentdeck-relay-v1', id: target.jobId, agent: target.provider, created_at: Date.parse(target.startedAt),
+  }));
+  const showTextDocument = t.mock.fn(async () => {});
+  const dispose = t.mock.fn();
+  let provider;
+  let lastUri;
+  let openError;
+  const { RelayLogs } = loadExtensionModule(t, 'relay-logs', {
+    Uri: { from: ({ scheme, path, query }) => `${scheme}:${path}?${query}` },
+    workspace: {
+      registerTextDocumentContentProvider(scheme, contentProvider) {
+        assert.equal(scheme, 'agentdeck-relay-logs');
+        provider = contentProvider;
+        return { dispose };
+      },
+      async openTextDocument(uri) {
+        lastUri = uri;
+        if (openError) throw openError;
+        return { uri, text: provider.provideTextDocumentContent(uri) };
+      },
+    },
+    window: { showTextDocument },
+  });
+  const logs = new RelayLogs();
+  const resolveTarget = async () => target;
+  assert.equal(await logs.open(resolveTarget), 'empty');
+
+  const token = 'sk-fixture_log_secret_123456789';
+  await writeFile(join(directory, 'stdout.log'), `${'x'.repeat(20_000)}\nWorker token ${token}\n`);
+  let resolutions = 0;
+  assert.equal(await logs.open(async () => ++resolutions === 1 ? target : undefined), 'unavailable');
+  assert.equal(showTextDocument.mock.callCount(), 0);
+
+  const opening = logs.open(resolveTarget);
+  assert.equal(await logs.open(resolveTarget), 'unavailable');
+  assert.equal(await opening, 'opened');
+  const [{ text, uri }, options] = showTextDocument.mock.calls[0].arguments;
+  assert.deepEqual(options, { preview: true });
+  assert.match(uri, /^agentdeck-relay-logs:/);
+  assert.match(text, /\[Earlier output omitted\]\nWorker token \[redacted\]/);
+  assert.ok(!text.includes(token));
+  assert.equal(provider.provideTextDocumentContent(uri), undefined);
+
+  openError = new Error('Fixture editor failure');
+  assert.equal(await logs.open(resolveTarget), 'failed');
+  assert.equal(provider.provideTextDocumentContent(lastUri), undefined);
+  logs.dispose();
+  assert.equal(dispose.mock.callCount(), 1);
+  assert.equal(await logs.open(resolveTarget), 'unavailable');
+});
 
 test('Relay review opens read-only snapshots and rechecks the target after file selection', async t => {
   const target = { stageId: 'a'.repeat(16), jobId: 'b'.repeat(16), workspace: '/private/workspace' };
