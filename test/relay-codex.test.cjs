@@ -14,12 +14,14 @@ const { createTempHomes, eventually, runCli, withEnvOverrides } = require('./hel
 
 test('Codex Relay validates overrides and rejects missing binaries before submission', async () => {
   const jobs = { submit: () => assert.fail('An invalid request must never be submitted.') };
-  const start = new RelayStartTool('codex', new CodexRelayAdapter(async () => undefined), jobs);
+  const adapter = new CodexRelayAdapter(async () => undefined);
+  const start = new RelayStartTool('codex', adapter, jobs);
   await assert.rejects(start.run({ prompt: 'fixture', model: '--unsafe' }), /Invalid Relay model/);
   await assert.rejects(start.run({ prompt: 'fixture', reasoning_effort: 'unrecognized' }), /Invalid Relay model/);
   await assert.rejects(start.run({ prompt: 'é'.repeat(100_000) + 'x' }), /200000 UTF-8 bytes/);
   await assert.rejects(start.run({ prompt: 'fixture', timeout_seconds: -1 }), /Invalid Relay timeout/);
   await assert.rejects(start.run({ prompt: 'fixture' }), /Install the Codex CLI/);
+  await assert.rejects(adapter.prepare({ reasoningEffort: 'high"\nfixture' }), /Invalid Relay model or reasoning effort/);
 });
 
 test('Codex Relay honors the local CODEX_BIN override without launching it', async t => {
@@ -42,6 +44,28 @@ test('Codex Relay write starts require an explicit stage scope and refuse worker
   await assert.rejects(start.run({ ...input, prompt: 'x'.repeat(200_000) }), /after including its allowed file paths/);
   const worker = new RelayWriteStartTool('codex', adapter, jobs, { AGENTDECK_RELAY_JOB_ID: 'f'.repeat(16) });
   await assert.rejects(worker.run(input), /workers cannot start/);
+
+  const writeAdapter = {
+    provider: 'codex', reasoningEfforts: [], maxPromptBytes: 16, maxWritePromptBytes: 200,
+    framePrompt(prompt, stage) {
+      assert.deepEqual(stage.allowedFiles, ['owned.txt']);
+      return `Provider framing\n${prompt}`;
+    },
+    prepareWrite: async () => ({ executable: process.execPath, args: [] }),
+  };
+  const framedStart = new RelayWriteStartTool('codex', writeAdapter, {
+    async submitWrite(job, files) {
+      assert.deepEqual(files, ['owned.txt']);
+      assert.match(job.input, /^Provider framing\nEdit only the listed files/);
+      assert.match(job.input, /Allowed files: \["owned\.txt"\]/);
+      return { jobId: 'a'.repeat(16), stageId: 'b'.repeat(16) };
+    },
+  }, {});
+  assert.equal(framedStart.definition.inputSchema.properties.prompt.maxLength, 200);
+  assert.match((await framedStart.run(input)).stage_id, /^b{16}$/);
+  await assert.rejects(framedStart.run({ ...input, prompt: 'é'.repeat(50) }), /after including its allowed file paths/);
+  writeAdapter.framePrompt = () => 'x'.repeat(200_001);
+  await assert.rejects(framedStart.run(input), /after provider framing/);
 });
 
 test('a staged consult retains its receipt when output is unavailable and shares the waiting limit', async () => {
@@ -263,6 +287,9 @@ test('Codex Relay deduplicates fixture launches and scopes cancellation and resu
     assert.equal(invoked.parentSessionId, 'fixture-parent');
     assert.deepEqual(invoked.args, ['--sandbox', 'read-only', '--ignore-user-config', '--disable', 'apps',
       '--ephemeral', '--skip-git-repo-check', '--color', 'never', '-c', 'approval_policy="never"',
+      '--strict-config', '--disable', 'hooks', '--disable', 'multi_agent',
+      '-c', 'project_root_markers=[]', '-c', 'mcp_servers={}',
+      '-c', `projects={ ${JSON.stringify(await realpath(workspace))} = { trust_level = "untrusted" } }`,
       '--model', 'fixture-model', '-c', 'model_reasoning_effort="high"', '-']);
     const running = await eventually(async () => {
       const current = await reader.run({ job_id: id });

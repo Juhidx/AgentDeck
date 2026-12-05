@@ -1,17 +1,20 @@
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
-import { maxRelayPromptBytes, type RelayModelOverrides, type RelayProvider } from '../../shared/relay';
+import { maxRelayPromptBytes, relayModelPattern, type RelayModelOverrides, type RelayProvider } from '../../shared/relay';
 import { executablePath, findExecutable, pathDirectories } from '../executables';
 import { object, RuntimeError } from '../files';
 import { findCodexBinary } from '../sources/codex-login';
+import { canonicalDirectory } from './workspace-paths';
 
 export interface RelayProviderAdapter {
   readonly provider: RelayProvider;
   readonly reasoningEfforts: readonly string[];
+  /** Byte limits before the adapter adds its own prompt framing. */
   readonly maxPromptBytes?: number;
-  prepare(overrides: RelayModelOverrides): Promise<{ executable: string; args: string[] }>;
+  readonly maxWritePromptBytes?: number;
+  prepare(overrides: RelayModelOverrides, workspace: string): Promise<{ executable: string; args: string[] }>;
   prepareWrite?(overrides: RelayModelOverrides): Promise<{ executable: string; args: string[] }>;
-  framePrompt?(prompt: string): string;
+  framePrompt?(prompt: string, stage?: { allowedFiles: readonly string[] }): string;
   completedAnswer?(stdout: string): string | undefined;
 }
 
@@ -22,8 +25,8 @@ export class CodexRelayAdapter implements RelayProviderAdapter {
 
   constructor(private readonly resolveBinary = () => resolveRelayBinary('CODEX_BIN', findCodexBinary)) {}
 
-  prepare(overrides: RelayModelOverrides) {
-    return this.command(overrides, false);
+  prepare(overrides: RelayModelOverrides, workspace = process.cwd()) {
+    return this.command(overrides, false, workspace);
   }
 
   prepareWrite(overrides: RelayModelOverrides) {
@@ -31,16 +34,28 @@ export class CodexRelayAdapter implements RelayProviderAdapter {
     return this.command(overrides, true);
   }
 
-  private async command({ model, reasoningEffort }: RelayModelOverrides, staged: boolean) {
+  private async command({ model, reasoningEffort }: RelayModelOverrides, staged: boolean, workspace?: string) {
+    if ((model !== undefined && !relayModelPattern.test(model)) ||
+        (reasoningEffort !== undefined && !this.reasoningEfforts.some(effort => effort === reasoningEffort))) {
+      throw new RuntimeError('Invalid Relay model or reasoning effort.');
+    }
     const executable = await this.resolveBinary();
     if (!executable) throw new RuntimeError('Install the Codex CLI and make it available on PATH to start Relay jobs.');
     // Keep approval, sandbox, and MCP configuration independent of the calling agent.
     const args = ['exec', '--sandbox', staged ? 'workspace-write' : 'read-only', '--ignore-user-config', '--disable', 'apps',
-      '--ephemeral', '--skip-git-repo-check', '--color', 'never', '-c', 'approval_policy="never"'];
+      '--ephemeral', '--skip-git-repo-check', '--color', 'never', '-c', 'approval_policy="never"',
+      '--strict-config', '--disable', 'hooks', '--disable', 'multi_agent',
+      '-c', 'project_root_markers=[]', '-c', 'mcp_servers={}'];
+    if (workspace !== undefined) {
+      // An empty MCP table does not replace nested entries from other layers.
+      // Mark this working directory untrusted for the invocation so its project layer stays disabled.
+      const directory = await canonicalDirectory(workspace);
+      const key = JSON.stringify(directory).replaceAll('\u007f', '\\u007F');
+      args.push('-c', `projects={ ${key} = { trust_level = "untrusted" } }`);
+    }
     if (staged) {
       // The staged directory is the only project root granted to the native sandbox.
-      args.push('--strict-config', '--ignore-rules', '--disable', 'hooks', '--disable', 'multi_agent',
-        '-c', 'windows.sandbox="unelevated"', '-c', 'project_root_markers=[]', '-c', 'mcp_servers={}',
+      args.push('--ignore-rules', '-c', 'windows.sandbox="unelevated"',
         '-c', 'sandbox_workspace_write.writable_roots=[]',
         '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true',
         '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',

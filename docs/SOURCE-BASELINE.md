@@ -39,10 +39,12 @@ The Codex Relay adapter was compared against the locally modified
 `tools/relay-core.mjs`, and `tools/durable-jobs.mjs`. It retains the
 read-only sandbox, stdin prompt, `CODEX_BIN` override, and model and effort
 flags. AgentDeck uses ephemeral sessions, sets approval to never, skips the
-Codex user configuration, and disables Apps. Windows overrides must resolve to
-a native executable. AgentDeck accepts the same 200,000 UTF-8 prompt bytes
-for Codex stdin. It returns opted-in, bounded completed stdout instead of
-Frenemy's broader output and log-tail response.
+Codex user configuration, and disables Apps, lifecycle hooks, and subagents.
+Read-only consultations mark the working directory untrusted for the current
+invocation to prevent project-defined MCP startup. Windows overrides must
+resolve to a native executable. AgentDeck accepts the same 200,000 UTF-8
+prompt bytes for Codex stdin. It returns opted-in, bounded completed stdout
+instead of Frenemy's broader output and log-tail response.
 
 The Claude consult route uses the locally modified `tools/ask-claude-mcp.mjs`
 and `tools/ask-claude-wrapper.mjs` as its comparison. It retains

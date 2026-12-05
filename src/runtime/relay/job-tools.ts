@@ -35,7 +35,7 @@ export class RelayStartTool {
   async run(input: unknown) {
     const { prompt, job, overrides } = readStart(input, this.definition.inputSchema.properties, this.adapter,
       this.maxPromptBytes, this.currentDirectory, this.env);
-    const command = await this.adapter.prepare(overrides);
+    const command = await this.adapter.prepare(overrides, job.workspace);
     const jobId = await this.jobs.submit({ ...job, ...command, requestedOverrides: overrides,
       input: this.adapter.framePrompt?.(prompt) ?? prompt });
     return { job_id: jobId };
@@ -44,6 +44,7 @@ export class RelayStartTool {
 
 export class RelayWriteStartTool {
   readonly definition;
+  private readonly maxPromptBytes: number;
 
   constructor(
     route: RelayRoute,
@@ -51,15 +52,16 @@ export class RelayWriteStartTool {
     private readonly jobs: Pick<DurableRelayJobs, 'submitWrite'>,
     private readonly env = process.env,
   ) {
+    this.maxPromptBytes = Math.min(maxRelayPromptBytes, adapter.maxWritePromptBytes ?? adapter.maxPromptBytes ?? maxRelayPromptBytes);
     this.definition = {
       name: `ask_${route}_write_start`,
       description: 'Start a Windows Relay write job in an isolated stage and return its job and stage IDs. Review the stage before applying.',
       inputSchema: {
         type: 'object',
         properties: {
-          ...startProperties(adapter, maxRelayPromptBytes),
-          prompt: { type: 'string', minLength: 1, maxLength: maxRelayPromptBytes,
-            description: 'The prompt and allowed-file framing must fit within 200000 UTF-8 bytes.' },
+          ...startProperties(adapter, this.maxPromptBytes),
+          prompt: { type: 'string', minLength: 1, maxLength: this.maxPromptBytes,
+            description: `The prompt and allowed-file framing must fit within ${this.maxPromptBytes} UTF-8 bytes.` },
           working_directory: { type: 'string', description: 'Absolute local project directory containing the allowed files.' },
           allowed_files: { type: 'array', minItems: 1, maxItems: maxStageFiles, uniqueItems: true,
             items: { type: 'string', minLength: 1, maxLength: maxStagePathBytes } },
@@ -75,13 +77,17 @@ export class RelayWriteStartTool {
     if (relayJobIdentifier(this.env.AGENTDECK_RELAY_JOB_ID)) throw new RuntimeError('Relay workers cannot start staged write jobs.');
     if (!this.adapter.prepareWrite) throw new RuntimeError('This provider does not support Relay write starts.');
     const { prompt, job, overrides, args } = readStart(input, this.definition.inputSchema.properties, this.adapter,
-      maxRelayPromptBytes, () => { throw new RuntimeError('Relay writes require a working directory.'); }, this.env);
+      this.maxPromptBytes, () => { throw new RuntimeError('Relay writes require a working directory.'); }, this.env);
     if (!Array.isArray(args.allowed_files)) throw new RuntimeError('Relay writes require allowed file paths.');
     const files = normalizeStageScope(args.allowed_files);
-    const framed = `Edit only the listed files in this staged workspace. Do not delegate, invoke MCP tools, or apply the stage.\n` +
+    const scoped = `Edit only the listed files in this staged workspace. Do not delegate, invoke MCP tools, or apply the stage.\n` +
       `Allowed files: ${JSON.stringify(files)}\n\n${prompt}`;
-    if (Buffer.byteLength(framed) > maxRelayPromptBytes) {
+    if (Buffer.byteLength(scoped) > this.maxPromptBytes) {
       throw new RuntimeError('Relay write input exceeds the byte limit after including its allowed file paths.');
+    }
+    const framed = this.adapter.framePrompt?.(scoped, { allowedFiles: files }) ?? scoped;
+    if (Buffer.byteLength(framed) > maxRelayPromptBytes) {
+      throw new RuntimeError('Relay write input exceeds the byte limit after provider framing.');
     }
     const command = await this.adapter.prepareWrite(overrides);
     const { jobId, stageId } = await this.jobs.submitWrite({ ...job, ...command, requestedOverrides: overrides, input: framed }, files);
