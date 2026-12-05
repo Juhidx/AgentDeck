@@ -36,6 +36,8 @@ export class PosixWorkerSupervisor implements ProcessSupervisor {
       const child = spawn(request.executable, request.args, {
         cwd: request.workspace, env: request.env, detached: true, stdio,
       });
+      const monitor = new AbortController();
+      child.once('exit', () => monitor.abort());
       await once(child, 'spawn');
       const pid = child.pid;
       if (!isProcessId(pid)) throw new RuntimeError('Could not identify the POSIX Relay process group.');
@@ -51,7 +53,11 @@ export class PosixWorkerSupervisor implements ProcessSupervisor {
           if (await stopRequested(stop)) interrupted = 'cancelled';
           else if (performance.now() >= deadline) interrupted = 'timed_out';
           if (interrupted) break;
-          await delay(monitorInterval);
+          await delay(monitorInterval, undefined, { signal: monitor.signal }).catch(error => {
+            if (errorCode(error) !== 'ABORT_ERR') throw error;
+          });
+          // Start teardown as soon as the leader is reaped to narrow the PGID-reuse window.
+          if (monitor.signal.aborted) break;
           await heartbeat(worker);
         }
       } catch (error) {
@@ -95,10 +101,9 @@ async function terminateGroup(pid: number): Promise<boolean> {
   const term = signalGroup(pid, 'SIGTERM');
   if (term === 'absent') return true;
   const afterTerm = await waitForGroupExit(pid, terminateGraceMs);
-  if (term !== 'observed' || afterTerm !== 'observed') return afterTerm === 'absent';
+  if (afterTerm === 'absent') return true;
   const kill = signalGroup(pid, 'SIGKILL');
-  if (kill !== 'observed') return kill === 'absent';
-  return (await waitForGroupExit(pid, killGraceMs)) === 'absent';
+  return kill === 'absent' || (await waitForGroupExit(pid, killGraceMs)) === 'absent';
 }
 
 async function waitForGroupExit(pid: number, grace: number): Promise<GroupObservation> {

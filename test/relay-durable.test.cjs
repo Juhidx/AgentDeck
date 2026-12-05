@@ -221,6 +221,28 @@ test('POSIX teardown rechecks a transient permissions response before declaring 
     assert.deepEqual([outcome.status, outcome.quiescence], ['cancelled', 'verified_stopped']);
   });
 
+test('POSIX teardown escalates after denied SIGTERM and verifies exit after uncertain SIGKILL',
+  { skip: process.platform === 'win32' }, async t => {
+    const { env, root } = await createTempHomes(t);
+    await writeFile(join(root, 'stdin'), '');
+    const kill = process.kill;
+    const signals = [];
+    t.mock.method(process, 'kill', (pid, signal) => {
+      if (pid >= 0 || !['SIGTERM', 'SIGKILL'].includes(signal)) return kill.call(process, pid, signal);
+      signals.push(signal);
+      // The first delivery was denied. The second may have reached the group
+      // despite an ambiguous response, so only a separate probe can verify it.
+      if (signal === 'SIGKILL') kill.call(process, pid, signal);
+      throw Object.assign(new Error('Fixture uncertain signal'), { code: 'EPERM' });
+    });
+    const outcome = await new PosixWorkerSupervisor().run({
+      jobId: 'e'.repeat(16), token: 'fixture-token', executable: process.execPath,
+      args: ['-e', 'setTimeout(() => {}, 4000)'], workspace: root, directory: root, env, timeoutSeconds: 0,
+    }, async () => writeFile(join(root, 'stop'), ''));
+    assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
+    assert.deepEqual([outcome.status, outcome.quiescence], ['cancelled', 'verified_stopped']);
+  });
+
 test('a detached Relay worker survives its caller and publishes the verified result', async t => {
   const { env, root } = await createTempHomes(t, 'AgentDeck durable fixture ');
   const install = await installRuntime(process.execPath, env.AGENTDECK_HOME);
