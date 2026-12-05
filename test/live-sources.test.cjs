@@ -90,6 +90,22 @@ test('Relay panel refuses old actions when the Fleet pointer moves after the car
   const logsTarget = await panel.relayLogsTarget(jobId, logsId);
   assert.equal(logsTarget.jobId, jobId);
   assert.deepEqual(await readRelayLogTails(logsTarget), []);
+  const stdout = join(original, '..', 'stdout.log');
+  const basic = Buffer.from('fixture:private').toString('base64');
+  await writeFile(stdout, [
+    '-----BEGIN PGP PRIVATE KEY BLOCK-----', 'x'.repeat(17_000), 'private clipped key material',
+    '-----END PGP PRIVATE KEY BLOCK-----',
+    `Authorization: Basic ${basic}`,
+    'https://fixture:password@example.test/path',
+    `ASIA${'X'.repeat(16)} npm_${'x'.repeat(16)} glpat-${'x'.repeat(16)} hf_${'x'.repeat(16)}`,
+    'Basic guidance remains readable.',
+  ].join('\n'));
+  const [tail] = await readRelayLogTails(logsTarget);
+  assert.equal(tail.clipped, true);
+  assert.deepEqual(tail.text.split('\n'), [
+    '[redacted]', 'Authorization: [redacted]', 'https://[redacted]@example.test/path',
+    '[redacted] [redacted] [redacted] [redacted]', 'Basic guidance remains readable.',
+  ]);
   await assert.rejects(readRelayLogTails({ ...logsTarget, provider: 'claude' }), /No AgentDeck Relay job matches/);
   assert.equal(await readRelayLogTails({ ...logsTarget, startedAt: new Date(0).toISOString() }), undefined);
   const logPath = join(original, '..', 'stderr.log');

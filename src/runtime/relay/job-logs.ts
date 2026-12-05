@@ -42,7 +42,7 @@ async function readTail(directory: string, stream: RelayLogStream) {
     const clean = offset && lineBreak < 0 ? '' : bytes.subarray(lineBreak + 1).toString('utf8')
       .replace(ansiSequence, '').replace(/[\p{Cc}\p{Cf}]/gu, character => /[\t\r\n]/.test(character) ? character : '');
     // The opening marker of a private key may be outside the retained tail.
-    const text = redactCredentials(clean).replace(/^[\s\S]*?-----END [\w ]*PRIVATE KEY-----/i, '[redacted]');
+    const text = redactCredentials(clean, { clippedStart: offset > 0 });
     return { stream, text, clipped: offset > 0 };
   } catch (error) {
     if (errorCode(error) !== 'ENOENT') throw error;
