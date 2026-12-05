@@ -5,11 +5,12 @@ import { normalizeProviderAlias } from '../../shared/providers';
 import { DurableJobSummary, isRelayProvider, relayLogStreams, RelayLogStream, RelayModelOverrides, RelayProvider,
   RelayQuiescence } from '../../shared/relay';
 import { LiveSession, SessionStatus } from '../../shared/sessions';
-import { errorCode, FileReplacedError, localDirectory, object, readBoundedFile, RuntimeError } from '../files';
+import { errorCode, localDirectory, object, readBoundedFile, RuntimeError } from '../files';
 import { fleetDir } from '../paths';
 import { workspaceLabel } from '../project-label';
 import { FileReadCache } from '../read-cache';
-import { maxRelayStageManifestBytes, readRelayOverrides, relayJobOwner, relayStageKind, relayStageParts } from '../relay-metadata';
+import { maxRelayStageManifestBytes, readRelayMetadata, readRelayOverrides, relayJobOwner, relayStageKind,
+  relayStageParts } from '../relay-metadata';
 import { activityRetentionMs } from '../stored-event';
 
 const maxMetadataBytes = 64 * 1024;
@@ -75,16 +76,8 @@ export class FleetJobReader {
     return object(data);
   };
 
-  private readonly readMetadata = async (path: string, maxBytes = maxMetadataBytes) => {
-    const read = () => this.metadata.read(path, () => this.loadMetadata(path, maxBytes));
-    try {
-      return await read();
-    } catch (error) {
-      // The runner atomically replaces metadata while status readers poll it.
-      if (error instanceof FileReplacedError) return read().catch(() => undefined);
-      return undefined;
-    }
-  };
+  private readonly readMetadata = (path: string, maxBytes = maxMetadataBytes) =>
+    readRelayMetadata(() => this.metadata.read(path, () => this.loadMetadata(path, maxBytes))).catch(() => undefined);
 
   constructor(private readonly root?: string, private readonly clock = Date.now) {}
 
@@ -111,7 +104,7 @@ export class FleetJobReader {
       const id = relayJobIdentifier(query.jobId);
       if (!id) throw new RuntimeError('The Relay job ID must contain 16 lowercase hexadecimal characters.');
       const directory = await this.jobsDirectory(true);
-      const entry = directory && await this.readRelayEntry(join(directory, `${id}.json`), id, workspace, query.provider);
+      const entry = directory && await this.readRelayEntry(join(directory, `${id}.json`), id, workspace, query.provider, query.includeLogSizes);
       return entry ? [entry] : [];
     }
     const cutoff = this.clock() - activityRetentionMs;

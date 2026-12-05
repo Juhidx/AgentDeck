@@ -1,9 +1,12 @@
 const assert = require('node:assert/strict');
 const files = require('node:fs/promises');
 const { mkdir, open, realpath, rename, writeFile } = files;
-const { join } = require('node:path');
+const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime, launcherPath } = require('../dist/runtime/install');
+const { FileReplacedError } = require('../dist/runtime/files');
+const { RelayConsultTool } = require('../dist/runtime/relay/consult');
+const { readOwnedRun } = require('../dist/runtime/relay/run-record');
 const { RelayStatusTool } = require('../dist/runtime/relay/status');
 const { CrewStageTool } = require('../dist/runtime/relay/stage-tools');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
@@ -52,25 +55,52 @@ test('Relay status reads are restricted to the requested workspace and provider'
   await assert.rejects(status.run({ working_directory: 'relative' }), /absolute local directory/);
 });
 
-test('Relay status retries a metadata revision replaced between listing and opening', async t => {
+test('Relay status and consults retry bounded metadata contention without hiding permanent errors', async t => {
   const { root, env } = await createTempHomes(t);
   const workspace = await realpath(root);
-  const job = { id: 'a'.repeat(16), agent: 'claude', status: 'running', created_at: Date.now() };
+  const job = { id: 'a'.repeat(16), agent: 'claude', owner: 'agentdeck-relay-v1', status: 'running', created_at: Date.now() };
   await fixtureJob(env.FLEET_DIR, workspace, job);
   const meta = join(workspace, '.worker-state', 'durable-jobs', 'runs', job.id, 'meta.json');
   const revision = meta + '.replacement';
   await writeFile(revision, JSON.stringify({ ...job, status: 'completed', finished_at: Date.now() }));
-  let replaced = false;
+  const transient = code => process.platform === 'win32'
+    ? Object.assign(new Error('Fixture busy metadata'), { code })
+    : new FileReplacedError('Fixture replaced metadata during open');
+  let failures = [transient('EPERM'), transient('EACCES')];
+  let attempts = 0;
+  let replaceOnOpen = true;
   t.mock.method(files, 'open', async (path, ...args) => {
-    if (path === meta && !replaced) {
-      replaced = true;
-      await rename(revision, meta);
+    if (path === meta) {
+      attempts++;
+      if (failures.length) throw failures.shift();
+      if (replaceOnOpen) {
+        replaceOnOpen = false;
+        await rename(revision, meta);
+      }
     }
     return open(path, ...args);
   });
   const tool = new RelayStatusTool('claude', new FleetJobReader(env.FLEET_DIR), () => workspace);
-  assert.equal((await tool.run({ job_id: job.id })).status, 'completed');
-  assert.equal(replaced, true);
+  const start = { definition: {}, run: async () => ({ job_id: job.id }) };
+  const consult = new RelayConsultTool('claude', start, tool, () => workspace);
+  const receipt = await consult.run({}, new AbortController().signal);
+  assert.equal(receipt.status, 'completed');
+  assert.equal(receipt.job_id, job.id);
+  assert.equal(attempts, 4);
+
+  const read = () => readOwnedRun(dirname(meta), job.id, 'claude');
+  attempts = 0;
+  failures = [transient('EBUSY'), transient('EPERM'), transient('EACCES')];
+  assert.equal((await read()).status, 'completed');
+  assert.equal(attempts, 4);
+  attempts = 0;
+  failures = Array(4).fill(transient('EBUSY'));
+  await assert.rejects(read, /Fixture/);
+  assert.equal(attempts, 4);
+  attempts = 0;
+  failures = [Object.assign(new Error('Fixture permanent read failure'), { code: 'EIO' })];
+  await assert.rejects(read, { code: 'EIO' });
+  assert.equal(attempts, 1);
 });
 
 test('stage tool handlers validate scope and refuse worker mutations before reaching the runtime', async () => {

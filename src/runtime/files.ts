@@ -99,7 +99,7 @@ export async function readBoundedFile(path: string, options: BoundedRead) {
       const expected = Math.min(options.maxBytes, Math.max(0, info.size - result.offset));
       if (result.bytes.length !== expected || after.size !== info.size ||
           after.mtimeMs !== info.mtimeMs || after.ctimeMs !== info.ctimeMs) {
-        throw new RuntimeError('The file changed while being read.');
+        throw new FileReplacedError('The file changed while being read.');
       }
     }
     return { ...result, info };
