@@ -1,6 +1,6 @@
 import { isRelayRoute, providerForRoute } from '../../shared/relay';
 import { DurableRelayJobs } from '../relay/durable-jobs';
-import { RelayCancelTool, RelayRecoverTool } from '../relay/job-tools';
+import { RelayCancelTool, RelayRecoverTool, requireRelayController } from '../relay/job-tools';
 import { RelayStatusTool } from '../relay/status';
 import { StagedRelayWorkspaces } from '../relay/staged-workspaces';
 import { print } from './output';
@@ -16,6 +16,7 @@ export async function runRelayCommand(options: string[]): Promise<void | false> 
   const input = { job_id: jobId, working_directory: workspace };
   if (mode === 'status') return print(await new RelayStatusTool(route).run(input));
   if (!jobId || (mode !== 'cancel' && mode !== 'recover')) return false;
+  requireRelayController();
 
   const provider = providerForRoute(route);
   const jobs = new DurableRelayJobs();
@@ -28,6 +29,7 @@ export async function runRelayCommand(options: string[]): Promise<void | false> 
 
 async function runStageCommand(mode: StageCommand, [workspace, ...args]: string[]) {
   if (!workspace || !args.length) return false;
+  if (mode !== 'inspect-stage') requireRelayController();
   const stages = new StagedRelayWorkspaces();
   if (mode === 'stage') return print(await stages.prepare(workspace, args));
   const [id, ...flags] = args;
@@ -54,7 +56,8 @@ async function runStageCommand(mode: StageCommand, [workspace, ...args]: string[
   if (mode === 'inspect-stage') {
     const result = await stages.inspect(workspace, id);
     print(result);
-    if (result.status === 'scope_rejected' || result.status === 'drift_blocked' || result.status === 'interrupted') process.exitCode = 1;
+    if (result.status === 'scope_rejected' || result.status === 'drift_blocked' ||
+        result.status === 'interrupted' || result.status === 'blocked') process.exitCode = 1;
     return;
   }
   const result = await stages.abandon(workspace, id);

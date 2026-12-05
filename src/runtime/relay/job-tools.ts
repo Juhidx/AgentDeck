@@ -8,6 +8,12 @@ import { normalizeStageScope } from './staged-workspaces';
 
 export const workspaceProperty = { type: 'string', description: 'Absolute workspace directory. Defaults to the server working directory.' };
 
+export function requireRelayController(env = process.env): void {
+  if (relayJobIdentifier(env.AGENTDECK_RELAY_JOB_ID)) {
+    throw new RuntimeError('Relay workers cannot modify stages or jobs from this command.');
+  }
+}
+
 export class RelayStartTool {
   readonly definition;
   private readonly maxPromptBytes: number;

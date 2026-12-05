@@ -159,7 +159,7 @@ export class StagedRelayWorkspaces {
         jobStatus => inspectFiles(root, directory, id, files, jobId, expectedJobId !== undefined && jobStatus !== 'runner_lost'));
       if (reviewed.outcome === 'verified') return reviewed.value;
       return { stage_id: id, status: 'attached', job_id: jobId, reason: reviewed.reason } as const;
-    }, lockOptions);
+    }, lockOptions).catch(error => stageLockFailure(id, error));
   }
 
   async reviewFile(workspace: string, stageId: string, expectedJobId: string, path: string) {
@@ -201,7 +201,7 @@ export class StagedRelayWorkspaces {
       const abandoned = await this.stop.whileStopped(root, id, jobId, () => abandonStage(store, directory, id), 'abandon');
       if (abandoned.outcome === 'verified') return abandoned.value;
       return { stage_id: id, status: 'blocked', job_id: jobId, reason: abandoned.reason } as const;
-    }, lockOptions);
+    }, lockOptions).catch(error => stageLockFailure(id, error));
   }
 
   async apply(workspace: string, stageId: string, deleteFiles: readonly string[] = [],
@@ -240,11 +240,13 @@ export class StagedRelayWorkspaces {
         jobStatus => operation({ root, store, directory, id, files, jobStatus }), purpose);
       if (result.outcome === 'blocked') return { stage_id: id, job_id: jobId, status: 'blocked', reason: result.reason } as const;
       return { stage_id: id, job_id: jobId, ...result.value };
-    }, options).catch(error => {
-      if (error instanceof LockBusyError) return { stage_id: id, status: 'blocked', reason: 'stage_lock_held' } as const;
-      throw error;
-    });
+    }, options).catch(error => stageLockFailure(id, error));
   }
+}
+
+function stageLockFailure(id: string, error: unknown) {
+  if (error instanceof LockBusyError) return { stage_id: id, status: 'blocked', reason: 'stage_lock_held' } as const;
+  throw error;
 }
 
 async function stageAbandonBlock(directory: string, files: StagedFile[], preserveApplied: boolean) {

@@ -151,6 +151,24 @@ test('the installed CLI stages exact files and reports scope violations and orig
   assert.deepEqual(await readdir(join(staged.workspace, 'src')), ['selected.txt']);
   assert.equal(await readFile(join(staged.workspace, 'src', 'selected.txt'), 'utf8'), 'original');
   assert.deepEqual(result('inspect-stage', 0, id), { stage_id: id, status: 'staged', updated: [], missing: [], drifted: [] });
+  const workerEnv = { ...env, AGENTDECK_RELAY_JOB_ID: 'f'.repeat(16) };
+  const worker = (...args) => runCli(launcherPath(env.AGENTDECK_HOME), workerEnv, ['relay', ...args]);
+  for (const args of [
+    ['stage', workspace, 'unclaimed.txt'], ...['apply-stage', 'abandon-stage', 'recover-stage'].map(mode => [mode, workspace, id]),
+    ...['recover', 'cancel'].map(mode => [mode, 'codex', workerEnv.AGENTDECK_RELAY_JOB_ID, workspace]),
+  ]) {
+    const denied = worker(...args);
+    assert.equal(denied.status, 1, denied.stderr);
+    assert.match(denied.stderr, /Relay workers cannot modify/);
+  }
+  const inspected = worker('inspect-stage', workspace, id);
+  assert.equal(inspected.status, 0, inspected.stderr);
+  assert.equal(JSON.parse(inspected.stdout).status, 'staged');
+  const stages = new StagedRelayWorkspaces();
+  await withFileLock(join(workspace, '.worker-state', 'agentdeck-workspaces', 'claims.lock'), async () => {
+    const blocked = { stage_id: id, status: 'blocked', reason: 'stage_lock_held' };
+    assert.deepEqual(await Promise.all([stages.inspect(workspace, id), stages.abandon(workspace, id)]), [blocked, blocked]);
+  });
   const overlap = relay('stage', 'src/selected.txt');
   assert.equal(overlap.status, 1);
   assert.match(overlap.stderr, /overlaps active Relay stage/);

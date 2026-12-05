@@ -1,6 +1,6 @@
 import { relayJobIdentifier } from '../../shared/events';
 import { object, RuntimeError } from '../files';
-import { type RelayRecoverTool, workspaceArgument, workspaceProperty } from './job-tools';
+import { type RelayRecoverTool, requireRelayController, workspaceArgument, workspaceProperty } from './job-tools';
 import { maxStageFiles, maxStagePathBytes } from './stage-files';
 import type { StagedRelayWorkspaces } from './staged-workspaces';
 
@@ -58,9 +58,7 @@ export class CrewStageTool {
     if (stage_id !== undefined && !stageId) throw new RuntimeError('Invalid Relay stage ID.');
     const workspace = workspaceArgument(working_directory, this.currentDirectory);
     if (this.control === 'status') return stageId ? this.stages.inspect(workspace, stageId) : this.stages.list(workspace);
-    if (relayJobIdentifier(this.env.AGENTDECK_RELAY_JOB_ID)) {
-      throw new RuntimeError('Relay workers cannot apply, abandon, or recover stages or jobs.');
-    }
+    requireRelayController(this.env);
     if (this.control === 'recover' && job_id !== undefined) {
       if (stageId) throw new RuntimeError('Provide only one Relay stage or job ID.');
       return this.jobRecovery.run({ job_id, working_directory: workspace });
