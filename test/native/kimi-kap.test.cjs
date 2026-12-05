@@ -1,18 +1,19 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { mkdir, writeFile } = require('node:fs/promises');
+const { mkdir, readFile, realpath, writeFile } = require('node:fs/promises');
 const { createServer } = require('node:http');
 const { isAbsolute, join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { test } = require('node:test');
-const { createTempHomes, eventually } = require('../helpers/fixture.cjs');
+const { createTempHomes, eventually, runCli, withEnvOverrides } = require('../helpers/fixture.cjs');
 
 const prompt = 'Read the AgentDeck KAP fixture';
 const profile = 'agentdeck-consult-fixture';
 const consultTools = ['Glob', 'Grep', 'Read'];
 const reply = 'Fixture reply';
 const fixtureReadMarker = 'AgentDeck isolated workspace fixture marker';
+const heldPrompt = 'Keep this fixture turn active for Relay cancellation';
 
 test('native Kimi applies profile precedence before sending prompts', { timeout: 30_000 }, async t => {
   const command = process.env.AGENTDECK_TEST_KIMI;
@@ -105,10 +106,105 @@ test('native Kimi applies profile precedence before sending prompts', { timeout:
   }
 });
 
-async function writeProfile(directory, tools) {
+test('installed Relay runs, cancels and recovers Kimi consultations in private homes', { timeout: 65_000 }, async t => {
+  const command = process.env.AGENTDECK_TEST_KIMI;
+  assert.ok(command && isAbsolute(command), 'Set AGENTDECK_TEST_KIMI to an absolute Kimi Code path.');
+  const { root, env } = await createTempHomes(t, 'AgentDeck durable Kimi ');
+  const workspace = await realpath(root);
+  const projectFile = join(workspace, 'fixture.txt');
+  await writeFile(projectFile, `${fixtureReadMarker}\n`);
+  await writeProfile(join(workspace, '.kimi-code', 'agents'), ['Read'], 'agentdeck-relay-consult');
+  const requests = [];
+  const model = createServer((request, response) => {
+    void replyAsFixtureModel(request, response, requests, projectFile).catch(() => response.destroy());
+  });
+  model.listen(0, '127.0.0.1');
+  await once(model, 'listening');
+  t.after(() => {
+    model.closeAllConnections();
+    return new Promise(resolve => model.close(resolve));
+  });
+  const workerEnv = { ...env, KIMI_BIN: command, KIMI_MODEL_NAME: 'fixture', KIMI_MODEL_API_KEY: 'fixture',
+    KIMI_MODEL_PROVIDER_TYPE: 'openai', KIMI_MODEL_BASE_URL: `http://127.0.0.1:${model.address().port}/v1` };
+  withEnvOverrides(t, workerEnv);
+  const { installRuntime, launcherPath } = require('../../dist/runtime/install');
+  const { release } = await installRuntime(process.execPath, env.AGENTDECK_HOME);
+  const runtime = join(env.AGENTDECK_HOME, 'runtime', 'releases', release, 'dist', 'runtime');
+  const { RelayStartTool } = require(join(runtime, 'relay', 'job-tools'));
+  const { KimiRelayAdapter } = require(join(runtime, 'relay', 'providers', 'kimi'));
+  const { DurableRelayJobs } = require(join(runtime, 'relay', 'durable-jobs'));
+  const launcher = launcherPath(env.AGENTDECK_HOME);
+  const jobs = new DurableRelayJobs();
+  const start = new RelayStartTool('kimi', new KimiRelayAdapter(), jobs);
+  const relayCli = (mode, jobId, cliEnv = workerEnv) => runCli(launcher, cliEnv, ['relay', mode, 'kimi', jobId, workspace]);
+  const directory = id => join(workspace, '.worker-state', 'durable-jobs', 'runs', id);
+  const state = id => readFile(join(directory(id), 'meta.json'), 'utf8').then(JSON.parse).catch(() => undefined);
+  const active = new Set();
+  const startJob = async input => {
+    const { job_id: id } = await start.run({ working_directory: workspace, prompt: input, timeout_seconds: 30 });
+    active.add(id);
+    return id;
+  };
+  const finished = id => eventually(async () => {
+    const job = await state(id);
+    return job?.finished_at && job;
+  });
+  async function expectCleanup(id) {
+    await assert.rejects(readFile(join(directory(id), 'kimi-scratch')), { code: 'ENOENT' });
+    await assert.rejects(readFile(join(directory(id), 'kimi-private', 'agents', 'agentdeck-relay-consult.md')), { code: 'ENOENT' });
+  }
+
+  try {
+    const completed = await startJob(`${prompt} at ${projectFile}`);
+    const completedJob = await finished(completed);
+    active.delete(completed);
+    assert.equal(completedJob.status, 'completed', await readFile(join(directory(completed), 'stderr.log'), 'utf8'));
+    const result = relayCli('status', completed);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).status, 'completed');
+    assert.equal((await jobs.readOutput(workspace, completed, 'kimi')).output, reply);
+    assert.deepEqual(requests[0].tools.map(tool => tool.function.name).sort(), consultTools);
+    assert.ok(requests.some(record => hasFixtureMessage(record, fixtureReadMarker)));
+    await expectCleanup(completed);
+
+    const cancelled = await startJob(heldPrompt);
+    await eventually(() => requests.find(record => hasFixtureMessage(record, heldPrompt)));
+    assert.equal(relayCli('cancel', cancelled).status, 0);
+    assert.equal((await finished(cancelled)).status, 'cancelled');
+    active.delete(cancelled);
+    await expectCleanup(cancelled);
+
+    if (process.platform === 'win32') {
+      const interruptedInput = `${heldPrompt}. Simulate a runner loss.`;
+      const interrupted = await startJob(interruptedInput);
+      const running = await eventually(async () => {
+        const job = await state(interrupted);
+        return job?.status === 'running' && requests.some(record => hasFixtureMessage(record, interruptedInput)) && job;
+      });
+      process.kill(running.runner.pid);
+      const recovered = await eventually(() => {
+        const attempt = relayCli('recover', interrupted, env);
+        if (attempt.status === 0) return JSON.parse(attempt.stdout);
+        assert.equal(attempt.status, 1, attempt.stderr);
+        assert.equal(JSON.parse(attempt.stdout).outcome, 'blocked');
+      });
+      assert.equal(recovered.outcome, 'recovered');
+      active.delete(interrupted);
+      assert.equal((await state(interrupted)).status, 'runner_lost');
+      await expectCleanup(interrupted);
+    }
+  } finally {
+    for (const id of active) {
+      relayCli('cancel', id);
+      await finished(id).catch(() => undefined);
+    }
+  }
+});
+
+async function writeProfile(directory, tools, name = profile) {
   await mkdir(directory, { recursive: true });
-  await writeFile(join(directory, `${profile}.md`), [
-    '---', `name: ${profile}`, 'description: AgentDeck read-only consultation fixture',
+  await writeFile(join(directory, `${name}.md`), [
+    '---', `name: ${name}`, 'description: AgentDeck read-only consultation fixture',
     `tools: [${tools.join(', ')}]`, 'subagents: []', '---',
     'Use the available read tools to answer the question.',
   ].join('\n'));
@@ -139,6 +235,7 @@ async function replyAsFixtureModel(request, response, requests, projectFile) {
   for await (const chunk of request) input += chunk;
   const payload = JSON.parse(input);
   requests.push(payload);
+  if (hasFixtureMessage(payload, heldPrompt)) return;
   response.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const readRequested = hasFixtureMessage(payload, prompt) && !payload.messages.some(message => message.role === 'tool');
   const toolCall = { index: 0, id: 'fixture_read', type: 'function',

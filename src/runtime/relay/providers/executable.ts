@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { executablePath } from '../../executables';
 import { RuntimeError } from '../../files';
 
-const relayExecutableNames = { CODEX_BIN: 'Codex', CLAUDE_BIN: 'Claude', COPILOT_BIN: 'Copilot' } as const;
+const relayExecutableNames = { CODEX_BIN: 'Codex', CLAUDE_BIN: 'Claude', COPILOT_BIN: 'Copilot', KIMI_BIN: 'Kimi Code' } as const;
 
 export async function resolveRelayBinary(variable: keyof typeof relayExecutableNames,
   discover: () => Promise<string | undefined>): Promise<string | undefined> {

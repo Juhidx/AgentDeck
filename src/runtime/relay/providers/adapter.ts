@@ -13,6 +13,8 @@ export abstract class RelayProviderAdapter {
   framePrompt?(prompt: string, stage?: { allowedFiles: readonly string[] }): string;
   completedAnswer?(stdout: string): string | undefined;
   extraTools?(): readonly RelayMcpTool[];
+  isEnabled?(): boolean;
+  cleanupRun?(directory: string, jobId: string): Promise<void>;
 
   async prepare(overrides: RelayModelOverrides, workspace = process.cwd()) {
     return this.prepareRead(this.validateOverrides(overrides), workspace);

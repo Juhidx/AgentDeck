@@ -111,7 +111,8 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   the consult guard, the read-tool allowlist, native Windows npm discovery,
   cancellation, and redacted results. An empty answer fails the job.
 - **Synchronous read-only consults**: Codex, Claude, and Copilot advertise
-  `ask_{agent}` alongside the durable start tool. Verify that a consult waits
+  `ask_{agent}` alongside the durable start tool, as does Kimi with explicit
+  model credentials. Verify that a consult waits
   for the redacted answer, and that stopping the wait leaves the job running
   until the caller explicitly requests job cancellation or it reaches a
   terminal outcome.
@@ -197,6 +198,7 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   until the worker finishes or the caller separately cancels the job.
 - **All 5 CLI Adapters**: Stdio MCP servers via `launcher.cjs mcp {codex|claude|agy|copilot|kimi}` with per-call `model` and `reasoning_effort` overrides, Copilot piped-stdin support + best-effort MCP `notify` tool, and Kimi upgraded to full durable async parity.
   - **Kimi native compatibility**. Set `AGENTDECK_TEST_KIMI` to an absolute Kimi Code executable path or an unpacked Kimi Code npm `dist/main.mjs` path. Run `npm run test:fast -- test/native/kimi-kap.test.cjs`. The probe uses an environment-configured fixture model on loopback. It checks request authentication, rejects missing profiles, verifies workspace-profile precedence, and checks that a private working directory keeps the consult profile while reading a project file by absolute path and returning a completed reply. It uses temporary homes and runs only when explicitly selected.
+  - **Kimi detached consults**. Verify that the explicitly configured route offers only consultation and job controls, sends its prompt through private stdin and a bearer-authenticated loopback session, and retains only a bounded redacted answer. Verify provider state cleanup after completion, cancellation, and recovery after verified worker exit. Native account login and staged Kimi writes remain open.
 - **No-Kill Supervision Contract**:
   - `*_start` / `*_write_start` default to `timeout_seconds = 0` (no watchdog kill) and a 24h Fleet silence budget. Verify that owned runs publish `max_silence_s` in metadata and `maxSilenceSeconds` in status. With an explicit timeout the silence budget is the timeout plus 60 seconds. Only the worker timeout governs termination.
   - Verify that the Relay Logs editor can preview a detached run's bounded `runner.log` while the job is active. The log records lifecycle transitions and the outcome without including prompts, worker output, command arguments, or paths.

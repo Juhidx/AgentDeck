@@ -153,8 +153,10 @@ absolute file path in the project and kept the consult allowlist. The
 fixture also verified that the loopback model can be configured through
 `KIMI_MODEL_*` environment variables without registering a persistent provider.
 
-The durable runner still needs to integrate the isolated launch and remove
-the provider's private session files after cancellation or runner recovery.
-Production authentication and behavior with managed hooks and plugins
-remain unverified. See the [KAP documentation](https://moonshotai.github.io/kimi-code/en/customization/other-agents.html)
+The detached Kimi adapter uses that isolated launch with explicit model
+configuration. The runner removes Kimi session files after verified
+shutdown, including recovery after runner loss. AgentDeck requires the
+unmanaged Kimi launch path because organization-managed hooks and plugins
+can run outside the consult profile. Native account sign-in and staged
+Kimi writes remain open. See the [KAP documentation](https://moonshotai.github.io/kimi-code/en/customization/other-agents.html)
 and [profile precedence](https://moonshotai.github.io/kimi-code/en/customization/agents.html).

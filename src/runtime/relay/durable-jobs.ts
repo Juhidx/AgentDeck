@@ -225,6 +225,7 @@ export class DurableRelayJobs {
       await unlink(join(directory, 'stdin')).catch(error => {
         if (errorCode(error) !== 'ENOENT') throw error;
       });
+      await this.adapters.get(provider)?.cleanupRun?.(directory, jobId);
       await writeAtomically(join(directory, 'meta.json'), json({
         ...job, status: 'runner_lost', finished_at: Date.now(),
         quiescence: { state: 'verified_stopped', ...proof },
@@ -388,6 +389,7 @@ export class DurableRelayJobs {
         await unlink(join(directory, 'stdin')).catch(() => undefined);
       }
       const adapter = this.adapters.get(spec.provider);
+      if (result.quiescence === 'verified_stopped') await adapter?.cleanupRun?.(directory, jobId);
       if (result.status === 'completed' && adapter?.completedAnswer) {
         try {
           await publishProviderAnswer(directory, adapter);

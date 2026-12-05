@@ -81,7 +81,7 @@ export class McpMigrationService {
             continue;
           }
           if (route === driver) continue;
-          if (!this.adapters.get(providerForRoute(route))) {
+          if (!this.adapters.forExecution(providerForRoute(route))) {
             unavailable.push(route);
             continue;
           }
