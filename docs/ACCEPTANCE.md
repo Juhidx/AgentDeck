@@ -91,7 +91,8 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
 - **Detached worker lifecycle**: Verify a fixture worker survives submitter
   exit with no default deadline, carries Relay lineage through its environment,
   and publishes Fleet status and verified quiescence after cancellation or an
-  explicit timeout.
+  explicit timeout. Verify a submission from the packaged VS Code host runs
+  through the stable launcher using the installed standalone Node executable.
 - **POSIX supervision**: Verify the runner starts a new session and process
   group, signals the group on cancellation, escalates when SIGTERM is ignored,
   and confirms its original group is absent. POSIX process-group evidence

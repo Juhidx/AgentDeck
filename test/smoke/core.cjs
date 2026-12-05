@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { mkdir, writeFile } = require('node:fs/promises');
+const { mkdir, readFile, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const vscode = require('vscode');
 const { eventually } = require('../helpers/fixture.cjs');
@@ -62,4 +62,26 @@ async function verifyRuntime(extension) {
   return { node: runtime.node, launcher: launcherPath() };
 }
 
-module.exports = { verifyCore, verifyRuntime };
+async function verifyRelayRuntime(extension, node, root) {
+  const { DurableRelayJobs } = moduleAt(extension, 'runtime/relay/durable-jobs.js');
+  const { FleetJobReader } = moduleAt(extension, 'runtime/sources/fleet.js');
+  const workspace = join(root, 'extension host Relay fixture');
+  await mkdir(workspace);
+  const jobs = new DurableRelayJobs();
+  const jobId = await jobs.submit({
+    provider: 'codex', workspace, executable: node,
+    args: ['-e', 'console.log("Relay ran outside the extension host");'],
+  });
+  const fleet = new FleetJobReader();
+  const finished = await eventually(async () => {
+    const [job] = await fleet.readRelayJobs({ workspace, jobId });
+    return job?.finishedAt && job;
+  });
+  assert.equal(finished.status, 'completed');
+  assert.equal(finished.quiescence?.state, 'verified_stopped');
+  const output = await readFile(join(workspace, '.worker-state', 'durable-jobs', 'runs', jobId, 'stdout.log'), 'utf8');
+  assert.equal(output.trim(), 'Relay ran outside the extension host');
+  console.log('AgentDeck submitted a Relay fixture from VS Code through the standalone runtime.');
+}
+
+module.exports = { verifyCore, verifyRelayRuntime, verifyRuntime };

@@ -382,7 +382,7 @@ test('a detached Relay worker survives its caller and publishes the verified res
   await writeFile(preload, [
     'const child = require("node:child_process");',
     'const { appendFileSync } = require("node:fs");',
-    'child.execFile = (executable, args, options, callback) => {',
+    'if (process.argv[2] === "deliver-alert") child.execFile = (executable, args, options, callback) => {',
     `  appendFileSync(${JSON.stringify(desktopLog)}, JSON.stringify(args) + "\\n");`,
     '  queueMicrotask(() => callback(null, "", ""));',
     '};',

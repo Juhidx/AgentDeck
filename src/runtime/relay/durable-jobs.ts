@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { lstat, mkdir, realpath, rm, unlink } from 'node:fs/promises';
+import { access, lstat, mkdir, realpath, rm, unlink } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
@@ -13,6 +13,7 @@ import { routeRelayJob } from '../alerts/router';
 import { recursiveCleanup } from '../artifact-cleanup';
 import { runtimeChildEnv } from '../child-environment';
 import { errorCode, hash, json, object, readBoundedFile, RuntimeError, writeAtomically } from '../files';
+import { installedRuntime, launcherPath } from '../install';
 import { LockBusyError, withFileLock } from '../locks';
 import { agentDeckHome, fleetDir } from '../paths';
 import { redactCredentials } from '../private-text';
@@ -231,6 +232,7 @@ export class DurableRelayJobs {
     const createdAt = Date.now();
     const launch = json({ ...command, provider, token, createdAt, requestHash, stageId, ...lineage });
     if (Buffer.byteLength(launch) > maxLaunchBytes) throw new RuntimeError('Relay worker arguments exceed the supported size.');
+    const runner = await this.runnerEntryPoint();
     await mkdir(this.fleet, { recursive: true, mode: 0o700 });
     const fleetJobs = await jobDirectory(await canonicalDirectory(this.fleet), ['jobs'], true);
 
@@ -259,7 +261,7 @@ export class DurableRelayJobs {
     }
 
     try {
-      const child = spawn(process.execPath, [join(__dirname, '..', 'cli.js'), 'relay-run', workspace, jobId, token], {
+      const child = spawn(runner.node, [runner.script, 'relay-run', workspace, jobId, token], {
         cwd: workspace, env: runtimeChildEnv(this.home, this.env), detached: true, stdio: 'ignore', windowsHide: true,
       });
       await once(child, 'spawn');
@@ -274,6 +276,19 @@ export class DurableRelayJobs {
       throw new RuntimeError('Could not start the detached Relay runner.');
     }
     return jobId;
+  }
+
+  private async runnerEntryPoint(): Promise<{ node: string; script: string }> {
+    const runtime = await installedRuntime(this.home);
+    if (runtime) {
+      const script = launcherPath(this.home);
+      await access(script).catch(() => {
+        throw new RuntimeError('The installed AgentDeck launcher is unavailable. Reinstall the companion runtime.');
+      });
+      return { node: runtime.node, script };
+    }
+    if (process.versions.electron) throw new RuntimeError('Install the companion runtime before starting Relay jobs from VS Code.');
+    return { node: process.execPath, script: join(__dirname, '..', 'cli.js') };
   }
 
   async run(workspacePath: string, jobId: string, token: string): Promise<void> {

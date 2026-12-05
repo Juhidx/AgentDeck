@@ -3,7 +3,7 @@ const { isAbsolute, relative, sep } = require('node:path');
 const vscode = require('vscode');
 const { eventually } = require('./helpers/fixture.cjs');
 const { verifyAccountImport, verifySavedQuotas } = require('./smoke/accounts.cjs');
-const { verifyCore, verifyRuntime } = require('./smoke/core.cjs');
+const { verifyCore, verifyRelayRuntime, verifyRuntime } = require('./smoke/core.cjs');
 const { verifyActivity, verifyLiveSources } = require('./smoke/live.cjs');
 const { verifyAntigravity, verifyCopilot, verifyUsageGrants } = require('./smoke/providers.cjs');
 
@@ -37,7 +37,10 @@ exports.run = async function () {
     const { snapshot, profiles } = await verifyCore(api, messages, root);
     const needsRuntime = scenarios.has('runtime') || scenarios.has('accounts');
     const companion = needsRuntime ? await verifyRuntime(extension) : undefined;
-    if (scenarios.has('runtime')) await verifyAccountImport(companion.node, companion.launcher);
+    if (scenarios.has('runtime')) {
+      await verifyAccountImport(companion.node, companion.launcher);
+      await verifyRelayRuntime(extension, companion.node, root);
+    }
     if (scenarios.has('providers')) {
       await verifyAntigravity(extension, profiles.antigravity, messages);
       await verifyUsageGrants(profiles);
