@@ -57,7 +57,7 @@ export class RelayReview implements vscode.Disposable {
       if (!target) return 'unavailable';
       const { workspace, stageId, jobId } = target;
       const stage = await this.stages.inspect(workspace, stageId, jobId);
-      if (stage.status === 'applied' || stage.status === 'drift_blocked') return stage.status;
+      if (stage.status === 'applied' || stage.status === 'drift_blocked' || stage.status === 'scope_rejected') return stage.status;
       if (stage.status === 'interrupted') return 'recovery_required';
       if (stage.status !== 'verified_stopped' || !stage.review_revision) return 'unavailable';
       const paths = [...stage.updated.map(path => `Write ${path}`), ...stage.missing.map(path => `Delete ${path}`)];
@@ -68,6 +68,7 @@ export class RelayReview implements vscode.Disposable {
       if (answer !== confirm) return 'dismissed';
       if (this.disposed || !await resolveTarget()) return 'unavailable';
       const result = await this.stages.apply(workspace, stageId, stage.missing, { jobId, reviewRevision: stage.review_revision });
+      if (result.status === 'scope_rejected') return 'scope_rejected';
       if (result.status === 'applied' || result.status === 'drift_blocked' || result.status === 'rolled_back') return result.status;
       if (result.status === 'interrupted' || ('reason' in result && result.reason === 'recovery_required')) return 'recovery_required';
       if ('reason' in result && (result.reason === 'review_changed' || result.reason === 'deletion_review_required')) {

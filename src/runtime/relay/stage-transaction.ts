@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, rm, unlink } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { recursiveCleanup, sweepStaleArtifacts } from '../artifact-cleanup';
-import { errorCode, hash, json, object, readBoundedFile, renameWithRetry, RuntimeError, writeAtomically } from '../files';
+import { errorCode, hash, json, object, readBoundedFile, renameWithRetry, RuntimeError, unlinkWithRetry, writeAtomically } from '../files';
 import { fileRecord, readScopedFile, sameFingerprint, scopedTarget, stageDigestPattern,
   type StageFingerprint, type StagedFile } from './stage-files';
 import { jobDirectory } from './workspace-paths';
@@ -147,8 +147,13 @@ export async function readStageJournal(directory: string, files: StagedFile[]): 
   });
   if (!transaction) return;
   const { bytes } = await readBoundedFile(join(transaction, journalName), { whole: true, stable: true, maxBytes: 128 * 1024 });
-  const record = object(JSON.parse(bytes.toString('utf8')));
   const invalid = () => new RuntimeError('Invalid Relay apply journal.');
+  let record: Record<string, unknown> | undefined;
+  try {
+    record = object(JSON.parse(bytes.toString('utf8')));
+  } catch {
+    throw invalid();
+  }
   if (!record || record.version !== 1 || record.scopeHash !== hash(json(files)) ||
       (record.state !== 'applying' && record.state !== 'applied' && record.state !== 'rolled_back') ||
       typeof record.started !== 'number' || !Number.isSafeInteger(record.started) || record.started < 0 ||
@@ -188,8 +193,7 @@ async function publishFile(root: string, transaction: string, path: string, expe
       tempDir: transaction, mode: next.mode, createOnly: expected.hash === null, beforePublish: verify,
     });
   } else {
-    await verify();
-    await unlink(target);
+    await unlinkWithRetry(target, verify);
   }
   await assertMatch(root, path, next);
 }

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const files = require('node:fs/promises');
-const { chmod, link, readFile, realpath, rename, unlink, writeFile } = files;
+const { chmod, link, mkdir, readFile, realpath, rename, rmdir, unlink, writeFile } = files;
 const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { applyStageTransaction, recoverStageTransaction } = require('../dist/runtime/relay/stage-transaction');
@@ -100,10 +100,14 @@ test('stage apply restores earlier replacements after failure and protects inter
     concurrentEdit.mock.restore();
   }
 
+  const targetParent = join(root, 'new-directory');
+  await mkdir(targetParent);
   const nested = await stages.prepare(root, ['new-directory/file.txt']);
   const nestedDirectory = dirname(nested.workspace);
   const { files: nestedBaseline } = JSON.parse(await readFile(join(nestedDirectory, 'stage.json'), 'utf8'));
   await writeFile(join(nested.workspace, 'new-directory', 'file.txt'), 'new file');
+  await rmdir(targetParent);
+  assert.deepEqual((await stages.inspect(root, nested.stage_id)).drifted, ['new-directory/file.txt']);
   assert.deepEqual(await applyStageTransaction(root, nestedDirectory, nested.workspace, nestedBaseline, []),
     { status: 'blocked', reason: 'missing_target_directory', path: 'new-directory/file.txt' });
   await assert.rejects(readFile(join(root, 'new-directory', 'file.txt')), { code: 'ENOENT' });
@@ -119,4 +123,44 @@ test('stage apply restores earlier replacements after failure and protects inter
     }
     await stages.prepare(root, ['read-only.txt']);
   }
+  await writeFile(journal, 'invalid JSON');
+  await assert.rejects(recover(), /Invalid Relay apply journal/);
 });
+
+test('Windows stage deletion retries transient locks and rechecks the original before retry',
+  { skip: process.platform !== 'win32' }, async t => {
+    const { root: fixtureRoot } = await createTempHomes(t, 'AgentDeck stage deletion ');
+    const root = await realpath(fixtureRoot);
+    const filename = 'delete.txt';
+    const target = join(root, filename);
+    const stages = new StagedRelayWorkspaces();
+    let attempts = 0;
+    let replaceDuringRetry = false;
+    const mock = t.mock.method(files, 'unlink', async path => {
+      if (path === target && ++attempts === 1) {
+        if (replaceDuringRetry) await writeFile(target, 'edited while locked');
+        throw Object.assign(new Error('Fixture lock'), { code: 'EBUSY' });
+      }
+      return unlink(path);
+    });
+    async function applyDeletion() {
+      await writeFile(target, 'original');
+      const { workspace } = await stages.prepare(root, [filename]);
+      await unlink(join(workspace, filename));
+      const directory = dirname(workspace);
+      const { files: baseline } = JSON.parse(await readFile(join(directory, 'stage.json'), 'utf8'));
+      return applyStageTransaction(root, directory, workspace, baseline, [filename]);
+    }
+    try {
+      assert.deepEqual(await applyDeletion(), { status: 'applied', changed: 1 });
+      assert.equal(attempts, 2);
+      await assert.rejects(readFile(target), { code: 'ENOENT' });
+      attempts = 0;
+      replaceDuringRetry = true;
+      assert.deepEqual(await applyDeletion(), { status: 'interrupted', reason: 'recovery_drift', path: filename });
+      assert.equal(attempts, 1);
+      assert.equal(await readFile(target, 'utf8'), 'edited while locked');
+    } finally {
+      mock.mock.restore();
+    }
+  });

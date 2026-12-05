@@ -138,6 +138,10 @@ test('the installed CLI stages exact files and reports scope violations and orig
     assert.equal(response.status, expectedExit, response.stderr);
     return JSON.parse(response.stdout);
   }
+  const missingParent = relay('stage', 'new-folder/new.txt');
+  assert.equal(missingParent.status, 1);
+  assert.match(missingParent.stderr, /parent directory.*must exist before staging/);
+  await mkdir(join(workspace, 'new-folder'));
   const staged = result('stage', 0, 'src/selected.txt', 'new-folder/new.txt');
   assert.equal(await readFile(join(workspace, '.worker-state', 'agentdeck-workspaces', '.gitignore'), 'utf8'), '*\n');
   const id = staged.stage_id;
@@ -377,7 +381,9 @@ test('a detached fixture writes from its linked stage while a rejected launch le
   await assert.rejects(readFile(added), { code: 'ENOENT' });
   const extra = join(short.workspace, 'unexpected.txt');
   await writeFile(extra, 'outside scope');
-  assert.match((await apply('--delete', 'delete.txt')).stderr, /outside its scope/);
+  const rejected = await apply('--delete', 'delete.txt');
+  assert.equal(rejected.status, 1, rejected.stderr);
+  assert.deepEqual(JSON.parse(rejected.stdout), { stage_id: short.stage_id, job_id: shortId, status: 'scope_rejected' });
   await unlink(extra);
   await writeFile(original, 'drift before apply');
   assert.equal(JSON.parse((await apply('--delete', 'delete.txt')).stdout).status, 'drift_blocked');

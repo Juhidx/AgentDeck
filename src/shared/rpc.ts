@@ -96,7 +96,7 @@ export interface RelayApplyResult {
   type: 'relay:applyResult';
   jobId: string;
   outcome: 'applied' | 'dismissed' | 'unavailable' | 'failed' | 'unchanged' | 'review_changed' |
-    'drift_blocked' | 'rolled_back' | 'recovery_required';
+    'drift_blocked' | 'scope_rejected' | 'rolled_back' | 'recovery_required';
 }
 
 export interface RelayAbandonResult {

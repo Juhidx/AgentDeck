@@ -8,7 +8,7 @@ import { errorCode, json, localDirectory, object, readBoundedFile, renameWithRet
   writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
 import { maxRelayStageManifestBytes, relayStageKind as manifestKind, relayStageParts as storage } from '../relay-metadata';
-import { fileRecord, maxStageFiles, maxStagePathBytes, readScopedFile, sameFingerprint, stageDigestPattern,
+import { fileRecord, maxStageFiles, maxStagePathBytes, readScopedFile, sameFingerprint, scopedTarget, stageDigestPattern,
   type StagedFile } from './stage-files';
 import { StageStopVerifier } from './stage-quiescence';
 import { applyStageTransaction, readStageJournal, recoverStageTransaction, stageReviewRevision,
@@ -57,6 +57,10 @@ export class StagedRelayWorkspaces {
         await mkdir(staged, { mode: 0o700 });
         const files: StagedFile[] = [];
         for (const path of paths) {
+          await scopedTarget(root, path).catch(error => {
+            if (errorCode(error) !== 'ENOENT') throw error;
+            throw new RuntimeError(`The parent directory for "${path}" must exist before staging.`);
+          });
           const original = await readScopedFile(root, path);
           if (process.platform === 'win32' && original && !(original.mode & 0o200)) {
             throw new RuntimeError('A read-only Windows file cannot be staged for Relay writes.');
@@ -209,7 +213,8 @@ export class StagedRelayWorkspaces {
         return { status: 'blocked', reason: 'deletion_outside_scope' };
       }
       await assertUnclaimed(store, [], id);
-      const staged = await checkedStageDirectory(directory, files);
+      const staged = await stageDirectoryInScope(directory, files);
+      if (!staged) return { status: 'scope_rejected' };
       return applyStageTransaction(root, directory, staged, files, deletes, approval?.reviewRevision);
     }, approval?.jobId);
   }
@@ -261,8 +266,8 @@ function reviewText(bytes: Buffer | undefined): string | undefined {
 async function inspectFiles(root: string, directory: string, id: string, files: StagedFile[],
   jobId?: string, includeReviewRevision = false) {
   const identity = { stage_id: id, ...(jobId && { job_id: jobId, stop_scope: 'job_object' }) };
-  const staged = await jobDirectory(directory, [workspaceName], false);
-  if (!await withinScope(staged, '', files.map(file => file.path))) return { ...identity, status: 'scope_rejected' } as const;
+  const staged = await stageDirectoryInScope(directory, files);
+  if (!staged) return { ...identity, status: 'scope_rejected' } as const;
   const drifted: string[] = [];
   const updated: string[] = [];
   const missing: string[] = [];
@@ -291,11 +296,14 @@ async function abandonStage(store: string, directory: string, id: string) {
 }
 
 async function checkedStageDirectory(directory: string, files: StagedFile[]) {
-  const staged = await jobDirectory(directory, [workspaceName], false);
-  if (!await withinScope(staged, '', files.map(file => file.path))) {
-    throw new RuntimeError('The Relay stage contains files outside its scope.');
-  }
+  const staged = await stageDirectoryInScope(directory, files);
+  if (!staged) throw new RuntimeError('The Relay stage contains files outside its scope.');
   return staged;
+}
+
+async function stageDirectoryInScope(directory: string, files: StagedFile[]) {
+  const staged = await jobDirectory(directory, [workspaceName], false);
+  if (await withinScope(staged, '', files.map(file => file.path))) return staged;
 }
 
 function requireStageId(value: string) {
@@ -383,8 +391,12 @@ async function readManifest(directory: string, id: string): Promise<StageManifes
 }
 
 async function matchesOriginal(root: string, baseline: StagedFile): Promise<boolean> {
-  const current = await readScopedFile(root, baseline.path).then(file => fileRecord(baseline.path, file)).catch(() => undefined);
-  return !!current && sameFingerprint(current, baseline);
+  try {
+    if (baseline.hash === null) await scopedTarget(root, baseline.path);
+    return sameFingerprint(fileRecord(baseline.path, await readScopedFile(root, baseline.path)), baseline);
+  } catch {
+    return false;
+  }
 }
 
 async function withinScope(root: string, prefix: string, paths: string[]): Promise<boolean> {

@@ -26,7 +26,8 @@ const applyMessages: Record<RelayApplyResult['outcome'], string> = {
   applied: 'Relay changes applied.', dismissed: '', unavailable: 'This Relay stage is unavailable to apply.',
   failed: 'Could not apply the Relay stage.', unchanged: 'There are no staged changes to apply.',
   review_changed: 'The stage changed during confirmation. Review it again before applying.',
-  drift_blocked: 'An original file changed after staging. Relay preserved the staged changes.',
+  drift_blocked: 'An original file or its parent directory changed after staging. Relay preserved the staged changes.',
+  scope_rejected: 'The stage contains files outside its approved scope. Relay preserved the staged changes.',
   rolled_back: 'Relay could not apply all changes and rolled back the operation.',
   recovery_required: 'An interrupted apply must be recovered before continuing.',
 };

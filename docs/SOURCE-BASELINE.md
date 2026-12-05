@@ -100,8 +100,9 @@ currently require Windows Job Object evidence.
 The standalone Windows apply and recovery commands follow the modified
 Frenemy workspace guard's backups, write-ahead journal, and explicit
 deletion approval. AgentDeck freezes the intended file contents and checks
-current fingerprints during rollback. New files currently require existing
-destination directories.
+current fingerprints during rollback. Stage preparation requires existing
+destination directories, and inspection checks that those directories still
+exist before producing an apply revision.
 
 The stage tool names follow the modified Frenemy interface. AgentDeck uses
 separate `stage_id` and `job_id` arguments so the status, apply, abandonment,

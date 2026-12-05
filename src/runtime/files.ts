@@ -204,10 +204,18 @@ async function writeExclusive(path: string, content: string | Buffer, mode = 0o6
 }
 
 export async function renameWithRetry(from: string, to: string, beforePublish?: () => Promise<void>): Promise<void> {
+  return retryWindowsFileMutation(() => rename(from, to), beforePublish);
+}
+
+export async function unlinkWithRetry(path: string, beforeUnlink: () => Promise<void>): Promise<void> {
+  return retryWindowsFileMutation(() => unlink(path), beforeUnlink);
+}
+
+async function retryWindowsFileMutation(mutate: () => Promise<void>, verify?: () => Promise<void>): Promise<void> {
   for (const delay of [20, 40, 80, 160, 0]) {
-    await beforePublish?.();
+    await verify?.();
     try {
-      await rename(from, to);
+      await mutate();
       return;
     } catch (error) {
       if (!delay || process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(errorCode(error) ?? '')) throw error;
