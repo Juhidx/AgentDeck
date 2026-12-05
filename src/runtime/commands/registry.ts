@@ -53,6 +53,11 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
     const { runRelayCommand } = require('./relay') as typeof import('./relay');
     return runRelayCommand(options);
   }],
+  ['relay-copilot-notify', async options => {
+    if (options.length !== 1 || !options[0]) return false;
+    const { runCopilotNotifyStdio } = require('../relay/stdio') as typeof import('../relay/stdio');
+    return runCopilotNotifyStdio(options[0]);
+  }],
   ['relay-run', async options => {
     const [workspace, jobId] = options;
     const token = process.env[relayLaunchTokenEnv];

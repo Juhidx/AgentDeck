@@ -63,6 +63,12 @@ The Copilot consult route follows the locally modified
 and after the request. The 200,000-byte stdin budget includes that guard
 text. AgentDeck restricts the available tools to view, glob, and grep and
 resolves the standalone Windows or native npm executable directly.
+AgentDeck adds a session-only notification server through the installed launcher.
+The server exposes only `notify` and checks the active Copilot run's workspace
+and job ID. It records the notification kind with the Relay job identity and
+discards supplied summary text and provider session IDs. Requests for input
+use the normal alert policy. The durable runner owns completion and failure
+alerts. [Copilot CLI command reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)
 
 When reusing upstream code or vendored dependencies, preserve each project's full license text and copyright notice in the repository, VSIX, runtime tarball, and staged `~/.agentdeck/runtime/releases/<sha256>/` bundles (`LICENSE` + `THIRD-PARTY-NOTICES.md`). Carry over applicable Frenemy third-party notices and check media rights before including any assets.
 

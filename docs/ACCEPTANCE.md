@@ -209,6 +209,9 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
     its PID now belongs to another process. Verify that missing or mismatched
     receipts and nonzero process counts leave the run unchanged.
   - Durable job completion/failure routes through the unified Alert Router (`relayJob` category, deduplicated by `(jobId, status)`), and Copilot's best-effort MCP `notify` tool writes sanitized `AgentEvent` records without blocking the worker.
+  - Verify the Copilot worker receives a session-only server that exposes only
+    `notify`. The endpoint requires an active owned Copilot run, ignores supplied
+    message text and session IDs, and records each notification kind once per job.
 - **MCP Migration**: `agentdeck mcp plan|apply|remove|rollback` migrates legacy Frenemy MCP registrations in `~/.codex/config.toml` and equivalent Claude/Antigravity/Copilot/Kimi configs to `launcher.cjs` while preserving unrelated servers.
   - **Codex config**: Preview and migrate eligible peer registrations through
     the installed launcher. Verify nested legacy settings, same-name user

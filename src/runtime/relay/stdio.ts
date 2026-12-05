@@ -2,6 +2,7 @@ import { TextDecoder } from 'node:util';
 import { isRelayRoute, maxRelayPromptBytes, providerForRoute } from '../../shared/relay';
 import { object, RuntimeError } from '../files';
 import { RelayConsultSlots, RelayConsultTool } from './consult';
+import { activeCopilotNotifyJob, CopilotNotifyTool } from './copilot-notify';
 import { RelayStatusTool } from './status';
 import { DurableRelayJobs } from './durable-jobs';
 import { RelayCancelTool, RelayRecoverTool, RelayStartTool, RelayWriteStartTool } from './job-tools';
@@ -142,7 +143,6 @@ async function* readFrames(input: AsyncIterable<Buffer | string>): AsyncGenerato
 export async function runRelayStdio(route: string | undefined, adapters = defaultRelayAdapters,
   supervisor = createProcessSupervisor()): Promise<void | false> {
   if (!isRelayRoute(route)) return false;
-  const { version } = require('../../../package.json') as { version: string };
   const provider = providerForRoute(route);
   const adapter = adapters.get(provider);
   const stages = new StagedRelayWorkspaces(new StageStopVerifier(supervisor));
@@ -162,6 +162,22 @@ export async function runRelayStdio(route: string | undefined, adapters = defaul
     }
     tools.push(...(adapter.extraTools?.() ?? []));
   }
+  return serveRelayTools(tools);
+}
+
+export async function runCopilotNotifyStdio(workspace: string): Promise<void | false> {
+  const jobId = await activeCopilotNotifyJob(workspace, process.env.AGENTDECK_RELAY_JOB_ID).catch(() => undefined);
+  if (!jobId) return false;
+  const notify = new CopilotNotifyTool(jobId);
+  try {
+    await serveRelayTools([notify]);
+  } finally {
+    await notify.flush();
+  }
+}
+
+async function serveRelayTools(tools: RelayMcpTool[]): Promise<void> {
+  const { version } = require('../../../package.json') as { version: string };
   const session = new RelayStdioSession(tools, version);
   const pending = new Set<Promise<void>>();
   let writeError: Error | undefined;
