@@ -104,6 +104,9 @@ test('JSON driver cutover preserves user values and makes reversible edits throu
   env.COPILOT_HOME = join(root, 'copilot profile');
   await installRuntime(process.execPath, env.AGENTDECK_HOME);
   const launcher = launcherPath(env.AGENTDECK_HOME);
+  const defaultClaude = runCli(launcher, { ...env, CLAUDE_CONFIG_DIR: ' , , ' }, ['mcp', 'plan', 'claude']);
+  assert.equal(defaultClaude.status, 0, defaultClaude.stderr);
+  assert.equal(JSON.parse(defaultClaude.stdout).path, join(root, '.claude.json'));
   const canonicalLauncher = launcherPath(await realpath(env.AGENTDECK_HOME));
   const profiles = [
     { driver: 'claude', home: env.CLAUDE_CONFIG_DIR, filename: '.claude.json', peer: 'copilot', type: 'stdio' },

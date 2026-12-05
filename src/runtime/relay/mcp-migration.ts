@@ -1,12 +1,11 @@
 import { access, realpath } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { providerForRoute, type RelayRoute } from '../../shared/relay';
 import { ConfigFileMigrator } from '../config-migrator';
 import { errorCode, type FileSnapshot, object, readSnapshot, RuntimeError } from '../files';
 import { installedRuntime, launcherPath } from '../install';
-import { agentDeckHome, antigravityConfigDirectory, claudeHome, kimiHome } from '../paths';
+import { agentDeckHome, antigravityConfigDirectory, claudeMcpConfigPath, copilotHome, kimiHome } from '../paths';
 import { JsonMcpConfig } from './mcp-json';
 import { CodexMcpConfig } from './mcp-toml';
 import { defaultRelayAdapters } from './providers/registry';
@@ -35,11 +34,9 @@ export interface McpConfigAdapter {
 
 const configs: ReadonlyMap<RelayRoute, McpConfigAdapter> = new Map<RelayRoute, McpConfigAdapter>([
   ['codex', new CodexMcpConfig()],
-  ['claude', new JsonMcpConfig(() => join(process.env.CLAUDE_CONFIG_DIR?.trim() ? claudeHome() : homedir(), '.claude.json'),
-    { type: 'stdio' })],
+  ['claude', new JsonMcpConfig(claudeMcpConfigPath, { type: 'stdio' })],
   ['agy', new JsonMcpConfig(() => join(antigravityConfigDirectory(), 'mcp_config.json'))],
-  ['copilot', new JsonMcpConfig(() => join(resolve(process.env.COPILOT_HOME?.trim() || join(homedir(), '.copilot')), 'mcp-config.json'),
-    { type: 'local', tools: ['*'] })],
+  ['copilot', new JsonMcpConfig(() => join(copilotHome(), 'mcp-config.json'), { type: 'local', tools: ['*'] })],
   ['kimi', new JsonMcpConfig(() => join(kimiHome(), 'mcp.json'))],
 ]);
 const routes: readonly RelayRoute[] = ['codex', 'claude', 'agy', 'copilot', 'kimi'];
