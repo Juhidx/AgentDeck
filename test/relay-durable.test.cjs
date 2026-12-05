@@ -310,6 +310,13 @@ test('a detached Relay worker survives its caller and publishes the verified res
     const running = await eventually(async () => (await fleet.readRelayJobs()).find(job => job.status === 'running'));
     assert.equal(running.jobId, jobId);
     assert.equal(running.timeoutSeconds, 0);
+    assert.equal(running.maxSilenceSeconds, 86_400);
+    const activeLog = await readFile(join(run, 'runner.log'), 'utf8');
+    assert.deepEqual(activeLog.trim().split('\n').map(line => line.slice(25)),
+      ['queued', 'runner_started', 'worker_running']);
+    const [active] = await fleet.readRelayEntries({ jobId, includeLogSizes: true });
+    assert.deepEqual(active.logSizes.find(({ stream }) => stream === 'runner'),
+      { stream: 'runner', bytes: Buffer.byteLength(activeLog) });
     assert.equal(running.supervisor, process.platform === 'win32' ? 'windows-job-object' : 'posix-pgid');
     assert.equal(running.parentProvider, 'claude');
     assert.doesNotThrow(() => process.kill(observed.pid, 0));
@@ -333,6 +340,10 @@ test('a detached Relay worker survives its caller and publishes the verified res
     const ended = await finished(run);
     const proof = { state: 'verified_stopped', scope: process.platform === 'win32' ? 'job_object' : 'process_group' };
     assert.equal(ended.status, 'cancelled');
+    assert.equal(ended.max_silence_s, 86_400);
+    const runnerLog = await readFile(join(run, 'runner.log'), 'utf8');
+    assert.match(runnerLog, /outcome=cancelled quiescence=verified_stopped\n$/);
+    assert.doesNotMatch(runnerLog, /fixture input|fixture-parent|long running worker/);
     assert.equal(ended.quiescence.scope, proof.scope);
     assert.doesNotMatch(JSON.stringify(ended), /fixture input|long running worker/);
     assert.equal((await fleet.readRelayJobs())[0].status, 'cancelled');
@@ -355,6 +366,7 @@ test('a detached Relay worker survives its caller and publishes the verified res
   try {
     const ended = await finished(timeoutRun);
     assert.deepEqual([ended.status, ended.timeout_seconds, ended.quiescence.state], ['timed_out', 1, 'verified_stopped']);
+    assert.equal(ended.max_silence_s, 61);
   } finally {
     await writeFile(join(timeoutRun, 'stop'), '');
     await finished(timeoutRun);

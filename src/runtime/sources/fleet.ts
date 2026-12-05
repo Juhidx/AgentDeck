@@ -45,6 +45,7 @@ interface DurableSnapshot extends FleetSnapshot {
   state: keyof typeof states;
   startedAt: string;
   timeoutSeconds?: number | undefined;
+  maxSilenceSeconds?: number;
   supervisor?: DurableJobSummary['supervisor'];
   quiescence?: RelayQuiescence | undefined;
   ownedRun?: { workspace: string; directory: string };
@@ -141,6 +142,7 @@ export class FleetJobReader {
         workdirLabel: workspaceLabel(job.workdir), status: cancellationRequested ? 'cancelling' : job.state === 'done' ? 'completed' : job.state,
         startedAt: job.startedAt, lastHeartbeatAt: job.heartbeatAt, finishedAt: job.finishedAt,
         timeoutSeconds: job.timeoutSeconds, supervisor: job.supervisor, quiescence: job.quiescence,
+        ...(job.maxSilenceSeconds && { maxSilenceSeconds: job.maxSilenceSeconds }),
         ...(job.stageId && { stageId: job.stageId }),
         ...(job.requestedOverrides && { requestedOverrides: job.requestedOverrides }),
         ...(cancelWorkspace && { canCancel: true }),
@@ -300,10 +302,12 @@ function durableSnapshot(record: Record<string, unknown> | undefined, id: string
   const containment = quiescence?.containment;
   const supervisor = containment === 'windows_job_object_no_breakaway' ? 'windows-job-object' :
     containment === 'posix_process_group' ? 'posix-pgid' : undefined;
+  const maxSilenceSeconds = unsignedInteger(record.max_silence_s);
   return {
     agent, state: state as keyof typeof states, workdir, startedAt, heartbeatAt: durableTime(object(record.runner)?.heartbeat_at),
     finishedAt: durableTime(record.finished_at), step: record.step, total: record.total,
     supervisor, timeoutSeconds: unsignedInteger(record.timeout_seconds), quiescence: readQuiescence(quiescence),
+    ...(maxSilenceSeconds && { maxSilenceSeconds }),
   };
 }
 

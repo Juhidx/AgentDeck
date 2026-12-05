@@ -76,6 +76,8 @@ export interface DurableJobSummary {
   lastHeartbeatAt?: string | undefined;
   finishedAt?: string | undefined;
   timeoutSeconds?: number | undefined;
+  /** Fleet silence budget in seconds, independent of the worker deadline. */
+  maxSilenceSeconds?: number;
   requestedOverrides?: RelayModelOverrides;
   supervisor?: 'windows-job-object' | 'posix-pgid' | undefined;
   quiescence?: RelayQuiescence | undefined;

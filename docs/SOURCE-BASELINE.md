@@ -127,3 +127,8 @@ The Windows synchronous Codex write tool waits on the same detached job and
 returns a stage receipt even if the answer cannot be read. The modified
 Frenemy wrapper documents a foreground backstop. AgentDeck leaves the
 detached job under its explicit timeout when the caller stops waiting.
+
+The detached runner follows the modified Frenemy convention of a 24-hour
+Fleet silence budget for unlimited jobs and a 60-second margin for explicit
+timeouts. AgentDeck publishes the budget in run metadata and status. Its
+`runner.log` records bounded lifecycle transitions using fixed event names.

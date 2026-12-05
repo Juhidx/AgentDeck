@@ -78,6 +78,20 @@ const ansiControlSequence = new RegExp(`${String.fromCharCode(27)}\\[[0-?]*[ -/]
 export const maxRelayTimeoutSeconds = 2_147_483;
 export const relayIdempotencyKeyPattern = /^[\w.-]{1,128}$/;
 
+function maxSilenceSeconds(timeoutSeconds: number): number {
+  // Fleet uses this to assess silence. Only an explicit timeout stops a worker.
+  return timeoutSeconds === 0 ? 86_400 : timeoutSeconds + 60;
+}
+
+type RunnerLogEvent = readonly [at: number, event: string];
+
+function writeRunnerLog(directory: string, events: readonly RunnerLogEvent[]): Promise<void> {
+  // Keep the log bounded to lifecycle transitions. Never include worker input,
+  // output, or exception messages, which can contain secrets and local paths.
+  const contents = events.map(([at, event]) => `${new Date(at).toISOString()} ${event}\n`).join('');
+  return writeAtomically(join(directory, 'runner.log'), contents).catch(() => undefined);
+}
+
 /** Publishes a Fleet pointer and hands a prepared worker to a detached runtime. */
 export class DurableRelayJobs {
   constructor(
@@ -235,16 +249,19 @@ export class DurableRelayJobs {
     await mkdir(directory, { mode: 0o700 });
     const record = {
       id: jobId, agent: provider, owner: relayJobOwner, status: 'queued', created_at: createdAt,
-      timeout_seconds: command.timeoutSeconds, request_hash: requestHash, stage_id: stageId, requested_overrides: requestedOverrides,
+      timeout_seconds: command.timeoutSeconds, max_silence_s: maxSilenceSeconds(command.timeoutSeconds),
+      request_hash: requestHash, stage_id: stageId, requested_overrides: requestedOverrides,
       worker_launch: 'pending',
     };
     const meta = join(directory, 'meta.json');
     const pointer = join(fleetJobs, `${jobId}.json`);
+    const queued: RunnerLogEvent = [createdAt, 'queued'];
     let pointerPublished = false;
     try {
       await writeAtomically(join(directory, 'stdin'), input, { createOnly: true });
       await writeAtomically(join(directory, 'launch.json'), launch, { createOnly: true });
       await writeAtomically(meta, json(record), { createOnly: true });
+      await writeRunnerLog(directory, [queued]);
       await writeAtomically(pointer,
         json({ jobId, workdir: workspace, durableRunDir: directory, ...lineage }), { createOnly: true });
       pointerPublished = true;
@@ -266,6 +283,7 @@ export class DurableRelayJobs {
     } catch {
       await Promise.allSettled(['stdin', 'launch.json'].map(name => unlink(join(directory, name))));
       const finishedAt = Date.now();
+      await writeRunnerLog(directory, [queued, [finishedAt, 'runner_spawn_failed']]);
       await writeAtomically(meta, json({
         ...record, status: 'failed', finished_at: finishedAt, quiescence: { state: 'verified_stopped', scope: 'not_launched' },
       }));
@@ -312,11 +330,14 @@ export class DurableRelayJobs {
       await unlink(specPath);
       const record = {
         id: jobId, agent: spec.provider, owner: relayJobOwner, created_at: spec.createdAt,
-        timeout_seconds: command.timeoutSeconds, request_hash: spec.requestHash, stage_id: stageId,
+        timeout_seconds: command.timeoutSeconds, max_silence_s: maxSilenceSeconds(command.timeoutSeconds),
+        request_hash: spec.requestHash, stage_id: stageId,
         requested_overrides: readRelayOverrides(saved.requested_overrides),
       };
       const meta = join(directory, 'meta.json');
       const runner = { pid: process.pid, started_at: await windowsProcessStartedAt(process.pid) };
+      const log: RunnerLogEvent[] = [[spec.createdAt, 'queued'], [Date.now(), 'runner_started']];
+      await writeRunnerLog(directory, log);
       let status: JobStatus = 'queued';
       let outputIssue: 'unusable_provider_answer' | undefined;
       let heartbeatAt = 0;
@@ -355,6 +376,10 @@ export class DurableRelayJobs {
         result = await this.supervisor.run({ ...command, jobId, token, workspace: workingDirectory, directory, env }, async worker => {
           activity = worker ?? activity;
           const next = activity ? 'running' : status;
+          if (next !== status) {
+            log.push([Date.now(), 'worker_running']);
+            await writeRunnerLog(directory, log);
+          }
           if (next !== status || Date.now() - heartbeatAt >= 5000) await publish(next);
         });
       } catch {
@@ -371,6 +396,8 @@ export class DurableRelayJobs {
           result = { ...result, status: 'failed' };
         }
       }
+      log.push([Date.now(), `outcome=${result.status} quiescence=${result.quiescence}${outputIssue ? ` issue=${outputIssue}` : ''}`]);
+      await writeRunnerLog(directory, log);
       await publish(result.status, result);
       return { provider: spec.provider, status: result.status, finishedAt: heartbeatAt };
     });
