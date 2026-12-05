@@ -57,6 +57,7 @@ export interface RelayJobEntry {
   summary: DurableJobSummary;
   cancelWorkspace?: string;
   reviewWorkspace?: string;
+  abandonWorkspace?: string;
   ownedWorkspace?: string;
   logSizes?: { stream: RelayLogStream; bytes: number }[];
 }
@@ -132,8 +133,8 @@ export class FleetJobReader {
     const cancellationRequested = ownActive && await lstat(join(ownActive.directory, 'stop'))
       .then(info => info.isFile(), () => false);
     const cancelWorkspace = cancellationRequested ? undefined : ownActive?.workspace;
-    const [reviewWorkspace, logSizes] = await Promise.all([
-      this.reviewWorkspace(job, id),
+    const [stageAction, logSizes] = await Promise.all([
+      this.stageAction(job, id),
       includeLogSizes && ownActive ? readLogSizes(ownActive.directory) : undefined,
     ]);
     return {
@@ -148,15 +149,18 @@ export class FleetJobReader {
         ...(cancelWorkspace && { canCancel: true }),
       },
       ...(cancelWorkspace && { cancelWorkspace }),
-      ...(reviewWorkspace && { reviewWorkspace }),
+      ...(stageAction?.kind === 'review' && { reviewWorkspace: stageAction.workspace }),
+      ...(stageAction?.kind === 'abandon' && { abandonWorkspace: stageAction.workspace }),
       ...(job.ownedRun && { ownedWorkspace: job.ownedRun.workspace }),
       ...(logSizes?.length && { logSizes }),
     };
   }
 
-  private async reviewWorkspace(job: DurableSnapshot, jobId: string): Promise<string | undefined> {
-    if (!job.stageId || !job.ownedRun || job.quiescence?.state !== 'verified_stopped' || job.quiescence.scope !== 'job_object' ||
+  private async stageAction(job: DurableSnapshot, jobId: string) {
+    if (!job.stageId || !job.ownedRun || job.quiescence?.state !== 'verified_stopped' ||
         job.state === 'queued' || job.state === 'running' || job.state === 'cancelling') return;
+    const { scope } = job.quiescence;
+    if (scope !== 'job_object' && (scope !== 'not_launched' || job.state === 'done')) return;
     const { workspace } = job.ownedRun;
     const stage = await regularChildDirectory(workspace, [...relayStageParts, job.stageId]).catch(() => undefined);
     if (!stage) return;
@@ -164,7 +168,9 @@ export class FleetJobReader {
     if (manifest?.kind !== relayStageKind || manifest.version !== 1 || manifest.id !== job.stageId || manifest.job_id !== jobId) return;
     // This is a display hint. The runtime checks the journal and stop receipt under lock for every action.
     const transaction = await regularChildDirectory(stage, ['transaction']).catch(() => undefined);
-    if (!transaction || (await this.readMetadata(join(transaction, 'journal.json')))?.state === 'rolled_back') return workspace;
+    if (!transaction || (await this.readMetadata(join(transaction, 'journal.json')))?.state === 'rolled_back') {
+      return { workspace, kind: scope === 'job_object' ? 'review' : 'abandon' } as const;
+    }
   }
 
   private async jobsDirectory(strict: boolean): Promise<string | undefined> {

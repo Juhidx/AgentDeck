@@ -132,3 +132,11 @@ The detached runner follows the modified Frenemy convention of a 24-hour
 Fleet silence budget for unlimited jobs and a 60-second margin for explicit
 timeouts. AgentDeck publishes the budget in run metadata and status. Its
 `runner.log` records bounded lifecycle transitions using fixed event names.
+
+The modified Frenemy Kimi wrapper reads stdin and passes the prompt into
+Kimi Code's print-mode arguments alongside a Markdown consult profile.
+An isolated probe of Kimi Code 2.9.0 confirmed that print mode exposes a
+prompt argument and an explicit profile selector. Its ACP subcommand
+accepts JSON-RPC on stdin and exposes no profile selector in its command
+options. Kimi Relay execution still needs a verified way to combine private
+prompt delivery with enforceable consult restrictions.

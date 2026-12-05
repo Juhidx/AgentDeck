@@ -79,6 +79,9 @@ test('pre-launch stage abandonment releases claims after spawn failure, cancella
     return job?.status === 'cancelled' && job;
   });
   assert.deepEqual(stopped.quiescence, { state: 'verified_stopped', scope: 'not_launched' });
+  const [sidebarEntry] = await fleet.readRelayEntries({ workspace, jobId });
+  assert.equal(sidebarEntry.abandonWorkspace, workspace);
+  assert.equal(sidebarEntry.reviewWorkspace, undefined);
   assert.equal((await stages.apply(workspace, stage.stage_id)).reason, 'worker_exit_unverified');
   assert.equal((await stages.planAbandon(workspace, stage.stage_id, jobId)).status, 'ready');
   if (process.platform === 'win32') {
@@ -93,6 +96,8 @@ test('pre-launch stage abandonment releases claims after spawn failure, cancella
   const abandoned = runCli(launcher, env, ['relay', 'abandon-stage', workspace, stage.stage_id]);
   assert.equal(abandoned.status, 0, abandoned.stderr);
   assert.equal(JSON.parse(abandoned.stdout).status, 'abandoned');
+  const [releasedEntry] = await fleet.readRelayEntries({ workspace, jobId });
+  assert.equal(releasedEntry.abandonWorkspace, undefined);
 
   fault = 'crash';
   const crashing = t.mock.method(children, 'spawn', spawnWithFault);

@@ -177,6 +177,8 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   the confirmation, a moved Fleet pointer, an active worker, or invalid stop
   proof preserves the stage. Preserve applied backups and interrupted
   transactions. Remove stage actions from a job once its stage is closed.
+  When stop evidence records that the worker never launched, offer Abandon
+  and refuse diff or apply requests by rechecking the current job and stage.
 - **Stage tool registration**: All five Relay routes list `crew_job_status`,
   `crew_job_apply`, `crew_job_abandon`, and `crew_job_recover`. Verify
   that live workers cannot invoke mutations, stage recovery and worker

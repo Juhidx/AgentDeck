@@ -125,9 +125,11 @@ export class RelayPanel {
         actions.append(this.actionButton(job, 'Cancel', { type: 'relay:cancel', jobId: job.jobId, cancelId }));
       }
       if (reviewId) {
-        actions.append(this.actionButton(job, 'Review Diff', { type: 'relay:review', jobId: job.jobId, reviewId }));
-        if (job.status !== 'runner_lost') {
-          actions.append(this.actionButton(job, 'Apply Changes', { type: 'relay:apply', jobId: job.jobId, reviewId }));
+        if (job.quiescence?.state === 'verified_stopped' && job.quiescence.scope === 'job_object') {
+          actions.append(this.actionButton(job, 'Review Diff', { type: 'relay:review', jobId: job.jobId, reviewId }));
+          if (job.status !== 'runner_lost') {
+            actions.append(this.actionButton(job, 'Apply Changes', { type: 'relay:apply', jobId: job.jobId, reviewId }));
+          }
         }
         actions.append(this.actionButton(job, 'Abandon', { type: 'relay:abandon', jobId: job.jobId, reviewId }));
       }

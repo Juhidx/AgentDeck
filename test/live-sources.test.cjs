@@ -124,6 +124,29 @@ test('Relay panel refuses old actions when the Fleet pointer moves after the car
   await panel.cancelRelayJob(jobId, originalCancelId, message => messages.push(message));
   assert.equal(messages.findLast(message => message.type === 'relay:cancelResult').outcome, 'unavailable');
   for (const path of [original, replacement]) await assert.rejects(readFile(path), { code: 'ENOENT' });
+
+  const stageId = 'a'.repeat(16);
+  const workspace = join(home, 'Replacement', 'Fixture workspace');
+  const stage = join(workspace, '.worker-state', 'agentdeck-workspaces', stageId);
+  await mkdir(stage, { recursive: true });
+  await writeFile(join(stage, 'stage.json'), JSON.stringify({
+    kind: 'agentdeck-relay-stage', version: 1, id: stageId, job_id: jobId,
+  }));
+  await writeFile(join(replacement, '..', 'meta.json'), JSON.stringify({
+    id: jobId, owner: 'agentdeck-relay-v1', agent: 'codex', status: 'cancelled', created_at: clock.now(),
+    finished_at: clock.now(), stage_id: stageId, quiescence: { state: 'verified_stopped', scope: 'not_launched' },
+  }));
+  await panel.refreshRelayJobs();
+  const { reviewId } = await eventually(() => messages.findLast(message =>
+    message.type === 'relay:update' && message.jobs?.[0]?.reviewId)?.jobs[0]);
+  assert.match(reviewId, /^[0-9a-f]{16}$/);
+  assert.equal(await panel.relayReviewTarget(jobId, reviewId, 'review'), undefined);
+  assert.equal(await panel.relayReviewTarget(jobId, reviewId, 'apply'), undefined);
+  const target = await panel.relayReviewTarget(jobId, reviewId, 'abandon');
+  assert.equal(target.jobId, jobId);
+  assert.equal(target.stageId, stageId);
+  await publish('Redirected');
+  assert.equal(await panel.relayReviewTarget(jobId, reviewId, 'abandon'), undefined);
 });
 
 test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook event', async t => {

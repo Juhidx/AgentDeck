@@ -205,7 +205,9 @@ export class ActivityPanel {
     if (!this.watching || !this.showingRelay || !target?.stageId || target.actionId !== reviewId) return;
     const { workspace, provider, startedAt, stageId } = target;
     const [current] = await this.fleet.readRelayEntries({ jobId, workspace, provider });
-    if (current?.reviewWorkspace === workspace && current.summary.stageId === stageId &&
+    if (!current) return;
+    const actionWorkspace = action === 'abandon' ? current.abandonWorkspace ?? current.reviewWorkspace : current.reviewWorkspace;
+    if (actionWorkspace === workspace && current.summary.stageId === stageId &&
         (action !== 'apply' || current.summary.status !== 'runner_lost') &&
         current.summary.startedAt === startedAt && this.relayTargets.get(jobId)?.actionId === reviewId) {
       return { workspace, stageId, jobId };
@@ -266,17 +268,17 @@ export class ActivityPanel {
     const entries = await this.fleet.readRelayEntries({ includeLogSizes: true }).catch(() => undefined);
     if (!this.watching || !this.showingRelay) return;
     const targets = new Map<string, RelayActionTarget>();
-    const jobs = entries?.map(({ summary, ownedWorkspace: workspace, cancelWorkspace, reviewWorkspace, logSizes }) => {
+    const jobs = entries?.map(({ summary, ownedWorkspace: workspace, cancelWorkspace, reviewWorkspace, abandonWorkspace, logSizes }) => {
       if (!workspace) return summary;
       const { jobId, provider, startedAt } = summary;
-      const stageId = reviewWorkspace ? summary.stageId : undefined;
+      const stageId = reviewWorkspace || abandonWorkspace ? summary.stageId : undefined;
       const previous = this.relayTargets.get(jobId);
       const sameJob = previous?.workspace === workspace && previous.startedAt === startedAt && previous.provider === provider;
       const logsId = sameJob ? previous.logsId : randomBytes(8).toString('hex');
       const actionId = sameJob && previous.stageId === stageId ? previous.actionId : randomBytes(8).toString('hex');
       targets.set(jobId, { actionId, logsId, workspace, provider, startedAt, ...(stageId && { stageId }) });
       return { ...summary, logsId, ...(logSizes && { logSizes }),
-        ...(reviewWorkspace && { reviewId: actionId }), ...(cancelWorkspace && { cancelId: actionId }) };
+        ...(stageId && { reviewId: actionId }), ...(cancelWorkspace && { cancelId: actionId }) };
     });
     this.relayTargets = targets;
     const update: RelayJobsUpdate = jobs
