@@ -16,14 +16,19 @@ test('Codex MCP cutover preserves user config, backs up exact bytes, and rolls b
   const path = join(env.CODEX_HOME, 'config.toml');
   await mkdir(env.CODEX_HOME, { recursive: true });
   const legacy = route => JSON.stringify(join(root, 'frenemy', '2.0.0', 'tools', `ask-${route}-mcp.mjs`));
-  const fixture = [
+  const prelude = [
     '# Codex settings outside the migration', 'large = 9007199254740993', 'model = "fixture"',
+    'instructions = """', '[mcp_servers.claude]', 'escaped quotes: ' + '\\' + '"""', 'end""""',
+    "literal = '''", '[mcp_servers.copilot]', "'''", 'empty = """"""',
+  ].join('\r\n') + '\r\n';
+  const fixture = [
     '[mcp_servers."claude"]', 'command = "node"', `args = [${legacy('claude')}]`, 'enabled = false',
+    'fixture_values = [', '  ["value # stays in the array"]', ']',
     '[mcp_servers.claude.env]', 'PATH = "fixture-path"', 'PRIVATE_VALUE = "private-fixture"',
     '', '# Keep the user entry and its comment', '[mcp_servers.notes]', 'url = "https://fixture.invalid/mcp"',
     '[mcp_servers.kimi]', 'command = "node"', `args = [${legacy('kimi')}]`, '',
   ].join('\r\n');
-  const source = '\uFEFF' + fixture;
+  const source = '\uFEFF' + prelude + fixture;
   await writeFile(path, source);
   const command = (...args) => runCli(launcher, env, ['mcp', ...args]);
   function successful(...args) {
@@ -51,13 +56,14 @@ test('Codex MCP cutover preserves user config, backs up exact bytes, and rolls b
   const applied = JSON.parse(appliedResult.stdout);
   assert.deepEqual(applied.changes, [{ name: 'claude', action: 'replace' }, { name: 'copilot', action: 'add' }]);
   const migrated = await readConfig();
-  assert.ok(migrated.startsWith('\uFEFF'));
+  assert.ok(migrated.startsWith('\uFEFF' + prelude));
   assert.match(migrated, /# Keep the user entry and its comment\r\n\[mcp_servers.notes\]\r\nurl = "https:\/\/fixture.invalid\/mcp"/);
   const { mcp_servers: servers, large } = parse(migrated.slice(1), { integersAsBigInt: true });
   assert.equal(large, 9007199254740993n);
   assert.equal(servers.claude.command, node);
   assert.deepEqual(servers.claude.args, [canonicalLauncher, 'mcp', 'claude']);
   assert.equal(servers.claude.enabled, false);
+  assert.deepEqual(servers.claude.fixture_values, [['value # stays in the array']]);
   assert.equal(servers.claude.env.PRIVATE_VALUE, 'private-fixture');
   assert.deepEqual(servers.copilot.args, [canonicalLauncher, 'mcp', 'copilot']);
   assert.deepEqual(servers.kimi.args, [JSON.parse(legacy('kimi'))]);
@@ -68,7 +74,9 @@ test('Codex MCP cutover preserves user config, backs up exact bytes, and rolls b
 
   const removed = successful('remove', 'codex');
   assert.deepEqual(removed.changes, [{ name: 'claude', action: 'remove' }, { name: 'copilot', action: 'remove' }]);
-  const afterRemoval = parse((await readConfig()).slice(1), { integersAsBigInt: true });
+  const pruned = await readConfig();
+  assert.ok(pruned.startsWith('\uFEFF' + prelude));
+  const afterRemoval = parse(pruned.slice(1), { integersAsBigInt: true });
   assert.deepEqual(Object.keys(afterRemoval.mcp_servers), ['notes', 'kimi']);
   const drift = command('rollback', 'codex', applied.backup);
   assert.equal(drift.status, 1);

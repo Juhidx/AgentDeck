@@ -4,6 +4,7 @@ import { type FileSnapshot, object, RuntimeError } from '../files';
 import { codexHome } from '../paths';
 
 const serverTable = /^\[\s*(?:mcp_servers|"mcp_servers"|'mcp_servers')\s*\.\s*(?:"([\w-]+)"|'([\w-]+)'|([\w-]+))(?=\s*[.\]])/;
+const tableHeader = /^[ \t]*\[[^\r\n]+?\][ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)/;
 
 /** Rewrites selected Codex server tables and validates the entire resulting document before publication. */
 export class CodexMcpConfig {
@@ -65,11 +66,11 @@ export class CodexMcpConfig {
 }
 
 function omitTables(source: string, names: ReadonlySet<string>): string {
-  const headers = [...source.matchAll(/^[ \t]*\[[^\r\n]+?\][ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)/gm)];
+  const headers = topLevelHeaders(source);
   let retained = '';
   let position = 0;
   for (const [index, header] of headers.entries()) {
-    const match = serverTable.exec(header[0].trim());
+    const match = serverTable.exec(header.line.trim());
     const name = match && (match[1] ?? match[2] ?? match[3]);
     if (!name || !names.has(name)) continue;
     const end = headers[index + 1]?.index ?? source.length;
@@ -81,4 +82,46 @@ function omitTables(source: string, names: ReadonlySet<string>): string {
     position = header.index + lines.join('').length;
   }
   return retained + source.slice(position);
+}
+
+interface ValueContext {
+  quote: '"' | "'" | undefined;
+  multiline: boolean;
+  depth: number;
+}
+
+function topLevelHeaders(source: string) {
+  const headers: Array<{ index: number; line: string }> = [];
+  const context: ValueContext = { quote: undefined, multiline: false, depth: 0 };
+  for (const match of source.matchAll(/[^\n]*\n|[^\n]+$/g)) {
+    const line = match[0];
+    if (!context.quote && context.depth === 0 && tableHeader.test(line)) headers.push({ index: match.index, line });
+    scanValueContext(line, context);
+  }
+  return headers;
+}
+
+// The TOML parser already validated the document. Track only the value
+// boundaries needed to distinguish a real header from text inside a value.
+function scanValueContext(line: string, context: ValueContext): void {
+  const tokens = /"+|'+|[\\#[\]{}]/g;
+  let match: RegExpExecArray | null;
+  while ((match = tokens.exec(line)) !== null) {
+    const token = match[0];
+    if (context.quote) {
+      if (token === '\\' && context.quote === '"') tokens.lastIndex++;
+      else if (token[0] === context.quote && (!context.multiline || token.length >= 3)) {
+        context.quote = undefined;
+        context.multiline = false;
+      }
+      continue;
+    }
+    if (token === '#') return;
+    if (token === '[' || token === '{') context.depth++;
+    else if (token === ']' || token === '}') context.depth--;
+    else if ((token[0] === '"' || token[0] === "'") && (token.length === 1 || (token.length >= 3 && token.length < 6))) {
+      context.quote = token[0];
+      context.multiline = token.length >= 3;
+    }
+  }
 }
