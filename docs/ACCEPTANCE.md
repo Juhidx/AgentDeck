@@ -197,6 +197,16 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   Cancelling the call's wait must leave the detached job and stage active
   until the worker finishes or the caller separately cancels the job.
 - **All 5 CLI Adapters**: Stdio MCP servers via `launcher.cjs mcp {codex|claude|agy|copilot|kimi}` with per-call `model` and `reasoning_effort` overrides, Copilot piped-stdin support + best-effort MCP `notify` tool, and Kimi upgraded to full durable async parity.
+  - **Antigravity native compatibility**. Set `AGENTDECK_TEST_AGY` to an absolute
+    native `agy` executable path and run
+    `npm run test:fast -- test/native/agy-stream.test.cjs`. The test uses an
+    isolated CLI home and a Gemini-compatible fixture on loopback. It verifies
+    one stdin turn, a native read by absolute path, the tool declarations sent
+    to the model, and rejection of an unknown profile before any model request.
+    The startup event reports the CLI tool registry and cannot attest to the
+    custom agent's allowlist. The session settings tested during development
+    still allowed a read outside the requested workspace. The Antigravity Relay
+    route remains status-only pending verified workspace-scoped reads.
   - **Kimi native compatibility**. Set `AGENTDECK_TEST_KIMI` to an absolute Kimi Code executable path or an unpacked Kimi Code npm `dist/main.mjs` path. Run `npm run test:fast -- test/native/kimi-kap.test.cjs`. The probe uses an environment-configured fixture model on loopback. It checks request authentication, rejects missing profiles, verifies workspace-profile precedence, and checks that a private working directory keeps the consult profile while reading a project file by absolute path and returning a completed reply. It uses temporary homes and runs only when explicitly selected.
   - **Kimi detached consults**. Verify that the explicitly configured route offers only consultation and job controls, sends its prompt through private stdin and a bearer-authenticated loopback session, and retains only a bounded redacted answer. Verify provider state cleanup after completion, cancellation, and recovery after verified worker exit. Native account login and staged Kimi writes remain open.
 - **No-Kill Supervision Contract**:
