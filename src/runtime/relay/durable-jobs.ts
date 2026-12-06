@@ -16,9 +16,9 @@ import { errorCode, hash, json, object, readBoundedFile, RuntimeError, writeAtom
 import { installedRuntime, launcherPath } from '../install';
 import { LockBusyError, withFileLock } from '../locks';
 import { agentDeckHome, fleetDir } from '../paths';
-import { redactCredentials } from '../private-text';
 import { windowsProcessStartedAt } from '../processes';
 import { readRelayOverrides, relayJobOwner, relayRunParts } from '../relay-metadata';
+import { formatWorkerOutput } from './job-output';
 import type { ProcessSupervisor, WorkerActivity, WorkerExitProof, WorkerResult } from './process-supervisor';
 import type { RelayProviderAdapter } from './providers/adapter';
 import { defaultRelayAdapters } from './providers/registry';
@@ -74,7 +74,6 @@ type RecoveryResult = { job_id: string } & (
 const maxLaunchBytes = 64 * 1024;
 const maxProviderEnvelopeBytes = 2 * 1024 * 1024;
 const tokenFormat = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const ansiControlSequence = new RegExp(`${String.fromCharCode(27)}\\[[0-?]*[ -/]*[@-~]`, 'g');
 export const maxRelayTimeoutSeconds = 2_147_483;
 export const relayIdempotencyKeyPattern = /^[\w.-]{1,128}$/;
 
@@ -389,7 +388,6 @@ export class DurableRelayJobs {
         await unlink(join(directory, 'stdin')).catch(() => undefined);
       }
       const adapter = this.adapters.get(spec.provider);
-      if (result.quiescence === 'verified_stopped') await adapter?.cleanupRun?.(directory, jobId);
       if (result.status === 'completed' && adapter?.completedAnswer) {
         try {
           await publishProviderAnswer(directory, adapter);
@@ -398,6 +396,7 @@ export class DurableRelayJobs {
           result = { ...result, status: 'failed' };
         }
       }
+      if (result.quiescence === 'verified_stopped') await adapter?.cleanupRun?.(directory, jobId);
       log.push([Date.now(), `outcome=${result.status} quiescence=${result.quiescence}${outputIssue ? ` issue=${outputIssue}` : ''}`]);
       await writeRunnerLog(directory, log);
       await publish(result.status, result);
@@ -427,14 +426,6 @@ async function publishProviderAnswer(directory: string, adapter: RelayProviderAd
   const result = formatWorkerOutput(answer);
   if (!result.output) throw new RuntimeError('The provider did not return a usable Relay answer.');
   await writeAtomically(join(directory, 'result.json'), json(result), { createOnly: true });
-}
-
-function formatWorkerOutput(text: string) {
-  const output = redactCredentials(text.replace(ansiControlSequence, '')
-    .replace(/[\p{Cc}\p{Cf}]/gu, char => /[\n\r\t]/.test(char) ? char : '')).trim();
-  const characters = Array.from(output);
-  const limit = 16_384;
-  return { output: characters.slice(0, limit).join(''), output_truncated: characters.length > limit };
 }
 
 function jobLineage(input: JobLineage): JobLineage {

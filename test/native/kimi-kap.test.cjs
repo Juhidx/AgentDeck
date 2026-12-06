@@ -114,9 +114,11 @@ test('installed Relay runs, cancels and recovers Kimi consultations in private h
   const projectFile = join(workspace, 'fixture.txt');
   await writeFile(projectFile, `${fixtureReadMarker}\n`);
   await writeProfile(join(workspace, '.kimi-code', 'agents'), ['Read'], 'agentdeck-relay-consult');
+  const fixtureCredential = 'sk-agentdeck-native-fixture-credential';
+  const longReply = `${reply} ${fixtureCredential}\n${'a'.repeat(16_384)}`;
   const requests = [];
   const model = createServer((request, response) => {
-    void replyAsFixtureModel(request, response, requests, projectFile).catch(() => response.destroy());
+    void replyAsFixtureModel(request, response, requests, projectFile, longReply).catch(() => response.destroy());
   });
   model.listen(0, '127.0.0.1');
   await once(model, 'listening');
@@ -150,6 +152,7 @@ test('installed Relay runs, cancels and recovers Kimi consultations in private h
     return job?.finished_at && job;
   });
   async function expectCleanup(id) {
+    await assert.rejects(readFile(join(directory(id), 'stdout.log')), { code: 'ENOENT' });
     await assert.rejects(readFile(join(directory(id), 'kimi-scratch')), { code: 'ENOENT' });
     await assert.rejects(readFile(join(directory(id), 'kimi-private', 'agents', 'agentdeck-relay-consult.md')), { code: 'ENOENT' });
   }
@@ -162,7 +165,11 @@ test('installed Relay runs, cancels and recovers Kimi consultations in private h
     const result = relayCli('status', completed);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(JSON.parse(result.stdout).status, 'completed');
-    assert.equal((await jobs.readOutput(workspace, completed, 'kimi')).output, reply);
+    const savedAnswer = await jobs.readOutput(workspace, completed, 'kimi');
+    assert.ok(savedAnswer.output.startsWith(`${reply} [redacted]\n`));
+    assert.ok(!savedAnswer.output.includes(fixtureCredential));
+    assert.equal(savedAnswer.output.length, 16_384);
+    assert.equal(savedAnswer.output_truncated, true);
     assert.deepEqual(requests[0].tools.map(tool => tool.function.name).sort(), consultTools);
     assert.ok(requests.some(record => hasFixtureMessage(record, fixtureReadMarker)));
     await expectCleanup(completed);
@@ -230,7 +237,7 @@ function hasFixtureMessage(record, text) {
   return JSON.stringify(record.messages).includes(JSON.stringify(text).slice(1, -1));
 }
 
-async function replyAsFixtureModel(request, response, requests, projectFile) {
+async function replyAsFixtureModel(request, response, requests, projectFile, answer = reply) {
   let input = '';
   for await (const chunk of request) input += chunk;
   const payload = JSON.parse(input);
@@ -242,7 +249,7 @@ async function replyAsFixtureModel(request, response, requests, projectFile) {
     function: { name: 'Read', arguments: JSON.stringify({ path: projectFile }) } };
   const chunks = readRequested
     ? [[{ role: 'assistant', tool_calls: [toolCall] }, null], [{}, 'tool_calls']]
-    : [[{ role: 'assistant', content: reply }, null], [{}, 'stop']];
+    : [[{ role: 'assistant', content: answer }, null], [{}, 'stop']];
   for (const [delta, finish_reason] of chunks) {
     const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture',
       choices: [{ index: 0, delta, finish_reason }] };

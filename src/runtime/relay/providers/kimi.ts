@@ -5,9 +5,10 @@ import { relayJobIdentifier } from '../../../shared/events';
 import { maxRelayPromptBytes, relayModelPattern, type RelayModelOverrides } from '../../../shared/relay';
 import { recursiveCleanup } from '../../artifact-cleanup';
 import { findExecutable, pathDirectories } from '../../executables';
-import { errorCode, readBoundedFile, RuntimeError, writeAtomically } from '../../files';
+import { errorCode, readBoundedFile, RuntimeError, unlinkWithRetry, writeAtomically } from '../../files';
 import { installedRuntime } from '../../install';
 import { relayRunParts } from '../../relay-metadata';
+import { sanitizeWorkerOutput } from '../job-output';
 import { readOwnedRun } from '../run-record';
 import { absoluteLocalPath, canonicalDirectory, jobDirectory } from '../workspace-paths';
 import { KimiKap } from './kimi-kap';
@@ -57,6 +58,10 @@ export class KimiRelayAdapter extends RelayProviderAdapter {
   }
 
   override async cleanupRun(directory: string, jobId: string): Promise<void> {
+    // The bounded result is published before cleanup. Kimi stdout only carries the answer.
+    await unlinkWithRetry(join(directory, 'stdout.log')).catch(error => {
+      if (errorCode(error) !== 'ENOENT') throw error;
+    });
     await rm(join(directory, stateName), recursiveCleanup);
     const marker = join(directory, scratchMarker);
     const recorded = await readBoundedFile(marker, { maxBytes: 120, whole: true }).then(result => result.bytes.toString(), error => {
@@ -163,7 +168,7 @@ async function runWorker(args: string[]): Promise<void> {
     if (Buffer.byteLength(framed) > maxRelayPromptBytes) throw new RuntimeError('Kimi Relay input exceeds the supported size.');
     const answer = await new KimiKap().consult(script ? process.execPath : executable, script ? [script] : [], privateWorkspace,
       isolatedEnvironment(home, model, effort), profile, framed);
-    process.stdout.write(answer);
+    process.stdout.write(sanitizeWorkerOutput(answer));
   } finally {
     await rmdir(scratch).catch(() => undefined);
   }

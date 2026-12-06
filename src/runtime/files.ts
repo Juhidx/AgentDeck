@@ -207,7 +207,7 @@ export async function renameWithRetry(from: string, to: string, beforePublish?: 
   return retryWindowsFileMutation(() => rename(from, to), beforePublish);
 }
 
-export async function unlinkWithRetry(path: string, beforeUnlink: () => Promise<void>): Promise<void> {
+export async function unlinkWithRetry(path: string, beforeUnlink?: () => Promise<void>): Promise<void> {
   return retryWindowsFileMutation(() => unlink(path), beforeUnlink);
 }
 
