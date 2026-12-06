@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,10 +15,13 @@ type LaunchEvidence = { pid: number; windows_launch: WindowsLaunch };
 
 const containment = 'windows_job_object_no_breakaway';
 const monitorInterval = 100;
+const readyName = 'supervisor-ready.json';
 const receiptName = 'supervisor-receipt.json';
 const fileTime = /^[1-9][0-9]{0,19}$/;
 const preLaunchExitCodes = new Map([
   ['cancel_before_launch', 0],
+  ['parent_already_exited', 0],
+  ['parent_pid_recycled', 0],
   ['worker_create_failed', 91],
   ['job_setup_failed', 93],
 ]);
@@ -53,14 +57,20 @@ export class WindowsWorkerSupervisor implements ProcessSupervisor {
     const { supervisorPid, supervisorStarted, tokenHash } = value;
     if (value.kind !== 'windows_receipt' || !isProcessId(supervisorPid) || !isFileTime(supervisorStarted) ||
         typeof tokenHash !== 'string' || !/^[a-f0-9]{64}$/.test(tokenHash)) return false;
-    const receipt = await readEvidence(join(directory, receiptName), jobId, tokenHash, supervisorPid);
-    return neverLaunched(receipt) && receipt.supervisor_started === supervisorStarted;
+    const receipt = await readNeverLaunched(directory, jobId, tokenHash, supervisorPid);
+    return receipt?.supervisor_started === supervisorStarted;
+  }
+
+  async recoverNeverLaunched(directory: string, jobId: string, tokenHash: unknown) {
+    if (typeof tokenHash !== 'string' || !/^[a-f0-9]{64}$/.test(tokenHash)) return;
+    const receipt = await readNeverLaunched(directory, jobId, tokenHash);
+    if (receipt) return noWorkerProof(receipt, tokenHash);
   }
 
   async run(request: WorkerRequest, heartbeat: WorkerHeartbeat): Promise<WorkerResult> {
     const executable = await this.native.prepare().catch(() => undefined);
     if (!executable) return { status: 'failed', quiescence: 'verified_stopped', noWorker: { kind: 'not_spawned' } };
-    const ready = join(request.directory, 'supervisor-ready.json');
+    const ready = join(request.directory, readyName);
     const receipt = join(request.directory, receiptName);
     const tokenHash = hash(request.token);
     const stop = join(request.directory, 'stop');
@@ -124,11 +134,12 @@ export class WindowsWorkerSupervisor implements ProcessSupervisor {
   }
 }
 
-async function readEvidence(path: string, jobId: string, tokenHash: string, pid: number, kind: 'receipt' | 'ready' = 'receipt') {
+async function readEvidence(path: string, jobId: string, tokenHash: string, pid?: number, kind: 'receipt' | 'ready' = 'receipt') {
   try {
     const { bytes } = await readBoundedFile(path, { maxBytes: 64 * 1024, whole: true, stable: true });
     const evidence = object(JSON.parse(bytes.toString('utf8')));
-    if (evidence?.schema_version !== 1 || evidence.job_id !== jobId || evidence.supervisor_pid !== pid) return;
+    if (evidence?.schema_version !== 1 || evidence.job_id !== jobId || !isProcessId(evidence.supervisor_pid) ||
+        (pid !== undefined && evidence.supervisor_pid !== pid)) return;
     const evidenceHash = kind === 'ready' ? evidence.launch_token_hash :
       typeof evidence.launch_token === 'string' && hash(evidence.launch_token);
     if (evidenceHash === tokenHash) return evidence;
@@ -167,10 +178,22 @@ function isEmptyJob(receipt: Record<string, unknown> | undefined): receipt is Re
 }
 
 function neverLaunched(receipt: Record<string, unknown> | undefined):
-  receipt is Record<string, unknown> & { supervisor_started: string; terminated_by: string } {
+  receipt is Record<string, unknown> & { supervisor_pid: number; supervisor_started: string; terminated_by: string } {
   return isEmptyJob(receipt) && receipt.never_launched === true && receipt.containment === 'none_launched' &&
     typeof receipt.terminated_by === 'string' && preLaunchExitCodes.has(receipt.terminated_by) &&
-    receipt.worker_pid === null && receipt.worker_started === null && isFileTime(receipt.supervisor_started);
+    receipt.worker_pid === null && receipt.worker_started === null && isProcessId(receipt.supervisor_pid) &&
+    isFileTime(receipt.supervisor_started);
+}
+
+function noWorkerProof(receipt: { supervisor_pid: number; supervisor_started: string }, tokenHash: string): NoWorkerEvidence {
+  return { kind: 'windows_receipt', supervisorPid: receipt.supervisor_pid, supervisorStarted: receipt.supervisor_started, tokenHash };
+}
+
+async function readNeverLaunched(directory: string, jobId: string, tokenHash: string, pid?: number) {
+  const receipt = await readEvidence(join(directory, receiptName), jobId, tokenHash, pid);
+  if (!neverLaunched(receipt)) return;
+  const noReady = await lstat(join(directory, readyName)).then(() => false, error => errorCode(error) === 'ENOENT');
+  if (noReady) return receipt;
 }
 
 function matchesLaunch(receipt: Record<string, unknown>, launch: LaunchEvidence): boolean {
@@ -186,9 +209,7 @@ async function readResult(path: string, jobId: string, tokenHash: string, pid: n
   const receipt = await readEvidence(path, jobId, tokenHash, pid);
   if (!isEmptyJob(receipt)) return unknown;
   if (!launch && neverLaunched(receipt) && code === preLaunchExitCodes.get(receipt.terminated_by)) {
-    const noWorker: NoWorkerEvidence = {
-      kind: 'windows_receipt', supervisorPid: pid, supervisorStarted: receipt.supervisor_started, tokenHash,
-    };
+    const noWorker = noWorkerProof(receipt, tokenHash);
     const status = receipt.terminated_by === 'cancel_before_launch' ? (expired ? 'timed_out' : 'cancelled') : 'failed';
     return { status, quiescence: 'verified_stopped', noWorker,
       ...(status === 'failed' && { exitCode: code }) };

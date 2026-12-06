@@ -118,6 +118,36 @@ test('pre-launch stage abandonment releases claims after spawn failure, cancella
     assert.equal((await stages.abandon(workspace, failed.stageId)).reason, 'worker_exit_unverified');
     await writeFile(path, JSON.stringify(receipt));
     assert.equal((await stages.apply(workspace, failed.stageId)).reason, 'worker_exit_unverified');
+
+    // Keep the native receipt but model a runner that exited before publishing its result.
+    const metaPath = join(directory, 'meta.json');
+    const terminal = JSON.parse(await readFile(metaPath, 'utf8'));
+    assert.match(terminal.worker_launch_token_hash, /^[a-f0-9]{64}$/);
+    assert.ok(!JSON.stringify(terminal).includes(receipt.launch_token));
+    const queued = { ...terminal, status: 'queued', quiescence: undefined, finished_at: undefined, exit_code: undefined };
+    await writeFile(metaPath, JSON.stringify(queued));
+    const recover = () => eventually(() => {
+      const result = runCli(launcher, env, ['relay', 'recover', 'codex', failed.jobId, workspace]);
+      const reply = JSON.parse(result.stdout);
+      if (reply.reason !== 'runner_exit_unverified' && reply.reason !== 'runner_lock_held') return result;
+    }, { attempts: 15 });
+    const expectUnverified = async () => {
+      const result = await recover();
+      assert.equal(result.status, 1, result.stderr);
+      assert.equal(JSON.parse(result.stdout).reason, 'worker_exit_unverified');
+      assert.deepEqual(JSON.parse(await readFile(metaPath, 'utf8')), JSON.parse(JSON.stringify(queued)));
+    };
+    await writeFile(path, JSON.stringify({ ...receipt, launch_token: 'wrong-token' }));
+    await expectUnverified();
+    await writeFile(path, JSON.stringify(receipt));
+    const ready = join(directory, 'supervisor-ready.json');
+    await writeFile(ready, '{}');
+    await expectUnverified();
+    await unlink(ready);
+    const recovered = await recover();
+    assert.equal(recovered.status, 0, recovered.stderr);
+    assert.deepEqual(JSON.parse(recovered.stdout), { job_id: failed.jobId, outcome: 'recovered', scope: 'not_launched' });
+    assert.equal((await stages.apply(workspace, failed.stageId)).reason, 'worker_exit_unverified');
     assert.equal((await stages.abandon(workspace, failed.stageId)).status, 'abandoned');
   }
 

@@ -19,7 +19,7 @@ import { agentDeckHome, fleetDir } from '../paths';
 import { windowsProcessStartedAt } from '../processes';
 import { readRelayOverrides, recoverableFailureFinishedAt, relayJobOwner, relayRunParts } from '../relay-metadata';
 import { formatWorkerOutput } from './job-output';
-import type { ProcessSupervisor, WorkerActivity, WorkerExitProof, WorkerResult } from './process-supervisor';
+import type { NoWorkerEvidence, ProcessSupervisor, WorkerActivity, WorkerExitProof, WorkerResult } from './process-supervisor';
 import type { RelayProviderAdapter } from './providers/adapter';
 import { defaultRelayAdapters } from './providers/registry';
 import { launchSpecConsumed, readOwnedRun, recordedRunnerExited } from './run-record';
@@ -210,7 +210,7 @@ export class DurableRelayJobs {
       if (job.status !== 'queued' && job.status !== 'running' && failedAt === undefined) {
         return { job_id: jobId, outcome: 'unchanged' };
       }
-      let proof: WorkerExitProof | { scope: 'not_launched' };
+      let proof: WorkerExitProof | { scope: 'not_launched'; no_worker?: NoWorkerEvidence };
       if (job.status === 'queued' && job.worker_launch === 'pending' && job.worker === undefined &&
           await launchSpecConsumed(directory)) {
         proof = { scope: 'not_launched' };
@@ -218,14 +218,20 @@ export class DurableRelayJobs {
         if (!await recordedRunnerExited(job.runner)) {
           return { job_id: jobId, outcome: 'blocked', reason: 'runner_exit_unverified' };
         }
-        // A failed runner can publish unknown quiescence without a containment label
-        // even though it recorded the worker identity needed to verify the receipt.
-        const containmentMatches = report?.containment === this.supervisor.exitProof.containment ||
-          (failedAt !== undefined && report?.containment === undefined);
-        const workerExit = containmentMatches &&
-          await this.supervisor.verifyWorkerExit({ directory, jobId, worker: object(job.worker) });
-        if (!workerExit) return { job_id: jobId, outcome: 'blocked', reason: 'worker_exit_unverified' };
-        proof = workerExit;
+        const noWorker = job.worker_launch === 'starting' && job.worker === undefined && await launchSpecConsumed(directory) ?
+          await this.supervisor.recoverNeverLaunched?.(directory, jobId, job.worker_launch_token_hash) : undefined;
+        if (noWorker) {
+          proof = { scope: 'not_launched', no_worker: noWorker };
+        } else {
+          // A failed runner can publish unknown quiescence without a containment label
+          // even though it recorded the worker identity needed to verify the receipt.
+          const containmentMatches = report?.containment === this.supervisor.exitProof.containment ||
+            (failedAt !== undefined && report?.containment === undefined);
+          const workerExit = containmentMatches &&
+            await this.supervisor.verifyWorkerExit({ directory, jobId, worker: object(job.worker) });
+          if (!workerExit) return { job_id: jobId, outcome: 'blocked', reason: 'worker_exit_unverified' };
+          proof = workerExit;
+        }
       }
 
       await unlink(join(directory, 'stdin')).catch(error => {
@@ -343,6 +349,7 @@ export class DurableRelayJobs {
       };
       const meta = join(directory, 'meta.json');
       const runner = { pid: process.pid, started_at: await windowsProcessStartedAt(process.pid) };
+      const handoffTokenHash = this.supervisor.recoverNeverLaunched ? hash(token) : undefined;
       const log: RunnerLogEvent[] = [[spec.createdAt, 'queued'], [Date.now(), 'runner_started']];
       await writeRunnerLog(directory, log);
       let status: JobStatus = 'queued';
@@ -357,6 +364,7 @@ export class DurableRelayJobs {
           ...record, status, runner: { ...runner, heartbeat_at: heartbeatAt },
           worker: activity,
           worker_launch: starting ? 'starting' : 'pending',
+          ...(starting && handoffTokenHash && { worker_launch_token_hash: handoffTokenHash }),
           ...(!result && status === 'running' && {
             quiescence: { state: 'active', containment: this.supervisor.exitProof.containment },
           }),
@@ -376,8 +384,7 @@ export class DurableRelayJobs {
         await publish('queued');
         const workingDirectory = stageId ? await this.stages.workerDirectory(workspace, stageId, jobId) : workspace;
         const env = workerEnvironment(this.home, this.env, spec, jobId, stageId ? workingDirectory : undefined);
-        // Publish the handoff before any worker can launch. A crashed runner
-        // can only be recovered as never launched while this marker is pending.
+        // Publish the handoff and token digest before any worker can launch.
         await publish('queued', undefined, true);
         handedToSupervisor = true;
         result = await this.supervisor.run({ ...command, jobId, token, workspace: workingDirectory, directory, env }, async worker => {

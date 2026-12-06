@@ -60,6 +60,7 @@ export interface ProcessSupervisor {
   run(request: WorkerRequest, heartbeat: WorkerHeartbeat): Promise<WorkerResult>;
   verifyWorkerExit(run: RecordedWorker): WorkerExitProof | undefined | Promise<WorkerExitProof | undefined>;
   verifyNeverLaunched?(directory: string, jobId: string, evidence: Record<string, unknown>): Promise<boolean>;
+  recoverNeverLaunched?(directory: string, jobId: string, tokenHash: unknown): Promise<NoWorkerEvidence | undefined>;
 }
 
 export async function withWorkerStdio<T>(directory: string, run: (descriptors: number[]) => Promise<T>): Promise<T> {

@@ -162,7 +162,9 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   crashed before handing off to the supervisor. Recheck a
   native pre-launch receipt when one was recorded. Refuse review and apply
   on never-launched stages and preserve claims if supervision may have begun
-  without verified stop evidence.
+  without verified stop evidence. After a Windows runner exits before
+  publishing its result, verify that recovery accepts a pre-launch receipt
+  only if it matches the persisted handoff digest and no ready file exists.
 - **Relay sidebar diff**: Use Review Diff to select a changed file and open
   read-only original and staged snapshots in the editor. Verify that a
   stale card, an invalid stop receipt, an unassigned path, or unsupported
