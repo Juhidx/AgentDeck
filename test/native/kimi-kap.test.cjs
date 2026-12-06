@@ -310,6 +310,81 @@ test('installed Relay runs, cancels and recovers Kimi jobs in private homes', { 
   }
 });
 
+test('native Kimi uses a synthetic access token without a refresh credential in the worker home', { timeout: 30_000 }, async t => {
+  const command = process.env.AGENTDECK_TEST_KIMI;
+  assert.ok(command && isAbsolute(command), 'Set AGENTDECK_TEST_KIMI to an absolute Kimi Code path.');
+  const { root, env } = await createTempHomes(t, 'AgentDeck Kimi access token ');
+  const credentials = join(env.KIMI_CODE_HOME, 'credentials');
+  const source = join(credentials, 'kimi-code.json');
+  const workerHome = join(root, 'worker-home');
+  const scratch = join(root, 'worker-scratch');
+  await Promise.all([mkdir(credentials, { recursive: true }), writeProfile(join(workerHome, 'agents'), consultTools), mkdir(scratch)]);
+  const accessToken = 'fixture-access-token';
+  const rejectedToken = 'fixture-rejected-access-token';
+  const refreshToken = 'fixture-refresh-token';
+  const original = JSON.stringify({
+    access_token: accessToken, refresh_token: refreshToken,
+    expires_at: Math.floor(Date.now() / 1000) + 3600, token_type: 'Bearer',
+  });
+  await writeFile(source, original, { mode: 0o600 });
+
+  const requests = [];
+  const authorization = [];
+  const oauthRequests = [];
+  const model = createServer((request, response) => {
+    if (request.url?.startsWith('/api/oauth/')) {
+      oauthRequests.push(request.url);
+      response.writeHead(400).end();
+    } else if (request.method === 'POST' && request.url === '/coding/v1/chat/completions') {
+      authorization.push(request.headers.authorization);
+      if (request.headers.authorization === `Bearer ${rejectedToken}`) {
+        request.resume();
+        response.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+          error: { message: 'Fixture access token rejected', type: 'authentication_error' },
+        }));
+        return;
+      }
+      void replyAsFixtureModel(request, response, requests, join(scratch, 'unused')).catch(() => response.destroy());
+    } else {
+      response.writeHead(404).end();
+    }
+  });
+  model.listen(0, '127.0.0.1');
+  await once(model, 'listening');
+  t.after(() => {
+    model.closeAllConnections();
+    return new Promise(resolve => model.close(resolve));
+  });
+  const origin = `http://127.0.0.1:${model.address().port}`;
+  const { access_token: credential } = JSON.parse(await readFile(source, 'utf8'));
+  const childEnv = {
+    PATH: env.PATH, SystemRoot: env.SystemRoot,
+    HOME: workerHome, USERPROFILE: workerHome, TEMP: workerHome, TMP: workerHome, TMPDIR: workerHome,
+    APPDATA: join(workerHome, 'app-data'), LOCALAPPDATA: join(workerHome, 'local-app-data'),
+    XDG_CONFIG_HOME: join(workerHome, 'xdg'), XDG_DATA_HOME: join(workerHome, 'xdg-data'),
+    KIMI_CODE_HOME: workerHome, KIMI_DISABLE_TELEMETRY: '1',
+    KIMI_CODE_OAUTH_HOST: origin, KIMI_CODE_BASE_URL: `${origin}/coding/v1`,
+    KIMI_MODEL_NAME: 'fixture', KIMI_MODEL_API_KEY: credential,
+    KIMI_MODEL_PROVIDER_TYPE: 'kimi', KIMI_MODEL_BASE_URL: `${origin}/coding/v1`,
+  };
+  const { KimiKap } = require('../../dist/runtime/relay/providers/kimi-kap');
+  const useNode = command.endsWith('.mjs');
+  const consult = environment => new KimiKap().consult(useNode ? process.execPath : command, useNode ? [command] : [],
+    scratch, environment, profile, 'Return a reply using the local fixture model.');
+  const answer = await consult(childEnv);
+  assert.equal(answer, reply);
+  assert.deepEqual(authorization, [`Bearer ${accessToken}`]);
+  await assert.rejects(consult({ ...childEnv, KIMI_MODEL_API_KEY: rejectedToken }),
+    /Kimi did not complete the Relay consultation/);
+  assert.ok(authorization.slice(1).length > 0);
+  assert.ok(authorization.slice(1).every(header => header === `Bearer ${rejectedToken}`));
+  assert.deepEqual(oauthRequests, []);
+  assert.equal(requests.length, 1);
+  assert.ok(requests.every(request => !JSON.stringify(request).includes(refreshToken)));
+  assert.equal(await readFile(source, 'utf8'), original);
+  await assert.rejects(readFile(join(workerHome, 'credentials', 'kimi-code.json')), { code: 'ENOENT' });
+});
+
 async function writeProfile(directory, tools, name = profile) {
   await mkdir(directory, { recursive: true });
   await writeFile(join(directory, `${name}.md`), [

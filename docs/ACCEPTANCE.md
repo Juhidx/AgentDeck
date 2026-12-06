@@ -232,6 +232,11 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
     Verify provider state
     cleanup after completion, cancellation, and recovery after verified
     worker exit. Native account login remains open.
+  - **Kimi access-token transport**. The native loopback fixture verifies
+    bearer authentication and failure on HTTP 401 with only a synthetic
+    access token in the worker home. Verify that no refresh is attempted
+    and the source credential file stays byte-identical. Loading native
+    account credentials in Relay and live account validation remain open.
   - **Kimi staged writes**. The configured Windows route offers
     `ask_kimi_write_start` and `ask_kimi_write`. Verify that the private Kimi
     session requests one approval per file operation and that Relay approves only

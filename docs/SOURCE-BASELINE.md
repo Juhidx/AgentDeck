@@ -182,3 +182,13 @@ the shared review and apply workflow for the original files. Native account
 sign-in remains open.
 [KAP documentation](https://moonshotai.github.io/kimi-code/en/customization/other-agents.html)
 [Profile precedence](https://moonshotai.github.io/kimi-code/en/customization/agents.html)
+
+The access-token fixture uses the native `kimi` model provider and a
+loopback server. A private worker receives only a synthetic access token
+from a fixture credential file, sends it as a bearer token, and returns
+a reply. After an HTTP 401, the worker fails without requesting a token
+refresh. The source credential file remains byte-identical. This verifies
+the transport and failure behavior with synthetic data. Relay still needs
+to recognize native sign-in records, validate their expiry and endpoint,
+and verify acceptance with a real Kimi Code account.
+[Kimi Code credential storage](https://moonshotai.github.io/kimi-code/en/configuration/data-locations.html)
