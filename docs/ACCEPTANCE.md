@@ -215,7 +215,17 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
     still allowed a read outside the requested workspace. The Antigravity Relay
     route remains status-only pending verified workspace-scoped reads.
   - **Kimi native compatibility**. Set `AGENTDECK_TEST_KIMI` to an absolute Kimi Code executable path or an unpacked Kimi Code npm `dist/main.mjs` path. Run `npm run test:fast -- test/native/kimi-kap.test.cjs`. The probe uses an environment-configured fixture model on loopback. It checks request authentication, rejects missing profiles, verifies workspace-profile precedence, and checks that a private working directory keeps the consult profile while reading a project file by absolute path and returning a completed reply. It uses temporary homes and runs only when explicitly selected.
-  - **Kimi detached consults**. Verify that the explicitly configured route offers only consultation and job controls, sends its prompt through private stdin and a bearer-authenticated loopback session, and retains only a bounded redacted answer. Verify provider state cleanup after completion, cancellation, and recovery after verified worker exit. Native account login and staged Kimi writes remain open.
+  - **Kimi detached consults**. Verify that the explicitly configured route
+    sends prompts through private stdin and a bearer-authenticated loopback
+    session and retains only a bounded redacted answer. Verify provider state
+    cleanup after completion, cancellation, and recovery after verified
+    worker exit. Native account login remains open.
+  - **Kimi staged writes**. The configured Windows route offers
+    `ask_kimi_write_start` and `ask_kimi_write`. Verify that the private Kimi
+    session requests one approval per file operation and that Relay approves only
+    regular, unshared files from the linked stage's exact file list. An
+    unassigned target or a linked staged file fails the job. Verify that only
+    a separate reviewed apply changes the original.
 - **No-Kill Supervision Contract**:
   - `*_start` / `*_write_start` default to `timeout_seconds = 0` (no watchdog kill) and a 24h Fleet silence budget. Verify that owned runs publish `max_silence_s` in metadata and `maxSilenceSeconds` in status. With an explicit timeout the silence budget is the timeout plus 60 seconds. Only the worker timeout governs termination.
   - Verify that the Relay Logs editor can preview a detached run's bounded `runner.log` while the job is active. The log records lifecycle transitions and the outcome without including prompts, worker output, command arguments, or paths.

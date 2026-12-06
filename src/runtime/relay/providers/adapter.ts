@@ -9,7 +9,7 @@ export abstract class RelayProviderAdapter {
   readonly maxPromptBytes?: number;
   readonly maxWritePromptBytes?: number;
 
-  prepareWrite?(overrides: RelayModelOverrides): Promise<{ executable: string; args: string[] }>;
+  prepareWrite?(overrides: RelayModelOverrides, workspace: string): Promise<{ executable: string; args: string[] }>;
   framePrompt?(prompt: string, stage?: { allowedFiles: readonly string[] }): string;
   completedAnswer?(stdout: string): string | undefined;
   extraTools?(): readonly RelayMcpTool[];

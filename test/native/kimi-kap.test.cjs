@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { mkdir, readFile, realpath, writeFile } = require('node:fs/promises');
+const { link, mkdir, readFile, realpath, unlink, writeFile } = require('node:fs/promises');
 const { createServer } = require('node:http');
 const { isAbsolute, join } = require('node:path');
 const { createInterface } = require('node:readline');
@@ -15,21 +15,30 @@ const reply = 'Fixture reply';
 const fixtureReadMarker = 'AgentDeck isolated workspace fixture marker';
 const heldPrompt = 'Keep this fixture turn active for Relay cancellation';
 
-test('native Kimi applies profile precedence before sending prompts', { timeout: 30_000 }, async t => {
+test('native Kimi applies profile precedence and requests approval per write', { timeout: 30_000 }, async t => {
   const command = process.env.AGENTDECK_TEST_KIMI;
   assert.ok(command && isAbsolute(command), 'Set AGENTDECK_TEST_KIMI to an absolute Kimi executable or npm main.mjs path.');
   const { root, env } = await createTempHomes(t, 'AgentDeck Kimi compatibility ');
   const workspace = join(root, 'workspace');
+  const stage = join(root, 'stage');
+  const stagedFile = join(stage, 'target file.txt');
+  const outsideFile = join(root, 'unassigned.txt');
   const shadowWorkspace = join(root, 'project-profile');
   const projectFile = join(shadowWorkspace, 'fixture.txt');
   const agents = join(env.KIMI_CODE_HOME, 'agents');
-  await Promise.all([mkdir(workspace), writeProfile(agents, consultTools),
+  await Promise.all([mkdir(workspace), mkdir(stage), writeProfile(agents, consultTools),
     writeProfile(join(shadowWorkspace, '.kimi-code', 'agents'), ['Read'])]);
+  const writeProfileName = 'agentdeck-write-fixture';
+  const writePrompt = 'Run the staged file permission fixture';
+  await Promise.all([writeProfile(agents, ['Write'], writeProfileName), writeFile(stagedFile, 'original'),
+    writeFile(outsideFile, 'original')]);
   await writeFile(projectFile, `${fixtureReadMarker}\n`);
 
   const requests = [];
   const model = createServer((request, response) => {
-    void replyAsFixtureModel(request, response, requests, projectFile).catch(() => response.destroy());
+    void replyAsFixtureModel(request, response, requests, projectFile, reply, {
+      prompt: writePrompt, paths: [stagedFile, outsideFile],
+    }).catch(() => response.destroy());
   });
   model.listen(0, '127.0.0.1');
   await once(model, 'listening');
@@ -97,6 +106,24 @@ test('native Kimi applies profile precedence before sending prompts', { timeout:
     // The local environment's cwd is where the project profile is discovered,
     // even if the request supplies a separate workspace registration root.
     assert.deepEqual(await offeredTools(shadowWorkspace, 'Read using the fixture project profile', workspace), ['Read']);
+    const stagedSession = await open(writeProfileName);
+    assert.equal(stagedSession.code, 0);
+    const path = `/api/v1/sessions/${stagedSession.data.id}`;
+    const sent = await call(`${path}/prompts`, { content: [{ type: 'text', text: writePrompt }] });
+    assert.equal(sent.code, 0);
+    const pending = id => eventually(async () => {
+      const history = await call(`${path}/agents/main/turns`);
+      return history.data?.turns?.flatMap(turn => turn.items).find(entry => entry.item_id === id && entry.stage === 'awaiting_approval');
+    });
+    const first = await pending('fixture_tool_0');
+    assert.equal(first.display.path, stagedFile.replaceAll('\\', '/'));
+    assert.equal(await readFile(stagedFile, 'utf8'), 'original');
+    const approval = await call(`${path}/interactions/${first.interaction_id}`, { kind: 'approval', decision: 'approved' });
+    assert.equal(approval.data?.outcome, 'approved');
+    const second = await pending('fixture_tool_1');
+    assert.equal(second.display.path, outsideFile.replaceAll('\\', '/'));
+    assert.equal(await readFile(stagedFile, 'utf8'), 'changed');
+    assert.equal(await readFile(outsideFile, 'utf8'), 'original');
   } finally {
     lines.close();
     child.kill();
@@ -106,19 +133,36 @@ test('native Kimi applies profile precedence before sending prompts', { timeout:
   }
 });
 
-test('installed Relay runs, cancels and recovers Kimi consultations in private homes', { timeout: 65_000 }, async t => {
+test('installed Relay runs, cancels and recovers Kimi jobs in private homes', { timeout: 85_000 }, async t => {
   const command = process.env.AGENTDECK_TEST_KIMI;
   assert.ok(command && isAbsolute(command), 'Set AGENTDECK_TEST_KIMI to an absolute Kimi Code path.');
   const { root, env } = await createTempHomes(t, 'AgentDeck durable Kimi ');
   const workspace = await realpath(root);
   const projectFile = join(workspace, 'fixture.txt');
+  const stageFile = 'staged target.txt';
+  const writePrompt = 'Run the installed stage fixture';
+  const deniedPrompt = 'Use the unassigned target';
+  const deniedReadPrompt = 'Read the unassigned target';
+  const linkedPrompt = 'Use the linked stage target';
   await writeFile(projectFile, `${fixtureReadMarker}\n`);
   await writeProfile(join(workspace, '.kimi-code', 'agents'), ['Read'], 'agentdeck-relay-consult');
   const fixtureCredential = 'sk-agentdeck-native-fixture-credential';
   const longReply = `${reply} ${fixtureCredential}\n${'a'.repeat(16_384)}`;
   const requests = [];
   const model = createServer((request, response) => {
-    void replyAsFixtureModel(request, response, requests, projectFile, longReply).catch(() => response.destroy());
+    void replyAsFixtureModel(request, response, requests, projectFile, longReply, {
+      prompt: writePrompt,
+      operations: async payload => {
+        if (hasFixtureMessage(payload, deniedPrompt)) return [{ name: 'Write', path: projectFile }];
+        if (hasFixtureMessage(payload, deniedReadPrompt)) return [{ name: 'Read', path: projectFile }];
+        const target = join(requestedWorkspace(payload), stageFile);
+        if (hasFixtureMessage(payload, linkedPrompt) && !payload.messages.some(message => message.role === 'tool')) {
+          await unlink(target);
+          await link(projectFile, target);
+        }
+        return ['Read', 'Write', 'Edit'].map(name => ({ name, path: target }));
+      },
+    }).catch(() => response.destroy());
   });
   model.listen(0, '127.0.0.1');
   await once(model, 'listening');
@@ -132,7 +176,7 @@ test('installed Relay runs, cancels and recovers Kimi consultations in private h
   const { installRuntime, launcherPath } = require('../../dist/runtime/install');
   const { release } = await installRuntime(process.execPath, env.AGENTDECK_HOME);
   const runtime = join(env.AGENTDECK_HOME, 'runtime', 'releases', release, 'dist', 'runtime');
-  const { RelayStartTool } = require(join(runtime, 'relay', 'job-tools'));
+  const { RelayStartTool, RelayWriteStartTool } = require(join(runtime, 'relay', 'job-tools'));
   const { KimiRelayAdapter } = require(join(runtime, 'relay', 'providers', 'kimi'));
   const { DurableRelayJobs } = require(join(runtime, 'relay', 'durable-jobs'));
   const launcher = launcherPath(env.AGENTDECK_HOME);
@@ -182,6 +226,48 @@ test('installed Relay runs, cancels and recovers Kimi consultations in private h
     await expectCleanup(cancelled);
 
     if (process.platform === 'win32') {
+      await writeFile(join(workspace, stageFile), 'original');
+      const startWrite = new RelayWriteStartTool('kimi', new KimiRelayAdapter(), jobs);
+      async function submitWrite(input, key) {
+        const { job_id: id, stage_id: stageId } = await startWrite.run({
+          working_directory: workspace, prompt: input, allowed_files: [stageFile], idempotency_key: key,
+          timeout_seconds: 30,
+        });
+        active.add(id);
+        const job = await finished(id);
+        active.delete(id);
+        await expectCleanup(id);
+        return { job, id, stageId };
+      }
+      const edit = await submitWrite(writePrompt, 'write');
+      assert.equal(edit.job.status, 'completed', await readFile(join(directory(edit.id), 'stderr.log'), 'utf8'));
+      assert.equal(await readFile(join(workspace, stageFile), 'utf8'), 'original');
+      const stageCli = (mode, stageId) => runCli(launcher, env, ['relay', mode, workspace, stageId]);
+      const summary = await eventually(() => {
+        const response = stageCli('inspect-stage', edit.stageId);
+        assert.equal(response.status, 0, response.stderr);
+        const inspected = JSON.parse(response.stdout);
+        return inspected.status === 'verified_stopped' && inspected;
+      }, { attempts: 10 });
+      assert.deepEqual(summary.updated, [stageFile]);
+      const applied = stageCli('apply-stage', edit.stageId);
+      assert.equal(applied.status, 0, applied.stderr || applied.stdout);
+      assert.equal(await readFile(join(workspace, stageFile), 'utf8'), 'edited');
+      const refused = await submitWrite(`${writePrompt}. ${deniedPrompt}`, 'denied');
+      assert.equal(refused.job.status, 'failed');
+      assert.match(await readFile(join(directory(refused.id), 'stderr.log'), 'utf8'), /outside the assigned Relay permissions/);
+      const abandoned = stageCli('abandon-stage', refused.stageId);
+      assert.equal(abandoned.status, 0, abandoned.stderr || abandoned.stdout);
+      assert.equal(await readFile(projectFile, 'utf8'), `${fixtureReadMarker}\n`);
+      const readRefused = await submitWrite(`${writePrompt}. ${deniedReadPrompt}`, 'denied-read');
+      assert.equal(readRefused.job.status, 'failed');
+      assert.match(await readFile(join(directory(readRefused.id), 'stderr.log'), 'utf8'), /outside the assigned Relay permissions/);
+      assert.equal(stageCli('abandon-stage', readRefused.stageId).status, 0);
+      const linked = await submitWrite(`${writePrompt}. ${linkedPrompt}`, 'linked');
+      assert.equal(linked.job.status, 'failed');
+      assert.match(await readFile(join(directory(linked.id), 'stderr.log'), 'utf8'), /unshared Relay staged file/);
+      assert.equal(await readFile(projectFile, 'utf8'), `${fixtureReadMarker}\n`);
+
       const interruptedInput = `${heldPrompt}. Simulate a runner loss.`;
       const interrupted = await startJob(interruptedInput);
       const running = await eventually(async () => {
@@ -237,7 +323,16 @@ function hasFixtureMessage(record, text) {
   return JSON.stringify(record.messages).includes(JSON.stringify(text).slice(1, -1));
 }
 
-async function replyAsFixtureModel(request, response, requests, projectFile, answer = reply) {
+function requestedWorkspace(payload) {
+  const prefix = 'Requested workspace: ';
+  const text = payload.messages.filter(message => message.role === 'user').flatMap(message => message.content)
+    .map(content => typeof content === 'string' ? content : content.text)
+    .find(content => content?.startsWith(prefix));
+  assert.ok(text);
+  return text.slice(prefix.length).split('\n', 1)[0];
+}
+
+async function replyAsFixtureModel(request, response, requests, projectFile, answer = reply, stagedWrite) {
   let input = '';
   for await (const chunk of request) input += chunk;
   const payload = JSON.parse(input);
@@ -245,9 +340,18 @@ async function replyAsFixtureModel(request, response, requests, projectFile, ans
   if (hasFixtureMessage(payload, heldPrompt)) return;
   response.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const readRequested = hasFixtureMessage(payload, prompt) && !payload.messages.some(message => message.role === 'tool');
-  const toolCall = { index: 0, id: 'fixture_read', type: 'function',
-    function: { name: 'Read', arguments: JSON.stringify({ path: projectFile }) } };
-  const chunks = readRequested
+  const toolsRun = payload.messages.filter(message => message.role === 'tool').length;
+  const operation = stagedWrite && hasFixtureMessage(payload, stagedWrite.prompt) &&
+    (stagedWrite.operations ? await stagedWrite.operations(payload) :
+      stagedWrite.paths.map(path => ({ name: 'Write', path })))[toolsRun];
+  const name = operation?.name ?? 'Read';
+  const path = operation?.path ?? projectFile;
+  const argumentsForTool = name === 'Edit' ? { path, old_string: 'changed', new_string: 'edited' } :
+    name === 'Write' ? { path, content: 'changed' } : { path };
+  const tool = { name, arguments: JSON.stringify(argumentsForTool) };
+  const toolCall = { index: 0, id: `fixture_tool_${toolsRun}`, type: 'function',
+    function: tool };
+  const chunks = readRequested || operation
     ? [[{ role: 'assistant', tool_calls: [toolCall] }, null], [{}, 'tool_calls']]
     : [[{ role: 'assistant', content: answer }, null], [{}, 'stop']];
   for (const [delta, finish_reason] of chunks) {

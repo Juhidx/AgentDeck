@@ -105,12 +105,16 @@ export class StagedRelayWorkspaces {
   }
 
   async workerDirectory(workspace: string, stageId: string, jobId: string): Promise<string> {
+    return (await this.workerScope(workspace, stageId, jobId)).directory;
+  }
+
+  async workerScope(workspace: string, stageId: string, jobId: string) {
     const id = requireStageId(stageId);
     const root = await canonicalDirectory(workspace);
     const directory = await jobDirectory(root, [...storage, id], false);
     const manifest = await readManifest(directory, id);
     if (manifest.jobId !== jobId) throw new RuntimeError('This Relay job does not own the stage.');
-    return checkedStageDirectory(directory, manifest.files);
+    return { directory: await checkedStageDirectory(directory, manifest.files), paths: manifest.files.map(file => file.path) };
   }
 
   async list(workspace: string) {

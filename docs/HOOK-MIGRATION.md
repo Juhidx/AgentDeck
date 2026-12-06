@@ -470,7 +470,13 @@ The npm distribution requires Node.js 22.19 or later.
 
 The worker supports model and reasoning overrides and uses only Read, Grep,
 and Glob from a private working directory. Prompts pass through stdin and
-the authenticated local Kimi API. Kimi account OAuth and staged writes
-remain pending. Organization-managed Kimi installations are ineligible
+the authenticated local Kimi API. Kimi account OAuth remains pending.
+Organization-managed Kimi installations are ineligible
 because their hooks and plugins can run independently of the consult
 profile. [Kimi model environment variables](https://moonshotai.github.io/kimi-code/en/configuration/env-vars.html)
+
+On Windows, the same configuration enables `ask_kimi_write_start` and
+`ask_kimi_write`. Each takes an absolute project directory and an exact
+`allowed_files` list. The worker requests approval for Read, Edit, and Write,
+and Relay checks each request against the staged files. Review and
+apply the stage separately to update the original project.

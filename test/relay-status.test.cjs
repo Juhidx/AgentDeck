@@ -173,8 +173,9 @@ test('the installed launcher negotiates stdio and advertises the status tool for
     ['mcp', 'kimi'], { input: handshake });
   assert.equal(kimiConfigured.status, 0, kimiConfigured.stderr);
   const kimiTools = kimiConfigured.stdout.trim().split('\n').map(line => JSON.parse(line)).find(reply => reply.id === 2);
+  const kimiWrites = process.platform === 'win32' ? ['ask_kimi_write_start', 'ask_kimi_write'] : [];
   assert.deepEqual(kimiTools.result.tools.map(tool => tool.name), ['ask_kimi_job_status', 'crew_job_status', 'crew_job_apply',
-    'crew_job_abandon', 'crew_job_recover', 'ask_kimi_start', 'ask_kimi_job_cancel', 'ask_kimi']);
+    'crew_job_abandon', 'crew_job_recover', 'ask_kimi_start', 'ask_kimi_job_cancel', 'ask_kimi', ...kimiWrites]);
   const escaped = length => JSON.stringify(request(length, 'ping', { _meta: { fixture: '\u0001'.repeat(length) } }));
   const framesInput = ['{invalid}', '', '\t  ', escaped(200_000), escaped(220_000), JSON.stringify(request(3, 'ping'))].join('\n');
   const result = runCli(launcher, env, ['mcp', 'codex'], { input: framesInput });

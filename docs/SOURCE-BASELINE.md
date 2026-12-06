@@ -164,6 +164,10 @@ The detached Kimi adapter uses that isolated launch with explicit model
 configuration. The runner removes Kimi session files after verified
 shutdown, including recovery after runner loss. AgentDeck requires the
 unmanaged Kimi launch path because organization-managed hooks and plugins
-can run outside the consult profile. Native account sign-in and staged
-Kimi writes remain open. See the [KAP documentation](https://moonshotai.github.io/kimi-code/en/customization/other-agents.html)
-and [profile precedence](https://moonshotai.github.io/kimi-code/en/customization/agents.html).
+can run outside the consult profile. On Windows, staged writes use the
+same isolated server with Read, Edit, and Write in the profile. Relay verifies
+the bound stage and approves each file operation individually, then uses
+the shared review and apply workflow for the original files. Native account
+sign-in remains open.
+[KAP documentation](https://moonshotai.github.io/kimi-code/en/customization/other-agents.html)
+[Profile precedence](https://moonshotai.github.io/kimi-code/en/customization/agents.html)

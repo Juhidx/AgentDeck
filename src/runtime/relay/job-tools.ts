@@ -95,7 +95,7 @@ export class RelayWriteStartTool {
     if (Buffer.byteLength(framed) > maxRelayPromptBytes) {
       throw new RuntimeError('Relay write input exceeds the byte limit after provider framing.');
     }
-    const command = await this.adapter.prepareWrite(overrides);
+    const command = await this.adapter.prepareWrite(overrides, job.workspace);
     const { jobId, stageId } = await this.jobs.submitWrite({ ...job, ...command, requestedOverrides: overrides, input: framed }, files);
     return { job_id: jobId, stage_id: stageId };
   }

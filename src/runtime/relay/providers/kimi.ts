@@ -10,6 +10,8 @@ import { installedRuntime } from '../../install';
 import { relayRunParts } from '../../relay-metadata';
 import { sanitizeWorkerOutput } from '../job-output';
 import { readOwnedRun } from '../run-record';
+import { readScopedFile, scopedTarget } from '../stage-files';
+import { StagedRelayWorkspaces } from '../staged-workspaces';
 import { absoluteLocalPath, canonicalDirectory, jobDirectory } from '../workspace-paths';
 import { KimiKap } from './kimi-kap';
 import { RelayProviderAdapter } from './adapter';
@@ -21,6 +23,12 @@ const profileText = [
   'tools: [Read, Grep, Glob]', 'subagents: []', '---',
   'Complete only the requested consultation. Read only the assigned workspace using absolute paths.',
   'Respect the caller\'s file scope. Do not write, run commands, delegate, or invoke MCP tools.',
+].join('\n');
+const writeProfileText = [
+  '---', `name: ${profile}`, 'description: AgentDeck staged edit',
+  'tools: [Read, Edit, Write]', 'subagents: []', '---',
+  'Work only on the assigned staged files using absolute paths. Respect the caller\'s file scope.',
+  'Do not run commands, delegate, invoke MCP tools, or apply the stage.',
 ].join('\n');
 const modelVariables = [
   'KIMI_MODEL_NAME', 'KIMI_MODEL_API_KEY', 'KIMI_MODEL_PROVIDER_TYPE', 'KIMI_MODEL_BASE_URL',
@@ -40,16 +48,26 @@ export class KimiRelayAdapter extends RelayProviderAdapter {
   }
 
   protected async prepareRead(overrides: RelayModelOverrides, workspace: string) {
+    return this.prepareCommand(overrides, await canonicalDirectory(workspace), false);
+  }
+
+  override async prepareWrite(overrides: RelayModelOverrides, workspace: string) {
+    if (process.platform !== 'win32') throw new RuntimeError('Kimi Relay writes require Windows stage verification.');
+    const root = await canonicalDirectory(workspace);
+    return this.prepareCommand(this.validateOverrides(overrides), root, true);
+  }
+
+  private async prepareCommand(overrides: RelayModelOverrides, root: string, staged: boolean) {
     if (!this.isEnabled()) throw new RuntimeError('Kimi Relay requires KIMI_MODEL_NAME and KIMI_MODEL_API_KEY.');
     await requireUnmanagedKimi();
     const command = await kimiCommand();
     if (!command) throw new RuntimeError('Install Kimi Code or set KIMI_BIN to its executable or npm main.mjs.');
-    const root = await canonicalDirectory(workspace);
     const runtime = await installedRuntime();
     if (!runtime && process.versions.electron) throw new RuntimeError('Install the companion runtime before starting Kimi Relay.');
     return {
       executable: runtime?.node ?? process.execPath,
-      args: [__filename, command.executable, command.script ?? '', root, overrides.model ?? '', overrides.reasoningEffort ?? ''],
+      args: [__filename, command.executable, command.script ?? '', root, overrides.model ?? '', overrides.reasoningEffort ?? '',
+        ...(staged ? ['stage'] : [])],
     };
   }
 
@@ -133,12 +151,35 @@ function isolatedEnvironment(home: string, model: string, effort: string): NodeJ
   };
 }
 
+async function boundStage(workspace: string, record: Record<string, unknown>, jobId: string) {
+  const stageId = relayJobIdentifier(record.stage_id);
+  if (process.platform !== 'win32' || !stageId) throw new RuntimeError('Kimi Relay requires an owned Windows stage.');
+  const stage = await new StagedRelayWorkspaces().workerScope(workspace, stageId, jobId);
+  if (relative(stage.directory, await canonicalDirectory(process.cwd())) !== '') {
+    throw new RuntimeError('Kimi Relay did not start in the linked stage.');
+  }
+  return stage;
+}
+
+async function approveStageFile(stage: { directory: string; paths: string[] }, candidate: string): Promise<boolean> {
+  if (!absoluteLocalPath(candidate)) return false;
+  const path = relative(stage.directory, candidate).split(sep).join('/');
+  if (!stage.paths.includes(path)) return false;
+  if (relative(stage.directory, await canonicalDirectory(stage.directory)) !== '') return false;
+  // Validate the parent even for an allowed file that has not been created yet.
+  await scopedTarget(stage.directory, path);
+  await readScopedFile(stage.directory, path, { requireSingleLink: true });
+  return true;
+}
+
 async function runWorker(args: string[]): Promise<void> {
-  const [executable, script, workingDirectory, model = '', effort = ''] = args;
+  const [executable, script, workingDirectory, model = '', effort = '', mode] = args;
   const jobId = relayJobIdentifier(process.env.AGENTDECK_RELAY_JOB_ID);
   const adapter = new KimiRelayAdapter();
   if (!jobId || !adapter.isEnabled() || !executable || !absoluteLocalPath(executable) || !workingDirectory ||
-      (script && !absoluteLocalPath(script))) throw new RuntimeError('Invalid Kimi Relay worker invocation.');
+      (script && !absoluteLocalPath(script)) || (mode !== undefined && mode !== 'stage')) {
+    throw new RuntimeError('Invalid Kimi Relay worker invocation.');
+  }
   await requireUnmanagedKimi();
   const workspace = await canonicalDirectory(workingDirectory);
   const directory = await jobDirectory(workspace, [...relayRunParts, jobId], false);
@@ -153,8 +194,15 @@ async function runWorker(args: string[]): Promise<void> {
     await requireIsolatedWorkspace(workspace, privateWorkspace);
     await writeAtomically(join(directory, scratchMarker), basename(scratch), { createOnly: true });
     await mkdir(home, { mode: 0o700 });
+    const stage = mode === 'stage' ? await boundStage(workspace, record, jobId) : undefined;
+    if (stage) {
+      // Manual mode asks before edits and writes. Make reads pass through the same file check.
+      await writeFile(join(home, 'config.toml'), '[[permission.rules]]\ndecision = "ask"\npattern = "Read"\n',
+        { flag: 'wx', mode: 0o600 });
+    }
+    const requestedWorkspace = stage?.directory ?? workspace;
     const agents = await jobDirectory(home, ['agents'], true);
-    await writeFile(join(agents, `${profile}.md`), profileText, { flag: 'wx', mode: 0o600 });
+    await writeFile(join(agents, `${profile}.md`), stage ? writeProfileText : profileText, { flag: 'wx', mode: 0o600 });
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const chunk of process.stdin) {
@@ -164,10 +212,10 @@ async function runWorker(args: string[]): Promise<void> {
       chunks.push(chunk);
     }
     const input = Buffer.concat(chunks).toString('utf8');
-    const framed = `Requested workspace: ${workspace}\n\n${input}`;
+    const framed = `Requested workspace: ${requestedWorkspace}\n\n${input}`;
     if (Buffer.byteLength(framed) > maxRelayPromptBytes) throw new RuntimeError('Kimi Relay input exceeds the supported size.');
     const answer = await new KimiKap().consult(script ? process.execPath : executable, script ? [script] : [], privateWorkspace,
-      isolatedEnvironment(home, model, effort), profile, framed);
+      isolatedEnvironment(home, model, effort), profile, framed, stage && (path => approveStageFile(stage, path)));
     process.stdout.write(sanitizeWorkerOutput(answer));
   } finally {
     await rmdir(scratch).catch(() => undefined);
