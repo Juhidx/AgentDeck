@@ -107,7 +107,8 @@ test('Copilot durable consults frame stdin, enforce the byte cap, and return a b
     '--disable-mcp-server', 'agy', '--disable-mcp-server', 'codex', '--disable-mcp-server', 'claude',
     '--disable-mcp-server', 'copilot', '--disable-mcp-server', 'kimi', '--additional-mcp-config',
     JSON.stringify({ mcpServers: { 'agentdeck-notify': {
-      type: 'local', command: install.node, args: [launcher, 'relay-copilot-notify', root], tools: ['notify'],
+      type: 'local', command: install.node,
+      args: [await realpath(launcher), 'relay-copilot-notify', await realpath(root)], tools: ['notify'],
     } } }), '--allow-tool=agentdeck-notify(notify)', '--model', 'auto', '--reasoning-effort', 'high']);
   const reply = id => invocation.replies.find(response => response.id === id);
   assert.deepEqual(reply(2).result.tools.map(tool => tool.name), ['notify']);
@@ -128,7 +129,8 @@ test('Copilot durable consults frame stdin, enforce the byte cap, and return a b
   const request = { prompt: 'fixture hold', idempotency_key: 'wait-fixture' };
   const { job_id: pending } = await start.run(request);
   const controller = new AbortController();
-  const waiting = assert.rejects(consult.run(request, controller.signal), { name: 'AbortError' });
+  const waiting = assert.rejects(consult.run({ ...request, working_directory: root + sep }, controller.signal),
+    { name: 'AbortError' });
   try {
     await eventually(() => readFile(join(root, 'ready'), 'utf8').catch(() => undefined));
     controller.abort();

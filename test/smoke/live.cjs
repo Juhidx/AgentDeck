@@ -163,8 +163,12 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     assert.equal(await readFile(join(durableRunDir, 'stop'), 'utf8'), '');
     const cancelling = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.status === 'cancelling'));
     assert.equal(cancelling.canCancel, undefined);
-    await writeFile(relayMetadataPath, JSON.stringify({ ...relayMetadata, status: 'failed', finished_at: Date.now(),
-      runner: { pid: process.pid }, quiescence: { state: 'unknown' } }));
+    const failedMetadata = { ...relayMetadata, status: 'failed', finished_at: Date.now(),
+      runner: { pid: process.pid }, quiescence: { state: 'unknown' } };
+    await writeFile(relayMetadataPath, JSON.stringify(failedMetadata));
+    const workerless = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.status === 'failed'));
+    assert.equal(workerless.recoverId, undefined);
+    await writeFile(relayMetadataPath, JSON.stringify({ ...failedMetadata, worker: { pid: process.pid } }));
     const failed = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.recoverId));
     assert.equal(failed.reviewId, undefined);
     api.sendRequest({ type: 'relay:recover', jobId: relayId, recoverId: failed.recoverId });
