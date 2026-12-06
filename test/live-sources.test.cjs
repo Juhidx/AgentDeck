@@ -70,12 +70,15 @@ test('Relay panel refuses old actions when the Fleet pointer moves after the car
   const jobs = join(env.FLEET_DIR, 'jobs');
   await mkdir(jobs, { recursive: true });
   const pointer = join(jobs, `${jobId}.json`);
-  const publish = async label => {
+  const publish = async (label, status = 'running') => {
     const workdir = join(home, label, 'Fixture workspace');
     const durableRunDir = join(workdir, '.worker-state', 'durable-jobs', 'runs', jobId);
     await mkdir(durableRunDir, { recursive: true });
     await writeFile(join(durableRunDir, 'meta.json'), JSON.stringify({
-      id: jobId, owner: 'agentdeck-relay-v1', agent: 'codex', status: 'running', created_at: clock.now(),
+      id: jobId, owner: 'agentdeck-relay-v1', agent: 'codex', status, created_at: clock.now(),
+      ...(status === 'failed' && {
+        finished_at: clock.now(), runner: { pid: process.pid }, quiescence: { state: 'unknown' },
+      }),
     }));
     await writeFile(pointer, JSON.stringify({ jobId, workdir, durableRunDir }));
     return join(durableRunDir, 'stop');
@@ -85,6 +88,7 @@ test('Relay panel refuses old actions when the Fleet pointer moves after the car
   panel.setVisible(true);
   const first = await eventually(() => messages.find(message => message.type === 'relay:update'));
   assert.equal(first.jobs[0].canCancel, true);
+  assert.equal(first.jobs[0].recoverId, undefined);
   assert.doesNotMatch(JSON.stringify(first), /Original|durableRunDir|cancelWorkspace/);
   const { logsId } = first.jobs[0];
   const logsTarget = await panel.relayLogsTarget(jobId, logsId);
@@ -147,6 +151,24 @@ test('Relay panel refuses old actions when the Fleet pointer moves after the car
   assert.equal(target.stageId, stageId);
   await publish('Redirected');
   assert.equal(await panel.relayReviewTarget(jobId, reviewId, 'abandon'), undefined);
+
+  await publish('Failed original', 'failed');
+  await panel.refreshRelayJobs();
+  const { recoverId } = await eventually(() => messages.findLast(message =>
+    message.type === 'relay:update' && message.jobs?.[0]?.recoverId)?.jobs[0]);
+  assert.match(recoverId, /^[0-9a-f]{16}$/);
+  const recover = id => panel.recoverRelayJob(jobId, id, message => messages.push(message));
+  const outcome = () => messages.findLast(message => message.type === 'relay:recoverResult').outcome;
+  await recover(recoverId);
+  assert.equal(outcome(), 'blocked');
+  await publish('Failed replacement', 'failed');
+  await recover(recoverId);
+  assert.equal(outcome(), 'unavailable');
+  const newRecoverId = await eventually(() => {
+    const id = messages.findLast(message => message.type === 'relay:update')?.jobs?.[0]?.recoverId;
+    return id !== recoverId && id;
+  });
+  assert.match(newRecoverId, /^[0-9a-f]{16}$/);
 });
 
 test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook event', async t => {

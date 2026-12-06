@@ -183,6 +183,7 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
       break;
     case 'relay:update':
     case 'relay:cancelResult':
+    case 'relay:recoverResult':
     case 'relay:reviewResult':
     case 'relay:applyResult':
     case 'relay:abandonResult':

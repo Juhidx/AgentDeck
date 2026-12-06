@@ -10,6 +10,12 @@ export const relayStageParts = ['.worker-state', 'agentdeck-workspaces'] as cons
 export const relayStageKind = 'agentdeck-relay-stage';
 export const maxRelayStageManifestBytes = 256 * 1024;
 
+export function recoverableFailureFinishedAt(record: Record<string, unknown>): number | undefined {
+  const { finished_at: finishedAt, status, quiescence } = record;
+  if (status === 'failed' && object(quiescence)?.state === 'unknown' &&
+      typeof finishedAt === 'number' && Number.isSafeInteger(finishedAt) && finishedAt > 0) return finishedAt;
+}
+
 const knownEfforts = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 const readBackoffMs = [20, 40, 80];
 const windowsMetadataContention = new Set(['EPERM', 'EACCES', 'EBUSY']);

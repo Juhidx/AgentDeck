@@ -226,7 +226,9 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
     receipts and nonzero process counts leave the run unchanged. A failed
     job with unknown quiescence can be recovered as `runner_lost` once the
     same stop evidence is verified. Its linked edits can be reviewed or
-    abandoned, and apply stays blocked.
+    abandoned, and apply stays blocked. Verify that the sidebar's Recover
+    Job action uses the current owned job record and rejects a moved Fleet
+    pointer. The webview sends only the job ID and its scoped action ID.
   - Durable job completion/failure routes through the unified Alert Router (`relayJob` category, deduplicated by `(jobId, status)`), and Copilot's best-effort MCP `notify` tool writes sanitized `AgentEvent` records without blocking the worker.
   - Verify the Copilot worker receives a session-only server that exposes only
     `notify`. The endpoint requires an active owned Copilot run, ignores supplied

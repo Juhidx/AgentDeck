@@ -320,8 +320,19 @@ test('Relay renders empty and unavailable states and updates a job card in place
   assert.deepEqual(requests.at(-1), { type: 'relay:apply', jobId: job.jobId, reviewId });
   send({ type: 'relay:applyResult', jobId: job.jobId, outcome: 'review_changed' });
   assert.match(document.getElementById('relay-feedback').textContent, /changed during confirmation/);
+  const recoverId = 'a'.repeat(16);
+  send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'failed', recoverId,
+    quiescence: { state: 'unverified' } }] });
+  const recover = card.querySelector('.relay-recover');
+  recover.click();
+  assert.deepEqual(requests.at(-1), { type: 'relay:recover', jobId: job.jobId, recoverId });
+  assert.equal(recover.getAttribute('aria-disabled'), 'true');
+  send({ type: 'relay:recoverResult', jobId: job.jobId, outcome: 'blocked' });
+  assert.equal(recover.getAttribute('aria-disabled'), 'false');
+  assert.match(document.getElementById('relay-feedback').textContent, /could not verify/);
   send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'runner_lost', reviewId,
     quiescence: { state: 'verified_stopped', scope: 'job_object' } }] });
+  assert.equal(card.querySelector('.relay-recover'), null);
   assert.ok(card.querySelector('.relay-review'));
   assert.equal(card.querySelector('.relay-apply'), null);
   card.querySelector('.relay-abandon').focus();

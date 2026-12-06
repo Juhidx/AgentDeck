@@ -9,7 +9,7 @@ import { errorCode, localDirectory, object, readBoundedFile, RuntimeError } from
 import { fleetDir } from '../paths';
 import { workspaceLabel } from '../project-label';
 import { FileReadCache } from '../read-cache';
-import { maxRelayStageManifestBytes, readRelayMetadata, readRelayOverrides, relayJobOwner, relayStageKind,
+import { maxRelayStageManifestBytes, readRelayMetadata, readRelayOverrides, recoverableFailureFinishedAt, relayJobOwner, relayStageKind,
   relayStageParts } from '../relay-metadata';
 import { activityRetentionMs } from '../stored-event';
 
@@ -49,6 +49,7 @@ interface DurableSnapshot extends FleetSnapshot {
   supervisor?: DurableJobSummary['supervisor'];
   quiescence?: RelayQuiescence | undefined;
   ownedRun?: { workspace: string; directory: string };
+  recoverableFailure?: boolean;
   stageId?: string;
   requestedOverrides?: RelayModelOverrides;
 }
@@ -56,6 +57,7 @@ interface DurableSnapshot extends FleetSnapshot {
 export interface RelayJobEntry {
   summary: DurableJobSummary;
   cancelWorkspace?: string;
+  recoverWorkspace?: string;
   reviewWorkspace?: string;
   abandonWorkspace?: string;
   ownedWorkspace?: string;
@@ -149,6 +151,7 @@ export class FleetJobReader {
         ...(cancelWorkspace && { canCancel: true }),
       },
       ...(cancelWorkspace && { cancelWorkspace }),
+      ...(job.ownedRun && job.recoverableFailure && { recoverWorkspace: job.ownedRun.workspace }),
       ...(stageAction?.kind === 'review' && { reviewWorkspace: stageAction.workspace }),
       ...(stageAction?.kind === 'abandon' && { abandonWorkspace: stageAction.workspace }),
       ...(job.ownedRun && { ownedWorkspace: job.ownedRun.workspace }),
@@ -268,6 +271,7 @@ async function readDurableSnapshot(pointer: Record<string, unknown>, id: string,
     const stageId = relayJobIdentifier(record.stage_id);
     const requestedOverrides = readRelayOverrides(record.requested_overrides);
     return { ...current, ownedRun: { workspace, directory: run }, ...(stageId && { stageId }),
+      recoverableFailure: recoverableFailureFinishedAt(record) !== undefined,
       ...(requestedOverrides && { requestedOverrides }) };
   }
   const legacy = jobs && durableSnapshot(await readMetadata(join(jobs, `${id}.json`)), id, workdir);

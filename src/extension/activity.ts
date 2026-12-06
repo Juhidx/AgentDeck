@@ -11,7 +11,8 @@ import { FleetJobReader } from '../runtime/sources/fleet';
 import { AntigravityQuotaSnapshot, ClaudeQuotaSnapshot, CodexQuotaSnapshot } from '../shared/quotas';
 import { liveWorkerTree } from '../shared/live-tree';
 import type { RelayProvider } from '../shared/relay';
-import { ActivityMessage, LiveDismissRequest, LiveRow, RelayCancelResult, RelayJobsUpdate, SidebarTab } from '../shared/rpc';
+import { ActivityMessage, LiveDismissRequest, LiveRow, RelayCancelResult, RelayJobsUpdate, RelayRecoverResult,
+  SidebarTab } from '../shared/rpc';
 import { dismissibleAt, LiveSession } from '../shared/sessions';
 import { errorFeedback } from './ui-feedback';
 
@@ -20,6 +21,7 @@ const systemClock = { now: Date.now, set: setTimeout, clear: clearTimeout };
 interface RelayActionTarget {
   actionId: string;
   logsId: string;
+  recoverId?: string;
   workspace: string;
   provider: RelayProvider;
   startedAt: string;
@@ -42,6 +44,7 @@ export class ActivityPanel {
   private relayStamp: string | undefined;
   private relayTargets = new Map<string, RelayActionTarget>();
   private readonly pendingRelayCancels = new Set<string>();
+  private readonly pendingRelayRecoveries = new Set<string>();
   private supplemental: Pick<SupplementalSessionReader, 'read'> | undefined;
   private nextSupplementalRead = 0;
   private supplementalRows: LiveSession[] = [];
@@ -214,6 +217,33 @@ export class ActivityPanel {
     }
   }
 
+  async recoverRelayJob(jobId: string, recoverId: string, reply: (message: RelayRecoverResult) => void): Promise<void> {
+    if (this.pendingRelayRecoveries.has(jobId)) return;
+    const target = this.relayTargets.get(jobId);
+    if (!this.watching || !this.showingRelay || target?.recoverId !== recoverId) {
+      reply({ type: 'relay:recoverResult', jobId, outcome: 'unavailable' });
+      return;
+    }
+
+    this.pendingRelayRecoveries.add(jobId);
+    let outcome: RelayRecoverResult['outcome'] = 'unavailable';
+    try {
+      const { workspace, provider, startedAt } = target;
+      const [current] = await this.fleet.readRelayEntries({ jobId, workspace, provider });
+      if (current?.recoverWorkspace === workspace && current.summary.startedAt === startedAt &&
+          this.relayTargets.get(jobId)?.recoverId === recoverId) {
+        const result = await this.relay.recover(workspace, jobId, provider);
+        if (result.outcome !== 'unchanged') outcome = result.outcome;
+      }
+    } catch {
+      outcome = 'failed';
+    } finally {
+      this.pendingRelayRecoveries.delete(jobId);
+    }
+    reply({ type: 'relay:recoverResult', jobId, outcome });
+    await this.refreshRelayJobs();
+  }
+
   async refreshRelayJobs(): Promise<void> {
     if (this.showingRelay) await this.poll();
   }
@@ -268,7 +298,8 @@ export class ActivityPanel {
     const entries = await this.fleet.readRelayEntries({ includeLogSizes: true }).catch(() => undefined);
     if (!this.watching || !this.showingRelay) return;
     const targets = new Map<string, RelayActionTarget>();
-    const jobs = entries?.map(({ summary, ownedWorkspace: workspace, cancelWorkspace, reviewWorkspace, abandonWorkspace, logSizes }) => {
+    const jobs = entries?.map(({ summary, ownedWorkspace: workspace, cancelWorkspace, recoverWorkspace,
+      reviewWorkspace, abandonWorkspace, logSizes }) => {
       if (!workspace) return summary;
       const { jobId, provider, startedAt } = summary;
       const stageId = reviewWorkspace || abandonWorkspace ? summary.stageId : undefined;
@@ -276,9 +307,12 @@ export class ActivityPanel {
       const sameJob = previous?.workspace === workspace && previous.startedAt === startedAt && previous.provider === provider;
       const logsId = sameJob ? previous.logsId : randomBytes(8).toString('hex');
       const actionId = sameJob && previous.stageId === stageId ? previous.actionId : randomBytes(8).toString('hex');
-      targets.set(jobId, { actionId, logsId, workspace, provider, startedAt, ...(stageId && { stageId }) });
+      const previousRecoverId = sameJob ? previous.recoverId : undefined;
+      const recoverId = recoverWorkspace ? previousRecoverId ?? randomBytes(8).toString('hex') : undefined;
+      targets.set(jobId, { actionId, logsId, workspace, provider, startedAt, ...(stageId && { stageId }),
+        ...(recoverId && { recoverId }) });
       return { ...summary, logsId, ...(logSizes && { logSizes }),
-        ...(stageId && { reviewId: actionId }), ...(cancelWorkspace && { cancelId: actionId }) };
+        ...(stageId && { reviewId: actionId }), ...(cancelWorkspace && { cancelId: actionId }), ...(recoverId && { recoverId }) };
     });
     this.relayTargets = targets;
     const update: RelayJobsUpdate = jobs

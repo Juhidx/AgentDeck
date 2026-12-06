@@ -103,6 +103,9 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       case 'relay:cancel':
         void this.activity.cancelRelayJob(request.jobId, request.cancelId, reply => this.post(reply, view));
         break;
+      case 'relay:recover':
+        void this.activity.recoverRelayJob(request.jobId, request.recoverId, reply => this.post(reply, view));
+        break;
       case 'relay:logs':
         void this.relayLogs.open(() => this.activity.relayLogsTarget(request.jobId, request.logsId))
           .then(outcome => this.post({ type: 'relay:logsResult', jobId: request.jobId, outcome }, view));

@@ -40,6 +40,7 @@ export type WebviewToExtension =
   | { type: 'tab:select'; tab: SidebarTab }
   | { type: 'alerts:saveSettings'; settings: Partial<AlertSettings> }
   | { type: 'relay:cancel'; jobId: string; cancelId: string }
+  | { type: 'relay:recover'; jobId: string; recoverId: string }
   | { type: 'relay:logs'; jobId: string; logsId: string }
   | { type: 'relay:review' | 'relay:apply' | 'relay:abandon'; jobId: string; reviewId: string }
   | LiveDismissRequest
@@ -65,6 +66,7 @@ export type ActivityMessage =
 
 export type RelaySidebarJob = DurableJobSummary & {
   cancelId?: string;
+  recoverId?: string;
   reviewId?: string;
   logsId?: string;
   logSizes?: { stream: RelayLogStream; bytes: number }[];
@@ -78,6 +80,12 @@ export interface RelayCancelResult {
   type: 'relay:cancelResult';
   jobId: string;
   outcome: 'requested' | 'unavailable' | 'failed';
+}
+
+export interface RelayRecoverResult {
+  type: 'relay:recoverResult';
+  jobId: string;
+  outcome: 'recovered' | 'blocked' | 'unavailable' | 'failed';
 }
 
 export interface RelayLogsResult {
@@ -130,6 +138,7 @@ export type ExtensionToWebview =
   | ActivityMessage
   | RelayJobsUpdate
   | RelayCancelResult
+  | RelayRecoverResult
   | RelayReviewResult
   | RelayApplyResult
   | RelayAbandonResult
@@ -156,6 +165,12 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
       const jobId = relayJobIdentifier(value.jobId);
       const cancelId = relayJobIdentifier(value.cancelId);
       if (jobId && cancelId && Object.keys(value).length === 3) return { type: value.type, jobId, cancelId };
+      return;
+    }
+    case 'relay:recover': {
+      const jobId = relayJobIdentifier(value.jobId);
+      const recoverId = relayJobIdentifier(value.recoverId);
+      if (jobId && recoverId && Object.keys(value).length === 3) return { type: value.type, jobId, recoverId };
       return;
     }
     case 'relay:logs': {

@@ -163,6 +163,14 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     assert.equal(await readFile(join(durableRunDir, 'stop'), 'utf8'), '');
     const cancelling = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.status === 'cancelling'));
     assert.equal(cancelling.canCancel, undefined);
+    await writeFile(relayMetadataPath, JSON.stringify({ ...relayMetadata, status: 'failed', finished_at: Date.now(),
+      runner: { pid: process.pid }, quiescence: { state: 'unknown' } }));
+    const failed = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.recoverId));
+    assert.equal(failed.reviewId, undefined);
+    api.sendRequest({ type: 'relay:recover', jobId: relayId, recoverId: failed.recoverId });
+    const recovery = await eventually(() => messages.findLast(message =>
+      message.type === 'relay:recoverResult' && message.jobId === relayId));
+    assert.equal(recovery.outcome, 'blocked', 'Recovery must reject a live runner');
     await writeFile(relayMetadataPath, JSON.stringify({ ...relayMetadata, status: 'cancelled', finished_at: Date.now(),
       quiescence: { state: 'verified_stopped', containment: 'windows_job_object_no_breakaway', scope: 'job_object' } }));
     const stopped = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.status === 'cancelled'));

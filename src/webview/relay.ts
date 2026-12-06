@@ -1,7 +1,7 @@
 import { PROVIDER_CATALOG } from '../shared/providers.js';
 import type { DurableJobSummary, RelayJobStatus, RelayQuiescence } from '../shared/relay.js';
 import type { RelayAbandonResult, RelayApplyResult, RelayCancelResult, RelayJobsUpdate, RelayLogsResult, RelayReviewResult,
-  RelaySidebarJob, WebviewToExtension } from '../shared/rpc.js';
+  RelayRecoverResult, RelaySidebarJob, WebviewToExtension } from '../shared/rpc.js';
 import { durationLabel, element, type PostMessage } from './dom.js';
 import { keyed, patch } from './patch.js';
 
@@ -45,6 +45,13 @@ const logMessages: Record<RelayLogsResult['outcome'], string> = {
   unavailable: 'This Relay job is unavailable to inspect.', failed: 'Could not open the Relay logs.',
 };
 
+const recoveryMessages: Record<RelayRecoverResult['outcome'], string> = {
+  recovered: 'Relay job recovered.',
+  blocked: 'Relay could not verify that the runner and worker stopped.',
+  unavailable: 'This Relay job is unavailable to recover.',
+  failed: 'Could not recover the Relay job.',
+};
+
 export class RelayPanel {
   private readonly feedback = element('relay-feedback', HTMLElement);
   private readonly list = element('relay-jobs', HTMLElement);
@@ -76,11 +83,15 @@ export class RelayPanel {
     this.durationTimer = undefined;
   }
 
-  handle(message: RelayJobsUpdate | RelayCancelResult | RelayReviewResult | RelayApplyResult | RelayAbandonResult | RelayLogsResult): void {
+  handle(message: RelayJobsUpdate | RelayCancelResult | RelayRecoverResult | RelayReviewResult |
+    RelayApplyResult | RelayAbandonResult | RelayLogsResult): void {
     if (message.type === 'relay:cancelResult') {
       if (!this.pending.delete(message.jobId)) return;
       this.feedback.textContent = message.outcome === 'requested' ? 'Cancellation requested.' :
         message.outcome === 'failed' ? 'Could not request cancellation.' : 'This Relay job is no longer available to cancel.';
+    } else if (message.type === 'relay:recoverResult') {
+      if (!this.pending.delete(message.jobId)) return;
+      this.feedback.textContent = recoveryMessages[message.outcome];
     } else if (message.type === 'relay:reviewResult') {
       if (!this.pending.delete(message.jobId)) return;
       this.feedback.textContent = reviewMessages[message.outcome];
@@ -109,7 +120,7 @@ export class RelayPanel {
     const now = Date.now();
     patch(this.list, this.jobs.map(job => {
       const card = renderJob(job, now);
-      const { cancelId, reviewId, logsId, logSizes } = job;
+      const { cancelId, recoverId, reviewId, logsId, logSizes } = job;
       const actions = document.createElement('div');
       actions.className = 'relay-actions';
       if (logSizes?.length) {
@@ -123,6 +134,9 @@ export class RelayPanel {
       }
       if (cancelId) {
         actions.append(this.actionButton(job, 'Cancel', { type: 'relay:cancel', jobId: job.jobId, cancelId }));
+      }
+      if (recoverId) {
+        actions.append(this.actionButton(job, 'Recover Job', { type: 'relay:recover', jobId: job.jobId, recoverId }));
       }
       if (reviewId) {
         if (job.quiescence?.state === 'verified_stopped' && job.quiescence.scope === 'job_object') {
@@ -143,7 +157,8 @@ export class RelayPanel {
   }
 
   private actionButton(job: RelaySidebarJob, label: string,
-    action: Extract<WebviewToExtension, { type: 'relay:cancel' | 'relay:review' | 'relay:apply' | 'relay:abandon' | 'relay:logs' }>) {
+    action: Extract<WebviewToExtension, { type: 'relay:cancel' | 'relay:recover' | 'relay:review' |
+      'relay:apply' | 'relay:abandon' | 'relay:logs' }>) {
     const button = document.createElement('button');
     button.type = 'button';
     const actionClass = action.type.replace(':', '-');

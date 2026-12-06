@@ -104,6 +104,7 @@ The tables below describe the target sidebar contract for later milestones.
 | `accounts:patchPolicy` | `{ provider, settings: AutoSwitchSettings }` | Save auto-switch opt-in, quota thresholds, and lock duration. |
 | `relay:logs` | `{ jobId, logsId }` | Open the bounded log snapshot for the job. |
 | `relay:cancel` | `{ jobId, cancelId }` | Request cancellation of the job. |
+| `relay:recover` | `{ jobId, recoverId }` | Recheck stop evidence for a failed AgentDeck job whose worker exit was unverified. |
 | `relay:review`, `relay:apply`, `relay:abandon` | `{ jobId, reviewId }` | Review, apply, or abandon the linked stage. |
 
 ---

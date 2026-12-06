@@ -17,7 +17,7 @@ import { installedRuntime, launcherPath } from '../install';
 import { LockBusyError, withFileLock } from '../locks';
 import { agentDeckHome, fleetDir } from '../paths';
 import { windowsProcessStartedAt } from '../processes';
-import { readRelayOverrides, relayJobOwner, relayRunParts } from '../relay-metadata';
+import { readRelayOverrides, recoverableFailureFinishedAt, relayJobOwner, relayRunParts } from '../relay-metadata';
 import { formatWorkerOutput } from './job-output';
 import type { ProcessSupervisor, WorkerActivity, WorkerExitProof, WorkerResult } from './process-supervisor';
 import type { RelayProviderAdapter } from './providers/adapter';
@@ -206,10 +206,8 @@ export class DurableRelayJobs {
     return withFileLock<RecoveryResult>(join(directory, 'runner.lock'), async () => {
       const job = await readOwnedRun(directory, jobId, provider);
       const report = object(job.quiescence);
-      const { finished_at: finishedAt } = job;
-      const failedWithoutStopProof = job.status === 'failed' && report?.state === 'unknown' &&
-        typeof finishedAt === 'number' && Number.isSafeInteger(finishedAt) && finishedAt > 0;
-      if (job.status !== 'queued' && job.status !== 'running' && !failedWithoutStopProof) {
+      const failedAt = recoverableFailureFinishedAt(job);
+      if (job.status !== 'queued' && job.status !== 'running' && failedAt === undefined) {
         return { job_id: jobId, outcome: 'unchanged' };
       }
       let proof: WorkerExitProof | { scope: 'not_launched' };
@@ -223,7 +221,7 @@ export class DurableRelayJobs {
         // A failed runner can publish unknown quiescence without a containment label
         // even though it recorded the worker identity needed to verify the receipt.
         const containmentMatches = report?.containment === this.supervisor.exitProof.containment ||
-          (failedWithoutStopProof && report?.containment === undefined);
+          (failedAt !== undefined && report?.containment === undefined);
         const workerExit = containmentMatches &&
           await this.supervisor.verifyWorkerExit({ directory, jobId, worker: object(job.worker) });
         if (!workerExit) return { job_id: jobId, outcome: 'blocked', reason: 'worker_exit_unverified' };
@@ -235,7 +233,7 @@ export class DurableRelayJobs {
       });
       await this.adapters.get(provider)?.cleanupRun?.(directory, jobId);
       await writeAtomically(join(directory, 'meta.json'), json({
-        ...job, status: 'runner_lost', finished_at: failedWithoutStopProof ? finishedAt : Date.now(),
+        ...job, status: 'runner_lost', finished_at: failedAt ?? Date.now(),
         quiescence: { state: 'verified_stopped', ...proof },
       }));
       return { job_id: jobId, outcome: 'recovered', scope: proof.scope };
