@@ -24,7 +24,8 @@ export class CopilotNotifyTool implements RelayMcpTool {
       properties: {
         kind: { type: 'string', enum: kinds },
         summary: { type: 'string', maxLength: 500, description: 'Optional summary, ignored by AgentDeck.' },
-        sessionId: { type: 'string', maxLength: 200, description: 'Optional provider session ID, ignored by AgentDeck.' },
+        sessionId: { type: 'string', minLength: 1, maxLength: 200, pattern: '^[a-zA-Z0-9_.:-]+$',
+          description: 'Optional provider session ID, ignored by AgentDeck.' },
       },
       required: ['kind'],
       additionalProperties: false,

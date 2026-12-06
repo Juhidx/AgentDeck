@@ -8,7 +8,9 @@ const { test } = require('node:test');
 const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
 const { installRuntime } = require('../dist/runtime/install');
 const { withFileLock } = require('../dist/runtime/locks');
+const { DurableRelayJobs } = require('../dist/runtime/relay/durable-jobs');
 const { PosixWorkerSupervisor } = require('../dist/runtime/relay/posix-worker');
+const { RelayAdapterRegistry } = require('../dist/runtime/relay/providers/registry');
 const { StagedRelayWorkspaces } = require('../dist/runtime/relay/staged-workspaces');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
 const { createTempHomes, eventually, preloadLauncher, runCli } = require('./helpers/fixture.cjs');
@@ -22,6 +24,54 @@ function recoverAfterRunnerExit(recover) {
     return reason === 'runner_exit_unverified' || reason === 'runner_lock_held' ? undefined : result;
   }, { attempts: 20, interval: 50, message: 'Fixture runner PID remained in use.' });
 }
+
+test('Relay publishes completion and recovery when the provider cannot clean up', async t => {
+  const { env, root } = await createTempHomes(t, 'AgentDeck Relay cleanup failure ');
+  const workspace = await realpath(root);
+  const jobId = 'c0d0e0f0a0b0c0d0';
+  const directory = join(workspace, '.worker-state', 'durable-jobs', 'runs', jobId);
+  const meta = join(directory, 'meta.json');
+  const token = randomUUID();
+  const now = Date.now();
+  await mkdir(directory, { recursive: true });
+  const queued = { id: jobId, agent: 'kimi', owner: 'agentdeck-relay-v1', status: 'queued', created_at: now,
+    worker_launch: 'pending' };
+  await writeFile(meta, JSON.stringify(queued));
+  await writeFile(join(directory, 'launch.json'), JSON.stringify({
+    executable: process.execPath, args: [], timeoutSeconds: 0, provider: 'kimi', token, createdAt: now,
+  }));
+  const proof = { containment: 'posix_process_group', scope: 'process_group' };
+  const supervisor = {
+    exitProof: proof, supportsStagedWrites: false,
+    async run() {
+      await writeFile(join(directory, 'stdout.log'), 'fixture answer');
+      return { status: 'completed', quiescence: 'verified_stopped', containment: proof.containment };
+    },
+  };
+  let attempts = 0;
+  const adapter = {
+    provider: 'kimi',
+    completedAnswer: stdout => stdout,
+    async cleanupRun() {
+      attempts++;
+      throw new Error('private cleanup failure');
+    },
+  };
+  const jobs = new DurableRelayJobs(env.AGENTDECK_HOME, env.FLEET_DIR, env, supervisor, undefined,
+    new RelayAdapterRegistry([adapter]));
+  await jobs.run(workspace, jobId, token);
+  assert.equal(JSON.parse(await readFile(meta, 'utf8')).status, 'completed');
+  assert.equal((await jobs.readOutput(workspace, jobId, 'kimi')).output, 'fixture answer');
+  const log = await readFile(join(directory, 'runner.log'), 'utf8');
+  assert.match(log, /cleanup_failed/);
+  assert.doesNotMatch(log, /private cleanup failure/);
+
+  await writeFile(meta, JSON.stringify(queued));
+  assert.deepEqual(await jobs.recover(workspace, jobId, 'kimi'),
+    { job_id: jobId, outcome: 'recovered', scope: 'not_launched' });
+  assert.equal(JSON.parse(await readFile(meta, 'utf8')).status, 'runner_lost');
+  assert.equal(attempts, 2);
+});
 
 test('Relay recovery changes only an owned run with a confirmed dead runner and absent worker group', async t => {
   const { env, root } = await createTempHomes(t, 'AgentDeck recovery ');
@@ -218,6 +268,21 @@ test('Windows Relay recovery requires a matching native receipt and releases a f
     assert.equal((await stages.apply(workspace, stage.stage_id)).reason, 'runner_lost');
     assert.equal((await stages.abandon(workspace, stage.stage_id)).status, 'abandoned');
     assert.equal(await readFile(original, 'utf8'), 'original');
+  });
+
+test('POSIX worker launch failures distinguish verified pre-spawn errors from active workers',
+  { skip: process.platform === 'win32' }, async t => {
+    const { env, root } = await createTempHomes(t);
+    const request = {
+      jobId: 'd'.repeat(16), token: 'fixture-token', executable: join(root, 'missing-executable'),
+      args: [], workspace: root, directory: root, env, timeoutSeconds: 0,
+    };
+    const supervisor = new PosixWorkerSupervisor();
+    const expected = { status: 'failed', quiescence: 'verified_stopped', noWorker: { kind: 'not_spawned' } };
+    const heartbeat = () => assert.fail('A worker that never spawned cannot send a heartbeat.');
+    assert.deepEqual(await supervisor.run(request, heartbeat), expected);
+    await writeFile(join(root, 'stdin'), '');
+    assert.deepEqual(await supervisor.run(request, heartbeat), expected);
   });
 
 test('POSIX teardown rechecks a transient permissions response before declaring the group stopped',

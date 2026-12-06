@@ -70,14 +70,14 @@ test('Relay panel refuses old actions when the Fleet pointer moves after the car
   const jobs = join(env.FLEET_DIR, 'jobs');
   await mkdir(jobs, { recursive: true });
   const pointer = join(jobs, `${jobId}.json`);
-  const publish = async (label, status = 'running') => {
+  const publish = async (label, status = 'running', worker) => {
     const workdir = join(home, label, 'Fixture workspace');
     const durableRunDir = join(workdir, '.worker-state', 'durable-jobs', 'runs', jobId);
     await mkdir(durableRunDir, { recursive: true });
     await writeFile(join(durableRunDir, 'meta.json'), JSON.stringify({
       id: jobId, owner: 'agentdeck-relay-v1', agent: 'codex', status, created_at: clock.now(),
       ...(status === 'failed' && {
-        finished_at: clock.now(), runner: { pid: process.pid }, quiescence: { state: 'unknown' },
+        finished_at: clock.now(), runner: { pid: process.pid }, worker, quiescence: { state: 'unknown' },
       }),
     }));
     await writeFile(pointer, JSON.stringify({ jobId, workdir, durableRunDir }));
@@ -152,7 +152,13 @@ test('Relay panel refuses old actions when the Fleet pointer moves after the car
   await publish('Redirected');
   assert.equal(await panel.relayReviewTarget(jobId, reviewId, 'abandon'), undefined);
 
-  await publish('Failed original', 'failed');
+  await publish('Failed before worker launch', 'failed');
+  await panel.refreshRelayJobs();
+  const workerless = messages.findLast(message => message.type === 'relay:update').jobs[0];
+  assert.equal(workerless.status, 'failed');
+  assert.equal(workerless.recoverId, undefined);
+  const worker = { pid: process.pid };
+  await publish('Failed original', 'failed', worker);
   await panel.refreshRelayJobs();
   const { recoverId } = await eventually(() => messages.findLast(message =>
     message.type === 'relay:update' && message.jobs?.[0]?.recoverId)?.jobs[0]);
@@ -161,7 +167,7 @@ test('Relay panel refuses old actions when the Fleet pointer moves after the car
   const outcome = () => messages.findLast(message => message.type === 'relay:recoverResult').outcome;
   await recover(recoverId);
   assert.equal(outcome(), 'blocked');
-  await publish('Failed replacement', 'failed');
+  await publish('Failed replacement', 'failed', worker);
   await recover(recoverId);
   assert.equal(outcome(), 'unavailable');
   const newRecoverId = await eventually(() => {

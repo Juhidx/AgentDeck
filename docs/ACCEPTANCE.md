@@ -284,7 +284,7 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   registrations remain intact.
 - **Hook Latency Check**: Benchmark hook dispatcher (`codex`, `claude`, `cursor`, `kimi`, `antigravity` beat events) on Windows & POSIX targeting `<150ms` median.
 - **Release Reliability Check**: Verify corrupt derived JSON quarantine & graceful recovery (`{file}.corrupt-{epochMs}` capped at 3), bounded external timeouts & exponential backoff on failing endpoints, deterministic `Disposable` teardown of timers/watchers/workers, zero unhandled promise rejections, and redacted `agentDeck.showDiagnostics` report.
-- **CI Pipeline**: Runs clean `npm run typecheck`, `npm test`, `npm run package:vsix`, `npm run package:runtime`, and asserts `LICENSE`, `THIRD-PARTY-NOTICES.md`, and `dist/runtime/vendor/smol-toml/LICENSE` exist in repo, VSIX, runtime tarball, and staged `~/.agentdeck/runtime/releases/{sha256}/`.
+- **CI Pipeline**: Runs clean `npm run typecheck`, `npm test`, `npm run package:vsix`, `npm run package:runtime`, and verifies the archives contain the project license, third-party notices, vendored parser licenses, and the Windows supervisor source and license. These files also ship in each staged `~/.agentdeck/runtime/releases/{sha256}/`.
 - **End-to-End Smoke**:
   - Verify desktop notification & window-reset alert delivery with **VS Code completely closed**.
   - Verify VSIX upgrade atomically updates runtime behind `launcher.cjs` without altering any provider hook file.

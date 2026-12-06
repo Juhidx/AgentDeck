@@ -230,7 +230,13 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
   - Running: `Cancel`. The Cancel button is available for owned
     AgentDeck jobs. After the request is recorded, show `Cancelling` until
     the runner publishes the outcome.
-  - `quiescence.state === 'verified_stopped'` with staged writes: `Review Diff`, `Apply Changes`, `Abandon`.
+  - An owned failed run with a recorded worker and unverified exit offers
+    `Recover Job` to recheck stop evidence.
+  - Completed or failed stages with verified worker exit offer `Review Diff`,
+    `Apply Changes`, and `Abandon` when the staged scope is valid. A
+    `runner_lost` stage can be reviewed and abandoned after verified worker
+    exit. A stage with verified pre-launch failure offers `Abandon` once the
+    runtime confirms no worker started.
 
 ### 5.7 Unified Status Bar & Rich Markdown Hover Tooltip
 - **Primary Status Bar Item (`agentDeck.quotas`)**:

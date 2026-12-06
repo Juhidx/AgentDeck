@@ -211,7 +211,7 @@ export class StagedRelayWorkspaces {
   async apply(workspace: string, stageId: string, deleteFiles: readonly string[] = [],
     approval?: { jobId?: string; reviewRevision: string }) {
     const deletes = deleteFiles.length ? normalizeStageScope(deleteFiles) : [];
-    return this.withLinkedStage(workspace, stageId, { waitMs: 0, verifyOwnerIdentity: false }, async ({ root, store, directory, id, files, jobStatus }) => {
+    return this.withLinkedStage(workspace, stageId, { ...lockOptions, waitMs: 0 }, async ({ root, store, directory, id, files, jobStatus }) => {
       if (jobStatus === 'runner_lost') return { status: 'blocked', reason: 'runner_lost' };
       if (deletes.some(path => !files.some(file => file.path === path))) {
         return { status: 'blocked', reason: 'deletion_outside_scope' };

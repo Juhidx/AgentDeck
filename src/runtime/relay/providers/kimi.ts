@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, realpath, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, mkdtemp, realpath, rm, rmdir, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { relayJobIdentifier } from '../../../shared/events';
@@ -6,7 +6,7 @@ import { maxRelayPromptBytes, relayModelPattern, type RelayModelOverrides } from
 import { recursiveCleanup } from '../../artifact-cleanup';
 import { findExecutable, pathDirectories } from '../../executables';
 import { errorCode, readBoundedFile, RuntimeError, unlinkWithRetry, writeAtomically } from '../../files';
-import { installedRuntime } from '../../install';
+import { installedRuntime, launcherPath } from '../../install';
 import { relayRunParts } from '../../relay-metadata';
 import { sanitizeWorkerOutput } from '../job-output';
 import { readOwnedRun } from '../run-record';
@@ -38,10 +38,13 @@ const modelVariables = [
 const stateName = 'kimi-private';
 const scratchMarker = 'kimi-scratch';
 const scratchPrefix = (jobId: string) => `AgentDeck Kimi ${jobId}-`;
+export const kimiWorkerCommand = 'relay-kimi-worker';
 
 export class KimiRelayAdapter extends RelayProviderAdapter {
   readonly provider = 'kimi';
   readonly reasoningEfforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+
+  constructor(private readonly resolveCommand = kimiCommand) { super(); }
 
   override isEnabled(): boolean {
     return relayModelPattern.test(process.env.KIMI_MODEL_NAME ?? '') && !!process.env.KIMI_MODEL_API_KEY?.trim();
@@ -60,13 +63,16 @@ export class KimiRelayAdapter extends RelayProviderAdapter {
   private async prepareCommand(overrides: RelayModelOverrides, root: string, staged: boolean) {
     if (!this.isEnabled()) throw new RuntimeError('Kimi Relay requires KIMI_MODEL_NAME and KIMI_MODEL_API_KEY.');
     await requireUnmanagedKimi();
-    const command = await kimiCommand();
+    const command = await this.resolveCommand();
     if (!command) throw new RuntimeError('Install Kimi Code or set KIMI_BIN to its executable or npm main.mjs.');
     const runtime = await installedRuntime();
     if (!runtime && process.versions.electron) throw new RuntimeError('Install the companion runtime before starting Kimi Relay.');
+    const launcher = runtime ? launcherPath() : undefined;
+    if (launcher) await access(launcher);
     return {
       executable: runtime?.node ?? process.execPath,
-      args: [__filename, command.executable, command.script ?? '', root, overrides.model ?? '', overrides.reasoningEffort ?? '',
+      args: [...(launcher ? [launcher, kimiWorkerCommand] : [__filename]),
+        command.executable ?? '', command.script ?? '', root, overrides.model ?? '', overrides.reasoningEffort ?? '',
         ...(staged ? ['stage'] : [])],
     };
   }
@@ -77,10 +83,15 @@ export class KimiRelayAdapter extends RelayProviderAdapter {
 
   override async cleanupRun(directory: string, jobId: string): Promise<void> {
     // The bounded result is published before cleanup. Kimi stdout only carries the answer.
-    await unlinkWithRetry(join(directory, 'stdout.log')).catch(error => {
-      if (errorCode(error) !== 'ENOENT') throw error;
-    });
-    await rm(join(directory, stateName), recursiveCleanup);
+    const results = await Promise.allSettled([
+      removeIfPresent(join(directory, 'stdout.log')),
+      rm(join(directory, stateName), recursiveCleanup),
+      this.cleanupScratch(directory, jobId),
+    ]);
+    if (results.some(result => result.status === 'rejected')) throw new RuntimeError('Kimi Relay run cleanup failed.');
+  }
+
+  private async cleanupScratch(directory: string, jobId: string): Promise<void> {
     const marker = join(directory, scratchMarker);
     const recorded = await readBoundedFile(marker, { maxBytes: 120, whole: true }).then(result => result.bytes.toString(), error => {
       if (errorCode(error) !== 'ENOENT') throw error;
@@ -93,17 +104,23 @@ export class KimiRelayAdapter extends RelayProviderAdapter {
         if (errorCode(error) !== 'ENOENT' && errorCode(error) !== 'ENOTEMPTY') throw error;
       });
     }
-    if (recorded !== undefined) await unlink(marker);
+    if (recorded !== undefined) await removeIfPresent(marker);
   }
 }
 
-async function kimiCommand(): Promise<{ executable: string; script?: string } | undefined> {
+async function removeIfPresent(path: string): Promise<void> {
+  await unlinkWithRetry(path).catch(error => {
+    if (errorCode(error) !== 'ENOENT') throw error;
+  });
+}
+
+async function kimiCommand(): Promise<{ executable?: string; script?: string } | undefined> {
   const override = process.env.KIMI_BIN?.trim();
   if (override && basename(override) === 'main.mjs') {
     if (!absoluteLocalPath(override) || !(await lstat(override).catch(() => undefined))?.isFile()) {
       throw new RuntimeError('KIMI_BIN must point to a local Kimi Code npm main.mjs.');
     }
-    return { executable: process.execPath, script: await realpath(override) };
+    return { script: await realpath(override) };
   }
   const executable = await resolveRelayBinary('KIMI_BIN', () => findExecutable(
     [...pathDirectories(), join(homedir(), '.local', 'bin')], [process.platform === 'win32' ? 'kimi.exe' : 'kimi']));
@@ -111,6 +128,7 @@ async function kimiCommand(): Promise<{ executable: string; script?: string } | 
 }
 
 async function requireUnmanagedKimi(): Promise<void> {
+  // Kimi Code 2.9.0 hardcodes this Windows root and watches it for policy changes.
   const managedRoot = process.platform === 'win32' ? 'C:\\Program Files\\Kimi\\Code' :
     process.platform === 'darwin' ? '/Library/Application Support/Kimi/Code' : '/etc/kimi/code';
   try {
@@ -162,7 +180,8 @@ async function boundStage(workspace: string, record: Record<string, unknown>, jo
 }
 
 async function approveStageFile(stage: { directory: string; paths: string[] }, candidate: string): Promise<boolean> {
-  if (!absoluteLocalPath(candidate)) return false;
+  if (!absoluteLocalPath(candidate) || candidate.split(process.platform === 'win32' ? /[\\/]/ : '/')
+    .some(segment => segment === '.' || segment === '..')) return false;
   const path = relative(stage.directory, candidate).split(sep).join('/');
   if (!stage.paths.includes(path)) return false;
   if (relative(stage.directory, await canonicalDirectory(stage.directory)) !== '') return false;
@@ -172,12 +191,12 @@ async function approveStageFile(stage: { directory: string; paths: string[] }, c
   return true;
 }
 
-async function runWorker(args: string[]): Promise<void> {
-  const [executable, script, workingDirectory, model = '', effort = '', mode] = args;
+export async function runKimiWorker(args: string[]): Promise<void> {
+  const [executable = '', script = '', workingDirectory, model = '', effort = '', mode] = args;
   const jobId = relayJobIdentifier(process.env.AGENTDECK_RELAY_JOB_ID);
   const adapter = new KimiRelayAdapter();
-  if (!jobId || !adapter.isEnabled() || !executable || !absoluteLocalPath(executable) || !workingDirectory ||
-      (script && !absoluteLocalPath(script)) || (mode !== undefined && mode !== 'stage')) {
+  if (!jobId || !adapter.isEnabled() || !absoluteLocalPath(script || executable) || !workingDirectory ||
+      args.length > 6 || (mode !== undefined && mode !== 'stage')) {
     throw new RuntimeError('Invalid Kimi Relay worker invocation.');
   }
   await requireUnmanagedKimi();
@@ -213,7 +232,6 @@ async function runWorker(args: string[]): Promise<void> {
     }
     const input = Buffer.concat(chunks).toString('utf8');
     const framed = `Requested workspace: ${requestedWorkspace}\n\n${input}`;
-    if (Buffer.byteLength(framed) > maxRelayPromptBytes) throw new RuntimeError('Kimi Relay input exceeds the supported size.');
     const answer = await new KimiKap().consult(script ? process.execPath : executable, script ? [script] : [], privateWorkspace,
       isolatedEnvironment(home, model, effort), profile, framed, stage && (path => approveStageFile(stage, path)));
     process.stdout.write(sanitizeWorkerOutput(answer));
@@ -223,7 +241,7 @@ async function runWorker(args: string[]): Promise<void> {
 }
 
 if (require.main === module) {
-  void runWorker(process.argv.slice(2)).catch(error => {
+  void runKimiWorker(process.argv.slice(2)).catch(error => {
     process.stderr.write((error instanceof RuntimeError ? error.message : 'Kimi Relay could not complete the consultation.') + '\n');
     process.exitCode = 1;
   });

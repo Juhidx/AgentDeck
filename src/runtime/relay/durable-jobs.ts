@@ -237,11 +237,14 @@ export class DurableRelayJobs {
       await unlink(join(directory, 'stdin')).catch(error => {
         if (errorCode(error) !== 'ENOENT') throw error;
       });
-      await this.adapters.get(provider)?.cleanupRun?.(directory, jobId);
       await writeAtomically(join(directory, 'meta.json'), json({
         ...job, status: 'runner_lost', finished_at: failedAt ?? Date.now(),
         quiescence: { state: 'verified_stopped', ...proof },
       }));
+      if (!await this.cleanupRun(provider, directory, jobId)) {
+        await writeRunnerLog(directory, [[Date.now(), 'cleanup_failed'],
+          [Date.now(), 'outcome=runner_lost quiescence=verified_stopped']]);
+      }
       return { job_id: jobId, outcome: 'recovered', scope: proof.scope };
     }, { verifyOwnerIdentity: true }).catch((error): RecoveryResult => {
       if (error instanceof LockBusyError) return { job_id: jobId, outcome: 'blocked', reason: 'runner_lock_held' };
@@ -410,13 +413,24 @@ export class DurableRelayJobs {
           result = { ...result, status: 'failed' };
         }
       }
-      if (result.quiescence === 'verified_stopped') await adapter?.cleanupRun?.(directory, jobId);
+      if (result.quiescence === 'verified_stopped' && !await this.cleanupRun(spec.provider, directory, jobId)) {
+        log.push([Date.now(), 'cleanup_failed']);
+      }
       log.push([Date.now(), `outcome=${result.status} quiescence=${result.quiescence}${outputIssue ? ` issue=${outputIssue}` : ''}`]);
       await writeRunnerLog(directory, log);
       await publish(result.status, result);
       return { provider: spec.provider, status: result.status, finishedAt: heartbeatAt };
     });
     await this.alertOutcome(jobId, outcome.provider, outcome.status, outcome.finishedAt);
+  }
+
+  private async cleanupRun(provider: RelayProvider, directory: string, jobId: string): Promise<boolean> {
+    try {
+      await this.adapters.get(provider)?.cleanupRun?.(directory, jobId);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private async alertOutcome(jobId: string, provider: RelayProvider, status: RelayTerminalStatus, finishedAt: number) {

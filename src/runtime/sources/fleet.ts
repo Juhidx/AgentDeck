@@ -271,7 +271,7 @@ async function readDurableSnapshot(pointer: Record<string, unknown>, id: string,
     const stageId = relayJobIdentifier(record.stage_id);
     const requestedOverrides = readRelayOverrides(record.requested_overrides);
     return { ...current, ownedRun: { workspace, directory: run }, ...(stageId && { stageId }),
-      recoverableFailure: recoverableFailureFinishedAt(record) !== undefined,
+      recoverableFailure: object(record.worker) !== undefined && recoverableFailureFinishedAt(record) !== undefined,
       ...(requestedOverrides && { requestedOverrides }) };
   }
   const legacy = jobs && durableSnapshot(await readMetadata(join(jobs, `${id}.json`)), id, workdir);

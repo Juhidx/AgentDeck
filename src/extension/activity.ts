@@ -199,8 +199,8 @@ export class ActivityPanel {
     } finally {
       this.pendingRelayCancels.delete(jobId);
     }
+    await this.refreshRelayJobs().catch(() => undefined);
     reply({ type: 'relay:cancelResult', jobId, outcome });
-    await this.poll();
   }
 
   async relayReviewTarget(jobId: string, reviewId: string, action: 'review' | 'apply' | 'abandon') {
@@ -240,8 +240,8 @@ export class ActivityPanel {
     } finally {
       this.pendingRelayRecoveries.delete(jobId);
     }
+    await this.refreshRelayJobs().catch(() => undefined);
     reply({ type: 'relay:recoverResult', jobId, outcome });
-    await this.refreshRelayJobs();
   }
 
   async refreshRelayJobs(): Promise<void> {

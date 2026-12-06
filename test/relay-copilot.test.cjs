@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { mkdir, readFile, realpath, writeFile } = require('node:fs/promises');
-const { delimiter, join } = require('node:path');
+const { delimiter, join, sep } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime, launcherPath } = require('../dist/runtime/install');
 const { recentEvents } = require('../dist/runtime/event-store');
@@ -75,6 +75,7 @@ test('Copilot durable consults frame stdin, enforce the byte cap, and return a b
   const { DurableRelayJobs } = require(join(installed, 'durable-jobs.js'));
   const jobs = new DurableRelayJobs(env.AGENTDECK_HOME, env.FLEET_DIR, env);
   const copilot = new CopilotRelayAdapter(async () => process.execPath);
+  assert.deepEqual(await copilot.prepare({}, root + sep), await copilot.prepare({}, root));
   const adapter = {
     provider: copilot.provider, reasoningEfforts: copilot.reasoningEfforts, maxPromptBytes: copilot.maxPromptBytes,
     framePrompt: prompt => copilot.framePrompt(prompt),

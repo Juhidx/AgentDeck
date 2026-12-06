@@ -33,10 +33,12 @@ export class PosixWorkerSupervisor implements ProcessSupervisor {
     const stop = join(request.directory, 'stop');
     if (await stopRequested(stop)) return { status: 'cancelled', quiescence: 'verified_stopped', noWorker: { kind: 'not_spawned' } };
 
-    return withWorkerStdio(request.directory, async stdio => {
+    let childPid: number | undefined;
+    return withWorkerStdio<WorkerResult>(request.directory, async stdio => {
       const child = spawn(request.executable, request.args, {
         cwd: request.workspace, env: request.env, detached: true, stdio,
       });
+      childPid = child.pid;
       const monitor = new AbortController();
       child.once('exit', () => monitor.abort());
       await once(child, 'spawn');
@@ -76,6 +78,9 @@ export class PosixWorkerSupervisor implements ProcessSupervisor {
         containment: this.exitProof.containment,
         exitCode: code ?? undefined,
       };
+    }).catch((error): WorkerResult => {
+      if (childPid !== undefined) throw error;
+      return { status: 'failed', quiescence: 'verified_stopped', noWorker: { kind: 'not_spawned' } };
     });
   }
 }

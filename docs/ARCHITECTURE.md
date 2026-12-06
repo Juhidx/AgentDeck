@@ -430,7 +430,7 @@ export interface AnalyticsUtcHourIndexV1 {
 | `agentdeck accounts sign-in codex [--label <label>]` | `[DONE]` | Add a saved account through the installed Codex CLI and local browser. Cancel with Ctrl+C. |
 | `agentdeck accounts diagnostics` | `[DONE]` | Report credential storage compatibility and Windows vault placement as redacted JSON. |
 | `agentdeck analytics <summary\|daily\|monthly\|sessions\|projects\|insights\|compare\|export\|pricing\|config\|inventory\|rebuild\|clear> [...]` | `[NEW]` | Full standalone Deep Usage Analytics CLI usable with VS Code closed (aligned tables or `--json`, local SVG/Markdown/CSV/JSON export). |
-| Internal launcher routes: `hook <provider> <event>`, `mcp <agent>`, `deliver-alert <id>`, `watch-quota-resets` | `[EXTEND]` | Invoked by hooks, MCP hosts, and detached supervisors. |
+| Internal launcher routes: `hook <provider> <event>`, `mcp <agent>`, `relay-run`, `relay-copilot-notify`, `relay-kimi-worker`, `deliver-alert <id>`, `watch-quota-resets` | `[EXTEND]` | Used for hooks, MCP hosts, Relay runners and provider workers, and alert delivery. |
 
 After a committed Codex switch or restore, **Manual** mode can write restart
 guidance to CLI stderr or offer a VS Code action. **Auto** mode uses the
@@ -495,7 +495,7 @@ account change intact.
 - **Clean Build & Legal Packaging**:
   - `npm run build` cleans compiled `dist/` subtrees before `tsc` so deleted files never linger in archives.
   - Maintain a root `THIRD-PARTY-NOTICES.md` covering **Quota Nexus** (MIT), **Frenemy/Snitch** (MIT, Zakariya Syed + carried third-party notices), **Notifier** (MIT, Kamal Pulaparthi), **Codex Accounts Manager** (MIT, wannanbigpig), **Claude Code Usage** (`2.5.2`, MIT, GrowthJack — code/semantics attribution only; zero raster PNG assets reused), and vendored **`smol-toml`** (`1.9.1`, **BSD-3-Clause**).
-  - Keep `THIRD-PARTY-NOTICES.md` in the VSIX allowlist and the runtime packaging script. Both archives and each staged `~/.agentdeck/runtime/releases/{sha256}/` include the project license, third-party notices, and `dist/runtime/vendor/smol-toml/LICENSE`.
+  - Keep `THIRD-PARTY-NOTICES.md` in the VSIX allowlist and the runtime packaging script. Both archives and each staged `~/.agentdeck/runtime/releases/{sha256}/` include the project license, third-party notices, the licenses for vendored `smol-toml` and `jsonc-parser`, and `dist/runtime/relay/native/windows-job-supervisor.cs` with its license.
 
 ---
 

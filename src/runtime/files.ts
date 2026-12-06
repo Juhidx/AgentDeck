@@ -183,7 +183,7 @@ export async function writeAtomically(path: string, content: string | Buffer, op
       await writeExclusive(path, content, options.mode, options.sync);
     }
   } finally {
-    await unlink(temporary).catch(() => undefined);
+    await unlinkWithRetry(temporary).catch(() => undefined);
   }
 }
 

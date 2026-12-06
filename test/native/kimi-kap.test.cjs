@@ -202,7 +202,9 @@ test('installed Relay runs, cancels and recovers Kimi jobs in private homes', { 
   }
 
   try {
-    const completed = await startJob(`${prompt} at ${projectFile}`);
+    const request = `${prompt} at ${projectFile}\n`;
+    const maxInputBytes = require('../../dist/shared/relay').maxRelayPromptBytes;
+    const completed = await startJob(request + 'a'.repeat(maxInputBytes - Buffer.byteLength(request)));
     const completedJob = await finished(completed);
     active.delete(completed);
     assert.equal(completedJob.status, 'completed', await readFile(join(directory(completed), 'stderr.log'), 'utf8'));
@@ -215,6 +217,7 @@ test('installed Relay runs, cancels and recovers Kimi jobs in private homes', { 
     assert.equal(savedAnswer.output.length, 16_384);
     assert.equal(savedAnswer.output_truncated, true);
     assert.deepEqual(requests[0].tools.map(tool => tool.function.name).sort(), consultTools);
+    assert.ok(hasFixtureMessage(requests[0], 'a'.repeat(1024)));
     assert.ok(requests.some(record => hasFixtureMessage(record, fixtureReadMarker)));
     await expectCleanup(completed);
 

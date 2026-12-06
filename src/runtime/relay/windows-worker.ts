@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { relayLaunchTokenEnv, sanitizedChildEnv } from '../child-environment';
 import { errorCode, hash, object, readBoundedFile, writeAtomically } from '../files';
 import { isProcessId } from '../processes';
+import { readRelayMetadata } from '../relay-metadata';
 import { WindowsJobSupervisor } from './windows-supervisor';
 import { type NoWorkerEvidence, type RecordedWorker, type ProcessSupervisor, type WorkerActivity, type WorkerHeartbeat, type WorkerRequest,
   type WorkerResult, withWorkerStdio } from './process-supervisor';
@@ -136,7 +137,7 @@ export class WindowsWorkerSupervisor implements ProcessSupervisor {
 
 async function readEvidence(path: string, jobId: string, tokenHash: string, pid?: number, kind: 'receipt' | 'ready' = 'receipt') {
   try {
-    const { bytes } = await readBoundedFile(path, { maxBytes: 64 * 1024, whole: true, stable: true });
+    const { bytes } = await readRelayMetadata(() => readBoundedFile(path, { maxBytes: 64 * 1024, whole: true, stable: true }));
     const evidence = object(JSON.parse(bytes.toString('utf8')));
     if (evidence?.schema_version !== 1 || evidence.job_id !== jobId || !isProcessId(evidence.supervisor_pid) ||
         (pid !== undefined && evidence.supervisor_pid !== pid)) return;

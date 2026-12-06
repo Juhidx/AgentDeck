@@ -57,9 +57,15 @@ export class KimiKap {
         const turns = history.turns.map(object);
         const turn = turns.find(item => item?.status === 'ended');
         if (turn) return completedText(turn);
+        if (turns.some(item => item?.status !== 'running')) {
+          throw new RuntimeError('Kimi returned an unsupported Relay turn status.');
+        }
         const items = turns.flatMap(item => Array.isArray(item?.items) ? item.items.map(object) : []);
         for (const call of items) {
-          if (call?.stage !== 'awaiting_approval') continue;
+          if (typeof call?.stage !== 'string' || !call.stage.startsWith('awaiting_')) continue;
+          if (call.stage !== 'awaiting_approval') {
+            throw new RuntimeError('Kimi requested an unsupported Relay interaction.');
+          }
           const display = object(call.display);
           const id = call.interaction_id;
           if (typeof id === 'string' && approved.has(id)) continue;

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { RelayModelOverrides } from '../../../shared/relay';
 import { executablePath, findExecutable, pathDirectories } from '../../executables';
 import { object, RuntimeError } from '../../files';
+import { installedRuntime } from '../../install';
 import { RelayProviderAdapter } from './adapter';
 import { resolveRelayBinary } from './executable';
 
@@ -53,7 +54,7 @@ async function resolveClaudeCommand(): Promise<{ executable: string; args: strin
   // The global npm install can ship JavaScript instead of a native binary.
   const script = await findExecutable(packages, ['cli.js']);
   if (!script) return;
-  const node = process.versions.electron ? await findExecutable(directories, ['node.exe']) :
+  const node = process.versions.electron ? (await installedRuntime())?.node ?? await findExecutable(directories, ['node.exe']) :
     await executablePath(process.execPath, true);
   if (node) return { executable: node, args: [script] };
 }

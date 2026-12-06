@@ -124,7 +124,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       case 'relay:abandon':
         void this.relayReview.abandon(() => this.activity.relayReviewTarget(request.jobId, request.reviewId, 'abandon'))
           .then(async outcome => {
-            if (outcome === 'abandoned' || outcome === 'cleanup_pending') await this.activity.refreshRelayJobs();
+            if (outcome === 'abandoned' || outcome === 'cleanup_pending' ||
+                outcome === 'already_applied' || outcome === 'recovery_required') await this.activity.refreshRelayJobs();
             this.post({ type: 'relay:abandonResult', jobId: request.jobId, outcome }, view);
           });
         break;

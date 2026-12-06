@@ -1,4 +1,4 @@
-import { access } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { maxRelayPromptBytes, type RelayModelOverrides } from '../../../shared/relay';
@@ -6,6 +6,7 @@ import { findExecutable, pathDirectories } from '../../executables';
 import { RuntimeError } from '../../files';
 import { installedRuntime, launcherPath } from '../../install';
 import { copilotNotifyCommand, copilotNotifyServer } from '../copilot-notify';
+import { canonicalDirectory } from '../workspace-paths';
 import { RelayProviderAdapter } from './adapter';
 import { resolveRelayBinary } from './executable';
 
@@ -26,7 +27,8 @@ export class CopilotRelayAdapter extends RelayProviderAdapter {
   protected async prepareRead({ model, reasoningEffort }: RelayModelOverrides, workspace: string) {
     const executable = await this.resolveBinary();
     if (!executable) throw new RuntimeError('Install the standalone GitHub Copilot CLI or set COPILOT_BIN to its executable.');
-    const notify = await notifyRegistration(workspace).catch(() => undefined);
+    const root = await canonicalDirectory(workspace);
+    const notify = await notifyRegistration(root).catch(() => undefined);
     const availableTools = notify ? `view,glob,grep,mcp__${copilotNotifyServer}__notify` : 'view,glob,grep';
     const args = ['--silent', '--no-color', '--no-ask-user', '--stream', 'off', '--no-auto-update',
       '--no-custom-instructions', '--disable-builtin-mcps', `--available-tools=${availableTools}`,
@@ -51,8 +53,7 @@ export class CopilotRelayAdapter extends RelayProviderAdapter {
 async function notifyRegistration(workspace: string): Promise<string | undefined> {
   const runtime = await installedRuntime();
   if (!runtime) return;
-  const launcher = launcherPath();
-  await access(launcher);
+  const launcher = await realpath(launcherPath());
   return JSON.stringify({
     mcpServers: {
       [copilotNotifyServer]: {
