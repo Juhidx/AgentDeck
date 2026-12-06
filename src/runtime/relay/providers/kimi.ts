@@ -122,9 +122,18 @@ async function kimiCommand(): Promise<{ executable?: string; script?: string } |
     }
     return { script: await realpath(override) };
   }
+  const directories = [...pathDirectories(), join(homedir(), '.local', 'bin')];
   const executable = await resolveRelayBinary('KIMI_BIN', () => findExecutable(
-    [...pathDirectories(), join(homedir(), '.local', 'bin')], [process.platform === 'win32' ? 'kimi.exe' : 'kimi']));
+    directories, [process.platform === 'win32' ? 'kimi.exe' : 'kimi']));
   if (executable) return { executable };
+  // npm installs Windows shims directly in the prefix and POSIX shims in bin/.
+  for (const directory of new Set(directories)) {
+    const packages = process.platform === 'win32' ? join(directory, 'node_modules') :
+      join(dirname(directory), 'lib', 'node_modules');
+    const entry = join(packages, '@moonshot-ai', 'kimi-code', 'dist', 'main.mjs');
+    const script = await realpath(entry).catch(() => undefined);
+    if (script && absoluteLocalPath(script) && (await lstat(script).catch(() => undefined))?.isFile()) return { script };
+  }
 }
 
 async function requireUnmanagedKimi(): Promise<void> {

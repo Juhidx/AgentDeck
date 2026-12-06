@@ -219,7 +219,9 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   - **Kimi native compatibility**. Set `AGENTDECK_TEST_KIMI` to an absolute Kimi Code executable path or an unpacked Kimi Code npm `dist/main.mjs` path. Run `npm run test:fast -- test/native/kimi-kap.test.cjs`. The probe uses an environment-configured fixture model on loopback. It checks request authentication, rejects missing profiles, verifies workspace-profile precedence, and checks that a private working directory keeps the consult profile while reading a project file by absolute path and returning a completed reply. It uses temporary homes and runs only when explicitly selected.
   - **Kimi detached consults**. Verify that the explicitly configured route
     sends prompts through private stdin and a bearer-authenticated loopback
-    session and retains only a bounded redacted answer. Verify provider state
+    session and retains only a bounded redacted answer. With the npm build,
+    verify discovery from a global npm prefix on PATH without `KIMI_BIN`.
+    Verify provider state
     cleanup after completion, cancellation, and recovery after verified
     worker exit. Native account login remains open.
   - **Kimi staged writes**. The configured Windows route offers

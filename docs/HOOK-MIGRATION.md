@@ -464,8 +464,10 @@ blocking decisions to Kimi Code sessions.
 Set `KIMI_MODEL_NAME` and `KIMI_MODEL_API_KEY` in the environment that starts
 the Relay server to enable `ask_kimi` and `ask_kimi_start`. Configure
 `KIMI_MODEL_PROVIDER_TYPE` and `KIMI_MODEL_BASE_URL` when needed. AgentDeck
-looks for the native `kimi` executable on PATH. Set `KIMI_BIN` to specify
-an executable or the npm distribution's `dist/main.mjs`.
+looks for the native `kimi` executable on PATH and falls back to the
+`@moonshot-ai/kimi-code` package under global npm prefixes on PATH.
+Set `KIMI_BIN` to specify an executable or the npm distribution's
+`dist/main.mjs`.
 The npm distribution requires Node.js 22.19 or later.
 
 The worker supports model and reasoning overrides and uses only Read, Grep,

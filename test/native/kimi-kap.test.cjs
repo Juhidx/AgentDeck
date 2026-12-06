@@ -1,9 +1,9 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { link, mkdir, readFile, realpath, unlink, writeFile } = require('node:fs/promises');
+const { link, mkdir, readFile, realpath, symlink, unlink, writeFile } = require('node:fs/promises');
 const { createServer } = require('node:http');
-const { isAbsolute, join } = require('node:path');
+const { dirname, isAbsolute, join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { test } = require('node:test');
 const { createTempHomes, eventually, runCli, withEnvOverrides } = require('../helpers/fixture.cjs');
@@ -172,6 +172,19 @@ test('installed Relay runs, cancels and recovers Kimi jobs in private homes', { 
   });
   const workerEnv = { ...env, KIMI_BIN: command, KIMI_MODEL_NAME: 'fixture', KIMI_MODEL_API_KEY: 'fixture',
     KIMI_MODEL_PROVIDER_TYPE: 'openai', KIMI_MODEL_BASE_URL: `http://127.0.0.1:${model.address().port}/v1` };
+  if (command.endsWith('.mjs')) {
+    const prefix = join(root, 'npm prefix');
+    const bin = process.platform === 'win32' ? prefix : join(prefix, 'bin');
+    const scope = join(prefix, ...(process.platform === 'win32' ? [] : ['lib']), 'node_modules', '@moonshot-ai');
+    await mkdir(scope, { recursive: true });
+    await mkdir(bin, { recursive: true });
+    await symlink(dirname(dirname(await realpath(command))), join(scope, 'kimi-code'),
+      process.platform === 'win32' ? 'junction' : 'dir');
+    workerEnv.PATH = bin;
+    delete workerEnv.Path;
+    delete workerEnv.path;
+    workerEnv.KIMI_BIN = undefined;
+  }
   withEnvOverrides(t, workerEnv);
   const { installRuntime, launcherPath } = require('../../dist/runtime/install');
   const { release } = await installRuntime(process.execPath, env.AGENTDECK_HOME);
