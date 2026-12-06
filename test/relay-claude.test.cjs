@@ -70,7 +70,7 @@ test('durable Claude consults preserve stdin and publish only a usable redacted 
   assert.equal((await finished(good)).status, 'completed');
   const invocation = JSON.parse(await readFile(join(root, 'invocation.json'), 'utf8'));
   assert.equal(invocation.input, prompt);
-  assert.deepEqual(invocation.args, ['-p', '--output-format', 'json', '--safe-mode', '--no-session-persistence',
+  assert.deepEqual(invocation.args, ['-p', '--output-format', 'json', '--safe-mode', '--restricted', '--no-session-persistence',
     '--tools', 'Read,Glob,Grep', '--allowedTools', 'Read,Glob,Grep', '--disallowedTools', 'mcp__*',
     '--permission-mode', 'dontAsk', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
     '--append-system-prompt', 'Use only your own tools for the assigned task. Do not delegate.',

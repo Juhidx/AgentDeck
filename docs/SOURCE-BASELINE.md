@@ -54,8 +54,15 @@ and `tools/ask-claude-wrapper.mjs` as its comparison. It retains
 `CLAUDE_BIN`, stdin, model and effort overrides, safe mode, and JSON
 answer validation. AgentDeck restricts the available built-in tools to Read,
 Glob, and Grep, explicitly denies MCP tools, and appends the local
-no-delegation instruction as a system instruction. It stores a bounded,
+no-delegation instruction as a system instruction. It also requires Claude's
+restricted mode for the working-directory boundary. It stores a bounded,
 redacted completed answer separately from the private provider envelope.
+The modified Frenemy write wrapper uses `acceptEdits` and loads user
+settings. AgentDeck's native fixture uses `dontAsk` with an exact edit rule
+and verifies the requested file against sibling and outside files. Managed
+configuration and isolated launch still require verification before
+publishing Claude staged writes.
+[Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference#cli-flags)
 
 The Copilot consult route follows the locally modified
 `tools/ask-copilot-mcp.mjs` and `tools/ask-copilot-wrapper.mjs` for

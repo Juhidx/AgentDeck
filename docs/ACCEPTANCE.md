@@ -107,6 +107,12 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   and effort overrides, native Windows npm discovery, and the scoped job
   lifecycle. A completed answer exposes only the redacted result. An error
   or malformed envelope must fail the job even after a zero exit code.
+  Run the opt-in native check with `AGENTDECK_TEST_CLAUDE` set to an absolute
+  executable path and `npm run test:fast -- test/native/claude-permissions.test.cjs`.
+  The loopback fixture verifies that restricted mode permits a workspace
+  read and denies an outside-workspace read. A separate fixture session
+  verifies an exact edit allow rule. Claude staged writes remain pending
+  verification of managed configuration and isolated launch.
 - **Copilot read-only adapter**: Verify framed stdin, the byte limit including
   the consult guard, the read-tool allowlist, native Windows npm discovery,
   cancellation, and redacted results. An empty answer fails the job.

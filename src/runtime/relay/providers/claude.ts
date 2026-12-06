@@ -17,7 +17,7 @@ export class ClaudeRelayAdapter extends RelayProviderAdapter {
     const command = await this.resolveCommand();
     if (!command) throw new RuntimeError('Install the Claude Code CLI and make it available on PATH to start Relay jobs.');
     const readTools = 'Read,Glob,Grep';
-    const args = [...command.args, '-p', '--output-format', 'json', '--safe-mode', '--no-session-persistence',
+    const args = [...command.args, '-p', '--output-format', 'json', '--safe-mode', '--restricted', '--no-session-persistence',
       '--tools', readTools, '--allowedTools', readTools, '--disallowedTools', 'mcp__*',
       '--permission-mode', 'dontAsk', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
       '--append-system-prompt', 'Use only your own tools for the assigned task. Do not delegate.'];
