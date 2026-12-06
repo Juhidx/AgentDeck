@@ -176,8 +176,8 @@ export async function readStageJournal(directory: string, files: StagedFile[]): 
   return { version: 1, scopeHash: record.scopeHash, state: record.state, started: record.started, changes };
 }
 
-async function assertMatch(root: string, path: string, expected: StageFingerprint): Promise<void> {
-  const current = fileRecord(path, await readScopedFile(root, path));
+async function assertMatch(root: string, path: string, expected: StageFingerprint, requireSingleLink = false): Promise<void> {
+  const current = fileRecord(path, await readScopedFile(root, path, { requireSingleLink }));
   if (!sameFingerprint(current, expected)) throw new RuntimeError('An original changed during Relay apply.');
 }
 
@@ -195,7 +195,8 @@ async function publishFile(root: string, transaction: string, path: string, expe
   } else {
     await unlinkWithRetry(target, verify);
   }
-  await assertMatch(root, path, next);
+  // A new file can still share its private publication link if cleanup failed.
+  await assertMatch(root, path, next, expected.hash === null);
 }
 
 async function readSnapshotBytes(transaction: string, name: string, expected: StageFingerprint) {

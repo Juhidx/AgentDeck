@@ -67,7 +67,12 @@ export class StagedRelayWorkspaces {
           }
           const target = join(staged, path);
           await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-          if (original) await writeAtomically(target, original.bytes, { createOnly: true, mode: original.mode, tempDir: temporary });
+          if (original) {
+            await writeAtomically(target, original.bytes, { createOnly: true, mode: original.mode, tempDir: temporary });
+            if ((await lstat(target)).nlink !== 1) {
+              throw new RuntimeError('Could not prepare an unshared Relay staged file.');
+            }
+          }
           files.push(fileRecord(path, original));
         }
         await writeAtomically(join(temporary, manifestName), json({ kind: manifestKind, version: 1, id, files }), { createOnly: true });

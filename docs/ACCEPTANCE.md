@@ -143,7 +143,8 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   absolute paths or credentials.
 - **Standalone write staging**: Prepare explicit file copies and record
   their original content digests and permission bits. Verify that overlapping
-  claims, traversal, links, and extra files in staging are refused. Inspection
+  claims, traversal, links, and extra files in staging are refused. A copy
+  that still shares its publication link never receives a file claim. Inspection
   reports changed targets and original drift. Abandon releases the claim and
   removes the private copies.
 - **Runner attachment**: Link a stage to one durable job before spawn. The
@@ -175,7 +176,8 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   replacements, creations under existing directories, and explicitly
   reviewed deletions. Verify that an omitted deletion, original drift, or
   extra staged file prevents changes. Inject a mid-apply failure and verify
-  rollback. Verify that recovery preserves interrupted journals and refuses
+  rollback, including when a new file retains its temporary publication link.
+  Verify that recovery preserves interrupted journals and refuses
   to overwrite an original that has changed since the attempted apply.
 - **Relay sidebar apply**: List the original workspace and exact files to
   write or delete in an editor confirmation. Declining or moving the Fleet

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const files = require('node:fs/promises');
-const { chmod, link, mkdir, readFile, realpath, rename, rmdir, unlink, writeFile } = files;
-const { dirname, join } = require('node:path');
+const { chmod, link, lstat, mkdir, readFile, realpath, rename, rmdir, unlink, writeFile } = files;
+const { basename, dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { applyStageTransaction, recoverStageTransaction } = require('../dist/runtime/relay/stage-transaction');
 const { StagedRelayWorkspaces } = require('../dist/runtime/relay/staged-workspaces');
@@ -29,6 +29,63 @@ test('stage inspection and apply reject hard links and ignore stray claim files'
   await assert.rejects(applyStageTransaction(root, directory, stage.workspace, baseline, []), /unshared Relay staged file/);
   assert.equal(await readFile(original, 'utf8'), 'original');
   assert.equal(await readFile(other, 'utf8'), 'outside scope');
+});
+
+test('stage publication rejects surviving temporary hard links and releases failed claims', async t => {
+  const { root: fixtureRoot } = await createTempHomes(t, 'AgentDeck stage temporary links ');
+  const root = await realpath(fixtureRoot);
+  const existing = 'a-existing.txt';
+  const created = 'z-created.txt';
+  const original = join(root, existing);
+  const newFile = join(root, created);
+  await writeFile(original, 'original');
+  const stages = new StagedRelayWorkspaces();
+  let blockedTarget = existing;
+  let blockedTemporary;
+  let remainingLocks = Infinity;
+  let attempts = 0;
+  t.mock.method(files, 'link', async (source, target) => {
+    await link(source, target);
+    if (basename(target) === blockedTarget) blockedTemporary = source;
+  });
+  t.mock.method(files, 'unlink', async path => {
+    if (path === blockedTemporary) {
+      attempts++;
+      if (remainingLocks-- > 0) throw Object.assign(new Error('Fixture busy publication link'), { code: 'EBUSY' });
+    }
+    return unlink(path);
+  });
+
+  await assert.rejects(stages.prepare(root, [existing]), /Could not prepare an unshared Relay staged file/);
+  assert.ok(attempts > 0);
+  assert.equal(await readFile(original, 'utf8'), 'original');
+  // Windows retries a temporarily locked publication link before admitting the stage.
+  remainingLocks = process.platform === 'win32' ? 1 : 0;
+  attempts = 0;
+  const { workspace } = await stages.prepare(root, [existing, created]);
+  assert.equal(attempts, process.platform === 'win32' ? 2 : 1);
+  assert.equal((await lstat(join(workspace, existing))).nlink, 1);
+
+  await writeFile(join(workspace, existing), 'edited');
+  await writeFile(join(workspace, created), 'new');
+  const directory = dirname(workspace);
+  const { files: baseline } = JSON.parse(await readFile(join(directory, 'stage.json'), 'utf8'));
+  const apply = () => applyStageTransaction(root, directory, workspace, baseline, []);
+  blockedTarget = created;
+  remainingLocks = Infinity;
+  assert.deepEqual(await apply(), { status: 'rolled_back', reason: 'apply_failed' });
+  assert.equal(await readFile(original, 'utf8'), 'original');
+  await assert.rejects(lstat(newFile), { code: 'ENOENT' });
+  if (process.platform === 'win32') {
+    remainingLocks = 1;
+    attempts = 0;
+  } else {
+    remainingLocks = 0;
+  }
+  assert.deepEqual(await apply(), { status: 'applied', changed: 2 });
+  assert.equal(await readFile(original, 'utf8'), 'edited');
+  assert.equal(await readFile(newFile, 'utf8'), 'new');
+  assert.equal((await lstat(newFile)).nlink, 1);
 });
 
 test('stage apply restores earlier replacements after failure and protects interrupted recovery from drift', async t => {
