@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
-import { link, lstat, open, readFile, readdir, rename, unlink } from 'node:fs/promises';
+import { link, lstat, open, readFile, readdir, rename, rmdir, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
@@ -209,6 +209,10 @@ export async function renameWithRetry(from: string, to: string, beforePublish?: 
 
 export async function unlinkWithRetry(path: string, beforeUnlink?: () => Promise<void>): Promise<void> {
   return retryWindowsFileMutation(() => unlink(path), beforeUnlink);
+}
+
+export async function removeEmptyDirectoryWithRetry(path: string): Promise<void> {
+  return retryWindowsFileMutation(() => rmdir(path));
 }
 
 async function retryWindowsFileMutation(mutate: () => Promise<void>, verify?: () => Promise<void>): Promise<void> {

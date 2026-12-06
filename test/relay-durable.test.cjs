@@ -2,7 +2,8 @@ const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
-const { mkdir, readFile, realpath, unlink, writeFile } = require('node:fs/promises');
+const files = require('node:fs/promises');
+const { lstat, mkdir, readFile, realpath, rmdir, unlink, writeFile } = files;
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
@@ -10,10 +11,11 @@ const { installRuntime } = require('../dist/runtime/install');
 const { withFileLock } = require('../dist/runtime/locks');
 const { DurableRelayJobs } = require('../dist/runtime/relay/durable-jobs');
 const { PosixWorkerSupervisor } = require('../dist/runtime/relay/posix-worker');
+const { KimiRelayAdapter } = require('../dist/runtime/relay/providers/kimi');
 const { RelayAdapterRegistry } = require('../dist/runtime/relay/providers/registry');
 const { StagedRelayWorkspaces } = require('../dist/runtime/relay/staged-workspaces');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
-const { createTempHomes, eventually, preloadLauncher, runCli } = require('./helpers/fixture.cjs');
+const { createTempHomes, eventually, preloadLauncher, runCli, withEnvOverrides } = require('./helpers/fixture.cjs');
 
 function recoverAfterRunnerExit(recover) {
   // Under concurrent Windows tests a newly spawned CLI can briefly observe a recycled PID.
@@ -71,6 +73,39 @@ test('Relay publishes completion and recovery when the provider cannot clean up'
     { job_id: jobId, outcome: 'recovered', scope: 'not_launched' });
   assert.equal(JSON.parse(await readFile(meta, 'utf8')).status, 'runner_lost');
   assert.equal(attempts, 2);
+});
+
+test('Kimi scratch cleanup retries Windows locks and preserves a nonempty directory for diagnosis', async t => {
+  const { root } = await createTempHomes(t, 'AgentDeck Kimi cleanup ');
+  withEnvOverrides(t, { TEMP: root, TMP: root, TMPDIR: root });
+  const id = 'c0d0e0f0a0b0c0d0';
+  const name = `AgentDeck Kimi ${id}-abc123`;
+  const scratch = join(root, name);
+  const run = join(root, 'run');
+  const marker = join(run, 'kimi-scratch');
+  const payload = join(scratch, 'unexpected.txt');
+  await Promise.all([mkdir(run), mkdir(scratch)]);
+  await writeFile(marker, name);
+  await writeFile(payload, 'leave this file');
+  await writeFile(join(run, 'stdout.log'), 'temporary output');
+  const adapter = new KimiRelayAdapter();
+  await assert.rejects(adapter.cleanupRun(run, id), /cleanup failed/);
+  assert.equal(await readFile(marker, 'utf8'), name);
+  assert.equal(await readFile(payload, 'utf8'), 'leave this file');
+  await assert.rejects(lstat(join(run, 'stdout.log')), { code: 'ENOENT' });
+  await unlink(payload);
+
+  let attempts = 0;
+  t.mock.method(files, 'rmdir', path => {
+    if (path === scratch && ++attempts === 1 && process.platform === 'win32') {
+      throw Object.assign(new Error('Fixture busy scratch'), { code: 'EBUSY' });
+    }
+    return rmdir(path);
+  });
+  await adapter.cleanupRun(run, id);
+  assert.equal(attempts, process.platform === 'win32' ? 2 : 1);
+  await assert.rejects(lstat(scratch), { code: 'ENOENT' });
+  await assert.rejects(lstat(marker), { code: 'ENOENT' });
 });
 
 test('Relay recovery changes only an owned run with a confirmed dead runner and absent worker group', async t => {

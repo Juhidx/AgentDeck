@@ -5,7 +5,7 @@ import { relayJobIdentifier } from '../../../shared/events';
 import { maxRelayPromptBytes, relayModelPattern, type RelayModelOverrides } from '../../../shared/relay';
 import { recursiveCleanup } from '../../artifact-cleanup';
 import { findExecutable, pathDirectories } from '../../executables';
-import { errorCode, readBoundedFile, RuntimeError, unlinkWithRetry, writeAtomically } from '../../files';
+import { errorCode, readBoundedFile, removeEmptyDirectoryWithRetry, RuntimeError, unlinkWithRetry, writeAtomically } from '../../files';
 import { installedRuntime, launcherPath } from '../../install';
 import { relayRunParts } from '../../relay-metadata';
 import { sanitizeWorkerOutput } from '../job-output';
@@ -100,8 +100,8 @@ export class KimiRelayAdapter extends RelayProviderAdapter {
         /^[A-Za-z0-9]{6}$/.test(recorded.slice(scratchPrefix(jobId).length))) {
       // The working directory should be empty. Never recursively remove an
       // external path based on a run marker.
-      await rmdir(join(tmpdir(), recorded)).catch(error => {
-        if (errorCode(error) !== 'ENOENT' && errorCode(error) !== 'ENOTEMPTY') throw error;
+      await removeEmptyDirectoryWithRetry(join(tmpdir(), recorded)).catch(error => {
+        if (errorCode(error) !== 'ENOENT') throw error;
       });
     }
     if (recorded !== undefined) await removeIfPresent(marker);
