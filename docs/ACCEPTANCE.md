@@ -223,7 +223,10 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
     against the supervisor and worker identities and launch-token digest
     recorded by the runner. Compare the runner's recorded creation time if
     its PID now belongs to another process. Verify that missing or mismatched
-    receipts and nonzero process counts leave the run unchanged.
+    receipts and nonzero process counts leave the run unchanged. A failed
+    job with unknown quiescence can be recovered as `runner_lost` once the
+    same stop evidence is verified. Its linked edits can be reviewed or
+    abandoned, and apply stays blocked.
   - Durable job completion/failure routes through the unified Alert Router (`relayJob` category, deduplicated by `(jobId, status)`), and Copilot's best-effort MCP `notify` tool writes sanitized `AgentEvent` records without blocking the worker.
   - Verify the Copilot worker receives a session-only server that exposes only
     `notify`. The endpoint requires an active owned Copilot run, ignores supplied

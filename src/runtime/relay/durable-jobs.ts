@@ -205,7 +205,13 @@ export class DurableRelayJobs {
     await readOwnedRun(directory, jobId, provider);
     return withFileLock<RecoveryResult>(join(directory, 'runner.lock'), async () => {
       const job = await readOwnedRun(directory, jobId, provider);
-      if (job.status !== 'queued' && job.status !== 'running') return { job_id: jobId, outcome: 'unchanged' };
+      const report = object(job.quiescence);
+      const { finished_at: finishedAt } = job;
+      const failedWithoutStopProof = job.status === 'failed' && report?.state === 'unknown' &&
+        typeof finishedAt === 'number' && Number.isSafeInteger(finishedAt) && finishedAt > 0;
+      if (job.status !== 'queued' && job.status !== 'running' && !failedWithoutStopProof) {
+        return { job_id: jobId, outcome: 'unchanged' };
+      }
       let proof: WorkerExitProof | { scope: 'not_launched' };
       if (job.status === 'queued' && job.worker_launch === 'pending' && job.worker === undefined &&
           await launchSpecConsumed(directory)) {
@@ -214,8 +220,11 @@ export class DurableRelayJobs {
         if (!await recordedRunnerExited(job.runner)) {
           return { job_id: jobId, outcome: 'blocked', reason: 'runner_exit_unverified' };
         }
-        const recordedContainment = object(job.quiescence)?.containment;
-        const workerExit = recordedContainment === this.supervisor.exitProof.containment &&
+        // A failed runner can publish unknown quiescence without a containment label
+        // even though it recorded the worker identity needed to verify the receipt.
+        const containmentMatches = report?.containment === this.supervisor.exitProof.containment ||
+          (failedWithoutStopProof && report?.containment === undefined);
+        const workerExit = containmentMatches &&
           await this.supervisor.verifyWorkerExit({ directory, jobId, worker: object(job.worker) });
         if (!workerExit) return { job_id: jobId, outcome: 'blocked', reason: 'worker_exit_unverified' };
         proof = workerExit;
@@ -226,7 +235,7 @@ export class DurableRelayJobs {
       });
       await this.adapters.get(provider)?.cleanupRun?.(directory, jobId);
       await writeAtomically(join(directory, 'meta.json'), json({
-        ...job, status: 'runner_lost', finished_at: Date.now(),
+        ...job, status: 'runner_lost', finished_at: failedWithoutStopProof ? finishedAt : Date.now(),
         quiescence: { state: 'verified_stopped', ...proof },
       }));
       return { job_id: jobId, outcome: 'recovered', scope: proof.scope };

@@ -9,6 +9,7 @@ const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/stor
 const { installRuntime } = require('../dist/runtime/install');
 const { withFileLock } = require('../dist/runtime/locks');
 const { PosixWorkerSupervisor } = require('../dist/runtime/relay/posix-worker');
+const { StagedRelayWorkspaces } = require('../dist/runtime/relay/staged-workspaces');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
 const { createTempHomes, eventually, preloadLauncher, runCli } = require('./helpers/fixture.cjs');
 
@@ -91,7 +92,7 @@ test('Relay recovery changes only an owned run with a confirmed dead runner and 
   await assert.rejects(readFile(input), { code: 'ENOENT' });
 });
 
-test('Windows Relay recovery requires a matching native receipt after the fixture runner exits',
+test('Windows Relay recovery requires a matching native receipt and releases a failed job stage for review or abandon',
   { skip: process.platform !== 'win32' }, async t => {
     const { env, root } = await createTempHomes(t, 'AgentDeck Windows recovery ');
     const install = await installRuntime(process.execPath, env.AGENTDECK_HOME);
@@ -103,22 +104,28 @@ test('Windows Relay recovery requires a matching native receipt after the fixtur
     const receiptPath = join(directory, 'supervisor-receipt.json');
     const workerScript = join(root, 'fixture worker.cjs');
     const childMarker = join(root, 'fixture child.json');
+    const original = join(workspace, 'target.txt');
     const token = randomUUID();
     await mkdir(directory, { recursive: true });
     await writeFile(input, 'private fixture prompt');
+    await writeFile(original, 'original');
+    const stages = new StagedRelayWorkspaces();
+    const stage = await stages.prepare(workspace, ['target.txt']);
+    await stages.attach(workspace, stage.stage_id, jobId);
     const createdAt = Date.now();
     await writeFile(meta, JSON.stringify({
-      id: jobId, owner: 'agentdeck-relay-v1', agent: 'codex', status: 'queued', created_at: createdAt,
+      id: jobId, owner: 'agentdeck-relay-v1', agent: 'codex', status: 'queued', created_at: createdAt, stage_id: stage.stage_id,
     }));
     await writeFile(workerScript, [
       'const { spawn } = require("node:child_process");',
       'const { writeFileSync } = require("node:fs");',
+      'writeFileSync("target.txt", "partial edit");',
       'const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: "ignore", windowsHide: true });',
       'child.once("spawn", () => writeFileSync(process.argv[2], JSON.stringify(child.pid)));',
       'setTimeout(() => {}, 20000);',
     ].join('\n'));
     await writeFile(join(directory, 'launch.json'), JSON.stringify({
-      token, provider: 'codex', createdAt, timeoutSeconds: 0,
+      token, provider: 'codex', createdAt, timeoutSeconds: 0, stageId: stage.stage_id,
       executable: process.execPath, args: [workerScript, childMarker],
     }));
 
@@ -180,13 +187,18 @@ test('Windows Relay recovery requires a matching native receipt after the fixtur
     }
     assert.deepEqual(await readJson(meta), active);
     assert.equal(await readFile(input, 'utf8'), 'private fixture prompt');
+    const failed = { ...active, status: 'failed', quiescence: { state: 'unknown' }, finished_at: Date.now() };
+    // Model a terminal publication made before the runner could verify the receipt.
+    await writeFile(meta, JSON.stringify(failed));
+    await expectBlocked();
+    assert.deepEqual(await readJson(meta), failed);
     await writeFile(receiptPath, JSON.stringify(receipt));
     const differentProcess = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'],
       { env, stdio: 'ignore', windowsHide: true });
     const differentExit = once(differentProcess, 'exit');
     try {
       await once(differentProcess, 'spawn');
-      await writeFile(meta, JSON.stringify({ ...active, runner: { ...active.runner, pid: differentProcess.pid } }));
+      await writeFile(meta, JSON.stringify({ ...failed, runner: { ...failed.runner, pid: differentProcess.pid } }));
       // Model a recycled PID by substituting the PID of a process born after the original runner.
       const result = recover();
       assert.equal(result.status, 0, result.stderr);
@@ -198,9 +210,14 @@ test('Windows Relay recovery requires a matching native receipt after the fixtur
     }
     const ended = await readJson(meta);
     assert.equal(ended.status, 'runner_lost');
+    assert.equal(ended.finished_at, failed.finished_at);
     assert.deepEqual(ended.quiescence, { state: 'verified_stopped', containment: 'windows_job_object_no_breakaway', scope: 'job_object' });
     assert.deepEqual(JSON.parse(recover().stdout), { job_id: jobId, outcome: 'unchanged' });
     await assert.rejects(readFile(input), { code: 'ENOENT' });
+    assert.equal((await stages.reviewFile(workspace, stage.stage_id, jobId, 'target.txt')).after, 'partial edit');
+    assert.equal((await stages.apply(workspace, stage.stage_id)).reason, 'runner_lost');
+    assert.equal((await stages.abandon(workspace, stage.stage_id)).status, 'abandoned');
+    assert.equal(await readFile(original, 'utf8'), 'original');
   });
 
 test('POSIX teardown rechecks a transient permissions response before declaring the group stopped',
