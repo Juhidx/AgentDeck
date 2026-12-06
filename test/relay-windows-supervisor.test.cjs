@@ -10,7 +10,20 @@ const { relayLaunchTokenEnv } = require('../dist/runtime/child-environment');
 const { hash } = require('../dist/runtime/files');
 const { installRuntime, launcherPath } = require('../dist/runtime/install');
 const { WindowsJobSupervisor } = require('../dist/runtime/relay/windows-supervisor');
+const { WindowsWorkerSupervisor } = require('../dist/runtime/relay/windows-worker');
 const { createTempHomes, eventually, runCli } = require('./helpers/fixture.cjs');
+
+test('a missing Windows supervisor executable proves the worker was never spawned',
+  { skip: process.platform !== 'win32' }, async t => {
+    const { env, root } = await createTempHomes(t, 'AgentDeck missing supervisor ');
+    await writeFile(join(root, 'stdin'), '');
+    const supervisor = new WindowsWorkerSupervisor({ prepare: async () => join(root, 'missing supervisor.exe') });
+    const result = await supervisor.run({
+      executable: process.execPath, args: [], jobId: 'd'.repeat(16), token: randomUUID(),
+      workspace: root, directory: root, timeoutSeconds: 0, env,
+    }, worker => assert.equal(worker, undefined));
+    assert.deepEqual(result, { status: 'failed', quiescence: 'verified_stopped', noWorker: { kind: 'not_spawned' } });
+  });
 
 test('the installed Windows supervisor caches its build and cancels a complete fixture process tree',
   { skip: process.platform !== 'win32' }, async t => {

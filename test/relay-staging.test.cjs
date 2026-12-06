@@ -99,6 +99,28 @@ test('pre-launch stage abandonment releases claims after spawn failure, cancella
   const [releasedEntry] = await fleet.readRelayEntries({ workspace, jobId });
   assert.equal(releasedEntry.abandonWorkspace, undefined);
 
+  if (process.platform === 'win32') {
+    const failed = await durable.submitWrite({ ...command, executable: join(root, 'missing worker.exe') }, ['target.txt']);
+    const [failedJob] = await eventually(async () => {
+      const entries = await fleet.readRelayEntries({ workspace, jobId: failed.jobId });
+      return entries[0]?.summary.status === 'failed' && entries;
+    });
+    assert.deepEqual(failedJob.summary.quiescence, { state: 'verified_stopped', scope: 'not_launched' });
+    assert.equal(failedJob.abandonWorkspace, workspace);
+    assert.equal(failedJob.reviewWorkspace, undefined);
+    const directory = runDirectory(failed.jobId);
+    await assert.rejects(readFile(join(directory, 'supervisor-ready.json')), { code: 'ENOENT' });
+    const path = join(directory, 'supervisor-receipt.json');
+    const receipt = JSON.parse(await readFile(path, 'utf8'));
+    assert.equal(receipt.terminated_by, 'worker_create_failed');
+    assert.equal(receipt.worker_pid, null);
+    await writeFile(path, JSON.stringify({ ...receipt, terminated_by: 'unverified_failure' }));
+    assert.equal((await stages.abandon(workspace, failed.stageId)).reason, 'worker_exit_unverified');
+    await writeFile(path, JSON.stringify(receipt));
+    assert.equal((await stages.apply(workspace, failed.stageId)).reason, 'worker_exit_unverified');
+    assert.equal((await stages.abandon(workspace, failed.stageId)).status, 'abandoned');
+  }
+
   fault = 'crash';
   const crashing = t.mock.method(children, 'spawn', spawnWithFault);
   const crashedStage = await stages.prepare(workspace, ['target.txt']);

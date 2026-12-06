@@ -632,6 +632,7 @@ namespace FrenemyWinJobSupervisor
                 if (hJob == IntPtr.Zero)
                 {
                     Console.Error.WriteLine("CreateJobObjectW failed err=" + Marshal.GetLastWin32Error());
+                    WriteNeverLaunchedReceipt(receiptFile, jobId, token, selfPid, selfStarted, "job_setup_failed");
                     return EXIT_PRELAUNCH_JOB_SETUP_FAILED;
                 }
 
@@ -645,6 +646,7 @@ namespace FrenemyWinJobSupervisor
                     if (!SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, pExt, (uint)extSize))
                     {
                         Console.Error.WriteLine("SetInformationJobObject(ExtendedLimit) failed err=" + Marshal.GetLastWin32Error());
+                        WriteNeverLaunchedReceipt(receiptFile, jobId, token, selfPid, selfStarted, "job_setup_failed");
                         return EXIT_PRELAUNCH_JOB_SETUP_FAILED;
                     }
                 }
@@ -658,6 +660,7 @@ namespace FrenemyWinJobSupervisor
                 if (!initCheck.Ok || !initCheck.LimitsNonBreakaway)
                 {
                     Console.Error.WriteLine("Job Object non-breakaway verification failed: " + (initCheck.Error ?? ("flags=" + initCheck.LimitFlags)));
+                    WriteNeverLaunchedReceipt(receiptFile, jobId, token, selfPid, selfStarted, "job_setup_failed");
                     return EXIT_PRELAUNCH_JOB_SETUP_FAILED;
                 }
 
@@ -740,6 +743,7 @@ namespace FrenemyWinJobSupervisor
                     out pi))
                 {
                     Console.Error.WriteLine("CreateProcessW failed err=" + Marshal.GetLastWin32Error());
+                    WriteNeverLaunchedReceipt(receiptFile, jobId, token, selfPid, selfStarted, "worker_create_failed");
                     return EXIT_PRELAUNCH_CREATE_FAILED;
                 }
 
