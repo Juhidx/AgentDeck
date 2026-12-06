@@ -218,6 +218,12 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
     custom agent's allowlist. The session settings tested during development
     still allowed a read outside the requested workspace. The Antigravity Relay
     route remains status-only pending verified workspace-scoped reads.
+    Run the opt-in `test/native/agy-acp.test.cjs` with the same executable to
+    evaluate ACP's approval boundary. On Windows with agy 1.5.25, the fixture
+    observed one approval for an assigned file and then a native read outside
+    the workspace with no second approval and no client filesystem callback.
+    The fixture uses plan mode, strict review, an explicit read-ask rule, and
+    the terminal sandbox. The outside file contains only synthetic data.
   - **Kimi native compatibility**. Set `AGENTDECK_TEST_KIMI` to an absolute Kimi Code executable path or an unpacked Kimi Code npm `dist/main.mjs` path. Run `npm run test:fast -- test/native/kimi-kap.test.cjs`. The probe uses an environment-configured fixture model on loopback. It checks request authentication, rejects missing profiles, verifies workspace-profile precedence, and checks that a private working directory keeps the consult profile while reading a project file by absolute path and returning a completed reply. It uses temporary homes and runs only when explicitly selected.
   - **Kimi detached consults**. Verify that the explicitly configured route
     sends prompts through private stdin and a bearer-authenticated loopback

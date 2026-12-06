@@ -64,6 +64,17 @@ configuration and isolated launch still require verification before
 publishing Claude staged writes.
 [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference#cli-flags)
 
+The modified Frenemy Antigravity consult wrapper uses print mode with the
+prompt in its arguments. The AgentDeck native fixtures exercise stream JSON
+and ACP with an isolated home and a loopback Gemini-compatible model. On
+Windows, agy 1.5.25 sent the contents of an outside file to the model after
+the client approved a different, assigned file once. The outside read did
+not produce a second permission request or a client filesystem callback,
+even with strict review, an explicit read-ask rule, plan mode, and the
+terminal sandbox. Relay keeps this route status-only while the workspace
+read boundary is unverified.
+[Antigravity ACP reference](https://antigravity.google/docs/ide/extensions/acp/)
+
 The Copilot consult route follows the locally modified
 `tools/ask-copilot-mcp.mjs` and `tools/ask-copilot-wrapper.mjs` for
 `COPILOT_BIN`, piped stdin, model and effort flags, and the guard text before
