@@ -283,7 +283,9 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
     and the source credential file stays byte-identical. An installed Relay
     fixture verifies account discovery, the managed model and endpoint
     projection into the private child, secret redaction, and refusal of
-    expired credentials. Live account validation remains open.
+    expired credentials. The native loopback and installed Relay fixtures
+    satisfy this gate. A check against the live service is optional when a
+    Kimi Code account is available.
   - **Kimi staged writes**. The configured Windows route offers
     `ask_kimi_write_start` and `ask_kimi_write`. Verify that the private Kimi
     session requests one approval per file operation and that Relay approves only

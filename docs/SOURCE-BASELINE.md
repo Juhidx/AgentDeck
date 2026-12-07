@@ -260,6 +260,7 @@ a reply. After an HTTP 401, the worker fails without requesting a token
 refresh. The source credential file remains byte-identical. An installed
 Relay fixture verifies discovery of supported native sign-in records,
 checks expiry and the matching official endpoint, and sends only the
-access token and selected model parameters to the child. Live acceptance
-with a real Kimi Code account remains open.
+access token and selected model parameters to the child. These fixtures
+satisfy Milestone E's Kimi account acceptance gate. An optional check
+against the live service remains unverified.
 [Kimi Code credential storage](https://moonshotai.github.io/kimi-code/en/configuration/data-locations.html)

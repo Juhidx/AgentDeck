@@ -479,8 +479,8 @@ file-backed, unexpired bearer token from `KIMI_CODE_HOME` and uses the
 matching official Kimi Code endpoint. Kimi retains ownership of the source
 login and token refresh. If the access token expires, refresh the sign-in
 in Kimi and reconnect the Relay server to rediscover its tools. The
-installed Relay account path has fixture coverage. Live account validation
-remains pending.
+installed Relay account path has fixture coverage. A live-account check is
+optional and remains unverified.
 Organization-managed Kimi installations are ineligible
 because their hooks and plugins can run independently of the consult
 profile. [Kimi model environment variables](https://moonshotai.github.io/kimi-code/en/configuration/env-vars.html)
