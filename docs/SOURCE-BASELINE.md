@@ -137,6 +137,19 @@ for SDK authentication. The fixture used a synthetic Gemini API key.
 Native Antigravity CLI sign-in and quota compatibility remain open, so the
 SDK fixture is development-only and Relay preserves the Frenemy route.
 [Antigravity SDK tools](https://antigravity.google/docs/sdk/tools/)
+
+A separate native CLI profile in a scratch directory connects to an
+AgentDeck fixture reader over authenticated loopback. With a private CLI
+home, the built-in file reader stays out of the model's tool list. The
+fixture reader returns the assigned file and refuses direct and linked
+reads outside the canonical workspace. No request reaches a global server
+that the same profile connects to when using the ordinary fixture home.
+The CLI also exposes task and MCP resource tools. The probe verifies the
+scoped read transport with synthetic Gemini authentication. Isolating the
+native account session and confirming
+that the resource tools stay confined to the owned server remain required
+before replacing the Frenemy route.
+[Antigravity CLI MCP configuration](https://antigravity.google/docs/mcp/#global-and-workspace-server-configs)
 [Antigravity SDK policies](https://antigravity.google/docs/sdk/policies/)
 [Antigravity SDK authentication](https://antigravity.google/docs/sdk/authentication/)
 

@@ -257,6 +257,13 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
     workspace allow alone and a hook that exited unsuccessfully both let
     outside contents reach the loopback model. Keep the route status-only
     until a usable read boundary holds through hook failure.
+    The same fixture also checks a separate CLI home and a scratch profile
+    with an authenticated, workspace-scoped reader. The model sees the
+    reader and the CLI's task and resource tools. The reader returns the
+    assigned file and refuses both direct and linked outside paths. The
+    private home keeps the global fixture server disconnected. This fixture
+    uses a synthetic Gemini key. Verify account continuity and ensure
+    resource tools reach only the owned server before migration.
   - **Antigravity SDK compatibility**. Install `google-antigravity==0.1.24`
     in a dedicated Python environment and set `AGENTDECK_TEST_AGY_SDK_PYTHON`
     to its absolute Python executable path. Run

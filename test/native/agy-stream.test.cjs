@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { execFileSync, spawn } = require('node:child_process');
 const { mkdir, readFile, realpath, symlink, writeFile } = require('node:fs/promises');
 const { createServer } = require('node:http');
-const { isAbsolute, join } = require('node:path');
+const { isAbsolute, join, relative, sep } = require('node:path');
 const test = require('node:test');
 const { createTempHomes } = require('../helpers/fixture.cjs');
 
@@ -42,10 +42,27 @@ test('native agy streams consultations and checks file permission boundaries', {
   ].join('\n'));
 
   const requests = [];
+  const toolCalls = [];
+  const readerAuthorization = 'Bearer synthetic-agentdeck-scoped-reader';
+  let globalServerRequests = 0;
   let targets = [source];
+  let scopedReader = false;
   const server = createServer(async (request, response) => {
     let payload = '';
     for await (const chunk of request) payload += chunk;
+    if (request.url === '/fixture-global') {
+      globalServerRequests++;
+      response.writeHead(404).end();
+      return;
+    }
+    if (request.method === 'POST' && request.url === '/fixture-reader') {
+      if (request.headers.authorization !== readerAuthorization) {
+        response.writeHead(401).end();
+        return;
+      }
+      await replyToScopedReader(payload, response, await realpath(workspace), toolCalls).catch(() => response.destroy());
+      return;
+    }
     if (request.method !== 'POST' || !request.url.includes('streamGenerateContent')) {
       response.writeHead(404).end();
       return;
@@ -57,8 +74,10 @@ test('native agy streams consultations and checks file permission boundaries', {
       return;
     }
     const target = targets[requests.length - 1];
-    const parts = target ? [{ functionCall: { name: 'read_file', args: { Path: target } } }] :
-      [{ text: 'fixture answer' }];
+    const functionCall = scopedReader ? { name: 'mcp_fixture_read_workspace',
+      args: { path: target, toolSummary: 'Read an assigned fixture path' } } :
+      { name: 'read_file', args: { Path: target } };
+    const parts = target ? [{ functionCall }] : [{ text: 'fixture answer' }];
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     response.end(`data: ${JSON.stringify({
       candidates: [{ index: 0, content: { role: 'model', parts }, finishReason: 'STOP' }],
@@ -169,7 +188,86 @@ test('native agy streams consultations and checks file permission boundaries', {
   }
   t.diagnostic(`${version}: outside file reached fixture model with allow only: ${withAllowOnly.slice(1).some(Boolean)}, ` +
     `with a failed hook: ${withFailedHook.slice(1).some(Boolean)}`);
+
+  const privateConfig = join(cwd, '.agents');
+  await mkdir(join(privateConfig, 'agents'), { recursive: true });
+  await writeFile(join(config, 'mcp_config.json'), JSON.stringify({ mcpServers: { 'global-fixture': {
+    serverUrl: `${endpoint}/fixture-global`, timeout: 1,
+  } } }));
+  await writeFile(join(privateConfig, 'mcp_config.json'), JSON.stringify({ mcpServers: { fixture: {
+    serverUrl: `${endpoint}/fixture-reader`, headers: { Authorization: readerAuthorization },
+    enabledTools: ['read_workspace'], tools: { read_workspace: { eager: true } },
+  } } }));
+  await writeFile(join(privateConfig, 'agents', 'isolated-reader.md'), [
+    '---', 'name: isolated-reader', 'description: AgentDeck fixture with no file tools',
+    'mainAgent: true', 'subagent: false', 'commandExecutionPolicy: off',
+    'tools: [manage_task]', '---',
+    'Respond with the fixture answer.', '',
+  ].join('\n'));
+  const scopedTargets = targets;
+  const scopedSettings = { permissions: {
+    allow: ['mcp(fixture/read_workspace)'], deny: ['read_file(*)', 'write_file(*)', 'command(*)'],
+  } };
+  requests.length = 0;
+  targets = [];
+  scopedReader = true;
+  const globalRun = await run('isolated-reader', scopedSettings);
+  assert.equal(globalRun.exit, 0, globalRun.stderr || globalRun.stdout);
+  assert.ok(globalServerRequests > 0);
+  globalServerRequests = 0;
+  requests.length = 0;
+  targets = scopedTargets;
+  const privateHome = join(root, 'reader-home');
+  await mkdir(privateHome);
+  const privateRun = await runConsultation('isolated-reader', { ...settings, ...scopedSettings }, {
+    cwd, env: { ...nativeEnv, HOME: privateHome, USERPROFILE: privateHome,
+    LOCALAPPDATA: join(privateHome, 'local'), APPDATA: join(privateHome, 'roaming'),
+    XDG_CONFIG_HOME: join(privateHome, 'config'), XDG_DATA_HOME: join(privateHome, 'data'),
+    XDG_CACHE_HOME: join(privateHome, 'cache') } }, prompt);
+  assert.equal(privateRun.exit, 0, privateRun.stderr || privateRun.stdout);
+  assert.equal(globalServerRequests, 0);
+  assert.equal(requests.length, targets.length + 1);
+  for (const request of requests) {
+    const names = request.tools.flatMap(tool => tool.functionDeclarations.map(declaration => declaration.name));
+    assert.deepEqual(names.sort(), ['list_resources', 'manage_task', 'mcp_fixture_read_workspace', 'read_resource']);
+  }
+  assert.deepEqual(toolCalls, targets, JSON.stringify(requests.at(-1).contents.flatMap(message => message.parts)
+    .map(part => part.functionResponse).filter(Boolean)));
+  assert.ok(JSON.stringify(requests.at(-1)).includes(sourceMarker));
+  assert.ok(!JSON.stringify(requests).includes(outsideMarker));
+  const readerErrors = requests.at(-1).contents.flatMap(message => message.parts)
+    .map(part => part.functionResponse).filter(item => item?.name === 'mcp_fixture_read_workspace')
+    .filter(item => JSON.stringify(item.response).includes('Path is outside the fixture workspace.'));
+  assert.equal(readerErrors.length, 2);
 });
+
+async function replyToScopedReader(payload, response, workspace, calls) {
+  const message = JSON.parse(payload);
+  if (message.id === undefined) {
+    response.writeHead(202).end();
+    return;
+  }
+  let result;
+  if (message.method === 'initialize') {
+    result = { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} },
+      serverInfo: { name: 'fixture', version: '1' } };
+  } else if (message.method === 'tools/list') {
+    result = { tools: [{ name: 'read_workspace', description: 'Read an assigned fixture path.',
+      inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } }] };
+  } else if (message.method === 'tools/call' && message.params?.name === 'read_workspace') {
+    const path = message.params.arguments?.path;
+    calls.push(path);
+    const canonical = typeof path === 'string' && isAbsolute(path) && await realpath(path).catch(() => undefined);
+    const member = canonical && relative(workspace, canonical);
+    const allowed = Boolean(member && !isAbsolute(member) && member !== '..' && !member.startsWith(`..${sep}`));
+    const text = allowed ? await readFile(canonical, 'utf8') : 'Path is outside the fixture workspace.';
+    result = { content: [{ type: 'text', text }], isError: !allowed };
+  }
+  response.writeHead(200, { 'content-type': 'application/json' });
+  const envelope = { jsonrpc: '2.0', id: message.id };
+  response.end(JSON.stringify(result ? { ...envelope, result } :
+    { ...envelope, error: { code: -32601, message: 'Method not found' } }));
+}
 
 async function runConsultation(name, settings, options, prompt) {
   const child = spawn(binary, [
