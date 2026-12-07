@@ -5,7 +5,7 @@ const { test } = require('node:test');
 const { pathToFileURL } = require('node:url');
 const { JSDOM } = require('jsdom');
 const { parseWebviewMessage } = require('../dist/shared/rpc');
-const { tempDirectory } = require('./helpers/fixture.cjs');
+const { eventually, tempDirectory } = require('./helpers/fixture.cjs');
 const { loadExtensionModule, webviewFixture } = require('./helpers/vscode.cjs');
 
 async function sidebar(t, initialState) {
@@ -153,10 +153,26 @@ test('an unfocused select patch cancels an earlier deferred options update when 
 
 test('conversation changes and sidebar filters persist through refresh while focused selects keep their nodes', async t => {
   const { document, requests, send, click, change, persisted } = await sidebar(t, {
-    selectedTab: 'tab-alerts', alertFilter: 'quotaReset', liveFilter: 'codex', conversations: { codex: 'selected' },
+    selectedTab: 'tab-alerts', alertFilter: 'relayJob', liveFilter: 'codex', conversations: { codex: 'selected' },
   });
   assert.deepEqual(requests[0], { type: 'ready', tab: 'alerts' });
-  assert.equal(document.getElementById('alert-filter').value, 'quotaReset');
+  assert.equal(document.getElementById('alert-filter').value, 'relayJob');
+  send({ type: 'alerts:update', snapshot: {
+    settings: { relayJob: true, minimumDurationSeconds: 0 },
+    history: [
+      { id: 'relay', category: 'relayJob', delivery: 'sent',
+        event: { provider: 'codex', kind: 'relay.job', status: 'completed', occurredAt: observedAt } },
+      { id: 'turn', category: 'completion', delivery: 'sent',
+        event: { provider: 'codex', kind: 'agent.finished', occurredAt: observedAt } },
+    ],
+  } });
+  assert.match(document.getElementById('alert-history').textContent, /Relay job completed/);
+  assert.doesNotMatch(document.getElementById('alert-history').textContent, /Turn finished/);
+  const relayToggle = document.querySelector('input[name="relayJob"]');
+  assert.equal(relayToggle.checked, true);
+  relayToggle.click();
+  click('save-alerts');
+  assert.deepEqual(requests.at(-1), { type: 'alerts:saveSettings', settings: { relayJob: false } });
   assert.equal(document.querySelector('#live-filter [data-provider="codex"]').getAttribute('aria-pressed'), 'true');
   click('tab-quotas');
   const latest = { sessionId: 'latest', observedAt, usedPercent: 10, capacityTokens: 100, usedTokens: 10 };
@@ -214,4 +230,128 @@ test('RPC error replies unblock refresh and account actions without losing the a
   assert.equal(document.getElementById('account-action-feedback').textContent, 'Import failed');
   send({ type: 'accounts:readRejected' });
   assert.match(details.textContent, /Could not read saved accounts/);
+});
+
+test('Relay renders empty and unavailable states and updates a job card in place', async t => {
+  const { document, requests, send, click } = await sidebar(t);
+  const setInterval = t.mock.method(document.defaultView, 'setInterval');
+  const clearInterval = t.mock.method(document.defaultView, 'clearInterval');
+  const start = Date.parse(observedAt);
+  let clock = start + 5000;
+  t.mock.method(Date, 'now', () => clock);
+  click('tab-relay');
+  assert.deepEqual(requests.at(-1), { type: 'tab:select', tab: 'relay' });
+  assert.equal(document.getElementById('relay').hidden, false);
+  const status = document.getElementById('relay-status');
+  const list = document.getElementById('relay-jobs');
+  send({ type: 'relay:update', status: 'available', jobs: [] });
+  assert.equal(status.textContent, 'No recent Relay jobs.');
+  assert.equal(setInterval.mock.callCount(), 0);
+  const job = { jobId: 'a'.repeat(16), provider: 'kimi', parentProvider: 'codex', workdirLabel: '<i>Text only</i>',
+    status: 'running', startedAt: observedAt, lastHeartbeatAt: new Date(start + 3000).toISOString(),
+    requestedOverrides: { model: 'provider/model', reasoningEffort: 'high' },
+    timeoutSeconds: 0, quiescence: { state: 'active' } };
+  send({ type: 'relay:update', status: 'available', jobs: [job] });
+  assert.equal(setInterval.mock.callCount(), 1);
+  const card = list.firstElementChild;
+  assert.equal(status.hidden, true);
+  assert.equal(card.querySelector('i'), null);
+  assert.equal(card.querySelector('.relay-cancel'), null);
+  assert.equal(card.querySelector('.relay-logs'), null);
+  assert.equal(card.querySelector('strong').textContent, 'Codex → Kimi Code');
+  assert.match(card.textContent, /Running.*No timeout/);
+  assert.match(card.textContent, /Recorded worker stateWorker active/);
+  assert.equal(card.querySelector('time').dateTime, observedAt);
+  const badge = card.querySelector('.relay-overrides');
+  assert.equal(badge.textContent, 'provider/model · high');
+  assert.match(badge.title, /Requested/);
+  const detail = label => [...card.querySelectorAll('dt')].find(term => term.textContent === label)?.nextElementSibling;
+  assert.equal(detail('Elapsed').textContent, '5s');
+  assert.equal(detail('Heartbeat age').textContent, '2s');
+  const cancelId = 'c'.repeat(16);
+  const logsId = 'f'.repeat(16);
+  send({ type: 'relay:update', status: 'available', jobs: [{ ...job, canCancel: true, cancelId, logsId,
+    logSizes: [{ stream: 'stdout', bytes: 42 }] }] });
+  assert.equal(card.querySelector('.relay-log-activity').textContent, 'stdout 42 B');
+  assert.equal(card.querySelectorAll('.relay-actions .dashboard-button').length, 2);
+  card.querySelector('.relay-logs').click();
+  assert.deepEqual(requests.at(-1), { type: 'relay:logs', jobId: job.jobId, logsId });
+  send({ type: 'relay:logsResult', jobId: job.jobId, outcome: 'empty' });
+  assert.match(document.getElementById('relay-feedback').textContent, /no log output/);
+  const cancel = card.querySelector('.relay-cancel');
+  cancel.focus();
+  clock = start + 65_000;
+  const requestCount = requests.length;
+  await eventually(() => detail('Elapsed').textContent === '1m 5s' && detail('Heartbeat age').textContent === '1m 2s');
+  assert.equal(detail('Elapsed').querySelector('time').dateTime, 'PT65S');
+  assert.equal(document.activeElement, cancel);
+  assert.equal(requests.length, requestCount);
+  cancel.click();
+  cancel.click();
+  assert.equal(cancel.getAttribute('aria-disabled'), 'true');
+  assert.deepEqual(requests.filter(request => request.type === 'relay:cancel'),
+    [{ type: 'relay:cancel', jobId: job.jobId, cancelId }]);
+  send({ type: 'relay:cancelResult', jobId: job.jobId, outcome: 'failed' });
+  assert.equal(cancel.getAttribute('aria-disabled'), 'false');
+  assert.equal(document.getElementById('relay-feedback').textContent, 'Could not request cancellation.');
+  cancel.click();
+  send({ type: 'relay:cancelResult', jobId: job.jobId, outcome: 'requested' });
+  send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'cancelling', logsId }] });
+  assert.equal(card.querySelector('.badge').textContent, 'Cancelling');
+  assert.equal(card.querySelector('.relay-cancel'), null);
+  assert.equal(document.activeElement, card.querySelector('.relay-logs'));
+  assert.equal(setInterval.mock.callCount(), 1);
+  const reviewId = 'd'.repeat(16);
+  send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'completed', finishedAt: new Date(start + 20_000).toISOString(),
+    reviewId, quiescence: { state: 'verified_stopped', scope: 'job_object' } }] });
+  assert.equal(list.firstElementChild, card);
+  assert.equal(card.querySelector('.badge').textContent, 'Completed');
+  assert.match(card.textContent, /Recorded worker stateJob Object empty/);
+  assert.equal(detail('Elapsed').textContent, '20s');
+  assert.equal(detail('Heartbeat age'), undefined);
+  assert.equal(detail('Last heartbeat').querySelector('time').dateTime, job.lastHeartbeatAt);
+  assert.equal(card.querySelector('time[data-relay-since]'), null);
+  assert.equal(clearInterval.mock.callCount(), 1);
+  card.querySelector('.relay-review').click();
+  assert.deepEqual(requests.at(-1), { type: 'relay:review', jobId: job.jobId, reviewId });
+  send({ type: 'relay:reviewResult', jobId: job.jobId, outcome: 'unsupported_content' });
+  assert.match(document.getElementById('relay-feedback').textContent, /unsupported encoding/);
+  card.querySelector('.relay-apply').click();
+  assert.deepEqual(requests.at(-1), { type: 'relay:apply', jobId: job.jobId, reviewId });
+  send({ type: 'relay:applyResult', jobId: job.jobId, outcome: 'review_changed' });
+  assert.match(document.getElementById('relay-feedback').textContent, /changed during confirmation/);
+  const recoverId = 'a'.repeat(16);
+  send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'failed', recoverId,
+    quiescence: { state: 'unverified' } }] });
+  const recover = card.querySelector('.relay-recover');
+  recover.click();
+  assert.deepEqual(requests.at(-1), { type: 'relay:recover', jobId: job.jobId, recoverId });
+  assert.equal(recover.getAttribute('aria-disabled'), 'true');
+  send({ type: 'relay:recoverResult', jobId: job.jobId, outcome: 'blocked' });
+  assert.equal(recover.getAttribute('aria-disabled'), 'false');
+  assert.match(document.getElementById('relay-feedback').textContent, /could not verify/);
+  send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'runner_lost', reviewId,
+    quiescence: { state: 'verified_stopped', scope: 'job_object' } }] });
+  assert.equal(card.querySelector('.relay-recover'), null);
+  assert.ok(card.querySelector('.relay-review'));
+  assert.equal(card.querySelector('.relay-apply'), null);
+  card.querySelector('.relay-abandon').focus();
+  card.querySelector('.relay-abandon').click();
+  assert.deepEqual(requests.at(-1), { type: 'relay:abandon', jobId: job.jobId, reviewId });
+  send({ type: 'relay:abandonResult', jobId: job.jobId, outcome: 'abandoned' });
+  assert.match(document.getElementById('relay-feedback').textContent, /file claims released/);
+  send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'cancelled', reviewId,
+    quiescence: { state: 'verified_stopped', scope: 'not_launched' } }] });
+  assert.equal(card.querySelector('.relay-review'), null);
+  assert.equal(card.querySelector('.relay-apply'), null);
+  card.querySelector('.relay-abandon').click();
+  assert.deepEqual(requests.at(-1), { type: 'relay:abandon', jobId: job.jobId, reviewId });
+  send({ type: 'relay:abandonResult', jobId: job.jobId, outcome: 'abandoned' });
+  send({ type: 'relay:update', status: 'available', jobs: [{ ...job, status: 'completed' }] });
+  assert.equal(card.querySelector('.relay-abandon'), null);
+  assert.equal(document.activeElement, document.getElementById('tab-relay'));
+  send({ type: 'relay:update', status: 'unavailable' });
+  assert.equal(list.children.length, 0);
+  assert.equal(status.hidden, false);
+  assert.equal(status.textContent, 'Could not read local Relay jobs.');
 });

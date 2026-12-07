@@ -8,6 +8,8 @@ import { AccountPanelMessage, AccountPanelRequest, ContextTitleProvider, Dashboa
 import { object } from '../shared/validation';
 import { ActivityPanel } from './activity';
 import { projectQuotaPace } from './quota-presentation';
+import { RelayLogs } from './relay-logs';
+import { RelayReview } from './relay-review';
 import type { ChatTitleSettings } from './settings';
 import { errorFeedback } from './ui-feedback';
 
@@ -23,6 +25,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private savedQuotas: SavedQuotasUpdate | undefined;
   private accountActionBusy = false;
   private readonly activity: ActivityPanel;
+  private readonly relayReview = new RelayReview();
+  private readonly relayLogs = new RelayLogs();
 
   constructor(private readonly extensionUri: vscode.Uri, antigravityRoots: () => string[], titleSettings: ChatTitleSettings,
     private readonly observeMessage?: (message: ExtensionToWebview) => void) {
@@ -96,6 +100,35 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       case 'live:dismissSession':
         void this.activity.dismissRow(request);
         break;
+      case 'relay:cancel':
+        void this.activity.cancelRelayJob(request.jobId, request.cancelId, reply => this.post(reply, view));
+        break;
+      case 'relay:recover':
+        void this.activity.recoverRelayJob(request.jobId, request.recoverId, reply => this.post(reply, view));
+        break;
+      case 'relay:logs':
+        void this.relayLogs.open(() => this.activity.relayLogsTarget(request.jobId, request.logsId))
+          .then(outcome => this.post({ type: 'relay:logsResult', jobId: request.jobId, outcome }, view));
+        break;
+      case 'relay:review':
+        void this.relayReview.open(() => this.activity.relayReviewTarget(request.jobId, request.reviewId, 'review'))
+          .then(outcome => this.post({ type: 'relay:reviewResult', jobId: request.jobId, outcome }, view));
+        break;
+      case 'relay:apply':
+        void this.relayReview.apply(() => this.activity.relayReviewTarget(request.jobId, request.reviewId, 'apply'))
+          .then(async outcome => {
+            if (outcome === 'applied' || outcome === 'recovery_required') await this.activity.refreshRelayJobs();
+            this.post({ type: 'relay:applyResult', jobId: request.jobId, outcome }, view);
+          });
+        break;
+      case 'relay:abandon':
+        void this.relayReview.abandon(() => this.activity.relayReviewTarget(request.jobId, request.reviewId, 'abandon'))
+          .then(async outcome => {
+            if (outcome === 'abandoned' || outcome === 'cleanup_pending' ||
+                outcome === 'already_applied' || outcome === 'recovery_required') await this.activity.refreshRelayJobs();
+            this.post({ type: 'relay:abandonResult', jobId: request.jobId, outcome }, view);
+          });
+        break;
       case 'copilot:signIn':
         void Promise.resolve(vscode.commands.executeCommand('agentDeck.copilot.signIn')).catch(error =>
           this.post(errorFeedback('copilot', 'Could not connect to GitHub.', error), view));
@@ -155,6 +188,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   dispose(): void {
     this.releaseView();
     this.activity.dispose();
+    this.relayReview.dispose();
+    this.relayLogs.dispose();
     this.refreshRequested.dispose();
     this.accountActionRequested.dispose();
   }
@@ -326,17 +361,23 @@ function dashboardHtml(source: string, script: string, style: string): string {
           <label><input type="checkbox" name="quotaReset"> 5-hour and weekly quota resets</label>
           <label><input type="checkbox" name="lowQuota"> Low quota</label>
           <label><input type="checkbox" name="autoSwitch"> Automatic account switches</label>
+          <label><input type="checkbox" name="relayJob"> Relay job outcomes</label>
         </fieldset>
         <button id="save-alerts" class="dashboard-button" type="submit" disabled>Save alert settings</button>
         <p id="alert-feedback" class="muted feedback" role="status"></p>
       </form>
       <header class="history-heading"><h2>History</h2>
-        <select id="alert-filter" aria-label="Filter alert history"><option value="all">All categories</option><option value="input">Input</option><option value="completion">Completion</option><option value="failure">Failure</option><option value="quotaReset">Quota resets</option><option value="lowQuota">Low quota</option><option value="autoSwitch">Automatic account switches</option></select>
+        <select id="alert-filter" aria-label="Filter alert history"><option value="all">All categories</option><option value="input">Input</option><option value="completion">Completion</option><option value="failure">Failure</option><option value="quotaReset">Quota resets</option><option value="lowQuota">Low quota</option><option value="autoSwitch">Automatic account switches</option><option value="relayJob">Relay job outcomes</option></select>
       </header>
       <div id="alert-history">Reading alert history…</div>
       <p id="alert-history-feedback" class="muted feedback" role="status"></p>
     </section>
-    <section id="relay" role="tabpanel" aria-labelledby="tab-relay" hidden><p>Relay job tracking is planned.</p></section>
+    <section id="relay" role="tabpanel" aria-labelledby="tab-relay" hidden>
+      <h2>Durable jobs</h2>
+      <p id="relay-status" class="muted" role="status">Reading local Relay jobs…</p>
+      <p id="relay-feedback" class="muted feedback" role="status"></p>
+      <ul id="relay-jobs" class="session-list"></ul>
+    </section>
   </main>
 </body>
 </html>`;

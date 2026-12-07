@@ -2,11 +2,15 @@ import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { AgentEvent, eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
 import { normalizeProviderAlias } from '../../shared/providers';
+import { DurableJobSummary, isRelayProvider, relayLogStreams, RelayLogStream, RelayModelOverrides, RelayProvider,
+  RelayQuiescence } from '../../shared/relay';
 import { LiveSession, SessionStatus } from '../../shared/sessions';
-import { localDirectory, object, readBoundedFile } from '../files';
+import { errorCode, localDirectory, object, readBoundedFile, RuntimeError } from '../files';
 import { fleetDir } from '../paths';
 import { workspaceLabel } from '../project-label';
 import { FileReadCache } from '../read-cache';
+import { maxRelayStageManifestBytes, readRelayMetadata, readRelayOverrides, recoverableFailureFinishedAt, relayJobOwner, relayStageKind,
+  relayStageParts } from '../relay-metadata';
 import { activityRetentionMs } from '../stored-event';
 
 const maxMetadataBytes = 64 * 1024;
@@ -37,33 +41,53 @@ interface FleetSnapshot {
   nativeSessionId?: unknown;
 }
 
+interface DurableSnapshot extends FleetSnapshot {
+  state: keyof typeof states;
+  startedAt: string;
+  timeoutSeconds?: number | undefined;
+  maxSilenceSeconds?: number;
+  supervisor?: DurableJobSummary['supervisor'];
+  quiescence?: RelayQuiescence | undefined;
+  ownedRun?: { workspace: string; directory: string };
+  recoverableFailure?: boolean;
+  stageId?: string;
+  requestedOverrides?: RelayModelOverrides;
+}
+
+export interface RelayJobEntry {
+  summary: DurableJobSummary;
+  cancelWorkspace?: string;
+  recoverWorkspace?: string;
+  reviewWorkspace?: string;
+  abandonWorkspace?: string;
+  ownedWorkspace?: string;
+  logSizes?: { stream: RelayLogStream; bytes: number }[];
+}
+
+interface FleetJobQuery {
+  provider?: RelayProvider;
+  workspace?: string;
+  jobId?: string;
+  includeLogSizes?: boolean;
+}
+
 /** Reads published Fleet snapshots and durable job metadata. */
 export class FleetJobReader {
   private readonly metadata = new FileReadCache<Record<string, unknown> | undefined>(maxRows * 3);
-  private readonly readMetadata = (path: string) => this.metadata.read(path, async () => {
-    const { bytes } = await readBoundedFile(path, { maxBytes: maxMetadataBytes, whole: true });
+  private readonly loadMetadata = async (path: string, maxBytes: number) => {
+    const { bytes } = await readBoundedFile(path, { maxBytes, whole: true });
     const data: unknown = JSON.parse(bytes.toString('utf8'));
     return object(data);
-  }).catch(() => undefined);
+  };
+
+  private readonly readMetadata = (path: string, maxBytes = maxMetadataBytes) =>
+    readRelayMetadata(() => this.metadata.read(path, () => this.loadMetadata(path, maxBytes))).catch(() => undefined);
 
   constructor(private readonly root?: string, private readonly clock = Date.now) {}
 
   async read(): Promise<LiveSession[]> {
-    const jobs = join(this.root ?? fleetDir(), 'jobs');
-    const directory = await lstat(jobs).catch(() => undefined);
-    if (!directory?.isDirectory()) return [];
-    const entries = await localDirectory(jobs).catch(() => []);
     const cutoff = this.clock() - activityRetentionMs;
-    const rows: LiveSession[] = [];
-    const names = entries.filter(entry => entry.isFile() && jobFile.test(entry.name));
-    for (let index = 0; index < names.length; index += 24) {
-      const batch = await Promise.all(names.slice(index, index + 24).map(async entry => {
-        const path = join(jobs, entry.name);
-        const id = jobFile.exec(entry.name)?.[1];
-        if (id) return this.readRow(path, id, cutoff);
-      }));
-      for (const row of batch) if (row) rows.push(row);
-    }
+    const rows = await this.scan((path, id) => this.readRow(path, id, cutoff));
     rows.sort((a, b) => b.last.occurredAt.localeCompare(a.last.occurredAt) || a.sessionId.localeCompare(b.sessionId));
     const newest = new Map<string, LiveSession>();
     for (const row of rows) {
@@ -74,11 +98,122 @@ export class FleetJobReader {
     return [...newest.values()];
   }
 
+  async readRelayJobs(query: FleetJobQuery = {}): Promise<DurableJobSummary[]> {
+    return (await this.readRelayEntries(query)).map(entry => entry.summary);
+  }
+
+  async readRelayEntries(query: FleetJobQuery = {}): Promise<RelayJobEntry[]> {
+    const workspace = query.workspace === undefined ? undefined : await resolveWorkspace(query.workspace);
+    if (query.jobId !== undefined) {
+      const id = relayJobIdentifier(query.jobId);
+      if (!id) throw new RuntimeError('The Relay job ID must contain 16 lowercase hexadecimal characters.');
+      const directory = await this.jobsDirectory(true);
+      const entry = directory && await this.readRelayEntry(join(directory, `${id}.json`), id, workspace, query.provider, query.includeLogSizes);
+      return entry ? [entry] : [];
+    }
+    const cutoff = this.clock() - activityRetentionMs;
+    const rows = await this.scan(async (path, id) => {
+      const entry = await this.readRelayEntry(path, id, workspace, query.provider, query.includeLogSizes);
+      const summary = entry?.summary;
+      if (summary && (summary.status === 'running' || summary.status === 'cancelling' ||
+          Date.parse(relayUpdatedAt(summary)) >= cutoff)) return entry;
+    }, true);
+    return rows.sort((a, b) => relayUpdatedAt(b.summary).localeCompare(relayUpdatedAt(a.summary)) ||
+      a.summary.jobId.localeCompare(b.summary.jobId))
+      .slice(0, maxRows);
+  }
+
+  private async readRelayEntry(path: string, id: string, workspace?: string, expectedProvider?: RelayProvider,
+    includeLogSizes = false): Promise<RelayJobEntry | undefined> {
+    const pointer = await this.readMetadata(path);
+    if (pointer?.jobId !== id) return;
+    const job = await this.readDurable(pointer, id, workspace);
+    if (!job) return;
+    const provider = normalizeProviderAlias(job.agent);
+    if (!isRelayProvider(provider) || (expectedProvider !== undefined && provider !== expectedProvider)) return;
+    const ownActive = job.ownedRun && (job.state === 'running' || job.state === 'queued') ? job.ownedRun : undefined;
+    const cancellationRequested = ownActive && await lstat(join(ownActive.directory, 'stop'))
+      .then(info => info.isFile(), () => false);
+    const cancelWorkspace = cancellationRequested ? undefined : ownActive?.workspace;
+    const [stageAction, logSizes] = await Promise.all([
+      this.stageAction(job, id),
+      includeLogSizes && ownActive ? readLogSizes(ownActive.directory) : undefined,
+    ]);
+    return {
+      summary: {
+        jobId: id, provider, parentProvider: isProvider(pointer.parentProvider) ? pointer.parentProvider : undefined,
+        workdirLabel: workspaceLabel(job.workdir), status: cancellationRequested ? 'cancelling' : job.state === 'done' ? 'completed' : job.state,
+        startedAt: job.startedAt, lastHeartbeatAt: job.heartbeatAt, finishedAt: job.finishedAt,
+        timeoutSeconds: job.timeoutSeconds, supervisor: job.supervisor, quiescence: job.quiescence,
+        ...(job.maxSilenceSeconds && { maxSilenceSeconds: job.maxSilenceSeconds }),
+        ...(job.stageId && { stageId: job.stageId }),
+        ...(job.requestedOverrides && { requestedOverrides: job.requestedOverrides }),
+        ...(cancelWorkspace && { canCancel: true }),
+      },
+      ...(cancelWorkspace && { cancelWorkspace }),
+      ...(job.ownedRun && job.recoverableFailure && { recoverWorkspace: job.ownedRun.workspace }),
+      ...(stageAction?.kind === 'review' && { reviewWorkspace: stageAction.workspace }),
+      ...(stageAction?.kind === 'abandon' && { abandonWorkspace: stageAction.workspace }),
+      ...(job.ownedRun && { ownedWorkspace: job.ownedRun.workspace }),
+      ...(logSizes?.length && { logSizes }),
+    };
+  }
+
+  private async stageAction(job: DurableSnapshot, jobId: string) {
+    if (!job.stageId || !job.ownedRun || job.quiescence?.state !== 'verified_stopped' ||
+        job.state === 'queued' || job.state === 'running' || job.state === 'cancelling') return;
+    const { scope } = job.quiescence;
+    if (scope !== 'job_object' && (scope !== 'not_launched' || job.state === 'done')) return;
+    const { workspace } = job.ownedRun;
+    const stage = await regularChildDirectory(workspace, [...relayStageParts, job.stageId]).catch(() => undefined);
+    if (!stage) return;
+    const manifest = await this.readMetadata(join(stage, 'stage.json'), maxRelayStageManifestBytes);
+    if (manifest?.kind !== relayStageKind || manifest.version !== 1 || manifest.id !== job.stageId || manifest.job_id !== jobId) return;
+    // This is a display hint. The runtime checks the journal and stop receipt under lock for every action.
+    const transaction = await regularChildDirectory(stage, ['transaction']).catch(() => undefined);
+    if (!transaction || (await this.readMetadata(join(transaction, 'journal.json')))?.state === 'rolled_back') {
+      return { workspace, kind: scope === 'job_object' ? 'review' : 'abandon' } as const;
+    }
+  }
+
+  private async jobsDirectory(strict: boolean): Promise<string | undefined> {
+    const jobs = join(this.root ?? fleetDir(), 'jobs');
+    const directory = await lstat(jobs).catch(error => {
+      if (strict && errorCode(error) !== 'ENOENT') throw error;
+    });
+    if (!directory) return;
+    if (directory.isDirectory()) return jobs;
+    if (strict) throw new RuntimeError('Fleet jobs must be stored in a local directory.');
+  }
+
+  private async scan<Row>(read: (path: string, id: string) => Promise<Row | undefined>, durableOnly = false): Promise<Row[]> {
+    const jobs = await this.jobsDirectory(durableOnly);
+    if (!jobs) return [];
+    const entries = await localDirectory(jobs).catch(error => {
+      if (durableOnly) throw error;
+      return [];
+    });
+    const rows: Row[] = [];
+    const names = entries.filter(entry => entry.isFile() && jobFile.test(entry.name));
+    for (let index = 0; index < names.length; index += 24) {
+      const batch = await Promise.all(names.slice(index, index + 24).map(async entry => {
+        const id = jobFile.exec(entry.name)?.[1];
+        if (id && (!durableOnly || relayJobIdentifier(id))) return read(join(jobs, entry.name), id);
+      }));
+      for (const row of batch) if (row !== undefined) rows.push(row);
+    }
+    return rows;
+  }
+
+  private readDurable(pointer: Record<string, unknown>, id: string, workspace?: string) {
+    return readDurableSnapshot(pointer, id, this.readMetadata, workspace).catch(() => undefined);
+  }
+
   private async readRow(path: string, id: string, cutoff: number): Promise<LiveSession | undefined> {
     const record = await this.readMetadata(path);
     if (!record) return;
     if (record.jobId === id && relayJobIdentifier(id)) {
-      const snapshot = await readDurableSnapshot(record, id, this.readMetadata).catch(() => undefined);
+      const snapshot = await this.readDurable(record, id);
       if (snapshot) {
         const row = jobRow(snapshot, id, cutoff);
         if (!row) return;
@@ -104,14 +239,24 @@ export class FleetJobReader {
   }
 }
 
+async function readLogSizes(directory: string) {
+  const sizes = await Promise.all(relayLogStreams.map(async stream => {
+    const info = await lstat(join(directory, `${stream}.log`)).catch(() => undefined);
+    if (info?.isFile()) return { stream, bytes: info.size };
+  }));
+  return sizes.filter(size => size !== undefined);
+}
+
 async function readDurableSnapshot(pointer: Record<string, unknown>, id: string,
-  readMetadata: (path: string) => Promise<Record<string, unknown> | undefined>): Promise<FleetSnapshot | undefined> {
+  readMetadata: (path: string) => Promise<Record<string, unknown> | undefined>,
+  workspaceScope?: string): Promise<DurableSnapshot | undefined> {
   const { workdir, durableRunDir } = pointer;
   if (!localAbsolutePath(workdir) || !localAbsolutePath(durableRunDir)) return;
   const target = ['.worker-state', 'durable-jobs', 'runs', id];
   if (relative(join(workdir, ...target), durableRunDir) !== '') return;
   const workspace = await realpath(workdir);
   if (!localAbsolutePath(workspace)) return;
+  if (workspaceScope !== undefined && relative(workspaceScope, workspace) !== '') return;
   const store = await regularChildDirectory(workspace, target.slice(0, 2));
   if (!store) return;
   const [jobs, run] = await Promise.all([
@@ -120,8 +265,17 @@ async function readDurableSnapshot(pointer: Record<string, unknown>, id: string,
   ]);
   // Frenemy 2.0.0 writes the status into jobs/<id>.json. AgentDeck's documented
   // per-run layout keeps it in meta.json.
+  const record = run ? await readMetadata(join(run, 'meta.json')) : undefined;
+  const current = record && durableSnapshot(record, id, workdir);
+  if (run && current && record?.owner === relayJobOwner && record.id === id && isRelayProvider(record.agent)) {
+    const stageId = relayJobIdentifier(record.stage_id);
+    const requestedOverrides = readRelayOverrides(record.requested_overrides);
+    return { ...current, ownedRun: { workspace, directory: run }, ...(stageId && { stageId }),
+      recoverableFailure: object(record.worker) !== undefined && recoverableFailureFinishedAt(record) !== undefined,
+      ...(requestedOverrides && { requestedOverrides }) };
+  }
   const legacy = jobs && durableSnapshot(await readMetadata(join(jobs, `${id}.json`)), id, workdir);
-  return legacy || (run ? durableSnapshot(await readMetadata(join(run, 'meta.json')), id, workdir) : undefined);
+  return legacy || current;
 }
 
 async function regularChildDirectory(parent: string, parts: readonly string[]): Promise<string | undefined> {
@@ -138,7 +292,15 @@ function localAbsolutePath(value: unknown): value is string {
   return process.platform !== 'win32' || /^[a-z]:[\\/][^:]*$/i.test(value);
 }
 
-function durableSnapshot(record: Record<string, unknown> | undefined, id: string, workdir: string): FleetSnapshot | undefined {
+async function resolveWorkspace(path: string): Promise<string> {
+  const invalid = () => new RuntimeError('The Relay working directory must be an existing absolute local directory.');
+  if (path.length > 4096 || !localAbsolutePath(path)) throw invalid();
+  const workspace = await realpath(path).catch(() => undefined);
+  if (!localAbsolutePath(workspace) || !(await lstat(workspace).catch(() => undefined))?.isDirectory()) throw invalid();
+  return workspace;
+}
+
+function durableSnapshot(record: Record<string, unknown> | undefined, id: string, workdir: string): DurableSnapshot | undefined {
   if (!record || (record.id ?? record.jobId) !== id) return;
   const { agent, status } = record;
   const startedAt = durableTime(record.created_at);
@@ -146,10 +308,44 @@ function durableSnapshot(record: Record<string, unknown> | undefined, id: string
   const state = status === 'completed' ? 'done' : status === 'submitting' ? 'queued' :
     status === 'start_interrupted' ? 'cancelled' : status;
   if (!Object.hasOwn(states, state)) return;
+  const quiescence = object(record.quiescence);
+  const containment = quiescence?.containment;
+  const supervisor = containment === 'windows_job_object_no_breakaway' ? 'windows-job-object' :
+    containment === 'posix_process_group' ? 'posix-pgid' : undefined;
+  const maxSilenceSeconds = unsignedInteger(record.max_silence_s);
   return {
-    agent, state, workdir, startedAt, heartbeatAt: durableTime(object(record.runner)?.heartbeat_at),
+    agent, state: state as keyof typeof states, workdir, startedAt, heartbeatAt: durableTime(object(record.runner)?.heartbeat_at),
     finishedAt: durableTime(record.finished_at), step: record.step, total: record.total,
+    supervisor, timeoutSeconds: unsignedInteger(record.timeout_seconds), quiescence: readQuiescence(quiescence),
+    ...(maxSilenceSeconds && { maxSilenceSeconds }),
   };
+}
+
+function readQuiescence(report: Record<string, unknown> | undefined): RelayQuiescence | undefined {
+  if (!report || report.state === undefined) return;
+  if (report.state === 'active') return { state: 'active' };
+  if (report.state !== 'verified_stopped') return { state: 'unverified' };
+  const { state, containment, method, scope } = report;
+  // Frenemy records a method. AgentDeck records the scope directly; early
+  // AgentDeck Job Object receipts published only the containment.
+  if (containment === 'windows_job_object_no_breakaway' &&
+      (method === 'windows_job_object' || (method === undefined && (scope === undefined || scope === 'job_object')))) {
+    return { state, scope: 'job_object' };
+  }
+  if (containment === 'posix_process_group' &&
+      (method === 'posix_tree_and_pgid' || (method === undefined && scope === 'process_group'))) {
+    return { state, scope: 'process_group' };
+  }
+  if ((containment === 'none_launched' && method === 'never_launched') ||
+      (containment === undefined && method === undefined && scope === 'not_launched')) {
+    return { state, scope: 'not_launched' };
+  }
+  if (containment === 'host_reboot' && method === 'host_rebooted') return { state, scope: 'host_reboot' };
+  return { state: 'unverified' };
+}
+
+function relayUpdatedAt(job: DurableJobSummary): string {
+  return job.finishedAt ?? job.lastHeartbeatAt ?? job.startedAt;
 }
 
 function jobRow(snapshot: FleetSnapshot, id: string, cutoff: number): LiveSession | undefined {

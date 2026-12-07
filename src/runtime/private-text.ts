@@ -1,10 +1,18 @@
-const privateKey = /-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|$)/gi;
-const credential = /\b(?:sk-[\w-]{10,}|gh[pousr]_[\w]{12,}|github_pat_[\w]{20,}|eyJ[\w-]+\.[\w-]+\.[\w-]+|AIza[\w-]{30,}|AKIA[A-Z\d]{16}|xox[a-z]-[\w-]{12,})/gi;
+const privateKey = /-----BEGIN [\w ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY(?: BLOCK)?-----|$)/gi;
+const clippedPrivateKey = /^[\s\S]*?-----END [\w ]*PRIVATE KEY(?: BLOCK)?-----/i;
+const credential = /\b(?:sk-[\w-]{10,}|gh[pousr]_[\w]{12,}|github_pat_[\w]{20,}|eyJ[\w-]+\.[\w-]+\.[\w-]+|AIza[\w-]{30,}|A[KS]IA[A-Z\d]{16}|xox[a-z]-[\w-]{12,}|npm_[\w]{12,}|glpat-[\w-]{12,}|hf_[\w]{12,})/gi;
 const bearer = /\bBearer\s+([\w.~+/=-]{12,})/gi;
+const basic = /\bBasic[ \t]+([a-z\d+/]{2,}={0,2})(?![a-z\d+/=])/gi;
+const urlCredentials = /\b(https?:\/\/)[^:/?#@\s]+:[^/?#@\s]*@/gi;
 
-export function redactCredentials(text: string): string {
-  return text.replace(privateKey, '[redacted]').replace(bearer, (match, token: string) =>
-    token.length >= 24 || /[^a-z]/i.test(token) ? '[redacted]' : match).replace(credential, '[redacted]');
+export function redactCredentials(text: string, { clippedStart = false } = {}): string {
+  const withoutKeys = text.replace(privateKey, '[redacted]');
+  const content = clippedStart ? withoutKeys.replace(clippedPrivateKey, '[redacted]') : withoutKeys;
+  return content.replace(bearer, (match, token: string) =>
+    token.length >= 24 || /[^a-z]/i.test(token) ? '[redacted]' : match)
+    .replace(basic, (match, token: string) => Buffer.from(token, 'base64').includes(':') ? '[redacted]' : match)
+    .replace(urlCredentials, '$1[redacted]@')
+    .replace(credential, '[redacted]');
 }
 
 export function safeAccountLabel(value: unknown): string | undefined {

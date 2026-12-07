@@ -1,17 +1,32 @@
+import { randomBytes } from 'node:crypto';
 import { alertPath, readAlerts, updateAlertSettings } from '../runtime/alerts/store';
 import { activityChangeStamp, SessionEventFallback } from '../runtime/event-store';
 import { fileStamp } from '../runtime/files';
 import { dismissSession, readSessions, SupplementalSessionReader, supplementalSessionSources } from '../runtime/live';
 import { agentDeckHome, antigravityTranscriptHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
+import { DurableRelayJobs } from '../runtime/relay/durable-jobs';
 import { SessionTitleReader, TitleCandidate, supportsTitle, titleKey } from '../runtime/session-titles';
+import { FleetJobReader } from '../runtime/sources/fleet';
 import { AntigravityQuotaSnapshot, ClaudeQuotaSnapshot, CodexQuotaSnapshot } from '../shared/quotas';
 import { liveWorkerTree } from '../shared/live-tree';
-import { ActivityMessage, LiveDismissRequest, LiveRow, SidebarTab } from '../shared/rpc';
+import type { RelayProvider } from '../shared/relay';
+import { ActivityMessage, LiveDismissRequest, LiveRow, RelayCancelResult, RelayJobsUpdate, RelayRecoverResult,
+  SidebarTab } from '../shared/rpc';
 import { dismissibleAt, LiveSession } from '../shared/sessions';
 import { errorFeedback } from './ui-feedback';
 
 const systemClock = { now: Date.now, set: setTimeout, clear: clearTimeout };
+
+interface RelayActionTarget {
+  actionId: string;
+  logsId: string;
+  recoverId?: string;
+  workspace: string;
+  provider: RelayProvider;
+  startedAt: string;
+  stageId?: string;
+}
 
 export class ActivityPanel {
   private readonly home = agentDeckHome();
@@ -19,12 +34,18 @@ export class ActivityPanel {
   private watching = false;
   private showingAlerts = false;
   private showingLive = false;
+  private showingRelay = false;
   private reading = false;
   private pendingPoll = false;
   private disposed = false;
   private timer: NodeJS.Timeout | undefined;
   private eventStamp: string | undefined;
   private alertStamp: string | undefined;
+  private relayStamp: string | undefined;
+  private relayTargets = new Map<string, RelayActionTarget>();
+  private readonly pendingRelayCancels = new Set<string>();
+  private readonly pendingRelayRecoveries = new Set<string>();
+  private supplemental: Pick<SupplementalSessionReader, 'read'> | undefined;
   private nextSupplementalRead = 0;
   private supplementalRows: LiveSession[] = [];
   private liveRows = new Map<string, LiveRow>();
@@ -39,12 +60,14 @@ export class ActivityPanel {
   private readonly titles = new Map<string, string>();
 
   constructor(
-    private readonly send: (message: ActivityMessage) => void,
+    private readonly send: (message: ActivityMessage | RelayJobsUpdate) => void,
     private readonly antigravityRoots = antigravityTranscriptHomes,
-    private supplemental: Pick<SupplementalSessionReader, 'read'> | undefined =
-      new SupplementalSessionReader(supplementalSessionSources(antigravityRoots)),
+    supplemental?: Pick<SupplementalSessionReader, 'read'>,
     private readonly clock = systemClock,
+    private readonly fleet = new FleetJobReader(undefined, () => clock.now()),
+    private readonly relay = new DurableRelayJobs(),
   ) {
+    this.supplemental = supplemental ?? new SupplementalSessionReader(supplementalSessionSources(antigravityRoots, fleet));
     this.titleReader = new SessionTitleReader(true, antigravityRoots);
   }
 
@@ -53,11 +76,13 @@ export class ActivityPanel {
     this.watching = visible;
     this.clock.clear(this.timer);
     this.timer = undefined;
+    this.relayTargets.clear();
     if (!visible) this.pendingPoll = false;
     if (visible) {
       this.eventStamp = undefined;
       this.lastLiveRows = undefined;
       this.alertStamp = undefined;
+      this.relayStamp = undefined;
       this.nextSupplementalRead = 0;
       void this.poll();
     }
@@ -66,6 +91,12 @@ export class ActivityPanel {
   selectTab(tab: SidebarTab): void {
     if (this.disposed) return;
     this.showingAlerts = tab === 'alerts';
+    const relay = tab === 'relay';
+    if (relay !== this.showingRelay) {
+      this.relayStamp = undefined;
+      this.relayTargets.clear();
+    }
+    this.showingRelay = relay;
     const live = tab === 'live';
     if (live !== this.showingLive) {
       this.eventStamp = undefined;
@@ -145,6 +176,78 @@ export class ActivityPanel {
     }
   }
 
+  async cancelRelayJob(jobId: string, cancelId: string, reply: (message: RelayCancelResult) => void): Promise<void> {
+    if (this.pendingRelayCancels.has(jobId)) return;
+    const target = this.relayTargets.get(jobId);
+    if (!this.watching || !this.showingRelay || !target || target.stageId || target.actionId !== cancelId) {
+      reply({ type: 'relay:cancelResult', jobId, outcome: 'unavailable' });
+      return;
+    }
+
+    this.pendingRelayCancels.add(jobId);
+    let outcome: RelayCancelResult['outcome'] = 'unavailable';
+    try {
+      const { workspace, provider, startedAt } = target;
+      const [current] = await this.fleet.readRelayEntries({ jobId, workspace, provider });
+      if (current?.cancelWorkspace === workspace && current.summary.startedAt === startedAt &&
+          this.relayTargets.get(jobId)?.actionId === cancelId) {
+        const result = await this.relay.requestCancellation(workspace, jobId, provider);
+        if (result.cancellationRequested) outcome = 'requested';
+      }
+    } catch {
+      outcome = 'failed';
+    } finally {
+      this.pendingRelayCancels.delete(jobId);
+    }
+    await this.refreshRelayJobs().catch(() => undefined);
+    reply({ type: 'relay:cancelResult', jobId, outcome });
+  }
+
+  async relayReviewTarget(jobId: string, reviewId: string, action: 'review' | 'apply' | 'abandon') {
+    const target = this.relayTargets.get(jobId);
+    if (!this.watching || !this.showingRelay || !target?.stageId || target.actionId !== reviewId) return;
+    const { workspace, provider, startedAt, stageId } = target;
+    const [current] = await this.fleet.readRelayEntries({ jobId, workspace, provider });
+    if (!current) return;
+    const actionWorkspace = action === 'abandon' ? current.abandonWorkspace ?? current.reviewWorkspace : current.reviewWorkspace;
+    if (actionWorkspace === workspace && current.summary.stageId === stageId &&
+        (action !== 'apply' || current.summary.status !== 'runner_lost') &&
+        current.summary.startedAt === startedAt && this.relayTargets.get(jobId)?.actionId === reviewId) {
+      return { workspace, stageId, jobId };
+    }
+  }
+
+  async recoverRelayJob(jobId: string, recoverId: string, reply: (message: RelayRecoverResult) => void): Promise<void> {
+    if (this.pendingRelayRecoveries.has(jobId)) return;
+    const target = this.relayTargets.get(jobId);
+    if (!this.watching || !this.showingRelay || target?.recoverId !== recoverId) {
+      reply({ type: 'relay:recoverResult', jobId, outcome: 'unavailable' });
+      return;
+    }
+
+    this.pendingRelayRecoveries.add(jobId);
+    let outcome: RelayRecoverResult['outcome'] = 'unavailable';
+    try {
+      const { workspace, provider, startedAt } = target;
+      const [current] = await this.fleet.readRelayEntries({ jobId, workspace, provider });
+      if (current?.recoverWorkspace === workspace && current.summary.startedAt === startedAt &&
+          this.relayTargets.get(jobId)?.recoverId === recoverId) {
+        const result = await this.relay.recover(workspace, jobId, provider);
+        if (result.outcome !== 'unchanged') outcome = result.outcome;
+      }
+    } catch {
+      outcome = 'failed';
+    } finally {
+      this.pendingRelayRecoveries.delete(jobId);
+    }
+    await this.refreshRelayJobs().catch(() => undefined);
+    reply({ type: 'relay:recoverResult', jobId, outcome });
+  }
+
+  async refreshRelayJobs(): Promise<void> {
+    if (this.showingRelay) await this.poll();
+  }
+
   dispose(): void {
     this.setVisible(false);
     this.disposed = true;
@@ -159,6 +262,15 @@ export class ActivityPanel {
     this.lastLiveRows = undefined;
   }
 
+  async relayLogsTarget(jobId: string, logsId: string) {
+    const target = this.relayTargets.get(jobId);
+    if (!this.watching || !this.showingRelay || target?.logsId !== logsId) return;
+    const { workspace, provider, startedAt } = target;
+    const [current] = await this.fleet.readRelayEntries({ jobId, workspace, provider });
+    if (current?.ownedWorkspace === workspace && current.summary.startedAt === startedAt &&
+        this.relayTargets.get(jobId)?.logsId === logsId) return { workspace, jobId, provider, startedAt };
+  }
+
   private async poll(): Promise<void> {
     if (!this.watching) return;
     if (this.reading) {
@@ -168,7 +280,8 @@ export class ActivityPanel {
     this.reading = true;
     this.clock.clear(this.timer);
     try {
-      await this.updateLive();
+      if (this.showingRelay) await this.updateRelay();
+      if (this.watching) await this.updateLive();
       if (this.watching && this.showingAlerts) await this.updateAlerts();
     } finally {
       this.reading = false;
@@ -179,6 +292,36 @@ export class ActivityPanel {
         else this.timer = this.clock.set(() => { void this.poll(); }, 1500);
       }
     }
+  }
+
+  private async updateRelay(): Promise<void> {
+    const entries = await this.fleet.readRelayEntries({ includeLogSizes: true }).catch(() => undefined);
+    if (!this.watching || !this.showingRelay) return;
+    const targets = new Map<string, RelayActionTarget>();
+    const jobs = entries?.map(({ summary, ownedWorkspace: workspace, cancelWorkspace, recoverWorkspace,
+      reviewWorkspace, abandonWorkspace, logSizes }) => {
+      if (!workspace) return summary;
+      const { jobId, provider, startedAt } = summary;
+      const stageId = reviewWorkspace || abandonWorkspace ? summary.stageId : undefined;
+      const previous = this.relayTargets.get(jobId);
+      const sameJob = previous?.workspace === workspace && previous.startedAt === startedAt && previous.provider === provider;
+      const logsId = sameJob ? previous.logsId : randomBytes(8).toString('hex');
+      const actionId = sameJob && previous.stageId === stageId ? previous.actionId : randomBytes(8).toString('hex');
+      const previousRecoverId = sameJob ? previous.recoverId : undefined;
+      const recoverId = recoverWorkspace ? previousRecoverId ?? randomBytes(8).toString('hex') : undefined;
+      targets.set(jobId, { actionId, logsId, workspace, provider, startedAt, ...(stageId && { stageId }),
+        ...(recoverId && { recoverId }) });
+      return { ...summary, logsId, ...(logSizes && { logSizes }),
+        ...(stageId && { reviewId: actionId }), ...(cancelWorkspace && { cancelId: actionId }), ...(recoverId && { recoverId }) };
+    });
+    this.relayTargets = targets;
+    const update: RelayJobsUpdate = jobs
+      ? { type: 'relay:update', status: 'available', jobs }
+      : { type: 'relay:update', status: 'unavailable' };
+    const stamp = JSON.stringify(update);
+    if (stamp === this.relayStamp) return;
+    this.relayStamp = stamp;
+    this.send(update);
   }
 
   private async updateLive(): Promise<void> {

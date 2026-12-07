@@ -40,11 +40,14 @@ agentdeck hooks rollback codex <backup-id>
 agentdeck hooks rollback claude <backup-id>
 ```
 
-Use `agentdeck uninstall` to remove AgentDeck-owned user hook registrations
-across the supported providers. Add `--workspace <path>` to include that
-folder's Antigravity and Cursor hooks, or use **AgentDeck: Remove Hook
-Registrations** to include open local folders. Backups and shared runtime data
-remain available.
+Use `agentdeck uninstall` to remove AgentDeck-owned user hooks and MCP
+registrations. Add `--workspace <path>` to include that folder's Antigravity
+and Cursor hooks, or use **AgentDeck: Remove Hook and MCP Registrations** to
+include open local folders. Backups and shared runtime data remain available.
+If a config cannot be updated, the CLI reports the failure and exits nonzero
+after cleaning the other configs. Its output includes backup IDs for the
+files it changed. Restore an MCP backup with
+`agentdeck mcp rollback <driver> <backup-id>`.
 
 Remove deletes AgentDeck entries. Rollback restores the previous bytes using
 the backup ID returned by apply or remove. It skips restoration if the current
@@ -435,6 +438,24 @@ activity because this hook feed carries session events. Live shows a masked
 initial when the Cursor hook supplies a signed-in email. Only that mask is
 stored in the session projection. [Cursor hook reference](https://cursor.com/docs/hooks).
 
+## Claude Code Relay staged writes
+
+On Windows, `ask_claude_write_start` and `ask_claude_write` require Claude
+Code and a Codex CLI with the native Windows sandbox. Use `CLAUDE_BIN` and
+`CODEX_BIN` to point to alternate executables. The sandbox wraps Claude
+and its descendants while the Job Object supervises the job. Keep the
+changes in staging until they are explicitly reviewed and applied.
+
+## Antigravity Relay consultations
+
+Antigravity CLI 1.5.25 or newer enables `ask_agy` and `ask_agy_start`.
+Set `AGY_BIN` if the CLI is outside the standard install locations or `PATH`.
+Relay starts the CLI with a private home and uses the CLI's existing OS
+sign-in. It sends prompts through stdin and supplies one read-only tool for
+exact workspace-relative UTF-8 files up to 32 KiB. Links and paths outside
+the requested workspace are refused. Keep the AgentDeck runtime home
+outside the requested workspace and outside Git worktrees.
+
 ## Kimi Code hooks
 
 ```text
@@ -455,3 +476,35 @@ Kimi Code reports session activity, completions, failures and approval
 requests. Subagents appear when Kimi Code supplies a distinct identifier.
 The Quotas tab shows activity from this feed. These hooks add no output or
 blocking decisions to Kimi Code sessions.
+
+### Kimi Relay consultations
+
+Use an active Kimi Code sign-in with a managed model that uses the Kimi protocol, or
+set both `KIMI_MODEL_NAME` and `KIMI_MODEL_API_KEY` in the Relay server's
+environment to enable `ask_kimi` and `ask_kimi_start`. Explicit model
+credentials take precedence and support `KIMI_MODEL_PROVIDER_TYPE` and
+`KIMI_MODEL_BASE_URL`. AgentDeck looks for the native `kimi` executable on
+PATH and falls back to the `@moonshot-ai/kimi-code` package under global npm
+prefixes on PATH.
+Set `KIMI_BIN` to specify an executable or the npm distribution's
+`dist/main.mjs`.
+The npm distribution requires Node.js 22.19 or later.
+
+The worker supports model and reasoning overrides and uses only Read, Grep,
+and Glob from a private working directory. Prompts pass through stdin and
+the authenticated local Kimi API. For native sign-ins, Relay reads a
+file-backed, unexpired bearer token from `KIMI_CODE_HOME` and uses the
+matching official Kimi Code endpoint. Kimi retains ownership of the source
+login and token refresh. If the access token expires, refresh the sign-in
+in Kimi and reconnect the Relay server to rediscover its tools. The
+installed Relay account path has fixture coverage. A live-account check is
+optional and remains unverified.
+Organization-managed Kimi installations are ineligible
+because their hooks and plugins can run independently of the consult
+profile. [Kimi model environment variables](https://moonshotai.github.io/kimi-code/en/configuration/env-vars.html)
+
+On Windows, the same configuration enables `ask_kimi_write_start` and
+`ask_kimi_write`. Each takes an absolute project directory and an exact
+`allowed_files` list. The worker requests approval for Read, Edit, and Write,
+and Relay checks each request against the staged files. Review and
+apply the stage separately to update the original project.

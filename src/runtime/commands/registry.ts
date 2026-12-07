@@ -1,5 +1,6 @@
 import { print } from './output';
 import { cliAccountVaults, runAccounts } from './accounts';
+import { relayLaunchTokenEnv } from '../child-environment';
 
 // Commands return false for invalid arguments. Operational failures reach the CLI error handler.
 export type CliCommand = (options: string[]) => Promise<void | false>;
@@ -43,6 +44,45 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
     const { readSessions } = require('../live') as typeof import('../live');
     return print(await readSessions());
   }],
+  ['mcp', async options => {
+    if (options.length !== 1) return runMcpConfig(options);
+    const { runRelayStdio } = require('../relay/stdio') as typeof import('../relay/stdio');
+    return runRelayStdio(options[0]);
+  }],
+  ['relay', async options => {
+    const { runRelayCommand } = require('./relay') as typeof import('./relay');
+    return runRelayCommand(options);
+  }],
+  ['relay-copilot-notify', async options => {
+    if (options.length !== 1 || !options[0]) return false;
+    const { runCopilotNotifyStdio } = require('../relay/stdio') as typeof import('../relay/stdio');
+    return runCopilotNotifyStdio(options[0]);
+  }],
+  ['relay-agy-read', async options => {
+    if (options.length !== 1 || !options[0]) return false;
+    const { runAgyReadStdio } = require('../relay/stdio') as typeof import('../relay/stdio');
+    return runAgyReadStdio(options[0]);
+  }],
+  ['relay-agy-worker', async options => {
+    const { runAgyWorker } = require('../relay/providers/agy') as typeof import('../relay/providers/agy');
+    await runAgyWorker(options);
+  }],
+  ['relay-claude-worker', async options => {
+    const { runClaudeStagedWorker } = require('../relay/providers/claude-stage') as typeof import('../relay/providers/claude-stage');
+    await runClaudeStagedWorker(options);
+  }],
+  ['relay-kimi-worker', async options => {
+    const { runKimiWorker } = require('../relay/providers/kimi') as typeof import('../relay/providers/kimi');
+    await runKimiWorker(options);
+  }],
+  ['relay-run', async options => {
+    const [workspace, jobId] = options;
+    const token = process.env[relayLaunchTokenEnv];
+    delete process.env[relayLaunchTokenEnv];
+    if (options.length !== 2 || !workspace || !jobId || !token) return false;
+    const { DurableRelayJobs } = require('../relay/durable-jobs') as typeof import('../relay/durable-jobs');
+    await new DurableRelayJobs().run(workspace, jobId, token);
+  }],
   ['alerts', async options => {
     const { readAlerts, updateAlertSettings } = require('../alerts/store') as typeof import('../alerts/store');
     if (options.length === 0) return print(await readAlerts());
@@ -75,6 +115,10 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
   }],
   ['runtime', async options => {
     if (options.length !== 1) return false;
+    if (options[0] === 'prepare-supervisor') {
+      const { WindowsJobSupervisor } = require('../relay/windows-supervisor') as typeof import('../relay/windows-supervisor');
+      return print({ supervisor: 'windows-job-object', path: await new WindowsJobSupervisor().prepare() });
+    }
     const { installedRuntime, installRuntime } = require('../install') as typeof import('../install');
     if (options[0] === 'status') return print(await installedRuntime());
     if (options[0] === 'install') {
@@ -99,12 +143,34 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
     const [flag, workspace] = options;
     const validWorkspace = options.length === 2 && flag === '--workspace' && workspace && !workspace.startsWith('--');
     if (options.length !== 0 && !validWorkspace) return false;
-    const { defaultHookMigrationService } = require('../hooks/config') as typeof import('../hooks/config');
-    return print(await defaultHookMigrationService.removeAll(workspace ? [workspace] : []));
+    const { removeOwnedRegistrations } = require('../registration-cleanup') as typeof import('../registration-cleanup');
+    const { removed, failures } = await removeOwnedRegistrations(workspace ? [workspace] : []);
+    print(removed);
+    if (failures.length) {
+      process.stderr.write(failures.join('\n') + '\n');
+      process.exitCode = 1;
+    }
   }],
   ['hooks', runHookConfig],
   ['accounts', runAccounts],
 ]);
+
+async function runMcpConfig(options: string[]): Promise<void | false> {
+  const [mode, driver, flag, ...rest] = options;
+  if (rest.length) return false;
+  const { isRelayRoute } = require('../../shared/relay') as typeof import('../../shared/relay');
+  if (!isRelayRoute(driver)) return false;
+  const { defaultMcpMigrationService: migration } = require('../relay/mcp-migration') as typeof import('../relay/mcp-migration');
+  if ((mode === 'plan' || mode === 'apply') && (flag === undefined || flag === '--replace-legacy')) {
+    return print(await migration.configure(driver, mode, flag === '--replace-legacy'));
+  }
+  if (mode === 'remove' && flag === undefined) return print(await migration.configure(driver, mode));
+  if (mode === 'rollback' && flag) {
+    await migration.rollback(driver, flag);
+    return print({ restored: true });
+  }
+  return false;
+}
 
 async function runHookConfig(options: string[]): Promise<void | false> {
   const [mode, provider, ...args] = options;

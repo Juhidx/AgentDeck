@@ -1,11 +1,10 @@
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rmdir, unlink, utimes, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout } from 'node:timers/promises';
 import { errorCode, RuntimeError } from './files';
-import { processStatus } from './processes';
+import { processStatus, windowsProcessStartedAt } from './processes';
 
 export class LockBusyError extends RuntimeError {}
 
@@ -174,24 +173,9 @@ async function ownerHasExited(pid: number, acquiredAt: number, verifyOwnerIdenti
   if (status === 'unknown') return false;
   if (!verifyOwnerIdentity || process.platform !== 'win32' || Date.now() - (lease ?? acquiredAt) < verifyOwnerAfterMs) return false;
   const expiredLease = lease !== undefined && Date.now() - lease >= expiredLeaseAgeMs;
-  const systemRoot = process.env.SystemRoot;
-  if (!systemRoot || !isAbsolute(systemRoot)) return expiredLease;
-  try {
-    const powershell = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    const command = `([DateTimeOffset](Get-Process -Id ${pid} -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds()`;
-    const startedAt = await new Promise<number>((resolve, reject) => {
-      execFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', command],
-        { encoding: 'utf8', timeout: 4000, windowsHide: true }, (error, stdout) => {
-          if (error) reject(error instanceof Error ? error : new Error(error.message));
-          else resolve(Number(stdout.trim()));
-        });
-    });
-    // Filesystem timestamps can be coarser than process timestamps. Require a clear gap.
-    return startedAt > 0 && Number.isFinite(startedAt) ? startedAt > acquiredAt + 2000 : expiredLease;
-  } catch {
-    // A watcher that loses its explicit lease stops when renewal fails.
-    return expiredLease;
-  }
+  const startedAt = await windowsProcessStartedAt(pid);
+  // Filesystem timestamps can be coarser than process timestamps. Require a clear gap.
+  return startedAt === undefined ? expiredLease : startedAt > acquiredAt + 2000;
 }
 
 async function removeOwner(path: string, name: string, hasLease = false): Promise<void> {

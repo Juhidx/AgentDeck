@@ -10,7 +10,7 @@ export function claudeHome(): string {
 }
 
 export function claudeHomes(env = process.env, home = homedir(), platform = process.platform): [string, ...string[]] {
-  const explicit = (env.CLAUDE_CONFIG_DIR ?? '').split(',').map(path => path.trim()).filter(Boolean).map(path => resolve(path));
+  const explicit = claudeConfigDirectories(env);
   const seen = new Set<string>();
   const caseInsensitive = platform === 'win32' || platform === 'darwin';
   const [primary, ...additional] = explicit.filter(path => {
@@ -26,12 +26,24 @@ export function claudeHomes(env = process.env, home = homedir(), platform = proc
   return [resolve(home, '.claude'), join(xdg, 'claude')];
 }
 
+export function claudeMcpConfigPath(env = process.env, home = homedir()): string {
+  return join(claudeConfigDirectories(env)[0] ?? home, '.claude.json');
+}
+
+function claudeConfigDirectories(env: NodeJS.ProcessEnv): string[] {
+  return (env.CLAUDE_CONFIG_DIR ?? '').split(',').map(path => path.trim()).filter(Boolean).map(path => resolve(path));
+}
+
 export function useClaudeKeychain(profile: string, platform = process.platform, home = homedir()): boolean {
   return platform === 'darwin' && resolve(profile).toLowerCase() === resolve(home, '.claude').toLowerCase();
 }
 
 export function cursorHome(): string {
   return configuredHome(process.env.CURSOR_HOME, join(homedir(), '.cursor'));
+}
+
+export function copilotHome(): string {
+  return configuredHome(process.env.COPILOT_HOME, join(homedir(), '.copilot'));
 }
 
 export function kimiHome(): string {

@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
-import { link, lstat, open, readFile, readdir, rename, unlink } from 'node:fs/promises';
+import { link, lstat, open, readFile, readdir, rename, rmdir, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 export { object } from '../shared/validation';
 
 export class RuntimeError extends Error {}
+export class FileReplacedError extends RuntimeError {}
 
 export async function fileStamp(path: string): Promise<string | undefined> {
   try {
@@ -54,7 +55,7 @@ export async function openRegularFile(path: string, mode: 'read' | 'append' = 'r
   try {
     const info = await file.stat();
     if (!info.isFile() || listed.dev !== info.dev || listed.ino !== info.ino) {
-      throw new RuntimeError('The file changed while being opened.');
+      throw new FileReplacedError('The file changed while being opened.');
     }
     return { file, info };
   } catch (error) {
@@ -98,7 +99,7 @@ export async function readBoundedFile(path: string, options: BoundedRead) {
       const expected = Math.min(options.maxBytes, Math.max(0, info.size - result.offset));
       if (result.bytes.length !== expected || after.size !== info.size ||
           after.mtimeMs !== info.mtimeMs || after.ctimeMs !== info.ctimeMs) {
-        throw new RuntimeError('The file changed while being read.');
+        throw new FileReplacedError('The file changed while being read.');
       }
     }
     return { ...result, info };
@@ -182,7 +183,7 @@ export async function writeAtomically(path: string, content: string | Buffer, op
       await writeExclusive(path, content, options.mode, options.sync);
     }
   } finally {
-    await unlink(temporary).catch(() => undefined);
+    await unlinkWithRetry(temporary).catch(() => undefined);
   }
 }
 
@@ -203,10 +204,22 @@ async function writeExclusive(path: string, content: string | Buffer, mode = 0o6
 }
 
 export async function renameWithRetry(from: string, to: string, beforePublish?: () => Promise<void>): Promise<void> {
+  return retryWindowsFileMutation(() => rename(from, to), beforePublish);
+}
+
+export async function unlinkWithRetry(path: string, beforeUnlink?: () => Promise<void>): Promise<void> {
+  return retryWindowsFileMutation(() => unlink(path), beforeUnlink);
+}
+
+export async function removeEmptyDirectoryWithRetry(path: string): Promise<void> {
+  return retryWindowsFileMutation(() => rmdir(path));
+}
+
+async function retryWindowsFileMutation(mutate: () => Promise<void>, verify?: () => Promise<void>): Promise<void> {
   for (const delay of [20, 40, 80, 160, 0]) {
-    await beforePublish?.();
+    await verify?.();
     try {
-      await rename(from, to);
+      await mutate();
       return;
     } catch (error) {
       if (!delay || process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(errorCode(error) ?? '')) throw error;

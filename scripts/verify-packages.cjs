@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { readFile } = require('node:fs/promises');
-const { join, resolve } = require('node:path');
+const { dirname, join, resolve } = require('node:path');
 const { buffer } = require('node:stream/consumers');
 const { openPromise } = require('yauzl');
 const { name, version, bin, main: extensionMain } = require('../package.json');
@@ -9,12 +9,18 @@ const { name, version, bin, main: extensionMain } = require('../package.json');
 const root = resolve(__dirname, '..');
 const dist = join(root, 'dist');
 const vendorLicense = 'dist/runtime/vendor/smol-toml/LICENSE';
+const jsonParserLicense = 'dist/runtime/vendor/jsonc-parser/LICENSE';
+const supervisorSource = 'dist/runtime/relay/native/windows-job-supervisor.cs';
+const supervisorLicense = 'dist/runtime/relay/native/LICENSE';
 const notices = 'THIRD-PARTY-NOTICES.md';
 const packageDocs = ['docs/HOOK-MIGRATION.md', 'docs/SOURCE-BASELINE.md', notices];
 const runtimeFiles = [bin.agentdeck.slice(2), 'dist/runtime/launcher.js', 'dist/shared/providers.js',
-  'dist/runtime/vendor/smol-toml/index.js', vendorLicense];
+  'dist/runtime/vendor/smol-toml/index.js', vendorLicense,
+  'dist/runtime/vendor/jsonc-parser/main.js', ...['edit', 'format', 'parser', 'scanner', 'string-intern']
+    .map(name => `dist/runtime/vendor/jsonc-parser/impl/${name}.js`), jsonParserLicense, supervisorSource, supervisorLicense];
 const mediaFiles = ['media/agentdeck.svg', 'media/dashboard.css', 'media/modules/shared/providers.js',
-  ...['dashboard', 'accounts', 'activity', 'dom', 'patch', 'state'].map(name => `media/modules/webview/${name}.js`)];
+  'media/modules/shared/relay.js',
+  ...['dashboard', 'accounts', 'activity', 'dom', 'patch', 'relay', 'state'].map(name => `media/modules/webview/${name}.js`)];
 
 function isRuntimeScript(path) {
   return /^dist\/(?:runtime|shared)\/(?:[\w-]+\/)*[\w-]+\.js$/.test(path);
@@ -26,6 +32,9 @@ async function verifyVsix(expected) {
     ['extension/LICENSE.txt', expected.license],
     [`extension/${notices}`, expected.notices],
     [`extension/${vendorLicense}`, expected.vendor],
+    [`extension/${jsonParserLicense}`, expected.jsonParser],
+    [`extension/${supervisorSource}`, expected.supervisorSource],
+    [`extension/${supervisorLicense}`, expected.supervisorLicense],
   ]);
   const seen = new Set();
   try {
@@ -75,6 +84,8 @@ function verifyRuntime(expected) {
   assert.equal(manifest.main, undefined, 'Runtime manifest should omit the VS Code entry point');
   for (const [file, bytes] of [
     ['LICENSE', expected.license], [notices, expected.notices], [vendorLicense, expected.vendor],
+    [jsonParserLicense, expected.jsonParser],
+    [supervisorSource, expected.supervisorSource], [supervisorLicense, expected.supervisorLicense],
   ]) {
     const actual = execFileSync('tar', ['-xOf', archive, `package/${file}`], { windowsHide: true });
     assert(actual.equals(bytes), `Incorrect runtime package contents for ${file}`);
@@ -82,12 +93,15 @@ function verifyRuntime(expected) {
 }
 
 async function main() {
-  const [license, thirdParty, vendor] = await Promise.all([
+  const [license, thirdParty, vendor, jsonParser, nativeSource, nativeLicense] = await Promise.all([
     readFile(join(root, 'LICENSE')),
     readFile(join(root, notices)),
     readFile(join(root, vendorLicense)),
+    readFile(resolve(dirname(require.resolve('jsonc-parser')), '..', '..', 'LICENSE.md')),
+    readFile(join(root, 'src', 'runtime', 'relay', 'native', 'windows-job-supervisor.cs')),
+    readFile(join(root, 'src', 'runtime', 'relay', 'native', 'LICENSE')),
   ]);
-  const expected = { license, notices: thirdParty, vendor };
+  const expected = { license, notices: thirdParty, vendor, jsonParser, supervisorSource: nativeSource, supervisorLicense: nativeLicense };
   await verifyVsix(expected);
   verifyRuntime(expected);
   console.log('Verified contents, entry points, licenses, and third-party notices in the VSIX and runtime package.');

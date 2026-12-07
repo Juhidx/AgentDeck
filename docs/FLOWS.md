@@ -246,6 +246,11 @@ Opt-in Codex token renewal runs during saved-account quota collection. It requir
 
 All 5 CLI adapters (**`codex`**, **`claude`**, **`agy`**, **`copilot`**, **`kimi`**) expose synchronous tools (`ask_{agent}`, `ask_{agent}_write`) and durable async tools (`ask_{agent}_start`, `ask_{agent}_write_start`, `ask_{agent}_job_status`, `ask_{agent}_job_cancel`, `crew_job_status`, `crew_job_apply`, `crew_job_abandon`, `crew_job_recover`) via `launcher.cjs mcp {agent}`.
 
+The read-only synchronous tool waits on the same detached job and returns its
+status and bounded result. Cancelling the MCP request or closing the transport
+ends the wait. The job still runs under its configured timeout and can be
+found in Relay or stopped with the job cancellation tool.
+
 ```mermaid
 sequenceDiagram
   autonumber
@@ -291,7 +296,7 @@ sequenceDiagram
 ```
 
 ### Non-Negotiable Delegation & MCP Migration Guarantees
-1. **Default Unlimited Runtime:** `timeout_seconds` defaults to **`0`** (no watchdog kill) with `maxSilenceS = 86400` (24h) across all 5 adapters — including **Kimi** (upgraded from Frenemy 2.0.0's sync-only 570s cap).
+1. **Default Unlimited Runtime:** `timeout_seconds` defaults to **`0`** (no watchdog kill). The detached runner publishes a 24h Fleet silence budget (`max_silence_s = 86400`) for default runs and `timeout_seconds + 60` for explicitly timed runs. The budget is status metadata. Only an explicit timeout or a cancellation request stops an active worker.
 2. **Honest Windows Containment (Zero `node-gyp`):** Carry over Frenemy 2.0.0's C# non-breakaway Windows Job Object supervisor (`KILL_ON_JOB_CLOSE`), compiled on-demand via built-in .NET `csc.exe` and cached **once per user** under `~/.agentdeck/bin/windows-job-supervisor-{hash}.exe` (NOT inside each project repo), while keeping per-run state in `{project}/.worker-state/durable-jobs/runs/{id}/`.
 3. **Cross-Workspace Discovery & Parent-Child Lineage:** Every durable job writes a lightweight pointer `{ jobId, workdir, durableRunDir, parentProvider?, parentSessionId?, parentJobId? }` in `~/.fleet/jobs/` and propagates `AGENTDECK_PARENT_PROVIDER`, `AGENTDECK_PARENT_SESSION_ID`, `AGENTDECK_PARENT_JOB_ID`, and `AGENTDECK_RELAY_JOB_ID` to the child environment so the `Relay` tab discovers jobs across workspaces and the `Live` tab nests cross-provider & multi-agent children cleanly under their parent without duplicating child hook rows.
 4. **MCP Migration Safety:** `agentdeck mcp plan|apply|remove|rollback <agent> [--replace-legacy]` migrates legacy Frenemy MCP registrations to `launcher.cjs mcp <agent>` using the same dry-run diff, base64 backup, concurrent-edit hash check, and unrelated-server preservation guarantees as `agentdeck hooks`.
@@ -310,7 +315,7 @@ stateDiagram-v2
   running --> quiescing : Worker exits / cancel requested / explicit timeout reached
   running --> orphaned : Runner heartbeat expired or host rebooted
 
-  orphaned --> quiescing : crew_job_recover (verify OS PID/JobObject dead & terminate stragglers)
+  orphaned --> quiescing : crew_job_recover (verify runner exit and worker containment)
   quiescing --> verified_stopped : 0 live processes verified in process tree
 
   verified_stopped --> preflight : crew_job_apply
@@ -332,6 +337,51 @@ stateDiagram-v2
 2. **Path & Symlink Containment:** Every modified file in staging is checked against canonicalized `allowed_files` under `working_directory`; any path traversal (`..`) or symlink escaping the workspace transitions to `scope_rejected` without modifying a single target file.
 3. **Non-Destructive Drift Block:** If the user or another agent modified a target file after staging began, `crew_job_apply` halts in `drift_blocked`, preserving the staged artifacts so the driver can inspect diff (`crew_job_status` / `Review Diff`), recover, or cleanly `crew_job_abandon`.
 4. **Crash Recovery (`crew_job_recover`):** If a runner crashes or the machine reboots mid-run, `crew_job_recover` probes OS process identity/Job Object liveness, confirms zero surviving workers, transitions `orphaned → verified_stopped`, and unlocks safe inspection, apply, or abandon.
+
+The standalone `relay stage` command prepares offline workspaces under
+`.worker-state/agentdeck-workspaces/`. It copies exact allowed files, reserves
+paths for missing files, and publishes versioned ownership records under a
+project lock. Each stage accepts up to 128 paths and up to 16 MiB per file.
+Inspection compares staged files and original fingerprints. Submission checks
+the scope and originals again, records the job ID in the stage, and starts the
+detached runner. Before spawning a worker, the runner matches the queued job,
+launch specification, and stage claim. It uses the staged directory as the
+worker's working directory. Inspection and abandonment of attached stages
+check the reciprocal job link under the stage and runner locks. On Windows,
+the commands require an exited runner and fresh validation of its native
+Job Object receipt. Active, missing, or unverifiable runs retain their claims.
+POSIX process-group exit alone leaves attached stages blocked.
+
+The standalone Windows apply command uses the same evidence check and locks.
+It freezes the proposed files and backs up the originals before publishing
+an apply journal. Each file mutation records its intent and rechecks the
+original fingerprint immediately before publication. Removal requires an
+explicit `--delete` for the exact missing file. File creation currently
+requires an existing destination directory. On failure, rollback restores
+only the originals that still match the journal. An interrupted apply
+retains its claim and backups for `relay recover-stage`.
+
+The Relay tool interface exposes the same stage controls. `crew_job_status`
+lists stages in one workspace or reviews one by `stage_id`.
+`crew_job_apply` and `crew_job_abandon` take a `stage_id`.
+`crew_job_recover` accepts a `stage_id` for interrupted apply or a
+`job_id` for worker recovery. A process launched as a Relay worker cannot
+apply, abandon, or recover through these tools. Apply refuses a contended
+stage lock immediately so a later lock release does not trigger a write.
+
+On Windows, Codex, Claude, and Kimi staged write starts validate
+`allowed_files` and create the stage within the durable submission lock.
+Each returns `job_id` and `stage_id`. Codex starts in the stage with its
+workspace-write sandbox and approval escalation disabled. Kimi runs from a
+private directory and AgentDeck checks each requested file operation against
+the stage manifest. Claude runs in the stage under the Codex CLI's native
+Windows sandbox. Review and apply remain separate operations.
+
+The synchronous `ask_codex_write`, `ask_claude_write`, and `ask_kimi_write`
+use the same durable start. Each waits
+for a terminal status and returns the job and stage IDs with the available
+answer. A caller timeout or cancellation ends the wait, while the detached
+runner continues. Read and write calls share the per-server waiting limit.
 
 ---
 

@@ -7,8 +7,175 @@ const { dismissibleAt } = require('../dist/shared/sessions');
 const { liveWorkerTree } = require('../dist/shared/live-tree');
 const { readAlerts } = require('../dist/runtime/alerts/store');
 const { eventChangePath, storeEvent } = require('../dist/runtime/event-store');
+const { readRelayLogTails } = require('../dist/runtime/relay/job-logs');
+const { FleetJobReader } = require('../dist/runtime/sources/fleet');
 const { eventually } = require('./helpers/fixture.cjs');
 const { cli, tempHome, runCli, activityPanel, hook, manualClock } = require('./helpers/activity.cjs');
+
+test('Relay discovers both Fleet metadata layouts across workspaces without exposing raw metadata', async t => {
+  const { home, env } = await tempHome(t);
+  const directory = join(env.FLEET_DIR, 'jobs');
+  await mkdir(directory, { recursive: true });
+  const started = Date.now() - 10_000;
+  const installJob = async (label, id, fields, legacy = false) => {
+    const workdir = join(home, 'private parent', label);
+    const store = join(workdir, '.worker-state', 'durable-jobs');
+    const durableRunDir = join(store, 'runs', id);
+    const metadata = legacy ? join(store, 'jobs', `${id}.json`) : join(durableRunDir, 'meta.json');
+    await mkdir(legacy ? join(store, 'jobs') : durableRunDir, { recursive: true });
+    const record = { id, created_at: started, prompt: 'private prompt', token: 'private token', ...fields };
+    const pointer = { jobId: id, workdir, durableRunDir, parentProvider: 'codex', parentSessionId: 'private-session' };
+    await writeFile(metadata, JSON.stringify(record));
+    await writeFile(join(directory, `${id}.json`), JSON.stringify(pointer));
+    return { metadata, pointer, record };
+  };
+  const runningId = 'c'.repeat(16);
+  const legacyId = 'a'.repeat(16);
+  const current = await installJob('Current workspace', runningId, { agent: 'agy', status: 'running', timeout_seconds: 0,
+    runner: { heartbeat_at: started + 3000 }, quiescence: { state: 'active', containment: 'windows_job_object_no_breakaway' } });
+  await installJob('Legacy workspace', legacyId, { agent: 'kimi', status: 'completed', finished_at: started + 2000,
+    quiescence: { state: 'verified_stopped', method: 'posix_tree_and_pgid', containment: 'posix_process_group',
+      reason: 'private process snapshot' } }, true);
+  await installJob('Another workspace', 'b'.repeat(16), { agent: 'shell', status: 'running' });
+  await writeFile(join(directory, 'ordinary.json'), JSON.stringify({ id: 'ordinary', agent: 'codex', state: 'running' }));
+  const invalid = 'd'.repeat(16);
+  await writeFile(join(directory, `${invalid}.json`), JSON.stringify({ ...current.pointer, jobId: invalid }));
+  const reader = new FleetJobReader(env.FLEET_DIR);
+  const rows = await reader.readRelayJobs();
+  assert.deepEqual(rows.map(row => [row.jobId, row.provider, row.workdirLabel, row.status]), [
+    [runningId, 'antigravity', 'Current workspace', 'running'],
+    [legacyId, 'kimi', 'Legacy workspace', 'completed'],
+  ]);
+  assert.equal(rows[0].timeoutSeconds, 0);
+  assert.equal(rows[0].parentProvider, 'codex');
+  assert.equal(rows[0].lastHeartbeatAt, new Date(started + 3000).toISOString());
+  assert.equal(rows[0].supervisor, 'windows-job-object');
+  assert.deepEqual(rows[0].quiescence, { state: 'active' });
+  assert.equal(rows[1].timeoutSeconds, undefined);
+  assert.deepEqual(rows[1].quiescence, { state: 'verified_stopped', scope: 'process_group' });
+  assert.doesNotMatch(JSON.stringify(rows), /private|durableRunDir|parentSessionId/);
+  await writeFile(current.metadata, JSON.stringify({ ...current.record, status: 'failed', finished_at: started + 4000,
+    quiescence: { state: 'verified_stopped', containment: 'windows_uncontained_snapshot' } }));
+  const [failed] = await reader.readRelayJobs();
+  assert.equal(failed.status, 'failed');
+  assert.deepEqual(failed.quiescence, { state: 'unverified' });
+});
+
+test('Relay panel refuses old actions when the Fleet pointer moves after the card is published', async t => {
+  const { home, env } = await tempHome(t);
+  const messages = [];
+  const clock = manualClock();
+  const panel = activityPanel(t, env, message => messages.push(message), undefined, undefined, clock);
+  const jobId = 'c'.repeat(16);
+  const jobs = join(env.FLEET_DIR, 'jobs');
+  await mkdir(jobs, { recursive: true });
+  const pointer = join(jobs, `${jobId}.json`);
+  const publish = async (label, status = 'running', worker) => {
+    const workdir = join(home, label, 'Fixture workspace');
+    const durableRunDir = join(workdir, '.worker-state', 'durable-jobs', 'runs', jobId);
+    await mkdir(durableRunDir, { recursive: true });
+    await writeFile(join(durableRunDir, 'meta.json'), JSON.stringify({
+      id: jobId, owner: 'agentdeck-relay-v1', agent: 'codex', status, created_at: clock.now(),
+      ...(status === 'failed' && {
+        finished_at: clock.now(), runner: { pid: process.pid }, worker, quiescence: { state: 'unknown' },
+      }),
+    }));
+    await writeFile(pointer, JSON.stringify({ jobId, workdir, durableRunDir }));
+    return join(durableRunDir, 'stop');
+  };
+  const original = await publish('Original');
+  panel.selectTab('relay');
+  panel.setVisible(true);
+  const first = await eventually(() => messages.find(message => message.type === 'relay:update'));
+  assert.equal(first.jobs[0].canCancel, true);
+  assert.equal(first.jobs[0].recoverId, undefined);
+  assert.doesNotMatch(JSON.stringify(first), /Original|durableRunDir|cancelWorkspace/);
+  const { logsId } = first.jobs[0];
+  const logsTarget = await panel.relayLogsTarget(jobId, logsId);
+  assert.equal(logsTarget.jobId, jobId);
+  assert.deepEqual(await readRelayLogTails(logsTarget), []);
+  const stdout = join(original, '..', 'stdout.log');
+  const basic = Buffer.from('fixture:private').toString('base64');
+  await writeFile(stdout, [
+    '-----BEGIN PGP PRIVATE KEY BLOCK-----', 'x'.repeat(17_000), 'private clipped key material',
+    '-----END PGP PRIVATE KEY BLOCK-----',
+    `Authorization: Basic ${basic}`,
+    'https://fixture:password@example.test/path',
+    `ASIA${'X'.repeat(16)} npm_${'x'.repeat(16)} glpat-${'x'.repeat(16)} hf_${'x'.repeat(16)}`,
+    'Basic guidance remains readable.',
+  ].join('\n'));
+  const [tail] = await readRelayLogTails(logsTarget);
+  assert.equal(tail.clipped, true);
+  assert.deepEqual(tail.text.split('\n'), [
+    '[redacted]', 'Authorization: [redacted]', 'https://[redacted]@example.test/path',
+    '[redacted] [redacted] [redacted] [redacted]', 'Basic guidance remains readable.',
+  ]);
+  await assert.rejects(readRelayLogTails({ ...logsTarget, provider: 'claude' }), /No AgentDeck Relay job matches/);
+  assert.equal(await readRelayLogTails({ ...logsTarget, startedAt: new Date(0).toISOString() }), undefined);
+  const logPath = join(original, '..', 'stderr.log');
+  await mkdir(logPath);
+  await assert.rejects(readRelayLogTails(logsTarget), /Expected a regular file/);
+  const replacement = await publish('Replacement');
+  assert.equal(await panel.relayLogsTarget(jobId, logsId), undefined);
+  const originalCancelId = first.jobs[0].cancelId;
+  assert.match(originalCancelId, /^[0-9a-f]{16}$/);
+  await panel.cancelRelayJob(jobId, originalCancelId, message => messages.push(message));
+  assert.equal(messages.find(message => message.type === 'relay:cancelResult').outcome, 'unavailable');
+  const refreshed = await eventually(() => messages.findLast(message =>
+    message.type === 'relay:update' && message.jobs?.[0]?.cancelId !== originalCancelId));
+  assert.match(refreshed.jobs[0].cancelId, /^[0-9a-f]{16}$/);
+  assert.notEqual(refreshed.jobs[0].logsId, logsId);
+  await panel.cancelRelayJob(jobId, originalCancelId, message => messages.push(message));
+  assert.equal(messages.findLast(message => message.type === 'relay:cancelResult').outcome, 'unavailable');
+  for (const path of [original, replacement]) await assert.rejects(readFile(path), { code: 'ENOENT' });
+
+  const stageId = 'a'.repeat(16);
+  const workspace = join(home, 'Replacement', 'Fixture workspace');
+  const stage = join(workspace, '.worker-state', 'agentdeck-workspaces', stageId);
+  await mkdir(stage, { recursive: true });
+  await writeFile(join(stage, 'stage.json'), JSON.stringify({
+    kind: 'agentdeck-relay-stage', version: 1, id: stageId, job_id: jobId,
+  }));
+  await writeFile(join(replacement, '..', 'meta.json'), JSON.stringify({
+    id: jobId, owner: 'agentdeck-relay-v1', agent: 'codex', status: 'cancelled', created_at: clock.now(),
+    finished_at: clock.now(), stage_id: stageId, quiescence: { state: 'verified_stopped', scope: 'not_launched' },
+  }));
+  await panel.refreshRelayJobs();
+  const { reviewId } = await eventually(() => messages.findLast(message =>
+    message.type === 'relay:update' && message.jobs?.[0]?.reviewId)?.jobs[0]);
+  assert.match(reviewId, /^[0-9a-f]{16}$/);
+  assert.equal(await panel.relayReviewTarget(jobId, reviewId, 'review'), undefined);
+  assert.equal(await panel.relayReviewTarget(jobId, reviewId, 'apply'), undefined);
+  const target = await panel.relayReviewTarget(jobId, reviewId, 'abandon');
+  assert.equal(target.jobId, jobId);
+  assert.equal(target.stageId, stageId);
+  await publish('Redirected');
+  assert.equal(await panel.relayReviewTarget(jobId, reviewId, 'abandon'), undefined);
+
+  await publish('Failed before worker launch', 'failed');
+  await panel.refreshRelayJobs();
+  const workerless = messages.findLast(message => message.type === 'relay:update').jobs[0];
+  assert.equal(workerless.status, 'failed');
+  assert.equal(workerless.recoverId, undefined);
+  const worker = { pid: process.pid };
+  await publish('Failed original', 'failed', worker);
+  await panel.refreshRelayJobs();
+  const { recoverId } = await eventually(() => messages.findLast(message =>
+    message.type === 'relay:update' && message.jobs?.[0]?.recoverId)?.jobs[0]);
+  assert.match(recoverId, /^[0-9a-f]{16}$/);
+  const recover = id => panel.recoverRelayJob(jobId, id, message => messages.push(message));
+  const outcome = () => messages.findLast(message => message.type === 'relay:recoverResult').outcome;
+  await recover(recoverId);
+  assert.equal(outcome(), 'blocked');
+  await publish('Failed replacement', 'failed', worker);
+  await recover(recoverId);
+  assert.equal(outcome(), 'unavailable');
+  const newRecoverId = await eventually(() => {
+    const id = messages.findLast(message => message.type === 'relay:update')?.jobs?.[0]?.recoverId;
+    return id !== recoverId && id;
+  });
+  assert.match(newRecoverId, /^[0-9a-f]{16}$/);
+});
 
 test('Fleet snapshots stay read-only and refresh Live without an AgentDeck hook event', async t => {
   const { home, env } = await tempHome(t);

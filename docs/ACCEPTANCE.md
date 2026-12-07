@@ -78,14 +78,277 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
 - **Wave 3 (`D21`–`D25`, before Milestones F–H)**: Migrate `media/*.js` to strict TS ES modules (`src/webview/*.ts`) with keyed non-destructive DOM patching & full WCAG/HC support, add automated webview + extension unit tests, split `antigravity-source.ts` / add `sources/claude-source.ts` / add `(mtime, size)` reader caches, and split `test/vscode-smoke.cjs` into scripted modular scenarios.
 
 ### Milestone E — Frenemy 5-CLI MCP Runtime & Durable No-Kill Workers (`Relay`)
+- **Read-only discovery**: The Relay tab follows existing Fleet pointers across
+  workspaces, supports Frenemy 2.0.0 and per-run metadata, and shows job status
+  and reported timing without exposing prompts, logs, or absolute paths.
+- **Stdio status foundation**: Each launcher route negotiates the MCP session
+  and advertises workspace-scoped status reads for its provider. Validate this
+  through the installed launcher with isolated Fleet metadata.
+- **Windows supervisor prerequisite**: Verify the bundled native source and
+  MIT license in both archives. Through the installed runtime, compile and
+  reuse the cached supervisor, then verify kernel-confirmed process-tree
+  cancellation against a fixture worker and its descendant.
+- **Detached worker lifecycle**: Verify a fixture worker survives submitter
+  exit with no default deadline, carries Relay lineage through its environment,
+  and publishes Fleet status and verified quiescence after cancellation or an
+  explicit timeout. Verify a submission from the packaged VS Code host runs
+  through the stable launcher using the installed standalone Node executable.
+  The packaged `runtime` smoke scenario checks the completed job in Relay
+  and its single completion record in Alerts. It also starts a silent job
+  and releases it only after the VS Code host exits. Verify that the job
+  was still running after exit and then published verified completion.
+- **POSIX supervision**: Verify the runner starts a new session and process
+  group, signals the group on cancellation, escalates when SIGTERM is ignored,
+  and confirms its original group is absent. POSIX process-group evidence
+  covers that group. A descendant can exit the group, so this evidence alone
+  cannot authorize staged writes.
+- **Codex read-only adapter**: Verify the native exec arguments and prompt
+  stdin through a fixture. Repeated start requests with the same workspace
+  and idempotency key refer to one job. Cancellation requires matching
+  AgentDeck ownership, workspace, and provider. Completed stdout is returned
+  on request, with a size bound and credential redaction.
+  Run `npm run test:fast -- test/native/codex-relay.test.cjs` with
+  `AGENTDECK_TEST_CODEX` set to the absolute native executable path. The
+  loopback fixture verifies that the installed CLI reads stdin, applies
+  model and effort overrides, and skips user configuration, project
+  configuration, and local command rules. On Windows, it also verifies
+  that a requested write to an assigned fixture file is refused.
+- **Claude read-only adapter**: Verify stdin, the read-tool allowlist, model
+  and effort overrides, native Windows npm discovery, and the scoped job
+  lifecycle. A completed answer exposes only the redacted result. An error
+  or malformed envelope must fail the job even after a zero exit code.
+  Run the opt-in native check with `AGENTDECK_TEST_CLAUDE` set to an absolute
+  executable path and `npm run test:fast -- test/native/claude-permissions.test.cjs`.
+  The loopback fixture verifies that restricted mode permits a workspace
+  read and denies an outside-workspace read. With saved user, project, and
+  local settings present, verify the consult runs without their hook or
+  request header. A separate fixture session uses
+  `--setting-sources ""`, restricted and safe modes, and a private settings file.
+  Verify that anchored `Edit` path rules authorize the assigned `Edit` and
+  `Write` calls, refuse unassigned files including a nested same-name file,
+  and leave saved user, project, and local rules and hooks inactive. The
+  control run confirms the fixture's saved user rule and hook work when enabled.
+- **Claude staged writes**: Windows advertises `ask_claude_write_start`
+  and `ask_claude_write` when Claude Code and a compatible Codex Windows
+  sandbox are installed. Run `test/native/claude-permissions.test.cjs` with
+  both `AGENTDECK_TEST_CLAUDE` and `AGENTDECK_TEST_CODEX` set. Verify that
+  the real Claude CLI edits the assigned staged copy and refuses unassigned
+  files. A separate descendant fixture simulates a managed hook: it can
+  write inside the stage while the OS sandbox refuses writes to the original
+  and system temporary workspace. Confirm that only reviewed apply updates
+  the original. The test uses isolated homes and the loopback model.
+- **Copilot read-only adapter**: Verify framed stdin, the byte limit including
+  the consult guard, the read-tool allowlist, native Windows npm discovery,
+  cancellation, and redacted results. An empty answer fails the job.
+  Run `npm run test:fast -- test/native/copilot-consult.test.cjs` with
+  `AGENTDECK_TEST_COPILOT` set to the absolute standalone executable path.
+  The offline loopback fixture verifies `view`, `grep`, and `glob` in the
+  workspace and refusal of direct and linked reads and searches outside it.
+  Keep `--disallow-temp-dir` in the adapter so the CLI's default permission
+  for system temporary files does not extend the consultation's scope.
+- **Synchronous read-only consults**: Codex, Claude, Antigravity, and Copilot advertise
+  `ask_{agent}` alongside the durable start tool, as does Kimi with explicit
+  model credentials or an active supported sign-in. Verify that a consult waits
+  for the redacted answer, and that stopping the wait leaves the job running
+  until the caller explicitly requests job cancellation or it reaches a
+  terminal outcome.
+- **Relay outcomes**: Verify that the detached runner records completed, failed,
+  cancelled, and timed-out jobs in alert history with only job metadata.
+  Concurrent routing of the same job status produces one history entry and
+  permits one desktop delivery. Verify the category switch and history filter.
+- **Standalone job controls**: Inspect a job through the installed launcher and
+  request cancellation. Verify that a different workspace or provider cannot
+  cancel it, and that the status response and sidebar show the recorded stop
+  scope without exposing raw metadata.
+- **Relay sidebar cancellation**: Active AgentDeck cards can request
+  cancellation without sending a workspace path from the webview. A moved
+  Fleet pointer cannot redirect a request from the displayed card. Verify
+  that the card shows `Cancelling` until the runner publishes an outcome.
+- **Relay timing**: Active cards update elapsed time and heartbeat age locally
+  without polling for metadata or moving keyboard focus. A terminal card with
+  a finish time keeps its elapsed duration fixed.
+- **Relay requested overrides**: Persist explicit model and reasoning overrides
+  for owned jobs through runner completion. Show supplied values on the Relay
+  card. Keep unknown defaults absent and omit model values that look like
+  absolute paths or credentials.
+- **Standalone write staging**: Prepare explicit file copies and record
+  their original content digests and permission bits. Verify that overlapping
+  claims, traversal, links, and extra files in staging are refused. A copy
+  that still shares its publication link never receives a file claim. Inspection
+  reports changed targets and original drift. Abandon releases the claim and
+  removes the private copies.
+- **Runner attachment**: Link a stage to one durable job before spawn. The
+  installed runtime fixture must edit the staged copy from the staged
+  directory, preserve the original, and publish the stage ID with job status.
+  Verify that duplicate job submissions remain idempotent and that the
+  abandon command refuses an active stage.
+- **Attached stage review**: On Windows, match the linked job and recheck
+  the native Job Object receipt before inspecting or abandoning a stage.
+  Verify that a missing or invalid receipt preserves the claim and staged
+  files. A POSIX process-group record alone provides insufficient evidence
+  for attached stage review and abandonment.
+- **Pre-launch abandonment**: Release a linked file claim after a failed
+  runner spawn, a verified failure to start the supervisor or native worker,
+  a verified cancellation before worker launch, or recovery of a runner that
+  crashed before handing off to the supervisor. Recheck a
+  native pre-launch receipt when one was recorded. Refuse review and apply
+  on never-launched stages and preserve claims if supervision may have begun
+  without verified stop evidence. After a Windows runner exits before
+  publishing its result, verify that recovery accepts a pre-launch receipt
+  only if it matches the persisted handoff digest and no ready file exists.
+- **Relay sidebar diff**: Use Review Diff to select a changed file and open
+  read-only original and staged snapshots in the editor. Verify that a
+  stale card, an invalid stop receipt, an unassigned path, or unsupported
+  text cannot open a diff. A diff for a drifted file identifies the current
+  original as its comparison source. The webview exchanges opaque
+  request IDs and results without receiving file contents or workspace paths.
+- **Stage apply and recovery**: On Windows, apply verified staged file
+  replacements, creations under existing directories, and explicitly
+  reviewed deletions. Verify that an omitted deletion, original drift, or
+  extra staged file prevents changes. Inject a mid-apply failure and verify
+  rollback, including when a new file retains its temporary publication link.
+  Verify that recovery preserves interrupted journals and refuses
+  to overwrite an original that has changed since the attempted apply.
+- **Relay sidebar apply**: List the original workspace and exact files to
+  write or delete in an editor confirmation. Declining or moving the Fleet
+  pointer before confirming leaves originals untouched. Freeze and compare
+  the confirmed revision before publishing the apply transaction. Reject a
+  modified stage and require another confirmation.
+- **Relay sidebar abandonment**: Confirm discarding the specified stage and
+  recheck its linked job before releasing file claims. Verify that dismissing
+  the confirmation, a moved Fleet pointer, an active worker, or invalid stop
+  proof preserves the stage. Preserve applied backups and interrupted
+  transactions. Remove stage actions from a job once its stage is closed.
+  When stop evidence records that the worker never launched, offer Abandon
+  and refuse diff or apply requests by rechecking the current job and stage.
+- **Stage tool registration**: All five Relay routes list `crew_job_status`,
+  `crew_job_apply`, `crew_job_abandon`, and `crew_job_recover`. Verify
+  that live workers cannot invoke mutations, stage recovery and worker
+  recovery select distinct ID types, and apply refuses a held stage lock.
+  Verify that a review revision from stage status blocks apply if the staged
+  changes have changed since inspection.
+- **Codex staged write start**: Windows advertises `ask_codex_write_start`.
+  Require an absolute workspace and exact allowed files. Check that the
+  Codex command requests the workspace-write sandbox for the staged copies,
+  keeps user configuration out of the launch, and passes the prompt and scope
+  over stdin. Verify keyed submissions return the same job and stage IDs,
+  and that only a separate reviewed apply changes the original.
+  The opt-in `test/native/codex-relay.test.cjs` fixture also starts an
+  installed-runtime job with the real Windows CLI. Verify the staged copy
+  changes, the sandbox refuses writes to the original and a separate temp
+  file, review succeeds after verified worker exit, and applying the
+  reviewed revision changes the original.
+- **Synchronous Codex staged write**: Windows advertises `ask_codex_write`.
+  Verify that the result includes both IDs and bounded output when available.
+  Cancelling the call's wait must leave the detached job and stage active
+  until the worker finishes or the caller separately cancels the job.
 - **All 5 CLI Adapters**: Stdio MCP servers via `launcher.cjs mcp {codex|claude|agy|copilot|kimi}` with per-call `model` and `reasoning_effort` overrides, Copilot piped-stdin support + best-effort MCP `notify` tool, and Kimi upgraded to full durable async parity.
+  - **Antigravity native compatibility**. Set `AGENTDECK_TEST_AGY` to an absolute
+    native `agy` executable path and run
+    `npm run test:fast -- test/native/agy-stream.test.cjs`. The test uses an
+    isolated CLI home and a Gemini-compatible fixture on loopback. It verifies
+    one stdin turn, a native read by absolute path, the tool declarations sent
+    to the model, and rejection of an unknown profile before any model request.
+    The startup event reports the CLI tool registry. Inspect model requests
+    to verify the selected profile's actual tools.
+    Run the opt-in `test/native/agy-acp.test.cjs` with the same executable to
+    evaluate ACP's approval boundary. On Windows with agy 1.5.25, the fixture
+    observed one approval for an assigned file and then a native read outside
+    the workspace with no second approval and no client filesystem callback.
+    The fixture uses plan mode, strict review, an explicit read-ask rule, and
+    the terminal sandbox. The outside file contains only synthetic data.
+    The stream JSON fixture also checks the CLI's allow, deny, and
+    `PreToolUse` behavior. On Windows with agy 1.5.25, a targeted deny
+    refused direct and linked reads of the named outside directory, and a
+    wildcard deny refused every read, including the assigned file. A
+    workspace allow alone and a hook that exited unsuccessfully both let
+    outside contents reach the loopback model. The installed Relay worker
+    uses a private home and its owned reader to avoid this native read path.
+    The same fixture also checks a separate CLI home and a scratch profile
+    with an authenticated, workspace-scoped reader. The model sees the
+    reader and the CLI's task and resource tools. The reader returns the
+    assigned file and refuses both direct and linked outside paths. The
+    private home keeps the global fixture server disconnected. The installed
+    worker exposes the same reader through the stable launcher. Verify that
+    resource tools cannot reach the global server or read a file URI through
+    the owned server. The worker test uses a synthetic Gemini key. On Windows,
+    a separate native `/usage` check with a fresh private home found four
+    quota windows using the existing sign-in without sending a model prompt.
+    Verify tool discovery and migration when Antigravity CLI 1.5.25 or newer
+    is available. If unavailable, keep existing Frenemy registrations.
+  - **Antigravity SDK compatibility**. Install `google-antigravity==0.1.24`
+    in a dedicated Python environment and set `AGENTDECK_TEST_AGY_SDK_PYTHON`
+    to its absolute Python executable path. Run
+    `npm run test:fast -- test/native/agy-sdk-scope.test.cjs`. The loopback
+    model sees only the fixture's workspace reader. Verify an assigned file
+    read, refusal of direct and linked outside paths, and rejection of the
+    disabled built-in reader. The SDK test uses a synthetic Gemini API key.
+    The native CLI worker is the transport used for existing-account Relay.
+  - **Kimi native compatibility**. Set `AGENTDECK_TEST_KIMI` to an absolute Kimi Code executable path or an unpacked Kimi Code npm `dist/main.mjs` path. Run `npm run test:fast -- test/native/kimi-kap.test.cjs`. The probe uses an environment-configured fixture model on loopback. It checks request authentication, rejects missing profiles, verifies workspace-profile precedence, and checks that a private working directory keeps the consult profile while reading a project file by absolute path and returning a completed reply. It uses temporary homes and runs only when explicitly selected.
+  - **Kimi detached consults**. Verify that the explicitly configured route
+    sends prompts through private stdin and a bearer-authenticated loopback
+    session and retains only a bounded redacted answer. Verify that AgentDeck
+    checks the private working directory and the required Read, Grep, and Glob
+    permission rules before sending the prompt. Approve an in-workspace read,
+    refuse direct and linked reads outside the workspace and outside search
+    roots, and confirm recursive Grep and Glob skip a linked directory in the
+    native fixture. With the npm build,
+    verify discovery from a global npm prefix on PATH without `KIMI_BIN`.
+    Verify provider state
+    cleanup after completion, cancellation, and recovery after verified
+    worker exit.
+  - **Kimi access-token transport**. The native loopback fixture verifies
+    bearer authentication and failure on HTTP 401 with only a synthetic
+    access token in the worker home. Verify that no refresh is attempted
+    and the source credential file stays byte-identical. An installed Relay
+    fixture verifies account discovery, the managed model and endpoint
+    projection into the private child, secret redaction, and refusal of
+    expired credentials. The native loopback and installed Relay fixtures
+    satisfy this gate. A check against the live service is optional when a
+    Kimi Code account is available.
+  - **Kimi staged writes**. The configured Windows route offers
+    `ask_kimi_write_start` and `ask_kimi_write`. Verify that the private Kimi
+    session requests one approval per file operation and that Relay approves only
+    regular, unshared files from the linked stage's exact file list. An
+    unassigned target or a linked staged file fails the job. Verify that only
+    a separate reviewed apply changes the original.
 - **No-Kill Supervision Contract**:
-  - `*_start` / `*_write_start` default to `timeout_seconds = 0` (no watchdog kill) and `maxSilenceS = 86400` (24h).
+  - `*_start` / `*_write_start` default to `timeout_seconds = 0` (no watchdog kill) and a 24h Fleet silence budget. Verify that owned runs publish `max_silence_s` in metadata and `maxSilenceSeconds` in status. With an explicit timeout the silence budget is the timeout plus 60 seconds. Only the worker timeout governs termination.
+  - Verify that the Relay Logs editor can preview a detached run's bounded `runner.log` while the job is active. The log records lifecycle transitions and the outcome without including prompts, worker output, command arguments, or paths.
   - Detached runner survives MCP client disconnect/timeout and VS Code close; uses non-breakaway Windows Job Object cached **once** under `~/.agentdeck/bin/windows-job-supervisor-{hash}.exe` (compiled on-demand via built-in .NET `csc.exe`, zero `node-gyp`) on Windows and `-pgid` process group on POSIX.
   - Durable jobs write `{ jobId, workdir, durableRunDir, parentProvider?, parentSessionId?, parentJobId? }` discovery pointers into `~/.fleet/jobs/` and propagate `AGENTDECK_PARENT_PROVIDER`, `AGENTDECK_PARENT_SESSION_ID`, `AGENTDECK_PARENT_JOB_ID`, and `AGENTDECK_RELAY_JOB_ID` to spawned workers so the `Relay` tab discovers jobs across workspaces and the `Live` tab nests cross-provider & multi-agent children cleanly without duplicate hook rows.
   - `crew_job_apply` refuses to apply unless `quiescence.state === 'verified_stopped'`, files are within `allowed_files` (no path traversal or symlink escape), and original files have not drifted (`drift_blocked` preserves staging non-destructively); `crew_job_recover` verifies dead OS processes and unlocks `orphaned` runs.
+  - **POSIX recovery**: Verify the runner has exited and the persisted worker
+    process group is absent before recording `runner_lost`. Live or
+    unverifiable jobs stay blocked. Evidence is process-group scoped.
+  - **Windows recovery**: Verify the runner has exited and the native receipt
+    confirms the original non-breakaway Job Object is empty. Match the receipt
+    against the supervisor and worker identities and launch-token digest
+    recorded by the runner. Compare the runner's recorded creation time if
+    its PID now belongs to another process. Verify that missing or mismatched
+    receipts and nonzero process counts leave the run unchanged. A failed
+    job with unknown quiescence can be recovered as `runner_lost` once the
+    same stop evidence is verified. Its linked edits can be reviewed or
+    abandoned, and apply stays blocked. Verify that the sidebar's Recover
+    Job action uses the current owned job record and rejects a moved Fleet
+    pointer. The webview sends only the job ID and its scoped action ID.
   - Durable job completion/failure routes through the unified Alert Router (`relayJob` category, deduplicated by `(jobId, status)`), and Copilot's best-effort MCP `notify` tool writes sanitized `AgentEvent` records without blocking the worker.
+  - Verify the Copilot worker receives a session-only server that exposes only
+    `notify`. The endpoint requires an active owned Copilot run, ignores supplied
+    message text and session IDs, and records each notification kind once per job.
 - **MCP Migration**: `agentdeck mcp plan|apply|remove|rollback` migrates legacy Frenemy MCP registrations in `~/.codex/config.toml` and equivalent Claude/Antigravity/Copilot/Kimi configs to `launcher.cjs` while preserving unrelated servers.
+  - **Codex config**: Preview and migrate eligible peer registrations through
+    the installed launcher. Verify nested legacy settings, same-name user
+    entries, exact-byte rollback, and refusal after config drift.
+    Plan and apply report unavailable peers that still use Frenemy in
+    `retainedLegacy`. Verify those registrations survive migration and that
+    they do not require `--replace-legacy` for a subsequent apply.
+  - **JSON driver configs**: Verify the equivalent lifecycle for Claude,
+    Antigravity, Copilot, and Kimi user configs. Keep unrelated values and
+    numeric literals intact and preserve user-supplied server options.
+  - **Uninstall**: Verify owned hook and user MCP removal together. Preserve
+    unrelated entries and report malformed configs while completing cleanup
+    of the other files. Keep backup IDs available for rollback.
 - **Pass criteria**: Automated tests verify a silent detached worker survives parent MCP exit, `cancel` terminates the entire child process tree, `crew_job_recover` handles orphaned runs, `crew_job_apply` rejects active workers / out-of-scope edits / drifted files, Copilot `notify` routes cleanly, cross-workspace discovery finds the job, and completion fires exactly one `relayJob` alert.
 
 ### Milestone F — Option B UI Parity, Status Bar & First-Run Import
@@ -101,9 +364,14 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
 - **Pass criteria**: Webview DOM/RPC tests cover all 4 tabs, every error/empty/opt-in-off/reset-due state, instant alert toggle revert-on-error, Markdown escaping on untrusted account labels, ARIA/keyboard navigation, and VS Code extension-host smoke test (`test/vscode-smoke.cjs`) passes.
 
 ### Milestone G — CI, Hook Latency, Reliability & Release Verification
+
+- **Final cutover**: In an isolated profile, verify that AgentDeck operates
+  after retiring the original extensions and Frenemy runtime. Confirm that
+  no hook or MCP entry still points to a retired component and that unrelated
+  registrations remain intact.
 - **Hook Latency Check**: Benchmark hook dispatcher (`codex`, `claude`, `cursor`, `kimi`, `antigravity` beat events) on Windows & POSIX targeting `<150ms` median.
 - **Release Reliability Check**: Verify corrupt derived JSON quarantine & graceful recovery (`{file}.corrupt-{epochMs}` capped at 3), bounded external timeouts & exponential backoff on failing endpoints, deterministic `Disposable` teardown of timers/watchers/workers, zero unhandled promise rejections, and redacted `agentDeck.showDiagnostics` report.
-- **CI Pipeline**: Runs clean `npm run typecheck`, `npm test`, `npm run package:vsix`, `npm run package:runtime`, and asserts `LICENSE`, `THIRD-PARTY-NOTICES.md`, and `dist/runtime/vendor/smol-toml/LICENSE` exist in repo, VSIX, runtime tarball, and staged `~/.agentdeck/runtime/releases/{sha256}/`.
+- **CI Pipeline**: Runs clean `npm run typecheck`, `npm test`, `npm run package:vsix`, `npm run package:runtime`, and verifies the archives contain the project license, third-party notices, vendored parser licenses, and the Windows supervisor source and license. These files also ship in each staged `~/.agentdeck/runtime/releases/{sha256}/`.
 - **End-to-End Smoke**:
   - Verify desktop notification & window-reset alert delivery with **VS Code completely closed**.
   - Verify VSIX upgrade atomically updates runtime behind `launcher.cjs` without altering any provider hook file.

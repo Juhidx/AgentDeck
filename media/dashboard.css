@@ -69,7 +69,8 @@ h2 {
   background: var(--vscode-button-secondaryHoverBackground);
 }
 
-.dashboard-button:disabled, .account-control:disabled, [data-account-action][aria-disabled="true"] {
+.dashboard-button:disabled, .dashboard-button[aria-disabled="true"], .account-control:disabled,
+[data-account-action][aria-disabled="true"] {
   opacity: 0.65;
   cursor: default;
 }
@@ -253,6 +254,15 @@ progress {
 .session-status[data-status="failed"] { color: var(--vscode-errorForeground); }
 .session-card dt { color: var(--vscode-descriptionForeground); }
 .session-card dd { margin: 0.15rem 0 0.55rem; }
+.relay-job { overflow-wrap: anywhere; }
+.relay-job dl { margin-bottom: 0; }
+.relay-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.35rem;
+}
+.relay-log-activity { font-family: var(--vscode-editor-font-family, monospace); }
 .worker-preview, .worker-rail {
   border: 1px solid var(--vscode-contrastBorder, var(--vscode-panel-border));
   border-radius: 0.35rem;

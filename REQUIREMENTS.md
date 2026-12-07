@@ -355,7 +355,13 @@ into separate tabs. The implementation should actively merge overlapping layers:
   OAuth write-back).
   Support optional import of existing saved Codex accounts and migrate existing
   Frenemy MCP server registrations (`~/.codex/config.toml` and equivalent
-  Claude/Antigravity/Copilot configs) to AgentDeck's stable runtime launcher.
+  Claude/Antigravity/Copilot/Kimi configs) to AgentDeck's stable runtime launcher.
+- **Final cutover**: After AgentDeck meets the release acceptance criteria,
+  retire the original extensions and the Frenemy installation. Verify the
+  migrated hooks and MCP registrations, then remove remaining registrations
+  owned by the originals and uninstall their packages or runtime files.
+  Preserve unrelated user configuration, including other handlers in the
+  same event arrays, and verify AgentDeck continues working after removal.
 - Verify stdout, exit codes, and timeouts for each supported provider and
   event. A reporting failure must leave the provider's normal hook and
   approval flow usable.

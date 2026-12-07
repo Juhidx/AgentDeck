@@ -49,7 +49,7 @@ function isolatedLoginEnvironment(profile: string): NodeJS.ProcessEnv {
   return { ...env, CODEX_HOME: profile };
 }
 
-async function findCodexBinary(): Promise<string | undefined> {
+export async function findCodexBinary(): Promise<string | undefined> {
   const windows = process.platform === 'win32';
   const name = windows ? 'codex.exe' : 'codex';
   const directories = pathDirectories();
