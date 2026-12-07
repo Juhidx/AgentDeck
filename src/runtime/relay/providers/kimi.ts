@@ -14,20 +14,22 @@ import { readScopedFile, scopedTarget } from '../stage-files';
 import { StagedRelayWorkspaces } from '../staged-workspaces';
 import { absoluteLocalPath, canonicalDirectory, jobDirectory } from '../workspace-paths';
 import { KimiAccountCredentials } from './kimi-account';
-import { KimiKap } from './kimi-kap';
+import { KimiKap, type KimiFileTool } from './kimi-kap';
 import { RelayProviderAdapter } from './adapter';
 import { resolveRelayBinary } from './executable';
 
 const profile = 'agentdeck-relay-consult';
+const consultTools = ['Read', 'Grep', 'Glob'] as const;
+const stageTools = ['Read', 'Edit', 'Write'] as const;
 const profileText = [
   '---', `name: ${profile}`, 'description: AgentDeck read-only consultation',
-  'tools: [Read, Grep, Glob]', 'subagents: []', '---',
+  `tools: [${consultTools.join(', ')}]`, 'subagents: []', '---',
   'Complete only the requested consultation. Read only the assigned workspace using absolute paths.',
   'Respect the caller\'s file scope. Do not write, run commands, delegate, or invoke MCP tools.',
 ].join('\n');
 const writeProfileText = [
   '---', `name: ${profile}`, 'description: AgentDeck staged edit',
-  'tools: [Read, Edit, Write]', 'subagents: []', '---',
+  `tools: [${stageTools.join(', ')}]`, 'subagents: []', '---',
   'Work only on the assigned staged files using absolute paths. Respect the caller\'s file scope.',
   'Do not run commands, delegate, invoke MCP tools, or apply the stage.',
 ].join('\n');
@@ -211,8 +213,7 @@ async function boundStage(workspace: string, record: Record<string, unknown>, jo
 }
 
 async function approveStageFile(stage: { directory: string; paths: string[] }, candidate: string): Promise<boolean> {
-  if (!absoluteLocalPath(candidate) || candidate.split(process.platform === 'win32' ? /[\\/]/ : '/')
-    .some(segment => segment === '.' || segment === '..')) return false;
+  if (!isDirectLocalPath(candidate)) return false;
   const path = relative(stage.directory, candidate).split(sep).join('/');
   if (!stage.paths.includes(path)) return false;
   if (relative(stage.directory, await canonicalDirectory(stage.directory)) !== '') return false;
@@ -220,6 +221,26 @@ async function approveStageFile(stage: { directory: string; paths: string[] }, c
   await scopedTarget(stage.directory, path);
   await readScopedFile(stage.directory, path, { requireSingleLink: true });
   return true;
+}
+
+function isDirectLocalPath(candidate: string): boolean {
+  return absoluteLocalPath(candidate) && !candidate.split(process.platform === 'win32' ? /[\\/]/ : '/')
+    .some(segment => segment === '.' || segment === '..');
+}
+
+async function approveWorkspaceRead(workspace: string, tool: KimiFileTool, candidate: string): Promise<boolean> {
+  if (!isDirectLocalPath(candidate)) return false;
+  const relativePath = relative(workspace, candidate);
+  if (isAbsolute(relativePath) || relativePath === '..' || relativePath.startsWith(`..${sep}`)) return false;
+  try {
+    if (relative(candidate, await realpath(candidate)) !== '') return false;
+    const info = await lstat(candidate);
+    // Grep accepts a file or a directory. Glob only searches a directory.
+    return (tool !== 'Read' && info.isDirectory()) || (tool !== 'Glob' && info.isFile());
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return false;
+    throw error;
+  }
 }
 
 export async function runKimiWorker(args: string[]): Promise<void> {
@@ -246,11 +267,9 @@ export async function runKimiWorker(args: string[]): Promise<void> {
     await writeAtomically(join(directory, scratchMarker), basename(scratch), { createOnly: true });
     await mkdir(home, { mode: 0o700 });
     const stage = mode === 'stage' ? await boundStage(workspace, record, jobId) : undefined;
-    if (stage) {
-      // Manual mode asks before edits and writes. Make reads pass through the same file check.
-      await writeFile(join(home, 'config.toml'), '[[permission.rules]]\ndecision = "ask"\npattern = "Read"\n',
-        { flag: 'wx', mode: 0o600 });
-    }
+    const tools = stage ? stageTools : consultTools;
+    const permissions = tools.map(tool => `[[permission.rules]]\ndecision = "ask"\npattern = "${tool}"\n`).join('\n');
+    await writeFile(join(home, 'config.toml'), permissions, { flag: 'wx', mode: 0o600 });
     const requestedWorkspace = stage?.directory ?? workspace;
     const agents = await jobDirectory(home, ['agents'], true);
     await writeFile(join(agents, `${profile}.md`), stage ? writeProfileText : profileText, { flag: 'wx', mode: 0o600 });
@@ -265,7 +284,10 @@ export async function runKimiWorker(args: string[]): Promise<void> {
     const input = Buffer.concat(chunks).toString('utf8');
     const framed = `Requested workspace: ${requestedWorkspace}\n\n${input}`;
     const answer = await new KimiKap().consult(script ? process.execPath : executable, script ? [script] : [], privateWorkspace,
-      isolatedEnvironment(home, modelEnv), profile, framed, stage && (path => approveStageFile(stage, path)));
+      isolatedEnvironment(home, modelEnv), profile, framed, {
+        tools,
+        approve: (tool, path) => stage ? approveStageFile(stage, path) : approveWorkspaceRead(workspace, tool, path),
+      });
     process.stdout.write(sanitizeWorkerOutput(accessToken ? answer.replaceAll(accessToken, '[redacted]') : answer));
   } finally {
     await rmdir(scratch).catch(() => undefined);

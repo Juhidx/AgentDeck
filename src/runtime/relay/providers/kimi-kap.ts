@@ -10,10 +10,17 @@ const maxBannerBytes = 8192;
 const maxResponseBytes = 2 * 1024 * 1024;
 const serverArgs = ['web', '--json', '--no-open', '--host', '127.0.0.1', '--port', '0'];
 
+export type KimiFileTool = 'Read' | 'Grep' | 'Glob' | 'Edit' | 'Write';
+
+interface KimiFilePermissions {
+  tools: readonly KimiFileTool[];
+  approve(tool: KimiFileTool, path: string): Promise<boolean>;
+}
+
 /** Owns one loopback KAP server for one fresh, isolated consultation. */
 export class KimiKap {
   async consult(executable: string, prefix: string[], workspace: string, env: NodeJS.ProcessEnv,
-    profile: string, prompt: string, approveFileAccess?: (path: string) => Promise<boolean>): Promise<string> {
+    profile: string, prompt: string, files: KimiFilePermissions): Promise<string> {
     const child = spawn(executable, [...prefix, ...serverArgs],
       { cwd: workspace, env, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     const exited = new AbortController();
@@ -24,14 +31,13 @@ export class KimiKap {
       clearTimeout(startupTimer);
       child.stdout.resume();
       const request = (path: string, body?: object) => requestKap(origin, token, path, exited.signal, body);
-      if (approveFileAccess) {
-        // Confirm the server loaded the required read rule before it sees the prompt.
-        const config = await request('/api/v1/config');
-        const rules = object(config?.permission)?.rules;
-        const rule = Array.isArray(rules) && rules.length === 1 ? object(rules[0]) : undefined;
-        if (rule?.decision !== 'ask' || rule.pattern !== 'Read') {
-          throw new RuntimeError('Kimi did not load the staged Relay read permissions.');
-        }
+      // Confirm all file tools require approval before the server sees the prompt.
+      const config = await request('/api/v1/config');
+      const rules = object(config?.permission)?.rules;
+      const asked = Array.isArray(rules) ? rules.map(object) : [];
+      if (asked.length !== files.tools.length || files.tools.some(tool =>
+        !asked.some(rule => rule?.decision === 'ask' && rule.pattern === tool))) {
+        throw new RuntimeError('Kimi did not load the required Relay file permissions.');
       }
       const session = await request('/api/v1/sessions', {
         workspace_root: workspace, environment_id: 'local', environment_cwd: workspace,
@@ -40,10 +46,9 @@ export class KimiKap {
       if (typeof session?.id !== 'string' || !/^session_[a-f0-9-]{36}$/.test(session.id)) {
         throw new RuntimeError('Kimi did not create an isolated Relay session.');
       }
-      if (approveFileAccess &&
-          (typeof session.environment_cwd !== 'string' || !isAbsolute(session.environment_cwd) ||
-            relative(workspace, session.environment_cwd) !== '')) {
-        throw new RuntimeError('Kimi did not bind the staged Relay session to its private working directory.');
+      if (typeof session.environment_cwd !== 'string' || !isAbsolute(session.environment_cwd) ||
+          relative(workspace, session.environment_cwd) !== '') {
+        throw new RuntimeError('Kimi did not bind the Relay session to its private working directory.');
       }
       const path = `/api/v1/sessions/${session.id}`;
       const submitted = await request(`${path}/prompts`, { content: [{ type: 'text', text: prompt }] });
@@ -69,11 +74,10 @@ export class KimiKap {
           const display = object(call.display);
           const id = call.interaction_id;
           if (typeof id === 'string' && approved.has(id)) continue;
-          const operation = call.name === 'Write' ? 'write' : call.name === 'Edit' ? 'edit' :
-            call.name === 'Read' ? 'read' : undefined;
-          if (!approveFileAccess || call.type !== 'tool_call' || !operation ||
-              display?.kind !== 'file_io' || display.operation !== operation || typeof display.path !== 'string' ||
-              typeof id !== 'string' || !/^approval_[a-f0-9-]{36}$/.test(id) || !await approveFileAccess(display.path)) {
+          const tool = files.tools.find(name => name === call.name);
+          if (call.type !== 'tool_call' || !tool || display?.kind !== 'file_io' ||
+              display.operation !== tool.toLowerCase() || typeof display.path !== 'string' ||
+              typeof id !== 'string' || !/^approval_[a-f0-9-]{36}$/.test(id) || !await files.approve(tool, display.path)) {
             throw new RuntimeError('Kimi requested approval for an operation outside the assigned Relay permissions.');
           }
           // Omit scope so this approval cannot apply to another operation.

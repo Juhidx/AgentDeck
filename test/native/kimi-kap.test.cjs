@@ -15,7 +15,7 @@ const reply = 'Fixture reply';
 const fixtureReadMarker = 'AgentDeck isolated workspace fixture marker';
 const heldPrompt = 'Keep this fixture turn active for Relay cancellation';
 
-test('native Kimi applies profile precedence and requests approval per write', { timeout: 30_000 }, async t => {
+test('native Kimi applies profile precedence and exposes file permission requests', { timeout: 30_000 }, async t => {
   const command = process.env.AGENTDECK_TEST_KIMI;
   assert.ok(command && isAbsolute(command), 'Set AGENTDECK_TEST_KIMI to an absolute Kimi executable or npm main.mjs path.');
   const { root, env } = await createTempHomes(t, 'AgentDeck Kimi compatibility ');
@@ -25,19 +25,31 @@ test('native Kimi applies profile precedence and requests approval per write', {
   const outsideFile = join(root, 'unassigned.txt');
   const shadowWorkspace = join(root, 'project-profile');
   const projectFile = join(shadowWorkspace, 'fixture.txt');
+  const outsideSearch = join(root, 'outside-search');
+  const outsideSearchName = 'outside-search-fixture.txt';
   const agents = join(env.KIMI_CODE_HOME, 'agents');
   await Promise.all([mkdir(workspace), mkdir(stage), writeProfile(agents, consultTools),
     writeProfile(join(shadowWorkspace, '.kimi-code', 'agents'), ['Read'])]);
   const writeProfileName = 'agentdeck-write-fixture';
   const writePrompt = 'Run the staged file permission fixture';
+  const searchPrompt = 'Run the scoped search permission fixture';
   await Promise.all([writeProfile(agents, ['Write'], writeProfileName), writeFile(stagedFile, 'original'),
     writeFile(outsideFile, 'original')]);
   await writeFile(projectFile, `${fixtureReadMarker}\n`);
+  await mkdir(outsideSearch);
+  await writeFile(join(outsideSearch, outsideSearchName), `${fixtureReadMarker} outside\n`);
+  await symlink(outsideSearch, join(shadowWorkspace, 'linked-search'), process.platform === 'win32' ? 'junction' : 'dir');
+  await writeAskRules(env.KIMI_CODE_HOME, ['Grep', 'Glob']);
 
   const requests = [];
   const model = createServer((request, response) => {
     void replyAsFixtureModel(request, response, requests, projectFile, reply, {
       prompt: writePrompt, paths: [stagedFile, outsideFile],
+    }, {
+      prompt: searchPrompt, operations: () => [
+        { name: 'Grep', path: shadowWorkspace, args: { pattern: fixtureReadMarker, output_mode: 'content' } },
+        { name: 'Glob', path: shadowWorkspace, args: { pattern: '*.txt' } },
+      ],
     }).catch(() => response.destroy());
   });
   model.listen(0, '127.0.0.1');
@@ -111,19 +123,40 @@ test('native Kimi applies profile precedence and requests approval per write', {
     const path = `/api/v1/sessions/${stagedSession.data.id}`;
     const sent = await call(`${path}/prompts`, { content: [{ type: 'text', text: writePrompt }] });
     assert.equal(sent.code, 0);
-    const pending = id => eventually(async () => {
-      const history = await call(`${path}/agents/main/turns`);
+    const pending = (sessionPath, id) => eventually(async () => {
+      const history = await call(`${sessionPath}/agents/main/turns`);
       return history.data?.turns?.flatMap(turn => turn.items).find(entry => entry.item_id === id && entry.stage === 'awaiting_approval');
-    });
-    const first = await pending('fixture_tool_0');
+    }, { attempts: 50, message: `No approval for ${id}` });
+    const first = await pending(path, 'fixture_tool_0');
     assert.equal(first.display.path, stagedFile.replaceAll('\\', '/'));
     assert.equal(await readFile(stagedFile, 'utf8'), 'original');
     const approval = await call(`${path}/interactions/${first.interaction_id}`, { kind: 'approval', decision: 'approved' });
     assert.equal(approval.data?.outcome, 'approved');
-    const second = await pending('fixture_tool_1');
+    const second = await pending(path, 'fixture_tool_1');
     assert.equal(second.display.path, outsideFile.replaceAll('\\', '/'));
     assert.equal(await readFile(stagedFile, 'utf8'), 'changed');
     assert.equal(await readFile(outsideFile, 'utf8'), 'original');
+
+    const searchSession = await open(profile);
+    assert.equal(searchSession.code, 0);
+    const searchPath = `/api/v1/sessions/${searchSession.data.id}`;
+    assert.equal((await call(`${searchPath}/prompts`, { content: [{ type: 'text', text: searchPrompt }] })).code, 0);
+    for (const [index, name] of ['Grep', 'Glob'].entries()) {
+      const approval = await pending(searchPath, `fixture_tool_${index}`);
+      assert.equal(approval.name, name);
+      assert.equal(approval.display.kind, 'file_io');
+      assert.equal(approval.display.operation, name.toLowerCase());
+      assert.equal(approval.display.path, shadowWorkspace.replaceAll('\\', '/'));
+      assert.equal((await call(`${searchPath}/interactions/${approval.interaction_id}`, {
+        kind: 'approval', decision: 'approved',
+      })).data?.outcome, 'approved');
+    }
+    const searchResult = await eventually(() => requests.find(record => hasFixtureMessage(record, searchPrompt) &&
+      record.messages.filter(message => message.role === 'tool').length === 2));
+    const searchOutput = searchResult.messages.filter(message => message.role === 'tool');
+    assert.ok(JSON.stringify(searchOutput[0]).includes(fixtureReadMarker));
+    assert.ok(JSON.stringify(searchOutput[1]).includes('fixture.txt'));
+    assert.ok(!JSON.stringify(searchOutput).includes(outsideSearchName));
   } finally {
     lines.close();
     child.kill();
@@ -137,13 +170,23 @@ test('installed Relay runs, cancels and recovers Kimi jobs in private homes', { 
   const command = process.env.AGENTDECK_TEST_KIMI;
   assert.ok(command && isAbsolute(command), 'Set AGENTDECK_TEST_KIMI to an absolute Kimi Code path.');
   const { root, env } = await createTempHomes(t, 'AgentDeck durable Kimi ');
-  const workspace = await realpath(root);
+  const project = join(root, 'project');
+  await mkdir(project);
+  const workspace = await realpath(project);
   const projectFile = join(workspace, 'fixture.txt');
+  const outsideConsult = join(root, 'project-external');
+  const outsideConsultMarker = 'AgentDeck outside consult fixture';
+  const outsideConsultFile = join(outsideConsult, 'external.txt');
+  const linkedConsult = join(workspace, 'linked-consult');
+  const deniedConsult = 'Run the refused consult fixture';
   const stageFile = 'staged target.txt';
   const writePrompt = 'Run the installed stage fixture';
   const deniedPrompt = 'Use the unassigned target';
   const deniedReadPrompt = 'Read the unassigned target';
   const linkedPrompt = 'Use the linked stage target';
+  await mkdir(outsideConsult);
+  await writeFile(outsideConsultFile, outsideConsultMarker);
+  await symlink(outsideConsult, linkedConsult, process.platform === 'win32' ? 'junction' : 'dir');
   await writeFile(projectFile, `${fixtureReadMarker}\n`);
   await writeProfile(join(workspace, '.kimi-code', 'agents'), ['Read'], 'agentdeck-relay-consult');
   const fixtureCredential = 'sk-agentdeck-native-fixture-credential';
@@ -161,6 +204,16 @@ test('installed Relay runs, cancels and recovers Kimi jobs in private homes', { 
           await link(projectFile, target);
         }
         return ['Read', 'Write', 'Edit'].map(name => ({ name, path: target }));
+      },
+    }, {
+      prompt: deniedConsult,
+      operations: payload => {
+        if (hasFixtureMessage(payload, 'linked Read')) return [{ name: 'Read', path: join(linkedConsult, 'external.txt') }];
+        if (hasFixtureMessage(payload, 'outside Grep')) return [{ name: 'Grep', path: outsideConsult,
+          args: { pattern: outsideConsultMarker, output_mode: 'content' } }];
+        if (hasFixtureMessage(payload, 'outside Glob')) return [{ name: 'Glob', path: outsideConsult,
+          args: { pattern: '*.txt' } }];
+        return [{ name: 'Read', path: outsideConsultFile }];
       },
     }).catch(() => response.destroy());
   });
@@ -233,6 +286,17 @@ test('installed Relay runs, cancels and recovers Kimi jobs in private homes', { 
     assert.ok(hasFixtureMessage(requests[0], 'a'.repeat(1024)));
     assert.ok(requests.some(record => hasFixtureMessage(record, fixtureReadMarker)));
     await expectCleanup(completed);
+
+    for (const attempt of ['outside Read', 'linked Read', 'outside Grep', 'outside Glob']) {
+      const refused = await startJob(`${deniedConsult} ${attempt}`);
+      const job = await finished(refused);
+      active.delete(refused);
+      assert.equal(job.status, 'failed');
+      assert.match(await readFile(join(directory(refused), 'stderr.log'), 'utf8'), /outside the assigned Relay permissions/);
+      assert.ok(!requests.some(record => hasFixtureMessage(record, deniedConsult) &&
+        record.messages.some(message => message.role === 'tool')));
+      await expectCleanup(refused);
+    }
 
     const cancelled = await startJob(heldPrompt);
     await eventually(() => requests.find(record => hasFixtureMessage(record, heldPrompt)));
@@ -370,7 +434,12 @@ test('native Kimi uses a synthetic access token without a refresh credential in 
   const { KimiKap } = require('../../dist/runtime/relay/providers/kimi-kap');
   const useNode = command.endsWith('.mjs');
   const consult = environment => new KimiKap().consult(useNode ? process.execPath : command, useNode ? [command] : [],
-    scratch, environment, profile, 'Return a reply using the local fixture model.');
+    scratch, environment, profile, 'Return a reply using the local fixture model.', {
+      tools: consultTools, approve: async () => false,
+    });
+  await assert.rejects(consult(childEnv), /Kimi did not load the required Relay file permissions/);
+  assert.deepEqual(authorization, []);
+  await writeAskRules(workerHome, consultTools);
   const answer = await consult(childEnv);
   assert.equal(answer, reply);
   assert.deepEqual(authorization, [`Bearer ${accessToken}`]);
@@ -384,6 +453,11 @@ test('native Kimi uses a synthetic access token without a refresh credential in 
   assert.equal(await readFile(source, 'utf8'), original);
   await assert.rejects(readFile(join(workerHome, 'credentials', 'kimi-code.json')), { code: 'ENOENT' });
 });
+
+async function writeAskRules(home, tools) {
+  const rules = tools.map(name => `[[permission.rules]]\ndecision = "ask"\npattern = "${name}"\n`).join('\n');
+  await writeFile(join(home, 'config.toml'), rules);
+}
 
 async function writeProfile(directory, tools, name = profile) {
   await mkdir(directory, { recursive: true });
@@ -423,7 +497,7 @@ function requestedWorkspace(payload) {
   return text.slice(prefix.length).split('\n', 1)[0];
 }
 
-async function replyAsFixtureModel(request, response, requests, projectFile, answer = reply, stagedWrite) {
+async function replyAsFixtureModel(request, response, requests, projectFile, answer = reply, ...scenarios) {
   let input = '';
   for await (const chunk of request) input += chunk;
   const payload = JSON.parse(input);
@@ -432,14 +506,14 @@ async function replyAsFixtureModel(request, response, requests, projectFile, ans
   response.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const readRequested = hasFixtureMessage(payload, prompt) && !payload.messages.some(message => message.role === 'tool');
   const toolsRun = payload.messages.filter(message => message.role === 'tool').length;
-  const operation = stagedWrite && hasFixtureMessage(payload, stagedWrite.prompt) &&
-    (stagedWrite.operations ? await stagedWrite.operations(payload) :
-      stagedWrite.paths.map(path => ({ name: 'Write', path })))[toolsRun];
+  const scenario = scenarios.find(({ prompt }) => hasFixtureMessage(payload, prompt));
+  const operation = scenario && (scenario.operations ? await scenario.operations(payload) :
+    scenario.paths.map(path => ({ name: 'Write', path })))[toolsRun];
   const name = operation?.name ?? 'Read';
   const path = operation?.path ?? projectFile;
   const argumentsForTool = name === 'Edit' ? { path, old_string: 'changed', new_string: 'edited' } :
     name === 'Write' ? { path, content: 'changed' } : { path };
-  const tool = { name, arguments: JSON.stringify(argumentsForTool) };
+  const tool = { name, arguments: JSON.stringify({ ...argumentsForTool, ...operation?.args }) };
   const toolCall = { index: 0, id: `fixture_tool_${toolsRun}`, type: 'function',
     function: tool };
   const chunks = readRequested || operation

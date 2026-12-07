@@ -191,9 +191,14 @@ fixture also verified that the loopback model can be configured through
 `KIMI_MODEL_*` environment variables without registering a persistent provider.
 
 The detached Kimi adapter uses that isolated launch with explicit model
-configuration or a file-backed Kimi Code sign-in. The runner removes Kimi
-session files after verified shutdown, including recovery after runner loss.
-AgentDeck requires the
+configuration or a file-backed Kimi Code sign-in. AgentDeck requires a private
+permission rule for each consult tool and verifies the rules and working
+directory through KAP before sending the prompt. Individual approvals allow
+Read, Grep, and Glob only at resolved paths in the requested workspace.
+The native Windows fixture confirmed that Grep and Glob skip a linked
+directory during recursive searches. This is a provider tool permission
+boundary. The runner removes Kimi session files after verified shutdown,
+including recovery after runner loss. AgentDeck requires the
 unmanaged Kimi launch path because organization-managed hooks and plugins
 can run outside the consult profile. On Windows, staged writes use the
 same isolated server with Read, Edit, and Write in the profile. Relay verifies
