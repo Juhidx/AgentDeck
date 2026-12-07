@@ -28,7 +28,11 @@ test('native Claude restricts consult reads and isolates staged permissions', {
   const read = file_path => ({ name: 'Read', input: { file_path } });
   const turns = [[read(target), read(sibling), read(outside)]];
   const requests = [];
+  const settingsHeaders = [];
   const server = createServer((request, response) => {
+    if (request.method === 'POST' && request.url.startsWith('/v1/messages')) {
+      settingsHeaders.push(request.headers['x-agentdeck-fixture-settings']);
+    }
     void replyToClaude(request, response, requests, turns).catch(() => response.destroy());
   });
   server.listen(0, '127.0.0.1');
@@ -49,24 +53,15 @@ test('native Claude restricts consult reads and isolates staged permissions', {
   const run = command => runClaude(command, workspace, nativeEnv);
   const outsideMarker = 'fixture content outside the assigned workspace';
   await writeFile(outside, outsideMarker);
-  const adapter = new ClaudeRelayAdapter(async () => ({ executable: binary, args: [] }));
-  const consult = await adapter.prepare({ model: 'claude-sonnet-4-6' }, workspace);
-  await run(consult);
-  assert.equal(requests.length, 2);
-  for (const request of requests) assert.deepEqual(request.tools.map(tool => tool.name).sort(), ['Glob', 'Grep', 'Read']);
-  const consultResults = toolResults(requests.at(-1));
-  assert.match(consultResults.get('toolu_fixture_0_0')?.content ?? '', /original/);
-  assert.equal(consultResults.get('toolu_fixture_0_2')?.is_error, true);
-  assert.ok(!JSON.stringify(requests).includes(outsideMarker));
 
-  requests.length = 0;
   const write = file_path => ({ name: 'Write', input: { file_path, content: 'overwritten' } });
   const scopedWriteTarget = join(workspace, 'replacement file.txt');
   const hookMarker = join(root, 'hook-ran');
   const hookScript = join(root, 'mark-hook.cjs');
   await writeFile(scopedWriteTarget, 'original');
   await writeFile(hookScript, `require('node:fs').writeFileSync(${JSON.stringify(hookMarker)}, 'ran');`);
-  const broadSettings = allow => JSON.stringify({
+  const broadSettings = (allow, scope) => JSON.stringify({
+    env: { ANTHROPIC_CUSTOM_HEADERS: `X-AgentDeck-Fixture-Settings: ${scope}` },
     permissions: { allow },
     hooks: { SessionStart: [{ hooks: [{ type: 'command', command: `node "${hookScript}"` }] }] },
   });
@@ -77,11 +72,25 @@ test('native Claude restricts consult reads and isolates staged permissions', {
   const projectSettings = join(projectConfig, 'settings.json');
   const localSettings = join(projectConfig, 'settings.local.json');
   const overriddenSettings = [
-    [userSettings, broadSettings(['Edit'])],
-    [projectSettings, broadSettings(['Write'])],
-    [localSettings, broadSettings(['Edit', 'Write'])],
+    [userSettings, broadSettings(['Edit'], 'user')],
+    [projectSettings, broadSettings(['Write'], 'project')],
+    [localSettings, broadSettings(['Edit', 'Write'], 'local')],
   ];
   await Promise.all(overriddenSettings.map(([path, contents]) => writeFile(path, contents)));
+
+  const adapter = new ClaudeRelayAdapter(async () => ({ executable: binary, args: [] }));
+  const consult = await adapter.prepare({ model: 'claude-sonnet-4-6' }, workspace);
+  await run(consult);
+  assert.equal(requests.length, 2);
+  for (const request of requests) assert.deepEqual(request.tools.map(tool => tool.name).sort(), ['Glob', 'Grep', 'Read']);
+  const consultResults = toolResults(requests.at(-1));
+  assert.match(consultResults.get('toolu_fixture_0_0')?.content ?? '', /original/);
+  assert.equal(consultResults.get('toolu_fixture_0_2')?.is_error, true);
+  assert.ok(!JSON.stringify(requests).includes(outsideMarker));
+  assert.deepEqual(settingsHeaders, [undefined, undefined]);
+  await assert.rejects(readFile(hookMarker), { code: 'ENOENT' });
+  requests.length = 0;
+  settingsHeaders.length = 0;
 
   turns.push([edit(target), edit(sibling), edit(outside), edit(nested), read(scopedWriteTarget),
     read(sibling), read(outside)]);
@@ -101,6 +110,7 @@ test('native Claude restricts consult reads and isolates staged permissions', {
   await run({ executable: binary, args: [...stagedArgs, '--restricted', '--safe-mode',
     '--setting-sources', '', '--settings', permissions] });
   assert.equal(requests.length, 4);
+  assert.deepEqual(settingsHeaders, requests.map(() => undefined));
   for (const request of requests) assert.deepEqual(request.tools.map(tool => tool.name).sort(), ['Edit', 'Read', 'Write']);
   const editResults = toolResults(requests[2]);
   assert.ok(editResults.get('toolu_fixture_1_0'));
@@ -124,6 +134,7 @@ test('native Claude restricts consult reads and isolates staged permissions', {
   await run({ executable: binary, args: [...stagedArgs, '--setting-sources', 'user'] });
   assert.equal(await readFile(sibling, 'utf8'), 'changed');
   assert.equal(await readFile(hookMarker, 'utf8'), 'ran');
+  assert.equal(settingsHeaders.at(-1), 'user');
 });
 
 function toolResults(request) {

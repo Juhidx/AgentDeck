@@ -71,6 +71,8 @@ Glob, and Grep, explicitly denies MCP tools, and appends the local
 no-delegation instruction as a system instruction. It also requires Claude's
 restricted mode for the working-directory boundary. It stores a bounded,
 redacted completed answer separately from the private provider envelope.
+The native loopback fixture verifies that the consult leaves saved user,
+project, and local hooks inactive and omits their custom request headers.
 The modified Frenemy write wrapper uses `acceptEdits` and loads user
 settings. On Windows, AgentDeck's Claude Code 2.1.332 fixture combined
 `dontAsk`, `--safe-mode`, `--restricted`, `--setting-sources ""`, and a
@@ -92,7 +94,10 @@ configured API keys can receive server policy that is cached for startup.
 The loopback fixture covers saved user, project, and local settings. Staged
 writes stay unavailable until AgentDeck can enforce the launch's write
 boundary independently of managed policy. The Windows Job Object provides
-process-tree containment and cancellation.
+process-tree containment and cancellation. Claude Code documents its Bash
+sandbox for macOS, Linux, and WSL2. Its file tools and command hooks run
+outside that sandbox.
+[Claude Code sandbox coverage](https://code.claude.com/docs/en/sandboxing#what-runs-outside-the-sandbox)
 [Claude Code hooks reference](https://code.claude.com/docs/en/hooks#disable-or-remove-hooks)
 [Claude Code managed settings](https://code.claude.com/docs/en/managed-settings#where-each-mechanism-stores-the-policy)
 [Claude Code server-managed settings](https://code.claude.com/docs/en/server-managed-settings#settings-delivery)

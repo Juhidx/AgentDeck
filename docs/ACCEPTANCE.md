@@ -118,7 +118,9 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   Run the opt-in native check with `AGENTDECK_TEST_CLAUDE` set to an absolute
   executable path and `npm run test:fast -- test/native/claude-permissions.test.cjs`.
   The loopback fixture verifies that restricted mode permits a workspace
-  read and denies an outside-workspace read. A separate fixture session uses
+  read and denies an outside-workspace read. With saved user, project, and
+  local settings present, verify the consult runs without their hook or
+  request header. A separate fixture session uses
   `--setting-sources ""`, restricted and safe modes, and a private settings file.
   Verify that anchored `Edit` path rules authorize the assigned `Edit` and
   `Write` calls, refuse unassigned files including a nested same-name file,
