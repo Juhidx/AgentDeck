@@ -283,11 +283,27 @@ export interface QuotaAdvisory {
   level: 'warn' | 'critical';         // warn >= 80% used, critical >= 90% used
 }
 
-// src/shared/analytics.ts — Timezone-agnostic UTC-hour index header (zero PII)
+// src/shared/analytics.ts — Timezone-agnostic UTC-hour index & Milestone H contracts (zero PII)
+export interface UtcBucketAggregate {
+  turns: number;
+  sessions: number;
+  inputTokens: number;                // Provider-native: Claude non-cached; Codex includes cached; Antigravity fresh-only
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWrite5mTokens?: number;        // Claude 5-minute TTL cache writes
+  cacheWrite1hTokens?: number;        // Claude 1-hour TTL cache writes
+  reasoningTokens?: number;           // Codex reasoning subset of outputTokens
+  pricedTokens: number;
+  totalTokens: number;
+  costUsd: number;                    // USD storage invariant; display currencies multiply at render time
+  byModel: Record<string, { tokens: number; costUsd: number; turns: number; effort?: string }>;
+  byProjectHandle?: Record<string, { label: string; tokens: number; costUsd: number; turns: number }>; // HMAC handle -> basename label only
+}
+
 export interface AnalyticsUtcHourIndexV1 {
   schemaVersion: 1;
   provider: 'claude' | 'codex' | 'antigravity';
-  homeHash: string;
+  homeHash: string;                   // One index file per canonical root (e.g. per claudeHomes() entry), merged in memory
   updatedAt: string;
   files: Record<string, {             // Keyed by HMAC-SHA256(salt, relPath) — never raw path
     dev: number;
@@ -300,7 +316,57 @@ export interface AnalyticsUtcHourIndexV1 {
     buckets: Record<string, UtcBucketAggregate>; // 'YYYY-MM-DDTHH' or 'YYYY-MM-DD'
   }>;
 }
+
+export interface AnalyticsPreferences {
+  schemaVersion: 1;
+  timeZone: string;                   // 'local' or IANA timezone (e.g. 'Europe/Helsinki')
+  displayCurrency: 'USD' | 'EUR' | 'GBP' | 'JPY' | 'CAD' | 'AUD' | 'CHF' | 'CNY' | 'INR';
+  costDecimals: 2 | 3 | 4;
+  compactNumbers: boolean;
+  claudePricingBackend: 'anthropic' | 'bedrock';
+  projectGrouping: 'repo' | 'folder' | 'flat';
+  enableContentAnalysis: boolean;
+  calibrateContentFigures: boolean;
+  showEfficiency: boolean;
+  showInsights: boolean;
+  showUsageDiagnostics: boolean;
+  showCostliestTurns: boolean;
+  showWeeklyEquivalentValue: boolean;
+  enableAchievements: boolean;
+  autoRefreshExplorer: boolean;
+  customModelPricingJson: string;     // Exact model ID match first, then prefix '*' wildcard; never applied in Exact mode
+  advice: {
+    enabled: boolean;                 // Default false; VS Code-only (API key in SecretStorage; CLI runs local insights only)
+    provider: 'anthropic' | 'openai-compatible';
+    model: string;
+    baseUrl?: string;                 // Optional custom endpoint for openai-compatible
+    maxTokens: number;                // Bounded output cap (default 1024)
+  };
+}
+
+export interface ExportOptions {
+  kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'summary-table';
+  format: 'svg' | 'md' | 'csv' | 'json';
+  provider: 'claude' | 'codex' | 'antigravity' | 'copilot' | 'cursor' | 'kimi' | 'compare';
+  period: 'today' | '7d' | '30d' | 'all';
+  previewId?: string;                 // Immutable preview seal verified before writing/publishing
+}
+
+export interface AdviceRecommendation {
+  id: string;
+  title: string;
+  category: 'cache' | 'model-effort' | 'workflow' | 'context' | 'tool-use';
+  summary: string;
+  estimatedImpact?: string;
+  evidenceMetrics: Record<string, number | string>; // Numeric/enum metrics only — zero raw prompts/paths
+}
 ```
+
+#### Milestone H Protocol & CLI Notes
+- **Multi-root `CLAUDE_CONFIG_DIR` indexing:** Index one `claude-{homeHash}.index.json` per canonical directory returned by `claudeHomes()` and merge in memory so adding or removing a second root never invalidates existing indices.
+- **Pricing catalog & custom overrides:** Manual-only LiteLLM refresh enforces a `15s` timeout, `<=5 MiB` response cap, and strict schema validation. `customModelPricingJson` resolves exact model IDs before prefix `*` wildcards and takes precedence over LiteLLM cache and the built-in table in `Strict`/`Estimated` modes (never in `Exact` mode).
+- **BYOK AI Advice & GitHub `public_repo` isolation:** Both are strictly VS Code-only opt-in flows. BYOK Advice reads its key exclusively from VS Code `SecretStorage` and sends only the `WeakMap`-sealed UTF-8 preview over Anthropic Messages or OpenAI-compatible Chat Completions (standalone CLI `agentdeck analytics insights` runs deterministic local insights only). GitHub export requests `vscode.authentication.getSession('github', ['public_repo'], { createIfNone: true })` only on explicit publish click, separate from Copilot's read-only GitHub session.
+- **Standalone `agentdeck analytics` CLI flags:** All 13 subcommands (`summary`, `daily`, `monthly`, `sessions`, `projects`, `insights`, `compare`, `export`, `pricing`, `config`, `inventory`, `rebuild`, `clear`) accept `--json`; read/export commands accept `--provider <claude|codex|antigravity|copilot|cursor|kimi|all>`, `--period <today|7d|30d|all>`, `--tz <iana>`, and `--currency <code>`; `export` accepts `--kind <...> --format <svg|md|csv|json> --out <path>`; `clear` requires `--yes` (or prints targets dry-run without `--yes`).
 
 ### `src/extension/`, `src/webview/` & `media/`
 | Module | Status | Responsibility & Contracts |

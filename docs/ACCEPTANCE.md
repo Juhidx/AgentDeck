@@ -365,17 +365,28 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
 
 ### Milestone G — CI, Hook Latency, Reliability & Release Verification
 
-- **Final cutover**: In an isolated profile, verify that AgentDeck operates
-  after retiring the original extensions and Frenemy runtime. Confirm that
-  no hook or MCP entry still points to a retired component and that unrelated
-  registrations remain intact.
-- **Hook Latency Check**: Benchmark hook dispatcher (`codex`, `claude`, `cursor`, `kimi`, `antigravity` beat events) on Windows & POSIX targeting `<150ms` median.
-- **Release Reliability Check**: Verify corrupt derived JSON quarantine & graceful recovery (`{file}.corrupt-{epochMs}` capped at 3), bounded external timeouts & exponential backoff on failing endpoints, deterministic `Disposable` teardown of timers/watchers/workers, zero unhandled promise rejections, and redacted `agentDeck.showDiagnostics` report.
-- **CI Pipeline**: Runs clean `npm run typecheck`, `npm run lint`, `npm run check:arch`, `npm run check:docs`, `npm test`, `npm run package:vsix`, `npm run package:runtime`, and `npm run verify:packages` to confirm the archives contain the project license, third-party notices, vendored parser licenses, and the Windows supervisor source and license. These files also ship in each staged `~/.agentdeck/runtime/releases/{sha256}/`.
+*(Pre-Milestone G runtime debt — shared `workspace-paths.ts` / `worker-support.ts`, cross-platform `processStartedAt` PID-reuse recovery, bounded internal reads, `kimi-kap.test.cjs` skip guards, and `npm run test:native` — is tracked separately so Milestone G focuses directly on release hardening and cutover.)*
+
+- **VSIX Bundling & Packaging Hygiene**: Bundle the extension and webview entry points (eliminating the ~190-file `vsce` warning) while preserving standalone runtime packaging (`package:runtime`), `verify:packages`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, vendored parser licenses, and `windows-job-supervisor.cs` + license across both archives and staged `~/.agentdeck/runtime/releases/{sha256}/`.
+- **Cross-OS Relay Auth & Supervision Verification**:
+  - Verify how native `agy` authenticates on macOS and Linux when `AgyRelayAdapter` isolates `HOME`/`XDG_*` into `~/.agentdeck/agy-relay-runs/<jobId>`. Either project read-only auth (matching `KimiAccountCredentials` without copying rotating refresh tokens) or gate POSIX `isEnabled()` honestly and record the verified behavior in `docs/SOURCE-BASELINE.md`.
+  - Verify `processStartedAt` / `recordedRunnerExited` PID-reuse recovery across Windows, macOS, and Linux in CI; replace `powershell.exe` in `windowsProcessStartedAt` if lock/job latency warrants it.
+- **Hook Latency Benchmark Protocol**:
+  - Benchmark `launcher.cjs hook <provider> <event>` across `codex`, `claude`, `cursor`, `kimi`, and `antigravity` beat events in an isolated temp home using **20 warm invocations** (and report cold first-run separately) on Windows and POSIX, targeting **`<150ms` median** for the Node launcher path.
+  - On Windows, report Codex's PowerShell hook wrapper overhead separately from the Node launcher median so shell startup latency is transparent rather than conflated with dispatcher regressions.
+- **Final Cutover**: In an isolated profile, verify that AgentDeck operates after retiring the original extensions and Frenemy runtime. Confirm that no hook or MCP entry still points to a retired component and that unrelated registrations remain intact.
+- **Release Reliability Check**: Verify corrupt derived JSON quarantine & graceful recovery (`{file}.corrupt-{epochMs}` capped at 3), bounded external timeouts & exponential backoff on failing endpoints, deterministic `Disposable` teardown of timers/watchers/workers, zero unhandled promise rejections, diagnostic logging for operational background failures (not silent `.catch(() => undefined)`), and redacted `agentDeck.showDiagnostics` report.
+- **CI Pipeline**: Runs clean `npm run typecheck`, `npm run lint`, `npm run check:arch`, `npm run check:docs`, `npm test`, `npm run package:vsix`, `npm run package:runtime`, and `npm run verify:packages` (plus `npm run test:native` cleanly skipping unconfigured providers). Add explicit `npm run check:arch` and `npm run check:docs` fast-fail steps to `.github/workflows/ci.yml` when pushing with `workflow` scope.
 - **End-to-End Smoke**:
   - Verify desktop notification & window-reset alert delivery with **VS Code completely closed**.
   - Verify VSIX upgrade atomically updates runtime behind `launcher.cjs` without altering any provider hook file.
   - Verify zero mutations to real `~/.agentdeck`, `~/.codex`, `~/.claude`, `~/.gemini`, `~/.cursor`, `~/.kimi-code`, `~/.fleet`, or `~/.vscode` during test runs.
+
+### Pre-Milestone H Preparation (Complete Before Starting H1)
+Before implementing `src/runtime/analytics/` and the Main Editor Explorer, complete these focused prerequisites so Milestone H starts cleanly:
+1. **Unify source reader caching**: Migrate `AntigravitySubagentReader` (`src/runtime/sources/antigravity-transcripts.ts`) from its hand-rolled cache onto `FileReadCache` (`src/runtime/read-cache.ts`) so `sources/{codex,claude,antigravity}-*` share one consistent incremental reader pattern before `analytics/` consumes them.
+2. **Confirm second webview bundle target**: Ensure `tsconfig.webview.json` / the bundler configured in Milestone G cleanly emits a separate `media/analytics/*` bundle without adding any analytics code to the sidebar webview (`media/modules/*`).
+3. **Follow the canonical Milestone H contracts pinned in `docs/ARCHITECTURE.md` (§3.1 & §5)**: `UtcBucketAggregate`, `AnalyticsPreferences`, `ExportOptions`, `AdviceRecommendation`, per-root `CLAUDE_CONFIG_DIR` indexing (`claude-{homeHash}.index.json` per root from `claudeHomes()`, merged in memory), VS Code-only `SecretStorage` BYOK Advice (Anthropic Messages & OpenAI-compatible Chat Completions; CLI runs deterministic local insights only), manual LiteLLM / `customModelPricingJson` precedence, VS Code-only `public_repo` GitHub session isolation, and the `agentdeck analytics` CLI subcommand flags.
 
 ### Milestone H — Deep Usage Analytics & Historical Insights (`Claude Code Usage 2.5.2` Parity)
 - **H1 — Unified UTC-Hour Engine, Pricing & Standalone CLI**:
