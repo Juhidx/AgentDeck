@@ -93,8 +93,10 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   and publishes Fleet status and verified quiescence after cancellation or an
   explicit timeout. Verify a submission from the packaged VS Code host runs
   through the stable launcher using the installed standalone Node executable.
-  The packaged `runtime` smoke scenario also checks the completed job in
-  Relay and its single completion record in Alerts.
+  The packaged `runtime` smoke scenario checks the completed job in Relay
+  and its single completion record in Alerts. It also starts a silent job
+  and releases it only after the VS Code host exits. Verify that the job
+  was still running after exit and then published verified completion.
 - **POSIX supervision**: Verify the runner starts a new session and process
   group, signals the group on cancellation, escalates when SIGTERM is ignored,
   and confirms its original group is absent. POSIX process-group evidence

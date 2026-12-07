@@ -2,18 +2,18 @@ const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { createWriteStream } = require('node:fs');
-const { mkdir, mkdtemp, rm, writeFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { dirname, isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { pipeline } = require('node:stream/promises');
 const { parseArgs } = require('node:util');
 const { openPromise } = require('yauzl');
-const { cleanupOptions, fixtureEnvironment } = require('../test/helpers/fixture.cjs');
+const { cleanupOptions, eventually, fixtureEnvironment } = require('../test/helpers/fixture.cjs');
 
 const root = resolve(__dirname, '..');
 const scenarios = {
   core: 'Dashboard startup, quota and context, pace, masking, and recovery',
-  runtime: 'Companion bootstrap and standalone account commands',
+  runtime: 'Companion commands and Relay survival after VS Code exits',
   providers: 'Antigravity hub and accounts, usage grants, and Copilot Premium requests',
   live: 'Activity and alerts, title settings, transcript workers, and Fleet dismissal',
   accounts: 'Saved quotas, account switching, policy, alerts, and account drawer actions',
@@ -50,6 +50,8 @@ async function main() {
       '--extensionDevelopmentPath', extension, '--extensionTestsPath', join(root, 'test', 'vscode-smoke.cjs'),
       '--disable-extensions', '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--disable-gpu',
     ], env);
+    if (selection.includes('runtime')) await verifyRelayAfterHost(fixture, env.FLEET_DIR);
+    console.log('AgentDeck smoke passed.');
   } finally {
     if (values.keep) console.log(`Kept smoke fixtures at ${fixture}`);
     else {
@@ -58,6 +60,28 @@ async function main() {
       await rm(fixture, cleanupOptions);
     }
   }
+}
+
+async function verifyRelayAfterHost(fixture, fleetDirectory) {
+  const { relayRunParts } = require('../dist/runtime/relay-metadata');
+  const { FleetJobReader } = require('../dist/runtime/sources/fleet');
+  const workspace = join(fixture, 'extension host Relay fixture');
+  const jobId = await readFile(join(workspace, 'relay-after-host'), 'utf8');
+  assert.match(jobId, /^[a-f0-9]{16}$/);
+  const fleet = new FleetJobReader(fleetDirectory);
+  const [active] = await fleet.readRelayJobs({ workspace, jobId });
+  assert.equal(active?.status, 'running');
+  assert.equal(active.timeoutSeconds, 0);
+  await writeFile(join(workspace, 'release-after-vscode'), '', { flag: 'wx' });
+  const finished = await eventually(async () => {
+    const [job] = await fleet.readRelayJobs({ workspace, jobId });
+    return job?.finishedAt && job;
+  }, { message: 'Relay worker did not finish after VS Code exited.' });
+  assert.equal(finished.status, 'completed');
+  assert.equal(finished.quiescence?.state, 'verified_stopped');
+  assert.equal((await readFile(join(workspace, ...relayRunParts, jobId, 'stdout.log'), 'utf8')).trim(),
+    'Relay finished after VS Code exited');
+  console.log('AgentDeck verified that a silent Relay worker survived the VS Code host exit.');
 }
 
 async function prepareFixtures(profile, env) {
@@ -126,7 +150,7 @@ async function runHost(code, args, env) {
   for (const line of stdout.split(/\r?\n/)) {
     if (line.startsWith('AgentDeck ')) console.log(line);
   }
-  if (status !== 0 || !stdout.split(/\r?\n/).includes('AgentDeck smoke passed.')) {
+  if (status !== 0 || !stdout.split(/\r?\n/).includes('AgentDeck extension host smoke passed.')) {
     process.stderr.write(stderr);
     throw new Error(`VS Code smoke did not complete (status ${status ?? signal}).`);
   }

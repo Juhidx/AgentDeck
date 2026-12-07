@@ -49,7 +49,7 @@ exports.run = async function () {
     }
     if (scenarios.has('accounts')) await verifySavedQuotas(extension, companion, messages);
     if (scenarios.has('runtime')) await verifyRelayRuntime(extension, companion.node, root, api, messages);
-    console.log('AgentDeck smoke passed.');
+    console.log('AgentDeck extension host smoke passed.');
   } finally {
     subscription?.dispose();
     global.fetch = fetchNetwork;

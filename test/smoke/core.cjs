@@ -111,6 +111,28 @@ async function verifyRelayRuntime(extension, node, root, api, messages) {
     kind: 'relay.job', occurredAt: finished.finishedAt, provider: 'codex', jobId, route: 'codex', status: 'completed',
   });
   console.log('AgentDeck verified detached Relay completion in the VS Code Relay and Alerts tabs.');
+
+  const shutdownJobId = await jobs.submit({
+    provider: 'codex', workspace, executable: node,
+    args: ['-e', [
+      'const { existsSync, writeFileSync } = require("node:fs");',
+      'const deadline = setTimeout(() => process.exit(1), 60_000);',
+      'const wait = setInterval(() => {',
+      '  if (!existsSync("release-after-vscode")) return;',
+      '  clearInterval(wait); clearTimeout(deadline);',
+      '  console.log("Relay finished after VS Code exited");',
+      '}, 50);',
+      'writeFileSync("relay-worker-ready", "", { flag: "wx" });',
+    ].join('\n')],
+  });
+  await eventually(async () => {
+    const [active] = await fleet.readRelayJobs({ workspace, jobId: shutdownJobId });
+    if (active?.status !== 'running') return;
+    return readFile(join(workspace, 'relay-worker-ready')).then(() => active, error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+  }, { message: 'Relay worker did not start before VS Code shutdown.' });
+  await writeFile(join(workspace, 'relay-after-host'), shutdownJobId, { flag: 'wx' });
 }
 
 module.exports = { verifyCore, verifyRelayRuntime, verifyRuntime };
