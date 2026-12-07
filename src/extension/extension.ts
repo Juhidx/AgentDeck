@@ -23,7 +23,7 @@ import type { ActivityStatus } from './activity';
 import { readEditorGitHubToken, signInToGitHub } from './copilot-auth';
 import { Dashboard } from './dashboard';
 import { EditorFocusReporter } from './focus';
-import { importQuotaNexusSettings } from './quota-nexus-import';
+import { importQuotaNexusHistory, importQuotaNexusSettings } from './quota-nexus-import';
 import type { QuotaReading } from './quota-presentation';
 import { QuotaRefreshScheduler } from './quota-refresh';
 import { ExtensionSettingsService } from './settings';
@@ -32,6 +32,7 @@ import { StatusBarController } from './status-bar';
 interface SmokeApi {
   onMessage: vscode.Event<ExtensionToWebview>;
   sendRequest(request: WebviewToExtension): void;
+  historyImport: Promise<void>;
 }
 
 export function activate(context: vscode.ExtensionContext): SmokeApi | undefined {
@@ -55,8 +56,11 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
 
   let disposed = false;
   let settingsImportFinished = false;
-  const settingsImport = importQuotaNexusSettings(context.globalState).catch(() => undefined)
+  const importSettings = importQuotaNexusSettings(context.globalState);
+  const settingsImport = importSettings.catch(() => undefined)
     .finally(() => { settingsImportFinished = true; });
+  const historyImport = importSettings.then(() => disposed ? undefined : importQuotaNexusHistory(context));
+  void historyImport.catch(() => undefined);
   const accountUi: { manager?: AccountManager } = {};
   const mayChangeAccount = (provider: FileAccountProvider) =>
     !disposed && accountUi.manager?.isBusy() === false && !autoSwitchBlock(provider);
@@ -231,7 +235,7 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
   });
   if (smokeMessages) {
     context.subscriptions.push(smokeMessages);
-    return { onMessage: smokeMessages.event, sendRequest: request => dashboard.acceptWebviewRequest(request) };
+    return { onMessage: smokeMessages.event, sendRequest: request => dashboard.acceptWebviewRequest(request), historyImport };
   }
 }
 

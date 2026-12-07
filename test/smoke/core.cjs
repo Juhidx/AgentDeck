@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { mkdir, readFile, writeFile } = require('node:fs/promises');
+const { mkdir, readdir, readFile, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const vscode = require('vscode');
 const { eventually } = require('../helpers/fixture.cjs');
@@ -17,6 +17,16 @@ async function verifyCore(api, messages, root) {
   assert.equal(settings.inspect('copilot.enable').globalValue, false);
   assert.equal(settings.inspect('refresh.activeIntervalMs').globalValue, 300_000);
   assert.equal(vscode.workspace.getConfiguration('quotaNexus').inspect('statusBar.format').globalValue, 'compact');
+  if (process.env.AGENTDECK_SMOKE_QUOTA_NEXUS_HISTORY === '1') {
+    await api.historyImport;
+    const historyDirectory = join(process.env.AGENTDECK_HOME, 'quotas', 'history');
+    const files = await readdir(historyDirectory);
+    const archive = files.find(name => /^quota-nexus-[0-9a-f]{64}\.json$/.test(name));
+    assert.ok(archive, 'The first-run migration did not produce a Quota Nexus archive.');
+    const { series } = JSON.parse(await readFile(join(historyDirectory, archive), 'utf8'));
+    assert.equal(series[0].provider, 'codex');
+    assert.equal(series[0].samples[0][1], 24);
+  }
   assert.equal(snapshot.status, 'available');
   assert.equal(snapshot.windows[0].usedPercent, 42);
   assert.equal(snapshot.context.active.usedPercent, 25);

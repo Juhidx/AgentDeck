@@ -114,6 +114,7 @@ async function prepareFixtures(profile, env) {
     'quotaNexus.copilot.enable': true, 'quotaNexus.refresh.activeInterval': 120_000, 'quotaNexus.statusBar.format': 'compact',
     'telemetry.telemetryLevel': 'off', 'update.mode': 'none', 'workbench.startupEditor': 'none',
   }));
+  await prepareQuotaNexusHistory(profile, env, now);
   const reset = now + 90 * 60_000;
   const tokenCount = (timestamp, used, rate_limits) => JSON.stringify({
     timestamp: iso(timestamp), type: 'event_msg', payload: {
@@ -137,6 +138,23 @@ async function prepareFixtures(profile, env) {
       { kind: 'secondary', usedPercent: 89, durationMinutes: 10_080, resetsAt: iso(now + 4 * 24 * 60 * 60_000) },
     ],
   }, env.AGENTDECK_HOME, env.CLAUDE_CONFIG_DIR);
+}
+
+async function prepareQuotaNexusHistory(profile, env, now) {
+  let sqlite;
+  try { sqlite = require('node:sqlite'); } catch { return; }
+  const globalStorage = join(profile, 'User', 'globalStorage');
+  await mkdir(globalStorage);
+  const db = new sqlite.DatabaseSync(join(globalStorage, 'state.vscdb'));
+  try {
+    db.exec('CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)');
+    db.prepare('INSERT INTO ItemTable VALUES (?, ?)').run('quota-nexus.quota-nexus', JSON.stringify({
+      'nexus.history.v1': { 'cx:cx-5-hour': [[now - 45 * 60_000, 76]] },
+    }));
+    env.AGENTDECK_SMOKE_QUOTA_NEXUS_HISTORY = '1';
+  } finally {
+    db.close();
+  }
 }
 
 async function extractVsix(destination) {

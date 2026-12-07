@@ -1,4 +1,8 @@
+import { dirname, isAbsolute, join } from 'node:path';
 import * as vscode from 'vscode';
+import { sweepStaleArtifacts } from '../runtime/artifact-cleanup';
+import { mergeQuotaNexusHistory } from '../runtime/quota-nexus-history';
+import { quotaNexusSnapshotName, readQuotaNexusHistory } from '../runtime/quota-nexus-state';
 
 const settingsImported = 'agentDeck.quotaNexusSettingsImported';
 const migrationCompleted = 'agentDeck.quotaNexusImported';
@@ -46,6 +50,19 @@ export async function importQuotaNexusSettings(state: MigrationState, workspace:
     await writeIfUnset('refresh.activeIntervalMs', interval);
   }
 
-  // The full marker also covers quota history. Keep it unset until that phase succeeds.
   await state.update(settingsImported, true);
+}
+
+export async function importQuotaNexusHistory(context: Pick<vscode.ExtensionContext, 'globalState' | 'globalStorageUri'>): Promise<void> {
+  const { globalState, globalStorageUri } = context;
+  if ((globalStorageUri.scheme !== 'file' && globalStorageUri.scheme !== 'vscode-userdata') || globalStorageUri.authority) return;
+  const scratchRoot = globalStorageUri.with({ scheme: 'file' }).fsPath;
+  if (!isAbsolute(scratchRoot)) return;
+  await sweepStaleArtifacts(scratchRoot, quotaNexusSnapshotName, 'directory').catch(() => undefined);
+  if (globalState.get<boolean>(migrationCompleted) || !globalState.get<boolean>(settingsImported)) return;
+
+  const profile = dirname(scratchRoot);
+  const history = await readQuotaNexusHistory(join(profile, 'state.vscdb'), vscode.env.appRoot, scratchRoot);
+  await mergeQuotaNexusHistory(history, profile);
+  await globalState.update(migrationCompleted, true);
 }
