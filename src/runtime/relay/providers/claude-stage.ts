@@ -73,8 +73,8 @@ export async function runClaudeStagedWorker(args: string[]): Promise<void> {
 }
 
 function claudeAbsolutePattern(path: string) {
-  return path.replaceAll('\\', '/').replace(/^([a-z]):/i, (_, drive: string) => `//${drive.toLowerCase()}`)
-    .replace(/[[\]]/g, '\\$&');
+  return path.replace(/[\\[\]]/g, character => character === '\\' ? '/' : `\\${character}`)
+    .replace(/^([a-z]):/i, (_, drive: string) => `//${drive.toLowerCase()}`);
 }
 
 export function claudeSandboxArguments(directory: string, executable: string, args: string[]): string[] {
