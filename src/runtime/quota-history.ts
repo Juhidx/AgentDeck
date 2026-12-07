@@ -1,7 +1,6 @@
-import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { QuotaSample, UsageQuotaSnapshot, parseQuotaSample, quotaSample, quotaSeriesKey, sameQuotaReset } from '../shared/quotas';
-import { errorCode, object, openRegularFile, writeAtomically } from './files';
+import { errorCode, object, openRegularFile, readBoundedFile, writeAtomically } from './files';
 import { LockBusyError, withFileLock } from './locks';
 import { agentDeckHome } from './paths';
 import { defaultQuotaAccount, quotaSnapshotPath } from './quota-scope';
@@ -80,10 +79,11 @@ export class QuotaHistory {
 }
 
 async function readHistory(path: string): Promise<{ samples: QuotaSample[]; malformed: boolean; endsWithNewline: boolean } | undefined> {
-  const content = await readFile(path, 'utf8').catch(error => {
+  const result = await readBoundedFile(path, { maxBytes: 4 * 1024 * 1024, whole: true }).catch(error => {
     if (errorCode(error) !== 'ENOENT') throw error;
   });
-  if (content === undefined) return;
+  if (result === undefined) return;
+  const content = result.bytes.toString('utf8');
   const samples: QuotaSample[] = [];
   let malformed = false;
   for (const line of content.split('\n')) {

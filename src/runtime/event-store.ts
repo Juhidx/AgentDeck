@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { AgentEvent, subagentLifecycleEvent } from '../shared/events';
-import { errorCode, fileStamp, hash, json, statStamp, writeAtomically } from './files';
+import { errorCode, fileStamp, hash, json, readBoundedFile, statStamp, writeAtomically } from './files';
 import { withFileLock } from './locks';
 import { agentDeckHome } from './paths';
 import { pruneStoredSessions, storeSessionEvent } from './session-store';
@@ -89,7 +89,8 @@ export function eventChangePath(home = agentDeckHome()): string {
 
 export async function activityChangeStamp(home = agentDeckHome()): Promise<string> {
   try {
-    return await readFile(eventChangePath(home), 'utf8');
+    const { bytes } = await readBoundedFile(eventChangePath(home), { maxBytes: 256, whole: true });
+    return bytes.toString('utf8');
   } catch (error) {
     if (errorCode(error) !== 'ENOENT') throw error;
     // Older runtimes have no change token until they publish another event.
@@ -192,6 +193,7 @@ async function cleanupDue(stamp: string): Promise<boolean> {
 
 async function readEventFile(path: string): Promise<AgentEvent | undefined> {
   const contents = await readFile(path, 'utf8');
+  if (Buffer.byteLength(contents, 'utf8') > 64 * 1024) return;
   try {
     return parseStoredEvent(JSON.parse(contents));
   } catch {

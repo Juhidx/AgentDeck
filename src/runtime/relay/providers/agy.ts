@@ -1,19 +1,22 @@
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { relayJobIdentifier } from '../../../shared/events';
 import { maxRelayPromptBytes, type RelayModelOverrides } from '../../../shared/relay';
 import { recursiveCleanup } from '../../artifact-cleanup';
 import { sanitizedChildEnv } from '../../child-environment';
 import { executablePath, findExecutable, pathDirectories } from '../../executables';
 import { errorCode, object, RuntimeError } from '../../files';
-import { installedRuntime, launcherPath } from '../../install';
+import { launcherPath } from '../../install';
 import { agentDeckHome } from '../../paths';
 import { activeAgyWorkspace, agyReadToolName } from '../agy-read';
 import { sanitizeWorkerOutput } from '../job-output';
 import { absoluteLocalPath, canonicalDirectory, jobDirectory } from '../workspace-paths';
 import { readRelayOverrides, RelayProviderAdapter } from './adapter';
 import { resolveRelayBinary } from './executable';
+import {
+  privateWorkerEnvironment, readBoundedStdin, requireInstalledLauncher, requireIsolatedDirectory,
+} from './worker-support';
 
 const profile = 'agentdeck-consult';
 const reader = 'agentdeck';
@@ -42,12 +45,10 @@ export class AgyRelayAdapter extends RelayProviderAdapter {
 
   protected async prepareRead({ model, reasoningEffort }: RelayModelOverrides, workspace: string) {
     const executable = await this.resolveBinary();
-    const runtime = await installedRuntime();
     if (!executable) throw new RuntimeError('Install the Antigravity CLI or set AGY_BIN to its executable.');
-    if (!runtime) throw new RuntimeError('Install the companion runtime before starting Antigravity Relay.');
-    const launcher = await realpath(launcherPath());
+    const { node, launcher } = await requireInstalledLauncher('Install the companion runtime before starting Antigravity Relay.');
     const root = await canonicalDirectory(workspace);
-    return { executable: runtime.node, args: [launcher, 'relay-agy-worker', executable, root, model ?? '', reasoningEffort ?? ''] };
+    return { executable: node, args: [launcher, 'relay-agy-worker', executable, root, model ?? '', reasoningEffort ?? ''] };
   }
 
   override completedAnswer(stdout: string): string | undefined { return stdout.trim() || undefined; }
@@ -84,7 +85,11 @@ export async function runAgyWorker(args: string[], consultation = new AgyCliCons
   }
   const workspace = await activeAgyWorkspace(requestedWorkspace, jobId);
   const home = await canonicalDirectory(agentDeckHome());
-  await requirePrivateWorkingDirectory(workspace, home);
+  await requireIsolatedDirectory(
+    workspace, home,
+    'Antigravity Relay requires a runtime home outside the requested workspace.',
+    'Antigravity Relay requires a private runtime home outside Git worktrees.',
+  );
   const base = await jobDirectory(home, [privateRuns], true);
   const scratch = join(base, jobId);
   await mkdir(scratch, { mode: 0o700 });
@@ -100,8 +105,12 @@ export async function runAgyWorker(args: string[], consultation = new AgyCliCons
       enabledTools: [agyReadToolName], tools: { [agyReadToolName]: { eager: true } },
     } } }), { flag: 'wx', mode: 0o600 });
     const overrides = readRelayOverrides(model || undefined, effort || undefined, efforts);
-    const answer = await consultation.run(binary, overrides, cwd,
-      privateEnvironment(scratch), await readPrompt());
+    const prompt = await readBoundedStdin(
+      maxRelayPromptBytes,
+      'Antigravity Relay received invalid input.',
+      'Antigravity Relay input exceeds the supported size.',
+    );
+    const answer = await consultation.run(binary, overrides, cwd, privateWorkerEnvironment(scratch), prompt);
     process.stdout.write(sanitizeWorkerOutput(answer));
   } finally {
     await rm(scratch, recursiveCleanup).catch(() => undefined);
@@ -155,37 +164,4 @@ export class AgyCliConsultation {
 
 function readEvent(line: string) {
   try { return object(JSON.parse(line)); } catch { return undefined; }
-}
-
-async function readPrompt() {
-  const chunks: Buffer[] = [];
-  let length = 0;
-  for await (const chunk of process.stdin) {
-    if (!Buffer.isBuffer(chunk) || (length += chunk.length) > maxRelayPromptBytes) {
-      throw new RuntimeError('Antigravity Relay input exceeds the supported size.');
-    }
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
-
-function privateEnvironment(home: string): NodeJS.ProcessEnv {
-  const { PATH, SystemRoot, ComSpec, LANG, LC_ALL, DBUS_SESSION_BUS_ADDRESS } = process.env;
-  return { PATH, SystemRoot, ComSpec, LANG, LC_ALL, DBUS_SESSION_BUS_ADDRESS, HOME: home, USERPROFILE: home,
-    APPDATA: join(home, 'roaming'), LOCALAPPDATA: join(home, 'local'), XDG_CONFIG_HOME: join(home, 'config'),
-    XDG_DATA_HOME: join(home, 'data'), XDG_CACHE_HOME: join(home, 'cache'), TMPDIR: home, TEMP: home, TMP: home };
-}
-
-async function requirePrivateWorkingDirectory(workspace: string, home: string) {
-  const path = relative(workspace, home);
-  if (!isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`)) {
-    throw new RuntimeError('Antigravity Relay requires a runtime home outside the requested workspace.');
-  }
-  for (let ancestor = home;; ancestor = dirname(ancestor)) {
-    const git = await lstat(join(ancestor, '.git')).catch(error => {
-      if (errorCode(error) !== 'ENOENT') throw error;
-    });
-    if (git) throw new RuntimeError('Antigravity Relay requires a private runtime home outside Git worktrees.');
-    if (ancestor === dirname(ancestor)) return;
-  }
 }

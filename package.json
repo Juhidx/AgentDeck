@@ -194,6 +194,7 @@
     "pretest": "npm run build",
     "test": "node scripts/test.cjs",
     "test:fast": "node scripts/test.cjs",
+    "test:native": "node scripts/test-native.cjs",
     "presmoke": "npm run package:vsix",
     "smoke": "node scripts/smoke.cjs",
     "vscode:prepublish": "npm run build",

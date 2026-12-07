@@ -1,8 +1,8 @@
-import { lstat, readFile, readdir, unlink } from 'node:fs/promises';
+import { lstat, readdir, unlink } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { AgentEvent, isPromptEvent } from '../shared/events';
 import { LiveSession } from '../shared/sessions';
-import { errorCode, hash, json, object, statStamp, writeAtomically } from './files';
+import { errorCode, hash, json, object, readBoundedFile, statStamp, writeAtomically } from './files';
 import { withFileLock } from './locks';
 import { activityRetentionMs, parseStoredEvent } from './stored-event';
 
@@ -133,7 +133,8 @@ async function sessionFiles(home: string): Promise<{ path: string; modifiedAt: n
 
 async function readSessionFile(path: string): Promise<StoredSession> {
   try {
-    const value: unknown = JSON.parse(await readFile(path, 'utf8'));
+    const { bytes } = await readBoundedFile(path, { maxBytes: 2 * 1024 * 1024, whole: true });
+    const value: unknown = JSON.parse(bytes.toString('utf8'));
     // Older session files contain the event array directly.
     const document = object(value);
     const records: unknown = Array.isArray(value) ? value : document?.events;

@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rmdir, unlink, utimes, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, rename, unlink, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout } from 'node:timers/promises';
-import { errorCode, RuntimeError } from './files';
-import { processStatus, windowsProcessStartedAt } from './processes';
+import { errorCode, removeEmptyDirectoryWithRetry, RuntimeError } from './files';
+import { processStartedAt, processStatus } from './processes';
 
 export class LockBusyError extends RuntimeError {}
 
@@ -171,10 +171,10 @@ async function ownerHasExited(pid: number, acquiredAt: number, verifyOwnerIdenti
   const status = processStatus(pid);
   if (status === 'exited') return true;
   if (status === 'unknown') return false;
-  if (!verifyOwnerIdentity || process.platform !== 'win32' || Date.now() - (lease ?? acquiredAt) < verifyOwnerAfterMs) return false;
+  if (!verifyOwnerIdentity || Date.now() - (lease ?? acquiredAt) < verifyOwnerAfterMs) return false;
   const expiredLease = lease !== undefined && Date.now() - lease >= expiredLeaseAgeMs;
-  const startedAt = await windowsProcessStartedAt(pid);
-  // Filesystem timestamps can be coarser than process timestamps. Require a clear gap.
+  const startedAt = await processStartedAt(pid);
+  // Filesystem timestamps and POSIX `ps lstart` can be coarser than process timestamps. Require a clear gap.
   return startedAt === undefined ? expiredLease : startedAt > acquiredAt + 2000;
 }
 
@@ -189,19 +189,12 @@ async function removeOwner(path: string, name: string, hasLease = false): Promis
 }
 
 async function removeEmptyDirectory(path: string, allowEmptyLock = false): Promise<void> {
-  for (const delay of [20, 40, 80, 160, 0]) {
-    try {
-      await rmdir(path);
-      return;
-    } catch (error) {
-      const code = errorCode(error) ?? '';
-      if (['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(code)) return;
-      if (process.platform !== 'win32' || !transientWindowsErrors.includes(code)) throw error;
-      if (!delay) {
-        if (allowEmptyLock) return;
-        throw error;
-      }
-      await setTimeout(delay);
-    }
+  try {
+    await removeEmptyDirectoryWithRetry(path);
+  } catch (error) {
+    const code = errorCode(error) ?? '';
+    if (['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(code)) return;
+    if (allowEmptyLock && process.platform === 'win32' && transientWindowsErrors.includes(code)) return;
+    throw error;
   }
 }
