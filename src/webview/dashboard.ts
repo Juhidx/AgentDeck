@@ -53,7 +53,10 @@ let percentMode: QuotaPercentMode = 'used';
 const contextTitles = new Map<ContextTitleProvider, Record<string, string>>();
 const accountPanel = new AccountPanel(postMessage, requestQuotaRefresh);
 const dashboardActivity = createActivityPanel(postMessage, state);
-const relayPanel = new RelayPanel(postMessage);
+const relayPanel = new RelayPanel(postMessage, () => {
+  selectTab('quotas');
+  accountPanel.open();
+});
 
 function providerDisplayName(provider: LiveProvider) {
   return PROVIDER_CATALOG[provider].name;
@@ -190,6 +193,7 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
       dashboardActivity.handle(message);
       break;
     case 'relay:update':
+    case 'relay:healthUpdate':
     case 'relay:cancelResult':
     case 'relay:recoverResult':
     case 'relay:reviewResult':

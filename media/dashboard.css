@@ -267,6 +267,42 @@ progress {
 .session-card dt { color: var(--vscode-descriptionForeground); }
 .session-card dd { margin: 0.15rem 0 0.55rem; }
 .relay-job { overflow-wrap: anywhere; }
+.relay-health {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin: 0 0 0.8rem;
+  padding: 0;
+  list-style: none;
+}
+
+.relay-health li {
+  border: 1px solid var(--vscode-widget-border, var(--vscode-editorGroup-border));
+  border-radius: 0.7rem;
+  padding: 0.15rem 0.4rem;
+}
+
+.relay-health li::before {
+  display: inline-block;
+  width: 0.45em;
+  height: 0.45em;
+  margin-inline-end: 0.4em;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: 0.12em;
+  content: '';
+}
+
+.relay-health [data-health="ready"]::before { color: var(--vscode-testing-iconPassed, var(--vscode-foreground)); }
+.relay-health [data-health="degraded"]::before { color: var(--vscode-editorWarning-foreground, var(--vscode-foreground)); }
+.relay-health [data-health="unavailable"]::before { color: var(--vscode-errorForeground, var(--vscode-foreground)); }
+.relay-advisory {
+  border-inline-start: 2px solid var(--vscode-editorWarning-foreground, var(--vscode-foreground));
+  margin-block-end: 0.8rem;
+  padding-inline-start: 0.5rem;
+  overflow-wrap: anywhere;
+}
+.relay-advisory [data-level="critical"] { color: var(--vscode-errorForeground, var(--vscode-foreground)); }
 .relay-job dl { margin-bottom: 0; }
 .relay-actions {
   display: flex;

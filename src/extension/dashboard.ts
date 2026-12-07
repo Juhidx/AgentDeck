@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { titleKey } from '../runtime/session-titles';
 import { multiAccountProviders } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
-import type { AccountQuotaCardSnapshot, QuotaPercentMode, QuotaSample, UsageQuotaSnapshot } from '../shared/quotas';
+import type { AccountQuotaCardSnapshot, QuotaPercentMode, QuotaRefreshResult, QuotaSample, UsageQuotaSnapshot } from '../shared/quotas';
 import { AccountPanelMessage, AccountPanelRequest, ContextTitleProvider, DashboardQuota, ExtensionToWebview,
   parseWebviewMessage, SavedQuotasUpdate, type WebviewToExtension } from '../shared/rpc';
 import { object } from '../shared/validation';
@@ -42,6 +42,10 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
 
   trackActivityStatus(listener: ((status: ActivityStatus) => void) | undefined): void {
     this.activity.trackStatus(listener);
+  }
+
+  updateRelayQuotas(quotas: QuotaRefreshResult): void {
+    this.activity.updateRelayQuotas(quotas);
   }
 
   toggleAlertSnooze(duration?: unknown): Promise<boolean | undefined> {
@@ -411,6 +415,14 @@ function dashboardHtml(source: string, script: string, style: string): string {
       <p id="alert-history-feedback" class="muted feedback" role="status"></p>
     </section>
     <section id="relay" role="tabpanel" aria-labelledby="tab-relay" hidden>
+      <h2>MCP adapters</h2>
+      <p id="relay-health-loading" class="muted" role="status">Checking local adapters…</p>
+      <ul id="relay-health" class="relay-health" aria-label="MCP adapter health"></ul>
+      <section id="relay-quota-advisory" class="relay-advisory" aria-label="Relay quota advisory" hidden>
+        <p>Weekly quota is getting low. Check Accounts before starting heavy Relay work.</p>
+        <ul id="relay-quota-list" aria-live="polite"></ul>
+        <button id="relay-quota-accounts" class="dashboard-button" type="button">Open Accounts</button>
+      </section>
       <h2>Durable jobs</h2>
       <p id="relay-status" class="muted" role="status">Reading local Relay jobs…</p>
       <p id="relay-feedback" class="muted feedback" role="status"></p>

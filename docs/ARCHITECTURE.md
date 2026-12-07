@@ -139,7 +139,7 @@ Statuses reflect the verified codebase state on `main`: `[DONE]` (implemented & 
 | `alerts.ts` | `[DONE]` | Shared alert categories, event and settings types, and active snooze evaluation. `AlertSettings.snoozedUntil` stores an ISO timestamp for timed snooze or `'indefinite'` for manual resume. |
 | `accounts.ts` | `[DONE]` | Shared `AccountSummary`, `ProviderAccountsState`, `AutoSwitchPolicy`, and `DesktopRestartMode` types for redacted account state. |
 | `providers.ts` | `[DONE]` | Provider names, capabilities, quota pools, and labels shared by the runtime and editor. |
-| `relay.ts` | `[EXTEND]` | Shipped `RelayJobStatus`, `RelayQuiescence`, `RelayStageSummary`, `DurableJobSummary`, and model/prompt bounds. Milestone F adds `McpAdapterStatus` and `QuotaAdvisory`. |
+| `relay.ts` | `[DONE]` | Shared Relay job, stage, adapter status, and quota advisory types plus model/prompt bounds. |
 | `analytics.ts` | `[NEW]` | Pure contracts & helpers for Deep Usage Analytics: `AnalyticsCapabilities`, `TokenTotals`, `ApiEquivalentCost`, `IndexCoverage`, `IndexingProgress`, `PeriodBucketRow`, `ModelUsageRow`, `SessionAnalyticsRow`, `ProjectMatrixPoint`, `WeeklyEquivalentPeriod`, `UsageInsight`, `ContentAttributionSummary`, `ProviderAnalyticsSnapshot`, `CompareAnalyticsSnapshot`, `AnalyticsPreferences`, `LocalMilestoneBadge`, `LocalDataInventoryEntry`. Zero `vscode`/`fs`. |
 | `rpc.ts` | `[EXTEND]` | Validates the shipped sidebar protocol (`ExtensionToWebview` / `WebviewToExtension`). Milestone F adds `init` / instant-save alert & Relay health extensions; Milestone H adds `ui:openAnalytics` and the dedicated Deep Usage Explorer protocol (`AnalyticsExtensionToWebview` / `AnalyticsWebviewToExtension`). |
 
@@ -266,11 +266,11 @@ export interface LiveWorkerSummary {
 // Note: `DurableJobSummary` uses `stageId` (not `workspaceJobId`) and intentionally
 // omits raw `logTail` (logs open on demand in a redacted editor snapshot).
 
-// Planned Milestone F additions to src/shared/relay.ts:
+// Relay health contracts in src/shared/relay.ts:
 export interface McpAdapterStatus {
   route: 'codex' | 'claude' | 'agy' | 'copilot' | 'kimi';
   provider: 'codex' | 'claude' | 'antigravity' | 'copilot' | 'kimi';
-  state: 'ready' | 'degraded' | 'unavailable'; // ready: executable + enabled; degraded: quota >=80% or optional write prereq missing; unavailable: binary/auth missing
+  state: 'ready' | 'degraded' | 'unavailable'; // Local readiness. A degraded adapter may have low weekly quota or lack staged write support.
   supportsWrite: boolean;
   remainingPercent?: number;
 }

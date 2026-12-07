@@ -21,6 +21,23 @@ const relayRoutes = {
 
 export type RelayRoute = keyof typeof relayRoutes;
 export type RelayProvider = typeof relayRoutes[RelayRoute];
+export const relayRouteNames = Object.keys(relayRoutes) as readonly RelayRoute[];
+
+export interface McpAdapterStatus {
+  route: RelayRoute;
+  provider: RelayProvider;
+  state: 'ready' | 'degraded' | 'unavailable';
+  supportsWrite: boolean;
+  remainingPercent?: number;
+}
+
+export interface QuotaAdvisory {
+  provider: Provider;
+  accountLabel: string;
+  windowLabel: string;
+  usedPercent: number;
+  level: 'warn' | 'critical';
+}
 
 export function isRelayRoute(value: unknown): value is RelayRoute {
   return typeof value === 'string' && Object.hasOwn(relayRoutes, value);
@@ -31,8 +48,7 @@ export function providerForRoute(route: RelayRoute): RelayProvider {
 }
 
 export function routeForProvider(provider: RelayProvider): RelayRoute {
-  const routes = Object.keys(relayRoutes) as RelayRoute[];
-  return routes.find(route => relayRoutes[route] === provider)!;
+  return relayRouteNames.find(route => relayRoutes[route] === provider)!;
 }
 
 export function isRelayProvider(value: unknown): value is RelayProvider {

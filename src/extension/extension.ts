@@ -122,6 +122,7 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     if (!disposed) {
       lastQuotas = result;
       dashboard.updateSavedAccounts(readings);
+      dashboard.updateRelayQuotas(result);
       for (const { card, history } of readings) histories.set(card, history);
       status.update(result, histories);
     }

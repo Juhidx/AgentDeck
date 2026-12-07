@@ -140,6 +140,9 @@ async function verifyRelayRuntime(extension, node, root, api, messages) {
   assert.equal(output.trim(), workerOutput);
 
   api.sendRequest({ type: 'tab:select', tab: 'relay' });
+  const health = await eventually(() => messages.findLast(message => message.type === 'relay:healthUpdate'));
+  assert.deepEqual(health.adapters.map(adapter => adapter.route), ['codex', 'claude', 'agy', 'copilot', 'kimi']);
+  assert.doesNotMatch(JSON.stringify(health), /launcher\.cjs|auth\.json/i);
   const publishedJob = await eventually(() => messages.findLast(message => message.type === 'relay:update')?.jobs
     ?.find(job => job.jobId === jobId && job.status === 'completed'), { message: 'Relay did not publish the completed job.' });
   assert.equal(publishedJob.provider, 'codex');

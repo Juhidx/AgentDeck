@@ -69,6 +69,7 @@ The canonical shipped sidebar protocol lives in [`src/shared/rpc.ts`](../src/sha
 - **Alert controls** use `alerts:toggleSnooze` with either `minutes` for a timed snooze or `indefinite: true` to snooze until resumed. Both modes persist in `~/.agentdeck/alerts.json` and preserve the mute setting. With neither field, the action clears an active snooze or toggles mute. The host publishes the effective mute and snooze state via `alerts:quiet` and acknowledges the request via `alerts:snoozeSaved`. Active snooze records suppressed alerts with `delivery: 'muted'`.
 
 - **Diagnostics** uses `ui:showDiagnostics` from the sidebar footer to open the same report as the Command Palette.
+- **Relay health** uses `relay:healthUpdate` with `adapters: McpAdapterStatus[]` and `advisories: QuotaAdvisory[]`. Job updates stream independently of readiness probes. The runtime shares one probe across callers and caches adapter status for 60 seconds when the companion is installed. Fresh active-account weekly usage warns at 80% and becomes critical at 90%.
 
 ### 3.2 Milestone F & H Planned RPC Extensions
 The tables below specify the **target additions/deltas** for Milestone F (Option B UI parity) and Milestone H (`ui:openAnalytics`). Shipped message shapes above remain authoritative until Milestone F updates `src/shared/rpc.ts`:
@@ -77,7 +78,6 @@ The tables below specify the **target additions/deltas** for Milestone F (Option
 | `type` | Planned Payload | Purpose |
 | :--- | :--- | :--- |
 | `init` *(Milestone F)* | `{ cards: AccountQuotaCardSnapshot[], sessions: LiveSession[], alerts: AlertSnapshot, accounts: Record<MultiAccountProvider, ProviderAccountsState>, relay: { adapters: McpAdapterStatus[], jobs: RelaySidebarJob[], advisories: QuotaAdvisory[] }, uiPrefs: { percentMode: 'used' \| 'left', maskEmails: boolean, collapsedCards: Record<string, boolean>, analyticsEnabled: boolean }, lastUpdatedAt: string }` | Optional atomic cached hydration right after `ready` (or keep incremental cached flushes — must never block webview mount on remote OAuth/API fetches). |
-| `relay:update` *(Milestone F extension)* | Extend available branch with `adapters: McpAdapterStatus[]` and `advisories: QuotaAdvisory[]` | Add 5-CLI MCP health pills (`ready` / `degraded` / `unavailable`, cached — never re-spawning version/help probes on every tab switch) and quota-aware advisory banner (`warn` at `>=80%` weekly used, `critical` at `>=90%`). |
 | `accounts:update` *(Milestone F)* | `{ providers: Record<'codex' \| 'claude' \| 'antigravity', ProviderAccountsState> }` | Keep sidebar cards and drawer synchronized on account state changes. |
 
 #### Target Webview → Extension Extensions

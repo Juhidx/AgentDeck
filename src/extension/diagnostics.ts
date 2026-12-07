@@ -1,6 +1,7 @@
 import { accountDiagnostics } from '../runtime/accounts/diagnostics';
 import type { AccountVaultRegistry } from '../runtime/accounts/registry';
-import { inspectCompanion, inspectProviderRegistrations } from '../runtime/diagnostics';
+import { inspectProviderRegistrations } from '../runtime/diagnostics';
+import { inspectCompanion } from '../runtime/install';
 import { isProvider, PROVIDER_CATALOG, type Provider } from '../shared/providers';
 import type { QuotaRefreshResult } from '../shared/quotas';
 import { coexistingExtensions, codexAccountsManagerStatus } from './coexisting-extensions';

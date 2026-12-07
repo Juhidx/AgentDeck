@@ -1,27 +1,8 @@
-import { constants } from 'node:fs';
-import { access } from 'node:fs/promises';
 import { PROVIDER_CATALOG, type Provider } from '../shared/providers';
 import { isRelayProvider, routeForProvider } from '../shared/relay';
 import { defaultHookMigrationService } from './hooks/config';
 import { defaultHookRegistry } from './hooks/registry';
-import { installedRuntime, launcherPath } from './install';
 import { defaultMcpMigrationService } from './relay/mcp-migration';
-
-export async function inspectCompanion() {
-  try {
-    const installed = await installedRuntime();
-    if (!installed) return { state: 'not-installed' as const };
-    const version = /^\d{1,5}\.\d{1,5}\.\d{1,5}(?:-(?:alpha|beta|rc)(?:\.\d{1,5})?)?$/.test(installed.version)
-      ? installed.version : 'unknown';
-    const [node, launcher] = await Promise.all([
-      access(installed.node, constants.X_OK).then(() => true, () => false),
-      access(launcherPath(), constants.R_OK).then(() => true, () => false),
-    ]);
-    return { state: node && launcher ? 'installed' as const : 'incomplete' as const, version, node, launcher };
-  } catch {
-    return { state: 'unreadable' as const };
-  }
-}
 
 export async function inspectProviderRegistrations(provider: Provider) {
   const [hooks, mcp] = await Promise.all([inspectHooks(provider), inspectMcp(provider)]);

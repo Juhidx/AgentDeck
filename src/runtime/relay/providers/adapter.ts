@@ -17,6 +17,10 @@ export abstract class RelayProviderAdapter {
   isEnabled?(): boolean | Promise<boolean>;
   cleanupRun?(directory: string, jobId: string): Promise<void>;
 
+  async readyForRead(): Promise<boolean> {
+    return await this.isEnabled?.() !== false;
+  }
+
   async prepare(overrides: RelayModelOverrides, workspace = process.cwd()) {
     return this.prepareRead(this.validateOverrides(overrides), workspace);
   }

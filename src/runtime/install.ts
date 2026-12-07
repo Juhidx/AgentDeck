@@ -31,6 +31,22 @@ export async function installedRuntime(home = agentDeckHome()): Promise<RuntimeI
   return readRuntimePointer(home);
 }
 
+export async function inspectCompanion() {
+  try {
+    const installed = await installedRuntime();
+    if (!installed) return { state: 'not-installed' as const };
+    const version = /^\d{1,5}\.\d{1,5}\.\d{1,5}(?:-(?:alpha|beta|rc)(?:\.\d{1,5})?)?$/.test(installed.version)
+      ? installed.version : 'unknown';
+    const [node, launcher] = await Promise.all([
+      access(installed.node, constants.X_OK).then(() => true, () => false),
+      access(launcherPath(), constants.R_OK).then(() => true, () => false),
+    ]);
+    return { state: node && launcher ? 'installed' as const : 'incomplete' as const, version, node, launcher };
+  } catch {
+    return { state: 'unreadable' as const };
+  }
+}
+
 async function readRuntimePointer(home: string, recover = false): Promise<RuntimeInstallation | null> {
   const parse = (value: unknown) => isRuntimeInstallation(value) ? value : undefined;
   return await readJsonState(join(home, 'runtime', 'current.json'), parse,

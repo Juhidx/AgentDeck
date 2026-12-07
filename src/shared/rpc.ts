@@ -6,7 +6,7 @@ import { eventIdentifier, relayJobIdentifier } from './events';
 import { LiveTreeNode } from './live-tree';
 import { isLiveProvider, LiveProvider } from './providers';
 import { AccountQuotaCardSnapshot, QuotaPace, type QuotaPercentMode, UsageQuotaSnapshot } from './quotas';
-import type { DurableJobSummary, RelayLogStream } from './relay';
+import type { DurableJobSummary, McpAdapterStatus, QuotaAdvisory, RelayLogStream } from './relay';
 import { LiveSession } from './sessions';
 import { object } from './validation';
 
@@ -81,6 +81,12 @@ export type RelayJobsUpdate =
   | { type: 'relay:update'; status: 'available'; jobs: RelaySidebarJob[] }
   | { type: 'relay:update'; status: 'unavailable' };
 
+export interface RelayHealthUpdate {
+  type: 'relay:healthUpdate';
+  adapters: McpAdapterStatus[];
+  advisories: QuotaAdvisory[];
+}
+
 export interface RelayCancelResult {
   type: 'relay:cancelResult';
   jobId: string;
@@ -143,6 +149,7 @@ export type ExtensionToWebview =
   | SavedQuotasUpdate
   | ActivityMessage
   | RelayJobsUpdate
+  | RelayHealthUpdate
   | RelayCancelResult
   | RelayRecoverResult
   | RelayReviewResult

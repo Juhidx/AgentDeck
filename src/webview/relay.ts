@@ -1,7 +1,7 @@
 import { PROVIDER_CATALOG } from '../shared/providers.js';
-import type { DurableJobSummary, RelayJobStatus, RelayQuiescence } from '../shared/relay.js';
+import type { DurableJobSummary, McpAdapterStatus, RelayJobStatus, RelayQuiescence } from '../shared/relay.js';
 import type { RelayAbandonResult, RelayApplyResult, RelayCancelResult, RelayJobsUpdate, RelayLogsResult, RelayReviewResult,
-  RelayRecoverResult, RelaySidebarJob, WebviewToExtension } from '../shared/rpc.js';
+  RelayHealthUpdate, RelayRecoverResult, RelaySidebarJob, WebviewToExtension } from '../shared/rpc.js';
 import { durationLabel, element, type PostMessage } from './dom.js';
 import { keyed, patch } from './patch.js';
 
@@ -9,6 +9,11 @@ const statusNames: Record<RelayJobStatus, string> = {
   queued: 'Queued', running: 'Running', cancelling: 'Cancelling', completed: 'Completed',
   failed: 'Failed', timed_out: 'Timed out', runner_lost: 'Runner lost', cancelled: 'Cancelled',
 };
+
+const adapterStatuses: Record<McpAdapterStatus['state'], string> = {
+  ready: 'Ready', degraded: 'Limited', unavailable: 'Unavailable',
+};
+const quotaPercent = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 
 const stoppedScopes: Record<Extract<RelayQuiescence, { state: 'verified_stopped' }>['scope'], string> = {
   job_object: 'Job Object empty', process_group: 'Process group stopped',
@@ -55,11 +60,15 @@ const recoveryMessages: Record<RelayRecoverResult['outcome'], string> = {
 export class RelayPanel {
   private readonly feedback = element('relay-feedback', HTMLElement);
   private readonly list = element('relay-jobs', HTMLElement);
+  private readonly health = element('relay-health', HTMLElement);
+  private readonly advisory = element('relay-quota-advisory', HTMLElement);
+  private readonly advisoryList = element('relay-quota-list', HTMLElement);
   private readonly pending = new Set<string>();
   private jobs: RelaySidebarJob[] = [];
   private durationTimer: number | undefined;
 
-  constructor(private readonly post: PostMessage) {
+  constructor(private readonly post: PostMessage, openAccounts: () => void) {
+    element('relay-quota-accounts', HTMLButtonElement).addEventListener('click', openAccounts);
     window.addEventListener('pagehide', () => this.stopDurationTimer());
     window.addEventListener('pageshow', () => this.syncDurationTimer());
   }
@@ -83,8 +92,12 @@ export class RelayPanel {
     this.durationTimer = undefined;
   }
 
-  handle(message: RelayJobsUpdate | RelayCancelResult | RelayRecoverResult | RelayReviewResult |
+  handle(message: RelayJobsUpdate | RelayHealthUpdate | RelayCancelResult | RelayRecoverResult | RelayReviewResult |
     RelayApplyResult | RelayAbandonResult | RelayLogsResult): void {
+    if (message.type === 'relay:healthUpdate') {
+      this.renderHealth(message);
+      return;
+    }
     if (message.type === 'relay:cancelResult') {
       if (!this.pending.delete(message.jobId)) return;
       this.feedback.textContent = message.outcome === 'requested' ? 'Cancellation requested.' :
@@ -114,6 +127,28 @@ export class RelayPanel {
       status.hidden = !text;
     }
     this.render();
+  }
+
+  private renderHealth({ adapters, advisories }: RelayHealthUpdate): void {
+    element('relay-health-loading', HTMLElement).hidden = true;
+    patch(this.health, adapters.map(adapter => {
+      const pill = keyed(document.createElement('li'), adapter.route);
+      pill.dataset.health = adapter.state;
+      const provider = PROVIDER_CATALOG[adapter.provider].shortName;
+      const remaining = adapter.remainingPercent === undefined ? '' : ` · ${quotaPercent.format(adapter.remainingPercent)}% left`;
+      pill.textContent = `${provider} · ${adapterStatuses[adapter.state]}${remaining}`;
+      if (adapter.state !== 'unavailable') pill.title = adapter.supportsWrite ? 'Read and staged write' : 'Read only';
+      return pill;
+    }));
+    patch(this.advisoryList, advisories.map((entry, index) => {
+      const row = keyed(document.createElement('li'), String(index));
+      row.dataset.level = entry.level;
+      const severity = entry.level === 'critical' ? 'Critical' : 'Warning';
+      row.textContent = `${severity} · ${PROVIDER_CATALOG[entry.provider].shortName} · ${entry.accountLabel} · ` +
+        `${entry.windowLabel} · ${quotaPercent.format(entry.usedPercent)}% used`;
+      return row;
+    }));
+    this.advisory.hidden = advisories.length === 0;
   }
 
   private render(): void {

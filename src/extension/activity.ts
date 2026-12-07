@@ -6,15 +6,17 @@ import { dismissSession, readSessions, SupplementalSessionReader, supplementalSe
 import { agentDeckHome, antigravityTranscriptHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
 import { DurableRelayJobs } from '../runtime/relay/durable-jobs';
+import { RelayHealthCache } from '../runtime/relay/health';
 import { SessionTitleReader, TitleCandidate, supportsTitle, titleKey } from '../runtime/session-titles';
 import { FleetJobReader } from '../runtime/sources/fleet';
 import { activeAlertSnooze, type AlertQuietSettings } from '../shared/alerts';
-import { AntigravityQuotaSnapshot, ClaudeQuotaSnapshot, CodexQuotaSnapshot } from '../shared/quotas';
+import { AntigravityQuotaSnapshot, ClaudeQuotaSnapshot, CodexQuotaSnapshot, type QuotaRefreshResult } from '../shared/quotas';
 import { liveWorkerTree } from '../shared/live-tree';
 import type { RelayProvider } from '../shared/relay';
-import { ActivityMessage, LiveDismissRequest, LiveRow, RelayCancelResult, RelayJobsUpdate, RelayRecoverResult,
+import { ActivityMessage, LiveDismissRequest, LiveRow, RelayCancelResult, RelayJobsUpdate, RelayHealthUpdate, RelayRecoverResult,
   SidebarTab } from '../shared/rpc';
 import { dismissibleAt, LiveSession } from '../shared/sessions';
+import { relayHealthUpdate } from './relay-quota';
 import { errorFeedback } from './ui-feedback';
 
 const systemClock = { now: Date.now, set: setTimeout, clear: clearTimeout };
@@ -48,6 +50,9 @@ export class ActivityPanel {
   private alertStamp: string | undefined;
   private alertRevision = 0;
   private relayStamp: string | undefined;
+  private relayHealthStamp: string | undefined;
+  private checkingRelayHealth = false;
+  private relayQuotas: QuotaRefreshResult | undefined;
   private relayTargets = new Map<string, RelayActionTarget>();
   private readonly pendingRelayCancels = new Set<string>();
   private readonly pendingRelayRecoveries = new Set<string>();
@@ -68,12 +73,13 @@ export class ActivityPanel {
   private statusListener: ((status: ActivityStatus) => void) | undefined;
 
   constructor(
-    private readonly send: (message: ActivityMessage | RelayJobsUpdate) => void,
+    private readonly send: (message: ActivityMessage | RelayJobsUpdate | RelayHealthUpdate) => void,
     private readonly antigravityRoots = antigravityTranscriptHomes,
     supplemental?: Pick<SupplementalSessionReader, 'read'>,
     private readonly clock = systemClock,
     private readonly fleet = new FleetJobReader(undefined, () => clock.now()),
     private readonly relay = new DurableRelayJobs(),
+    private readonly relayHealth = new RelayHealthCache(),
   ) {
     this.supplemental = supplemental ?? new SupplementalSessionReader(supplementalSessionSources(antigravityRoots, fleet));
     this.titleReader = new SessionTitleReader(true, antigravityRoots);
@@ -91,6 +97,7 @@ export class ActivityPanel {
       this.lastLiveRows = undefined;
       this.alertStamp = undefined;
       this.relayStamp = undefined;
+      this.relayHealthStamp = undefined;
       this.nextSupplementalRead = 0;
     }
     if (this.shouldPoll) void this.poll();
@@ -126,6 +133,7 @@ export class ActivityPanel {
     const relay = tab === 'relay';
     if (relay !== this.showingRelay) {
       this.relayStamp = undefined;
+      this.relayHealthStamp = undefined;
       this.relayTargets.clear();
     }
     this.showingRelay = relay;
@@ -303,10 +311,30 @@ export class ActivityPanel {
     if (this.showingRelay) await this.poll();
   }
 
+  updateRelayQuotas(quotas: QuotaRefreshResult): void {
+    if (this.disposed) return;
+    this.relayQuotas = quotas;
+    this.refreshRelayHealth();
+  }
+
+  private refreshRelayHealth(): void {
+    if (!this.watching || !this.showingRelay || this.checkingRelayHealth) return;
+    this.checkingRelayHealth = true;
+    void this.relayHealth.read().then(adapters => {
+      if (!this.watching || !this.showingRelay) return;
+      const update = relayHealthUpdate(adapters, this.relayQuotas, this.clock.now());
+      const stamp = JSON.stringify(update);
+      if (stamp === this.relayHealthStamp) return;
+      this.relayHealthStamp = stamp;
+      this.send(update);
+    }).catch(() => undefined).finally(() => { this.checkingRelayHealth = false; });
+  }
+
   dispose(): void {
     this.disposed = true;
     this.watching = false;
     this.statusListener = undefined;
+    this.relayQuotas = undefined;
     this.clock.clear(this.timer);
     this.timer = undefined;
     this.relayTargets.clear();
@@ -339,7 +367,10 @@ export class ActivityPanel {
     this.reading = true;
     this.clock.clear(this.timer);
     try {
-      if (this.watching && this.showingRelay) await this.updateRelay();
+      if (this.watching && this.showingRelay) {
+        this.refreshRelayHealth();
+        await this.updateRelay();
+      }
       if (this.shouldPoll) await this.updateLive();
       if (this.shouldPoll) await this.updateAlerts();
     } finally {

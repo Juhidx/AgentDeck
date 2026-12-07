@@ -49,7 +49,7 @@ export class AccountPanel {
 
   constructor(postMessage: PostMessage, refreshQuotas: () => void) {
     this.#postMessage = postMessage;
-    this.#openButton.addEventListener('click', () => this.#setOpen(true));
+    this.#openButton.addEventListener('click', () => this.open());
     this.#backButton.addEventListener('click', () => this.#setOpen(false));
     this.#panel.addEventListener('keydown', event => {
       if (event.key === 'Escape' && !(event.target instanceof HTMLSelectElement)) this.#setOpen(false);
@@ -159,6 +159,10 @@ export class AccountPanel {
     this.#showBackups(message.backups);
     this.#showPolicy(message.policy, message.lockUntil, message.autoSwitchBlock);
     this.#detailsFeedback.textContent = message.accounts.length ? '' : 'No saved accounts for this provider.';
+  }
+
+  open(): void {
+    this.#setOpen(true);
   }
 
   #setOpen(open: boolean) {

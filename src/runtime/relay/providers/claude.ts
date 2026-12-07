@@ -16,6 +16,10 @@ export class ClaudeRelayAdapter extends RelayProviderAdapter {
   constructor(private readonly resolveCommand = resolveClaudeCommand,
     private readonly resolveSandbox = claudeStageSandbox) { super(); }
 
+  override async readyForRead(): Promise<boolean> {
+    return Boolean(await this.resolveCommand());
+  }
+
   override async supportsWrite(): Promise<boolean> {
     return process.platform === 'win32' && Boolean(await this.resolveSandbox()) &&
       Boolean(await this.resolveCommand().catch(() => undefined));

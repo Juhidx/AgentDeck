@@ -274,6 +274,21 @@ test('Relay renders empty and unavailable states and updates a job card in place
   assert.equal(document.getElementById('relay').hidden, false);
   const status = document.getElementById('relay-status');
   const list = document.getElementById('relay-jobs');
+  const health = document.getElementById('relay-health');
+  const advisory = document.getElementById('relay-quota-advisory');
+  send({ type: 'relay:healthUpdate',
+    adapters: [{ route: 'codex', provider: 'codex', state: 'degraded', supportsWrite: true, remainingPercent: 10 }],
+    advisories: [{ provider: 'codex', accountLabel: '<i>Text only</i>', windowLabel: 'Weekly', usedPercent: 90, level: 'critical' }] });
+  assert.match(health.textContent, /Codex.*Limited.*10% left/);
+  assert.equal(advisory.hidden, false);
+  assert.equal(advisory.querySelector('i'), null);
+  assert.match(advisory.textContent, /Critical.*90% used/);
+  click('relay-quota-accounts');
+  assert.equal(document.getElementById('accounts-panel').hidden, false);
+  assert.equal(requests.at(-1).type, 'accounts:read');
+  click('tab-relay');
+  send({ type: 'relay:healthUpdate', adapters: [], advisories: [] });
+  assert.equal(advisory.hidden, true);
   send({ type: 'relay:update', status: 'available', jobs: [] });
   assert.equal(status.textContent, 'No recent Relay jobs.');
   assert.equal(setInterval.mock.callCount(), 0);

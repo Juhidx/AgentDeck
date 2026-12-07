@@ -12,6 +12,10 @@ export class CodexRelayAdapter extends RelayProviderAdapter {
 
   constructor(private readonly resolveBinary = () => resolveRelayBinary('CODEX_BIN', findCodexBinary)) { super(); }
 
+  override async readyForRead(): Promise<boolean> {
+    return Boolean(await this.resolveBinary());
+  }
+
   protected prepareRead(overrides: RelayModelOverrides, workspace: string) {
     return this.command(overrides, false, workspace);
   }
