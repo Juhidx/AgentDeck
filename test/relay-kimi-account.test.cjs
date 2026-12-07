@@ -1,5 +1,4 @@
 const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
 const { mkdir, readFile, symlink, unlink, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
@@ -79,7 +78,7 @@ test('Kimi reads only active bearer credentials associated with the configured m
 
   const oauthHost = 'https://auth.kimi.ai';
   const baseUrl = 'https://api.kimi.ai/coding/v1';
-  const slot = 'kimi-code-env-' + createHash('sha256').update(JSON.stringify({ oauthHost, baseUrl })).digest('hex').slice(0, 16);
+  const slot = 'kimi-code-env-0e4f99c69cc27850';
   await writeFile(config, accountConfig({ base: baseUrl, key: `oauth/${slot}`, host: oauthHost }));
   await writeFile(join(credentials, `${slot}.json`), storedToken());
   assert.equal((await probe()).KIMI_MODEL_BASE_URL, baseUrl);
