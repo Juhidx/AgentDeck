@@ -118,7 +118,7 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   cancellation, and redacted results. An empty answer fails the job.
 - **Synchronous read-only consults**: Codex, Claude, and Copilot advertise
   `ask_{agent}` alongside the durable start tool, as does Kimi with explicit
-  model credentials. Verify that a consult waits
+  model credentials or an active supported sign-in. Verify that a consult waits
   for the redacted answer, and that stopping the wait leaves the job running
   until the caller explicitly requests job cancellation or it reaches a
   terminal outcome.
@@ -231,12 +231,14 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
     verify discovery from a global npm prefix on PATH without `KIMI_BIN`.
     Verify provider state
     cleanup after completion, cancellation, and recovery after verified
-    worker exit. Native account login remains open.
+    worker exit.
   - **Kimi access-token transport**. The native loopback fixture verifies
     bearer authentication and failure on HTTP 401 with only a synthetic
     access token in the worker home. Verify that no refresh is attempted
-    and the source credential file stays byte-identical. Loading native
-    account credentials in Relay and live account validation remain open.
+    and the source credential file stays byte-identical. An installed Relay
+    fixture verifies account discovery, the managed model and endpoint
+    projection into the private child, secret redaction, and refusal of
+    expired credentials. Live account validation remains open.
   - **Kimi staged writes**. The configured Windows route offers
     `ask_kimi_write_start` and `ask_kimi_write`. Verify that the private Kimi
     session requests one approval per file operation and that Relay approves only

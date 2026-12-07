@@ -461,18 +461,26 @@ blocking decisions to Kimi Code sessions.
 
 ### Kimi Relay consultations
 
-Set `KIMI_MODEL_NAME` and `KIMI_MODEL_API_KEY` in the environment that starts
-the Relay server to enable `ask_kimi` and `ask_kimi_start`. Configure
-`KIMI_MODEL_PROVIDER_TYPE` and `KIMI_MODEL_BASE_URL` when needed. AgentDeck
-looks for the native `kimi` executable on PATH and falls back to the
-`@moonshot-ai/kimi-code` package under global npm prefixes on PATH.
+Use an active Kimi Code sign-in with a managed model that uses the Kimi protocol, or
+set both `KIMI_MODEL_NAME` and `KIMI_MODEL_API_KEY` in the Relay server's
+environment to enable `ask_kimi` and `ask_kimi_start`. Explicit model
+credentials take precedence and support `KIMI_MODEL_PROVIDER_TYPE` and
+`KIMI_MODEL_BASE_URL`. AgentDeck looks for the native `kimi` executable on
+PATH and falls back to the `@moonshot-ai/kimi-code` package under global npm
+prefixes on PATH.
 Set `KIMI_BIN` to specify an executable or the npm distribution's
 `dist/main.mjs`.
 The npm distribution requires Node.js 22.19 or later.
 
 The worker supports model and reasoning overrides and uses only Read, Grep,
 and Glob from a private working directory. Prompts pass through stdin and
-the authenticated local Kimi API. Kimi account OAuth remains pending.
+the authenticated local Kimi API. For native sign-ins, Relay reads a
+file-backed, unexpired bearer token from `KIMI_CODE_HOME` and uses the
+matching official Kimi Code endpoint. Kimi retains ownership of the source
+login and token refresh. If the access token expires, refresh the sign-in
+in Kimi and reconnect the Relay server to rediscover its tools. The
+installed Relay account path has fixture coverage. Live account validation
+remains pending.
 Organization-managed Kimi installations are ineligible
 because their hooks and plugins can run independently of the consult
 profile. [Kimi model environment variables](https://moonshotai.github.io/kimi-code/en/configuration/env-vars.html)

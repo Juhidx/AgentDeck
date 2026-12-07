@@ -172,14 +172,14 @@ fixture also verified that the loopback model can be configured through
 `KIMI_MODEL_*` environment variables without registering a persistent provider.
 
 The detached Kimi adapter uses that isolated launch with explicit model
-configuration. The runner removes Kimi session files after verified
-shutdown, including recovery after runner loss. AgentDeck requires the
+configuration or a file-backed Kimi Code sign-in. The runner removes Kimi
+session files after verified shutdown, including recovery after runner loss.
+AgentDeck requires the
 unmanaged Kimi launch path because organization-managed hooks and plugins
 can run outside the consult profile. On Windows, staged writes use the
 same isolated server with Read, Edit, and Write in the profile. Relay verifies
 the bound stage and approves each file operation individually, then uses
-the shared review and apply workflow for the original files. Native account
-sign-in remains open.
+the shared review and apply workflow for the original files.
 [KAP documentation](https://moonshotai.github.io/kimi-code/en/customization/other-agents.html)
 [Profile precedence](https://moonshotai.github.io/kimi-code/en/customization/agents.html)
 
@@ -187,8 +187,9 @@ The access-token fixture uses the native `kimi` model provider and a
 loopback server. A private worker receives only a synthetic access token
 from a fixture credential file, sends it as a bearer token, and returns
 a reply. After an HTTP 401, the worker fails without requesting a token
-refresh. The source credential file remains byte-identical. This verifies
-the transport and failure behavior with synthetic data. Relay still needs
-to recognize native sign-in records, validate their expiry and endpoint,
-and verify acceptance with a real Kimi Code account.
+refresh. The source credential file remains byte-identical. An installed
+Relay fixture verifies discovery of supported native sign-in records,
+checks expiry and the matching official endpoint, and sends only the
+access token and selected model parameters to the child. Live acceptance
+with a real Kimi Code account remains open.
 [Kimi Code credential storage](https://moonshotai.github.io/kimi-code/en/configuration/data-locations.html)

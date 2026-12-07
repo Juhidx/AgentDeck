@@ -64,6 +64,10 @@ export class McpMigrationService {
       await access(launcher).catch(() => { throw new RuntimeError('The launcher is missing. Run agentdeck runtime install.'); });
     }
 
+    const execution = new Map(await Promise.all(
+      routes.filter(route => mode !== 'remove' && route !== driver)
+        .map(async route => [route, await this.adapters.forExecution(providerForRoute(route))] as const),
+    ));
     const plan = (snapshot: FileSnapshot) => {
       const changes: McpPlan['changes'] = [];
       const legacy: RelayRoute[] = [];
@@ -81,7 +85,7 @@ export class McpMigrationService {
             continue;
           }
           if (route === driver) continue;
-          if (!this.adapters.forExecution(providerForRoute(route))) {
+          if (!execution.get(route)) {
             unavailable.push(route);
             continue;
           }

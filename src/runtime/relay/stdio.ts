@@ -144,7 +144,7 @@ export async function runRelayStdio(route: string | undefined, adapters = defaul
   supervisor = createProcessSupervisor()): Promise<void | false> {
   if (!isRelayRoute(route)) return false;
   const provider = providerForRoute(route);
-  const adapter = adapters.forExecution(provider);
+  const adapter = await adapters.forExecution(provider);
   const stages = new StagedRelayWorkspaces(new StageStopVerifier(supervisor));
   const jobs = new DurableRelayJobs(undefined, undefined, undefined, supervisor, stages, adapters);
   const status = new RelayStatusTool(route, undefined, undefined, adapter ? jobs : undefined);

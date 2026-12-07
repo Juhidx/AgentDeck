@@ -22,9 +22,9 @@ export class RelayAdapterRegistry {
     return this.adapters.get(provider);
   }
 
-  forExecution(provider: RelayProvider): RelayProviderAdapter | undefined {
+  async forExecution(provider: RelayProvider): Promise<RelayProviderAdapter | undefined> {
     const adapter = this.get(provider);
-    return adapter?.isEnabled?.() === false ? undefined : adapter;
+    return await adapter?.isEnabled?.() === false ? undefined : adapter;
   }
 }
 

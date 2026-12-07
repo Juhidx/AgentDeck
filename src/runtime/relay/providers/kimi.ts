@@ -13,6 +13,7 @@ import { readOwnedRun } from '../run-record';
 import { readScopedFile, scopedTarget } from '../stage-files';
 import { StagedRelayWorkspaces } from '../staged-workspaces';
 import { absoluteLocalPath, canonicalDirectory, jobDirectory } from '../workspace-paths';
+import { KimiAccountCredentials } from './kimi-account';
 import { KimiKap } from './kimi-kap';
 import { RelayProviderAdapter } from './adapter';
 import { resolveRelayBinary } from './executable';
@@ -44,10 +45,13 @@ export class KimiRelayAdapter extends RelayProviderAdapter {
   readonly provider = 'kimi';
   readonly reasoningEfforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 
-  constructor(private readonly resolveCommand = kimiCommand) { super(); }
+  constructor(
+    private readonly resolveCommand = kimiCommand,
+    private readonly account = new KimiAccountCredentials(),
+  ) { super(); }
 
-  override isEnabled(): boolean {
-    return relayModelPattern.test(process.env.KIMI_MODEL_NAME ?? '') && !!process.env.KIMI_MODEL_API_KEY?.trim();
+  override async isEnabled(): Promise<boolean> {
+    return !!await kimiModelEnvironment(this.account);
   }
 
   protected async prepareRead(overrides: RelayModelOverrides, workspace: string) {
@@ -61,7 +65,7 @@ export class KimiRelayAdapter extends RelayProviderAdapter {
   }
 
   private async prepareCommand(overrides: RelayModelOverrides, root: string, staged: boolean) {
-    if (!this.isEnabled()) throw new RuntimeError('Kimi Relay requires KIMI_MODEL_NAME and KIMI_MODEL_API_KEY.');
+    await requireKimiModelEnvironment(this.account, overrides.model, overrides.reasoningEffort);
     await requireUnmanagedKimi();
     const command = await this.resolveCommand();
     if (!command) throw new RuntimeError('Install Kimi Code or set KIMI_BIN to its executable or npm main.mjs.');
@@ -165,10 +169,28 @@ async function requireIsolatedWorkspace(workspace: string, scratch: string): Pro
   }
 }
 
-function isolatedEnvironment(home: string, model: string, effort: string): NodeJS.ProcessEnv {
-  const env = Object.fromEntries(modelVariables.map(key => [key, process.env[key]]));
-  if (model) env.KIMI_MODEL_NAME = model;
+async function kimiModelEnvironment(account: KimiAccountCredentials, model?: string, effort?: string) {
+  const { KIMI_MODEL_NAME: name, KIMI_MODEL_API_KEY: key } = process.env;
+  if (name?.trim() || key?.trim()) {
+    if (!relayModelPattern.test(name ?? '') || !key?.trim()) return;
+    const env = Object.fromEntries(modelVariables.map(variable => [variable, process.env[variable]]));
+    if (model) env.KIMI_MODEL_NAME = model;
+    if (effort) env.KIMI_MODEL_THINKING_EFFORT = effort;
+    return { env };
+  }
+  const env = await account.modelEnvironment(model);
+  if (!env) return;
   if (effort) env.KIMI_MODEL_THINKING_EFFORT = effort;
+  return { env, accessToken: env.KIMI_MODEL_API_KEY };
+}
+
+async function requireKimiModelEnvironment(account: KimiAccountCredentials, model?: string, effort?: string) {
+  const env = await kimiModelEnvironment(account, model, effort);
+  if (env) return env;
+  throw new RuntimeError('Set KIMI_MODEL_NAME and KIMI_MODEL_API_KEY, or refresh a supported Kimi Code sign-in and select a managed model.');
+}
+
+function isolatedEnvironment(home: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return {
     ...env, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
     HOME: home, USERPROFILE: home, APPDATA: join(home, 'roaming'), LOCALAPPDATA: join(home, 'local'),
@@ -203,8 +225,7 @@ async function approveStageFile(stage: { directory: string; paths: string[] }, c
 export async function runKimiWorker(args: string[]): Promise<void> {
   const [executable = '', script = '', workingDirectory, model = '', effort = '', mode] = args;
   const jobId = relayJobIdentifier(process.env.AGENTDECK_RELAY_JOB_ID);
-  const adapter = new KimiRelayAdapter();
-  if (!jobId || !adapter.isEnabled() || !absoluteLocalPath(script || executable) || !workingDirectory ||
+  if (!jobId || !absoluteLocalPath(script || executable) || !workingDirectory ||
       args.length > 6 || (mode !== undefined && mode !== 'stage')) {
     throw new RuntimeError('Invalid Kimi Relay worker invocation.');
   }
@@ -215,6 +236,8 @@ export async function runKimiWorker(args: string[]): Promise<void> {
   if (record.worker_launch !== 'starting' || (record.status !== 'running' && record.status !== 'queued')) {
     throw new RuntimeError('Kimi Relay requires an active owned run.');
   }
+  const { env: modelEnv, accessToken } =
+    await requireKimiModelEnvironment(new KimiAccountCredentials(), model || undefined, effort || undefined);
   const home = join(directory, stateName);
   const scratch = await mkdtemp(join(tmpdir(), scratchPrefix(jobId)));
   try {
@@ -242,8 +265,8 @@ export async function runKimiWorker(args: string[]): Promise<void> {
     const input = Buffer.concat(chunks).toString('utf8');
     const framed = `Requested workspace: ${requestedWorkspace}\n\n${input}`;
     const answer = await new KimiKap().consult(script ? process.execPath : executable, script ? [script] : [], privateWorkspace,
-      isolatedEnvironment(home, model, effort), profile, framed, stage && (path => approveStageFile(stage, path)));
-    process.stdout.write(sanitizeWorkerOutput(answer));
+      isolatedEnvironment(home, modelEnv), profile, framed, stage && (path => approveStageFile(stage, path)));
+    process.stdout.write(sanitizeWorkerOutput(accessToken ? answer.replaceAll(accessToken, '[redacted]') : answer));
   } finally {
     await rmdir(scratch).catch(() => undefined);
   }

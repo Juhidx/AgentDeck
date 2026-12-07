@@ -363,7 +363,7 @@ test('native Kimi uses a synthetic access token without a refresh credential in 
     APPDATA: join(workerHome, 'app-data'), LOCALAPPDATA: join(workerHome, 'local-app-data'),
     XDG_CONFIG_HOME: join(workerHome, 'xdg'), XDG_DATA_HOME: join(workerHome, 'xdg-data'),
     KIMI_CODE_HOME: workerHome, KIMI_DISABLE_TELEMETRY: '1',
-    KIMI_CODE_OAUTH_HOST: origin, KIMI_CODE_BASE_URL: `${origin}/coding/v1`,
+    KIMI_CODE_OAUTH_HOST: origin,
     KIMI_MODEL_NAME: 'fixture', KIMI_MODEL_API_KEY: credential,
     KIMI_MODEL_PROVIDER_TYPE: 'kimi', KIMI_MODEL_BASE_URL: `${origin}/coding/v1`,
   };
