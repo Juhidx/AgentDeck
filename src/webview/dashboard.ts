@@ -1,6 +1,6 @@
 import { PROVIDER_CATALOG, type LiveProvider } from '../shared/providers.js';
-import type { AntigravityContextSnapshot, AntigravityConversationContext, ClaudeContextReading, QuotaPace,
-  QuotaWindow, UsageResetGrant } from '../shared/quotas.js';
+import { quotaWarning, type AntigravityContextSnapshot, type AntigravityConversationContext, type ClaudeContextReading,
+  type QuotaPace, type QuotaWindow, type UsageResetGrant } from '../shared/quotas.js';
 import type { ContextTitleProvider, DashboardQuota, ExtensionToWebview, SavedQuotasUpdate, SidebarTab } from '../shared/rpc.js';
 import { AccountPanel } from './accounts.js';
 import { createActivityPanel } from './activity.js';
@@ -104,7 +104,8 @@ function renderWindow(window: QuotaWindow, scope: string, pace: QuotaPace | unde
   const period = document.createElement('span');
   period.textContent = name;
   const usage = document.createElement('strong');
-  usage.textContent = resetDue ? 'Reset due' : usageText;
+  const warning = resetDue ? undefined : quotaWarning(window.usedPercent);
+  usage.textContent = resetDue ? 'Reset due' : warning ? `${usageText} · ${warning}` : usageText;
   label.append(period, usage);
 
   group.append(label);

@@ -19,7 +19,7 @@ const runtimeFiles = [bin.agentdeck.slice(2), 'dist/runtime/launcher.js', 'dist/
   'dist/runtime/vendor/jsonc-parser/main.js', ...['edit', 'format', 'parser', 'scanner', 'string-intern']
     .map(name => `dist/runtime/vendor/jsonc-parser/impl/${name}.js`), jsonParserLicense, supervisorSource, supervisorLicense];
 const mediaFiles = ['media/agentdeck.svg', 'media/dashboard.css', 'media/modules/shared/providers.js',
-  'media/modules/shared/relay.js',
+  'media/modules/shared/quotas.js', 'media/modules/shared/relay.js',
   ...['dashboard', 'accounts', 'activity', 'dom', 'patch', 'relay', 'state'].map(name => `media/modules/webview/${name}.js`)];
 
 function isRuntimeScript(path) {

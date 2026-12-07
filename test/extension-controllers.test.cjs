@@ -204,7 +204,22 @@ test('one workspace listener classifies related settings changes and disposes wi
 });
 
 test('status bar favors live saved readings and excludes expired and cached quota from the active summary', t => {
-  const { StatusBarController } = loadExtensionModule(t, 'status-bar');
+  class MarkdownString {
+    value = '';
+    text = [];
+
+    appendText(text) {
+      this.text.push(text);
+      this.value += text.replaceAll(/[\\[\]()*]/g, '\\$&');
+      return this;
+    }
+
+    appendMarkdown(markdown) {
+      this.value += markdown;
+      return this;
+    }
+  }
+  const { StatusBarController } = loadExtensionModule(t, 'status-bar', { MarkdownString });
   const now = Date.parse('2026-12-03T10:00:00Z');
   const iso = timestamp => new Date(timestamp).toISOString();
   const window = (usedPercent, reset) => ({ kind: 'primary', usedPercent, durationMinutes: 300, resetsAt: iso(reset) });
@@ -222,13 +237,20 @@ test('status bar favors live saved readings and excludes expired and cached quot
     accounts: [
       { provider: 'codex', accountLabel: 'Work', isActive: true, status: 'available', source: 'oauth-api',
         windows: [window(62, now - 1)], observedAt: iso(now) },
-      { provider: 'codex', accountLabel: 'Personal', isActive: false, status: 'available', source: 'cached-inactive',
-        windows: [window(99, now + 60_000)], observedAt: iso(now) },
+      { provider: 'codex', accountLabel: '[Sign in](command:agentDeck.uninstall)\n# injected heading',
+        isActive: false, status: 'available', source: 'cached-inactive',
+        windows: [window(100, now + 60_000)], observedAt: iso(now) },
     ],
   });
   assert.equal(item.text, '$(dashboard) Codex reset due · Claude context 24%');
-  assert.match(item.tooltip, /Work.*Active.*Reset due/);
-  assert.match(item.tooltip, /Personal.*99% used.*Cached/);
+  assert.equal(item.backgroundColor, undefined);
+  assert.deepEqual(item.tooltip.isTrusted, { enabledCommands: ['agentDeck.open', 'agentDeck.refresh'] });
+  assert.match(item.tooltip.value, /● Codex .*Work/);
+  assert.ok(item.tooltip.text.includes('5-hour · Reset due'));
+  assert.ok(item.tooltip.text.includes('○ Codex ([Sign in](command:agentDeck.uninstall) # injected heading)'));
+  assert.ok(item.tooltip.text.some(text => text.includes('· Cached')));
+  assert.ok(item.tooltip.text.some(text => text.includes('100% used (0% left) · Limit reached')));
+  assert.doesNotMatch(item.tooltip.value, /\]\(command:agentDeck\.uninstall\)/);
   status.dispose();
   assert.equal(item.dispose.mock.callCount(), 1);
 });

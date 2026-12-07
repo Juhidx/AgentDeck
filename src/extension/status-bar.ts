@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { PROVIDER_CATALOG } from '../shared/providers';
-import { summarizeQuotaWindows, type QuotaRefreshResult } from '../shared/quotas';
+import { quotaPoolName, quotaWarning, quotaWindowName, resetWindow, summarizeQuotaWindows, type QuotaRefreshResult,
+  type QuotaWindow } from '../shared/quotas';
 
 type QuotaStatusItem = Pick<vscode.StatusBarItem, 'name' | 'text' | 'command' | 'tooltip' | 'show' | 'dispose'>;
 
@@ -18,7 +19,8 @@ export class StatusBarController implements vscode.Disposable {
   update(result: QuotaRefreshResult): void {
     const now = this.clock();
     const labels: string[] = [];
-    const details: string[] = [];
+    const tooltip = new vscode.MarkdownString();
+    tooltip.isTrusted = { enabledCommands: ['agentDeck.open', 'agentDeck.refresh'] };
     for (const snapshot of Object.values(result.profiles)) {
       const name = PROVIDER_CATALOG[snapshot.provider].shortName;
       const active = result.accounts.find(card => card.provider === snapshot.provider && card.isActive &&
@@ -30,24 +32,50 @@ export class StatusBarController implements vscode.Disposable {
       } else if (snapshot.provider === 'claude' && snapshot.status === 'available' && snapshot.context) {
         labels.push(`${name} context ${Math.round(snapshot.context.usedPercent)}%`);
       }
-      if (snapshot.status === 'available') {
+      if (snapshot.status === 'available' && !active) {
         const scope = result.accounts.some(card => card.provider === snapshot.provider) ? ' local profile' : '';
-        details.push(`${name}${scope} last received ${new Date(snapshot.observedAt).toLocaleString()}`);
+        appendReading(tooltip, `${name}${scope}`, snapshot.windows, now, snapshot.observedAt);
       }
     }
     for (const card of result.accounts) {
-      const label = `${PROVIDER_CATALOG[card.provider].shortName} (${card.accountLabel})${card.isActive ? ' · Active' : ''}`;
-      const summary = summarizeQuotaWindows(card.windows, now);
-      const usage = summary.usedPercent !== null ? `${Math.round(summary.usedPercent)}% used` : card.windows.length ? 'Reset due' : 'Quota unavailable';
-      const received = card.observedAt ? ` · ${new Date(card.observedAt).toLocaleString()}` : '';
-      const cached = card.source === 'cached-inactive' && card.observedAt ? ' · Cached' : '';
-      details.push(`${label} · ${usage}${cached}${received}`);
+      const marker = card.isActive ? '●' : '○';
+      const plan = card.planTier ? ` · ${card.planTier}` : '';
+      const label = `${marker} ${PROVIDER_CATALOG[card.provider].shortName} (${card.accountLabel})${plan}`;
+      appendReading(tooltip, label, card.windows, now, card.observedAt, card.source === 'cached-inactive');
     }
     this.item.text = `$(dashboard) ${labels.length ? labels.join(' · ') : 'AgentDeck'}`;
-    this.item.tooltip = details.length ? details.join('\n') : 'No recent quota readings';
+    if (!tooltip.value) tooltip.appendMarkdown('No recent quota readings\n\n');
+    tooltip.appendMarkdown('[Open AgentDeck](command:agentDeck.open) · [Refresh quotas](command:agentDeck.refresh)');
+    this.item.tooltip = tooltip;
   }
 
   dispose(): void {
     this.item.dispose();
   }
+}
+
+function appendReading(tooltip: vscode.MarkdownString, label: string, windows: readonly QuotaWindow[],
+  now: number, observedAt?: string, cached = false): void {
+  const received = observedAt ? ` · Last received ${new Date(observedAt).toLocaleString()}` : '';
+  tooltip.appendMarkdown('**').appendText(label.replace(/\s+/g, ' ')).appendMarkdown('**');
+  tooltip.appendText(`${cached && observedAt ? ' · Cached' : ''}${received}`).appendMarkdown('\n\n');
+  for (const window of windows) {
+    tooltip.appendMarkdown('- ').appendText(describeWindow(window, now)).appendMarkdown('\n');
+  }
+  if (!windows.length) tooltip.appendMarkdown('- Quota unavailable\n');
+  tooltip.appendMarkdown('\n');
+}
+
+function describeWindow(window: QuotaWindow, now: number): string {
+  const period = resetWindow(window.durationMinutes);
+  const limit = period ? quotaWindowName(period) : window.kind === 'primary' ? 'Primary limit' : 'Secondary limit';
+  const name = window.pool ? `${quotaPoolName(window.pool)} · ${limit}` : limit;
+  const reset = Date.parse(window.resetsAt ?? '');
+  if (reset <= now) return `${name} · Reset due`;
+  const used = Math.round(window.usedPercent);
+  const filled = Math.min(10, Math.max(0, Math.round(used / 10)));
+  const bar = '#'.repeat(filled) + '-'.repeat(10 - filled);
+  const warning = quotaWarning(window.usedPercent);
+  const resetLabel = Number.isFinite(reset) ? ` · Resets ${new Date(reset).toLocaleString()}` : '';
+  return `${name} · [${bar}] ${used}% used (${Math.max(0, 100 - used)}% left)${warning ? ` · ${warning}` : ''}${resetLabel}`;
 }

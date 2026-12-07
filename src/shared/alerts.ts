@@ -81,7 +81,7 @@ export interface RelayJobEvent {
 
 export type AlertEvent = AgentEvent | QuotaResetEvent | LowQuotaEvent | AutoSwitchEvent | RelayJobEvent;
 
-export const lowQuotaThresholds = [20, 5] as const;
+export { lowQuotaThresholds } from './quotas';
 
 export interface AlertRecord {
   id: string;

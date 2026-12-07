@@ -1,6 +1,6 @@
-import { AntigravityQuotaPool, isAntigravityQuotaPool, QuotaProvider } from './providers';
-export { isAntigravityQuotaPool, quotaPoolName } from './providers';
-export type { AntigravityQuotaPool, QuotaProvider } from './providers';
+import { AntigravityQuotaPool, isAntigravityQuotaPool, QuotaProvider } from './providers.js';
+export { isAntigravityQuotaPool, quotaPoolName } from './providers.js';
+export type { AntigravityQuotaPool, QuotaProvider } from './providers.js';
 
 export function isQuotaAccountId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-z\d_-]{1,100}$/.test(value);
@@ -12,6 +12,15 @@ export interface QuotaWindow {
   durationMinutes: number | null;
   resetsAt: string | null;
   pool?: AntigravityQuotaPool;
+}
+
+export const lowQuotaThresholds = [20, 5] as const;
+
+export function quotaWarning(usedPercent: number): string | undefined {
+  const remaining = 100 - usedPercent;
+  if (remaining <= 0) return 'Limit reached';
+  if (remaining <= lowQuotaThresholds[1]) return 'Critically low quota';
+  if (remaining <= lowQuotaThresholds[0]) return 'Low quota';
 }
 
 export function quotaSeriesKey(window: Pick<QuotaWindow, 'kind' | 'pool'>): string {

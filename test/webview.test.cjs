@@ -96,7 +96,8 @@ test('quota cards render text safely and survive refresh and switch-button remov
   grants.open = true;
   const currentSwitch = panel.querySelector('.saved-quota-switch');
   currentSwitch.focus();
-  update({ planTier: 'Plus' });
+  update({ planTier: 'Plus', windows: [{ ...quotaWindow, usedPercent: 97 }] });
+  assert.match(panel.querySelector('.quota-label').textContent, /97% used · Critically low quota/);
   assert.equal(document.activeElement, currentSwitch);
   assert.equal(grants.isConnected && grants.open, true);
   assert.equal(new Map(persisted().disclosures).get('quota:codex:codex-work'), true);

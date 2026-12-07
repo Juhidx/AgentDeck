@@ -13,5 +13,6 @@
 !media/*.css
 !media/modules/webview/*.js
 !media/modules/shared/providers.js
+!media/modules/shared/quotas.js
 !media/modules/shared/relay.js
 !media/*.svg
