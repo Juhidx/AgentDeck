@@ -7,14 +7,11 @@ import { recursiveCleanup } from '../../artifact-cleanup';
 import { sanitizedChildEnv } from '../../child-environment';
 import { executablePath } from '../../executables';
 import { errorCode, RuntimeError } from '../../files';
-import { installedRuntime, launcherPath } from '../../install';
-import { relayRunParts } from '../../relay-metadata';
 import { findCodexBinary } from '../../sources/codex-login';
-import { readOwnedRun } from '../run-record';
-import { StagedRelayWorkspaces } from '../staged-workspaces';
-import { absoluteLocalPath, canonicalDirectory, jobDirectory } from '../workspace-paths';
+import { absoluteLocalPath, canonicalDirectory } from '../workspace-paths';
 import { readRelayOverrides } from './adapter';
 import { resolveRelayBinary } from './executable';
+import { requireActiveOwnedRun, requireBoundStage, requireInstalledLauncher } from './worker-support';
 
 const sandboxDirectory = 'claude-sandbox';
 export const claudeEfforts = ['low', 'medium', 'high', 'max'] as const;
@@ -30,11 +27,9 @@ export async function claudeStageSandbox(): Promise<string | undefined> {
 
 export async function prepareClaudeStage(claude: { executable: string; args: string[] }, sandbox: string,
   workingDirectory: string, { model, reasoningEffort }: RelayModelOverrides) {
-  const runtime = await installedRuntime();
-  if (!runtime) throw new RuntimeError('Install the companion runtime before starting Claude staged writes.');
+  const { node, launcher } = await requireInstalledLauncher('Install the companion runtime before starting Claude staged writes.');
   const workspace = await canonicalDirectory(workingDirectory);
-  const launcher = await realpath(launcherPath());
-  return { executable: runtime.node, args: [launcher, 'relay-claude-worker', sandbox, claude.executable,
+  return { executable: node, args: [launcher, 'relay-claude-worker', sandbox, claude.executable,
     claude.args[0] ?? '', workspace, model ?? '', reasoningEffort ?? ''] };
 }
 
@@ -46,17 +41,14 @@ export async function runClaudeStagedWorker(args: string[]): Promise<void> {
     throw new RuntimeError('Invalid Claude staged worker invocation.');
   }
   const overrides = readRelayOverrides(model || undefined, effort || undefined, claudeEfforts);
-  const workspace = await canonicalDirectory(workingDirectory);
-  const run = await jobDirectory(workspace, [...relayRunParts, jobId], false);
-  const record = await readOwnedRun(run, jobId, 'claude');
-  const stageId = relayJobIdentifier(record.stage_id);
-  if (!stageId || record.worker_launch !== 'starting' || (record.status !== 'queued' && record.status !== 'running')) {
-    throw new RuntimeError('Claude Relay requires an active owned stage.');
-  }
-  const stage = await new StagedRelayWorkspaces().workerScope(workspace, stageId, jobId);
-  if (relative(stage.directory, await canonicalDirectory(process.cwd())) !== '') {
-    throw new RuntimeError('Claude Relay did not start in the linked stage.');
-  }
+  const { workspace, directory: run, record } = await requireActiveOwnedRun(
+    workingDirectory, jobId, 'claude', 'Claude Relay requires an active owned stage.',
+  );
+  const stage = await requireBoundStage(
+    workspace, record, jobId,
+    'Claude Relay requires an active owned stage.',
+    'Claude Relay did not start in the linked stage.',
+  );
 
   const privateHome = join(run, sandboxDirectory);
   await mkdir(privateHome, { mode: 0o700 });

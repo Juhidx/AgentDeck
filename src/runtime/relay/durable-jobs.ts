@@ -16,7 +16,7 @@ import { errorCode, hash, json, object, readBoundedFile, RuntimeError, writeAtom
 import { installedRuntime, launcherPath } from '../install';
 import { LockBusyError, withFileLock } from '../locks';
 import { agentDeckHome, fleetDir } from '../paths';
-import { windowsProcessStartedAt } from '../processes';
+import { processStartedAt } from '../processes';
 import { readRelayOverrides, recoverableFailureFinishedAt, relayJobOwner, relayRunParts } from '../relay-metadata';
 import { formatWorkerOutput } from './job-output';
 import type { NoWorkerEvidence, ProcessSupervisor, WorkerActivity, WorkerExitProof, WorkerResult } from './process-supervisor';
@@ -351,7 +351,7 @@ export class DurableRelayJobs {
         requested_overrides: readRelayOverrides(saved.requested_overrides),
       };
       const meta = join(directory, 'meta.json');
-      const runner = { pid: process.pid, started_at: await windowsProcessStartedAt(process.pid) };
+      const runner = { pid: process.pid, started_at: await processStartedAt(process.pid) };
       const handoffTokenHash = this.supervisor.recoverNeverLaunched ? hash(token) : undefined;
       const log: RunnerLogEvent[] = [[spec.createdAt, 'queued'], [Date.now(), 'runner_started']];
       await writeRunnerLog(directory, log);

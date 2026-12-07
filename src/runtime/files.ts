@@ -116,7 +116,9 @@ export interface FileSnapshot {
 export async function readSnapshot(path: string): Promise<FileSnapshot> {
   try {
     const info = await lstat(path);
-    if (!info.isFile()) throw new RuntimeError('Expected a regular file. No changes were made to that file.');
+    if (!info.isFile() || info.size > 4 * 1024 * 1024) {
+      throw new RuntimeError('Expected a regular file. No changes were made to that file.');
+    }
     return { content: await readFile(path), mode: info.mode & 0o777 };
   } catch (error) {
     if (errorCode(error) !== 'ENOENT') throw error;
