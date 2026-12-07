@@ -62,18 +62,19 @@ async function verifyRuntime(extension) {
   return { node: runtime.node, launcher: launcherPath() };
 }
 
-async function verifyRelayRuntime(extension, node, root) {
+async function verifyRelayRuntime(extension, node, root, api, messages) {
   const { DurableRelayJobs } = moduleAt(extension, 'runtime/relay/durable-jobs.js');
   const { FleetJobReader } = moduleAt(extension, 'runtime/sources/fleet.js');
   const workspace = join(root, 'extension host Relay fixture');
-  const fleetDirectory = join(root, 'extension host Relay Fleet');
+  const fleetDirectory = process.env.FLEET_DIR;
+  const workerOutput = 'Relay ran outside the extension host';
   await mkdir(workspace);
   const jobs = new DurableRelayJobs(process.env.AGENTDECK_HOME, fleetDirectory, {
     ...process.env, FLEET_DIR: fleetDirectory,
   });
   const jobId = await jobs.submit({
     provider: 'codex', workspace, executable: node,
-    args: ['-e', 'console.log("Relay ran outside the extension host");'],
+    args: ['-e', `console.log(${JSON.stringify(workerOutput)});`],
   });
   const fleet = new FleetJobReader(fleetDirectory);
   const finished = await eventually(async () => {
@@ -83,8 +84,33 @@ async function verifyRelayRuntime(extension, node, root) {
   assert.equal(finished.status, 'completed');
   assert.equal(finished.quiescence?.state, 'verified_stopped');
   const output = await readFile(join(workspace, '.worker-state', 'durable-jobs', 'runs', jobId, 'stdout.log'), 'utf8');
-  assert.equal(output.trim(), 'Relay ran outside the extension host');
-  console.log('AgentDeck submitted a Relay fixture from VS Code through the standalone runtime.');
+  assert.equal(output.trim(), workerOutput);
+
+  api.sendRequest({ type: 'tab:select', tab: 'relay' });
+  const publishedJob = await eventually(() => messages.findLast(message => message.type === 'relay:update')?.jobs
+    ?.find(job => job.jobId === jobId && job.status === 'completed'), { message: 'Relay did not publish the completed job.' });
+  assert.equal(publishedJob.provider, 'codex');
+  assert.equal(publishedJob.workdirLabel, 'extension host Relay fixture');
+  assert.equal(publishedJob.quiescence?.state, 'verified_stopped');
+  assert.ok(publishedJob.logsId);
+  const payload = JSON.stringify(publishedJob);
+  assert.ok(!payload.includes(workerOutput));
+  assert.ok(!payload.includes(JSON.stringify(root).slice(1, -1)));
+
+  api.sendRequest({ type: 'tab:select', tab: 'alerts' });
+  const outcomes = await eventually(() => {
+    const snapshot = messages.findLast(message => message.type === 'alerts:update')?.snapshot;
+    const matching = snapshot?.history.filter(record => record.event.jobId === jobId);
+    return matching?.length && matching;
+  }, { message: 'Alerts did not publish the Relay outcome.' });
+  assert.equal(outcomes.length, 1);
+  const [{ category, delivery, event }] = outcomes;
+  assert.equal(category, 'relayJob');
+  assert.equal(delivery, 'disabled');
+  assert.deepEqual(event, {
+    kind: 'relay.job', occurredAt: finished.finishedAt, provider: 'codex', jobId, route: 'codex', status: 'completed',
+  });
+  console.log('AgentDeck verified detached Relay completion in the VS Code Relay and Alerts tabs.');
 }
 
 module.exports = { verifyCore, verifyRelayRuntime, verifyRuntime };

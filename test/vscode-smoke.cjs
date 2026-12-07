@@ -37,10 +37,7 @@ exports.run = async function () {
     const { snapshot, profiles } = await verifyCore(api, messages, root);
     const needsRuntime = scenarios.has('runtime') || scenarios.has('accounts');
     const companion = needsRuntime ? await verifyRuntime(extension) : undefined;
-    if (scenarios.has('runtime')) {
-      await verifyAccountImport(companion.node, companion.launcher);
-      await verifyRelayRuntime(extension, companion.node, root);
-    }
+    if (scenarios.has('runtime')) await verifyAccountImport(companion.node, companion.launcher);
     if (scenarios.has('providers')) {
       await verifyAntigravity(extension, profiles.antigravity, messages);
       await verifyUsageGrants(profiles);
@@ -51,6 +48,7 @@ exports.run = async function () {
       await verifyLiveSources(extension, snapshot.context.active, api, messages);
     }
     if (scenarios.has('accounts')) await verifySavedQuotas(extension, companion, messages);
+    if (scenarios.has('runtime')) await verifyRelayRuntime(extension, companion.node, root, api, messages);
     console.log('AgentDeck smoke passed.');
   } finally {
     subscription?.dispose();
