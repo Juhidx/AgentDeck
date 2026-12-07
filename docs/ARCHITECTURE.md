@@ -439,8 +439,8 @@ account change intact.
 | `agentDeck.open` | `AgentDeck: Open Dashboard` | `[DONE]` | Focus the AgentDeck Activity Bar sidebar webview. |
 | `agentDeck.refresh` | `AgentDeck: Refresh Quotas` | `[DONE]` | Refresh quotas and return `CodexQuotaSnapshot` (preserves `test/vscode-smoke.cjs` contract). |
 | `agentDeck.refreshAll` | `AgentDeck: Refresh All Providers & Accounts` | `[DONE]` | Force refresh across enabled providers and saved accounts. Returns a card array with saved-account readings for Codex, Claude, and Antigravity, and a `default` profile card if the provider has no active saved account. |
-| `agentDeck.togglePercentMode` | `AgentDeck: Toggle Used / Left Display` | Milestone F | Toggle `agentDeck.display.percentMode` (`used` ↔ `left`); trusted in status bar tooltip. |
-| `agentDeck.snoozeAlerts` | `AgentDeck: Mute / Snooze Alerts` | Milestone F | Toggle mute or quick snooze in `~/.agentdeck/alerts.json`; trusted in status bar tooltip. |
+| `agentDeck.togglePercentMode` | `AgentDeck: Toggle Used / Left Display` | `[DONE]` | Toggle `agentDeck.display.percentMode` between `used` and `left` from the Command Palette or status bar tooltip. |
+| `agentDeck.snoozeAlerts` | `AgentDeck: Toggle Alert Mute` | `[DONE]` | Toggle mute in `~/.agentdeck/alerts.json` from the Command Palette or status bar tooltip. Milestone F adds timed snooze to this command. |
 | `agentDeck.switchAccount` | `AgentDeck: Switch Provider Account…` | `[DONE]` | Quick-pick a saved account or switch from its quota card. Codex and Claude use the vault's atomic switch and backup. Antigravity guides the user through provider sign-in and verifies the selected account on the newest hub. |
 | `agentDeck.showDiagnostics` | `AgentDeck: Show Diagnostics` | `[DONE]` | Show the redacted account report, including Windows vault placement, unsupported Claude macOS Keychain switching, and an active Codex Accounts Manager conflict. Milestone F extends the report to other runtime capabilities and coexisting extensions. |
 | `agentDeck.copilot.signIn` | `AgentDeck: Connect GitHub for Copilot Usage` | `[DONE]` | Request GitHub sign-in for Copilot quota usage. |
@@ -454,15 +454,15 @@ account change intact.
 ### VS Code Settings (`agentDeck.*`)
 | Setting Key | Status | Type | Default | Scope | Purpose |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `agentDeck.display.percentMode` | Milestone F | `'used' \| 'left'` | `'used'` | application | Display quota as % used or % left. |
+| `agentDeck.display.percentMode` | `[DONE]` | `'used' \| 'left'` | `'used'` | application | Display quota as % used or % left. |
 | `agentDeck.privacy.maskEmails` | Milestone F | `boolean` | `true` | application | Mask emails in headers, tooltips, accounts, and diagnostics. |
 | `agentDeck.live.showChatTitles` | `[DONE]` | `boolean` | **`true`** | application | Show sanitized first-prompt titles in Live (opt-out; default `true` shipped in Milestone A). |
 | `agentDeck.live.maskChatTitleEmails` | `[DONE]` | `boolean` | `true` | application | Mask emails inside Live chat titles. |
 | `agentDeck.refresh.activeIntervalMs` | `[DONE]` | `number` | `60000` | application | Background refresh cadence (`30000`–`300000`). |
 | `agentDeck.refresh.pauseWhenUnfocused` | `[DONE]` | `boolean` | `true` | application | Pause periodic polling while VS Code is unfocused. |
-| `agentDeck.statusBar.show` | Milestone F | `boolean` | `true` | application | Primary quota status bar visibility (always keeps a neutral default background — never tinted yellow/red). |
-| `agentDeck.statusBar.format` | Milestone F | `'descriptive'\|'compact'\|'minimal'` | `'descriptive'` | application | Primary quota status bar text density. |
-| `agentDeck.contextWindow.display` | Milestone F | `'auto'\|'antigravity'\|'claudeCode'\|'codex'\|'all'\|'off'` | `'auto'` | application | Optional 2nd status bar item for active context windows. |
+| `agentDeck.statusBar.show` | `[DONE]` | `boolean` | `true` | application | Show the primary quota status bar item with a neutral background. |
+| `agentDeck.statusBar.format` | `[DONE]` | `'descriptive'\|'compact'\|'minimal'` | `'descriptive'` | application | Primary quota status bar text density. |
+| `agentDeck.contextWindow.display` | `[DONE]` | `'auto'\|'antigravity'\|'claudeCode'\|'codex'\|'all'\|'off'` | `'auto'` | application | Optional second status bar item for active context windows. |
 | `agentDeck.codex.fetchResetGrants` | `[DONE]` | `boolean` | `false` | application | Opt-in ChatGPT API fetch for Codex `UsageResetGrant[]`. |
 | `agentDeck.claudeCode.fetchUsageLimits` | `[DONE]` | `boolean` | `false` | application | Opt-in Anthropic OAuth fetch for Claude 5h/7d usage + `UsageResetGrant[]` (strictly read-only on token). |
 | `agentDeck.antigravity.enable` | `[DONE]` | `boolean` | `true` | application | Enable Antigravity local hub quota collection. |
