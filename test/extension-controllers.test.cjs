@@ -284,6 +284,10 @@ test('status bar favors live saved readings and excludes expired and cached quot
   status.updateActivity({ activeCount: 2, muted: true });
   assert.match(item.text, /● 2 live · \$\(bell-slash\)$/);
   assert.match(item.tooltip.value, /Unmute alerts/);
+  status.updateActivity({ activeCount: 2, muted: false, snoozedUntil: iso(now + 60_000) });
+  assert.match(item.text, /\$\(bell-slash\)$/);
+  assert.match(item.tooltip.value, /Snoozed until/);
+  assert.match(item.tooltip.value, /End snooze/);
   assert.equal(item.backgroundColor, undefined);
   status.dispose();
   assert.equal(item.dispose.mock.callCount(), 1);

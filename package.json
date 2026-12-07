@@ -161,7 +161,7 @@
       },
       {
         "command": "agentDeck.snoozeAlerts",
-        "title": "AgentDeck: Toggle Alert Mute"
+        "title": "AgentDeck: Mute / Snooze Alerts"
       },
       {
         "command": "agentDeck.refreshAll",

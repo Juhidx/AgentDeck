@@ -66,6 +66,8 @@ The canonical shipped sidebar protocol lives in [`src/shared/rpc.ts`](../src/sha
 - **Extension → Webview:** `quotas:profile`, `quotas:update`, `quotas:contextTitles`, `live:update`, `live:titleSettings`, `alerts:update`, `alerts:settingsSaved`, `accounts:busy`, `accounts:details` (including `{ status: 'unavailable', message, code? }`), `accounts:changed`, `accounts:readRejected`, `accounts:policySaved`, `relay:update` (`{ status: 'available', jobs: RelaySidebarJob[] } | { status: 'unavailable' }`), `relay:cancelResult`, `relay:recoverResult`, `relay:reviewResult`, `relay:applyResult`, `relay:abandonResult`, `relay:logsResult`, `ui:feedback`.
 - **Webview → Extension:** `ready`, `tab:select`, `quotas:refresh` (no payload), `quotas:selectConversation`, `copilot:signIn`, `live:dismissSession`, `live:clearTitles`, `alerts:saveSettings`, `accounts:read`, `accounts:action`, `accounts:patchPolicy`, `relay:cancel`, `relay:recover`, `relay:review`, `relay:apply`, `relay:abandon`, `relay:logs`.
 
+- **Alert controls** use `alerts:toggleSnooze` with optional `minutes`. A duration sets the snooze deadline in `~/.agentdeck/alerts.json` and preserves the mute setting. Without a duration, the action clears an active snooze or toggles mute. The host publishes the effective mute and snooze state via `alerts:quiet` and acknowledges the request via `alerts:snoozeSaved`. Active snooze records suppressed alerts with `delivery: 'muted'`.
+
 ### 3.2 Milestone F & H Planned RPC Extensions
 The tables below specify the **target additions/deltas** for Milestone F (Option B UI parity) and Milestone H (`ui:openAnalytics`). Shipped message shapes above remain authoritative until Milestone F updates `src/shared/rpc.ts`:
 
@@ -88,7 +90,6 @@ The tables below specify the **target additions/deltas** for Milestone F (Option
 | `ui:copySummary` *(Milestone F)* | `{}` | Copy formatted plain-text quota summary to clipboard. |
 | `ui:showDiagnostics` *(Milestone F)* | `{}` | Open AgentDeck Diagnostics report. |
 | `alerts:patchSettings` *(Milestone F)* | `{ patch: Partial<AlertSettings> }` | Instant auto-save of a single toggled setting (optimistic UI with revert on error — replacing manual "Save" submit). |
-| `alerts:toggleSnooze` *(Milestone F)* | `{ minutes?: number }` | Toggle mute or timed snooze (`snoozedUntil?: string` in `~/.agentdeck/alerts.json`; omitting `minutes` toggles mute or clears an active snooze; passing `minutes` sets `snoozedUntil = now + minutes` without mutating `muted`, and active snooze reports `delivery: 'muted'`). |
 
 ---
 

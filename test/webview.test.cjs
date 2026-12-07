@@ -201,8 +201,8 @@ test('conversation changes and sidebar filters persist through refresh while foc
   assert.equal(persisted().conversations.codex, 'latest');
 });
 
-test('RPC error replies unblock refresh and account actions without losing the account request identity', async t => {
-  const { document, requests, send, click } = await sidebar(t);
+test('RPC error replies unblock refresh, alert and account actions without losing the account request identity', async t => {
+  const { document, requests, send, click, change } = await sidebar(t);
   const refresh = document.getElementById('refresh');
   const feedback = document.getElementById('refresh-feedback');
   click('refresh');
@@ -212,6 +212,24 @@ test('RPC error replies unblock refresh and account actions without losing the a
   assert.equal(refresh.disabled, false);
   assert.equal(feedback.hidden, false);
   assert.equal(feedback.textContent, 'Fixture failure (EACCES)');
+
+  const alertControl = document.getElementById('alert-quick-control');
+  alertControl.value = '15';
+  change(alertControl);
+  assert.deepEqual(requests.at(-1), { type: 'alerts:toggleSnooze', minutes: 15 });
+  assert.equal(alertControl.disabled, true);
+  send({ type: 'ui:feedback', scope: 'alerts:snooze', level: 'error', message: 'Fixture snooze failure' });
+  assert.equal(alertControl.disabled, false);
+  assert.equal(document.getElementById('alert-quick-feedback').textContent, 'Fixture snooze failure');
+  send({ type: 'alerts:quiet', settings: { muted: false, snoozedUntil: resetsAt } });
+  assert.equal(alertControl.options[1].textContent, 'End snooze');
+  alertControl.value = 'toggle';
+  change(alertControl);
+  assert.deepEqual(requests.at(-1), { type: 'alerts:toggleSnooze' });
+  send({ type: 'alerts:quiet', settings: { muted: false } });
+  send({ type: 'alerts:snoozeSaved' });
+  assert.equal(alertControl.disabled, false);
+  assert.equal(alertControl.options[1].textContent, 'Mute alerts');
 
   click('open-accounts');
   const details = document.getElementById('account-details-feedback');

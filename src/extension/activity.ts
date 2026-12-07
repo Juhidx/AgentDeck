@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { alertPath, readAlerts, toggleAlertMute, updateAlertSettings } from '../runtime/alerts/store';
+import { alertPath, readAlerts, toggleAlertSnooze, updateAlertSettings } from '../runtime/alerts/store';
 import { activityChangeStamp, SessionEventFallback } from '../runtime/event-store';
 import { fileStamp } from '../runtime/files';
 import { dismissSession, readSessions, SupplementalSessionReader, supplementalSessionSources } from '../runtime/live';
@@ -8,6 +8,7 @@ import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
 import { DurableRelayJobs } from '../runtime/relay/durable-jobs';
 import { SessionTitleReader, TitleCandidate, supportsTitle, titleKey } from '../runtime/session-titles';
 import { FleetJobReader } from '../runtime/sources/fleet';
+import { activeAlertSnooze, type AlertQuietSettings } from '../shared/alerts';
 import { AntigravityQuotaSnapshot, ClaudeQuotaSnapshot, CodexQuotaSnapshot } from '../shared/quotas';
 import { liveWorkerTree } from '../shared/live-tree';
 import type { RelayProvider } from '../shared/relay';
@@ -18,9 +19,8 @@ import { errorFeedback } from './ui-feedback';
 
 const systemClock = { now: Date.now, set: setTimeout, clear: clearTimeout };
 
-export interface ActivityStatus {
+export interface ActivityStatus extends AlertQuietSettings {
   activeCount: number;
-  muted: boolean;
 }
 
 interface RelayActionTarget {
@@ -111,9 +111,11 @@ export class ActivityPanel {
     return !this.disposed && (this.watching || this.statusListener !== undefined);
   }
 
-  private updateStatus(update: Partial<ActivityStatus>): void {
-    const next = { ...this.status, ...update };
-    if (next.activeCount === this.status.activeCount && next.muted === this.status.muted) return;
+  private updateStatus(update: Partial<Omit<ActivityStatus, 'snoozedUntil'>> & { snoozedUntil?: string | undefined }): void {
+    const { snoozedUntil, ...status } = { ...this.status, ...update };
+    const next = { ...status, ...(snoozedUntil && { snoozedUntil }) };
+    if (next.activeCount === this.status.activeCount && next.muted === this.status.muted &&
+        next.snoozedUntil === this.status.snoozedUntil) return;
     this.status = next;
     this.statusListener?.(next);
   }
@@ -183,7 +185,7 @@ export class ActivityPanel {
     try {
       const settings = await updateAlertSettings(update, this.home);
       if (this.disposed) return;
-      this.alertSettingsChanged(settings.muted);
+      this.alertSettingsChanged(settings);
       void startQuotaResetWatcher(this.home).catch(() => undefined);
       reply({ type: 'alerts:settingsSaved', settings });
       await this.poll();
@@ -192,20 +194,27 @@ export class ActivityPanel {
     }
   }
 
-  async toggleMute(): Promise<boolean | undefined> {
+  async toggleSnooze(minutes?: unknown): Promise<boolean | undefined> {
     if (this.disposed) return;
-    const settings = await toggleAlertMute(this.home);
+    const settings = await toggleAlertSnooze(minutes, this.home, this.clock.now);
     if (!this.disposed) {
-      this.alertSettingsChanged(settings.muted);
+      this.alertSettingsChanged(settings);
       await this.poll();
     }
     return settings.muted;
   }
 
-  private alertSettingsChanged(muted: boolean): void {
+  private alertSettingsChanged(settings: AlertQuietSettings): void {
     this.alertRevision++;
     this.alertStamp = undefined;
-    this.updateStatus({ muted });
+    this.publishAlertQuiet(settings);
+  }
+
+  private publishAlertQuiet(settings: AlertQuietSettings): void {
+    const { muted } = settings;
+    const snoozedUntil = activeAlertSnooze(settings, this.clock.now());
+    this.updateStatus({ muted, snoozedUntil });
+    if (this.watching) this.send({ type: 'alerts:quiet', settings: { muted, ...(snoozedUntil && { snoozedUntil }) } });
   }
 
   async dismissRow(request: Omit<LiveDismissRequest, 'type'>): Promise<void> {
@@ -332,7 +341,7 @@ export class ActivityPanel {
     try {
       if (this.watching && this.showingRelay) await this.updateRelay();
       if (this.shouldPoll) await this.updateLive();
-      if (this.statusListener || (this.watching && this.showingAlerts)) await this.updateAlerts();
+      if (this.shouldPoll) await this.updateAlerts();
     } finally {
       this.reading = false;
       const again = this.pendingPoll;
@@ -432,11 +441,14 @@ export class ActivityPanel {
     try {
       const revision = this.alertRevision;
       const next = await fileStamp(alertPath(this.home)) ?? 'missing';
-      if (next === this.alertStamp) return;
+      if (next === this.alertStamp) {
+        if (this.status.snoozedUntil && !activeAlertSnooze(this.status, this.clock.now())) this.publishAlertQuiet(this.status);
+        return;
+      }
       const snapshot = await readAlerts(this.home);
       if (!this.shouldPoll || revision !== this.alertRevision) return;
       this.alertStamp = next;
-      this.updateStatus({ muted: snapshot.settings.muted });
+      this.publishAlertQuiet(snapshot.settings);
       if (this.watching && this.showingAlerts) this.send({ type: 'alerts:update', snapshot });
     } catch (error) {
       if (this.watching && this.showingAlerts) this.send(errorFeedback('alerts', 'Could not read alert history.', error));

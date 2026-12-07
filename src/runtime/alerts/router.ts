@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { AlertCategory, AlertDelivery, AlertRecord, AlertSettings, AutoSwitchEvent, LowQuotaEvent, QuotaResetEvent, RelayJobEvent,
-  alertCategory, lowQuotaThresholds } from '../../shared/alerts';
+  activeAlertSnooze, alertCategory, lowQuotaThresholds } from '../../shared/alerts';
 import { AgentEvent, isPromptEvent, subagentLifecycleEvent } from '../../shared/events';
 import { resetJitterMs, sameQuotaReset } from '../../shared/quotas';
 import { recentEvents } from '../event-store';
@@ -150,7 +150,7 @@ function sameAlert(previous: AgentEvent, current: AgentEvent): boolean {
 }
 
 function suppressed(category: AlertCategory, settings: AlertSettings, focused: boolean): AlertDelivery | undefined {
-  if (settings.muted) return 'muted';
+  if (settings.muted || activeAlertSnooze(settings)) return 'muted';
   if (!settings[category]) return 'filtered';
   if (!settings.desktopEnabled) return 'disabled';
   if (settings.suppressWhenEditorFocused && focused) return 'focused';

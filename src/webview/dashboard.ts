@@ -180,6 +180,8 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
     case 'live:update':
     case 'alerts:update':
     case 'alerts:settingsSaved':
+    case 'alerts:quiet':
+    case 'alerts:snoozeSaved':
       dashboardActivity.handle(message);
       break;
     case 'relay:update':
@@ -210,6 +212,7 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
         case 'live:dismissSession':
         case 'alerts':
         case 'alerts:settings':
+        case 'alerts:snooze':
           dashboardActivity.handle({ ...message, scope: message.scope });
           break;
       }

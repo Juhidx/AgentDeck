@@ -1,7 +1,7 @@
 import { AccountBackupSummary, AccountSummary, AccountSwitchRequest, AutoSwitchPolicy, AutoSwitchSettings,
   FileAccountProvider, isAccountBackupId, isSavedAccountId, MultiAccountProvider, multiAccountProviders,
   readAutoSwitchSettings } from './accounts';
-import { AlertSettings, AlertSnapshot, parseAlertSettingsPatch } from './alerts';
+import { AlertQuietSettings, AlertSettings, AlertSnapshot, isSnoozeMinutes, parseAlertSettingsPatch } from './alerts';
 import { eventIdentifier, relayJobIdentifier } from './events';
 import { LiveTreeNode } from './live-tree';
 import { isLiveProvider, LiveProvider } from './providers';
@@ -39,6 +39,7 @@ export type WebviewToExtension =
   | { type: 'live:titleSettings' }
   | { type: 'tab:select'; tab: SidebarTab }
   | { type: 'alerts:saveSettings'; settings: Partial<AlertSettings> }
+  | { type: 'alerts:toggleSnooze'; minutes?: number }
   | { type: 'relay:cancel'; jobId: string; cancelId: string }
   | { type: 'relay:recover'; jobId: string; recoverId: string }
   | { type: 'relay:logs'; jobId: string; logsId: string }
@@ -54,13 +55,15 @@ export interface UiFeedback<Scope extends FeedbackScope = FeedbackScope> {
   code?: string;
 }
 
-export type ActivityFeedbackScope = 'live' | 'live:dismissSession' | 'alerts' | 'alerts:settings';
+export type ActivityFeedbackScope = 'live' | 'live:dismissSession' | 'alerts' | 'alerts:settings' | 'alerts:snooze';
 export type FeedbackScope = ActivityFeedbackScope | 'quotas' | 'accounts' | 'copilot';
 
 export type ActivityMessage =
   | { type: 'live:update'; rows: LiveRow[]; tree: LiveTreeNode[]; activeCount: number }
   | { type: 'alerts:update'; snapshot: AlertSnapshot }
   | { type: 'alerts:settingsSaved'; settings: AlertSettings }
+  | { type: 'alerts:quiet'; settings: AlertQuietSettings }
+  | { type: 'alerts:snoozeSaved' }
   | { type: 'live:clearTitles' }
   | UiFeedback<ActivityFeedbackScope>;
 
@@ -193,6 +196,10 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
       if (!issue) return { type: value.type, settings: patch };
       return;
     }
+    case 'alerts:toggleSnooze':
+      if (value.minutes === undefined) return { type: value.type };
+      if (isSnoozeMinutes(value.minutes)) return { type: value.type, minutes: value.minutes };
+      return;
     case 'live:dismissSession': {
       const { provider, lastOccurredAt } = value;
       const sessionId = eventIdentifier(value.sessionId);

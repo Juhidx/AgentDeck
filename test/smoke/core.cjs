@@ -36,6 +36,12 @@ async function verifyCore(api, messages, root) {
     await display.update('percentMode', previousMode, vscode.ConfigurationTarget.Global);
   }
   const alertFile = join(process.env.AGENTDECK_HOME, 'alerts.json');
+  api.sendRequest({ type: 'alerts:toggleSnooze', minutes: 15 });
+  const quiet = await eventually(() => messages.findLast(message => message.type === 'alerts:quiet' && message.settings.snoozedUntil));
+  assert.equal(quiet.settings.muted, false);
+  assert.equal(JSON.parse(await readFile(alertFile, 'utf8')).settings.snoozedUntil, quiet.settings.snoozedUntil);
+  assert.equal(await vscode.commands.executeCommand('agentDeck.snoozeAlerts'), false);
+  assert.equal(JSON.parse(await readFile(alertFile, 'utf8')).settings.snoozedUntil, undefined);
   assert.equal(await vscode.commands.executeCommand('agentDeck.snoozeAlerts'), true);
   try {
     assert.equal(JSON.parse(await readFile(alertFile, 'utf8')).settings.muted, true);

@@ -1,9 +1,10 @@
 import { join } from 'node:path';
-import { alertCategory, AlertDelivery, AlertRecord, AlertSettings, AlertSnapshot,
-  parseAlertSettingsPatch } from '../../shared/alerts';
+import { activeAlertSnooze, alertCategory, AlertDelivery, AlertRecord, AlertSettings, AlertSnapshot,
+  isSnoozeMinutes, parseAlertSettingsPatch } from '../../shared/alerts';
 import { eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
 import { isAntigravityQuotaPool } from '../../shared/quotas';
 import { isRelayRoute, isRelayTerminalStatus, providerForRoute, type RelayTerminalStatus } from '../../shared/relay';
+import { isoFromMillis, isoTimestamp } from '../../shared/validation';
 import { json, object, RuntimeError, writeAtomically } from '../files';
 import { CorruptJsonStateError, readJsonState } from '../json-state';
 import { withFileLock } from '../locks';
@@ -60,8 +61,11 @@ function parseStoredAlerts(value: unknown): StoredAlerts | undefined {
   if (!state || !Array.isArray(state.history)) return;
   const history = state.history.filter(isAlertRecord).slice(0, historyLimit).map(sanitizedAlert);
   const lowQuotaCycles = Array.isArray(state.lowQuotaCycles) ? state.lowQuotaCycles.filter(isLowQuotaCycle).slice(0, lowQuotaCycleLimit) : [];
-  const settings = { ...defaults, ...parseAlertSettingsPatch(state.settings, false).patch };
-  const unknownSettings = Object.fromEntries(Object.entries(object(state.settings) ?? {}).filter(([key]) => !Object.hasOwn(defaults, key)));
+  const storedSettings = object(state.settings);
+  const snoozedUntil = isoTimestamp(storedSettings?.snoozedUntil);
+  const settings = { ...defaults, ...parseAlertSettingsPatch(storedSettings, false).patch, ...(snoozedUntil && { snoozedUntil }) };
+  const unknownSettings = Object.fromEntries(Object.entries(storedSettings ?? {})
+    .filter(([key]) => key !== 'snoozedUntil' && !Object.hasOwn(defaults, key)));
   return { settings, history, lowQuotaCycles, unknownSettings };
 }
 
@@ -164,9 +168,18 @@ export async function updateAlertSettings(update: unknown, home = agentDeckHome(
   });
 }
 
-export async function toggleAlertMute(home = agentDeckHome()): Promise<AlertSettings> {
+export async function toggleAlertSnooze(minutes?: unknown, home = agentDeckHome(), clock = Date.now): Promise<AlertSettings> {
+  if (minutes !== undefined && !isSnoozeMinutes(minutes)) throw new RuntimeError('Snooze duration must be a positive whole number of minutes.');
   return editAlerts(home, async state => {
-    state.settings.muted = !state.settings.muted;
+    const now = clock();
+    if (minutes !== undefined) {
+      const deadline = isoFromMillis(now + minutes * 60_000);
+      if (!deadline) throw new RuntimeError('Snooze duration exceeds the supported date range.');
+      state.settings.snoozedUntil = deadline;
+    } else {
+      if (!activeAlertSnooze(state.settings, now)) state.settings.muted = !state.settings.muted;
+      delete state.settings.snoozedUntil;
+    }
     return { value: state.settings, changed: true };
   });
 }

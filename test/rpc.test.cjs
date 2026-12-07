@@ -17,6 +17,12 @@ test('sidebar requests use a discriminator and validate payloads before dispatch
   }
   const settings = { type: 'alerts:saveSettings', settings: { sound: true, minimumDurationSeconds: 5, relayJob: false } };
   assert.deepEqual(parseWebviewMessage(settings), settings);
+  const snooze = { type: 'alerts:toggleSnooze' };
+  assert.deepEqual(parseWebviewMessage(snooze), snooze);
+  assert.deepEqual(parseWebviewMessage({ ...snooze, minutes: 30 }), { ...snooze, minutes: 30 });
+  for (const minutes of [0, -1, 0.5, '30', null, Infinity]) {
+    assert.equal(parseWebviewMessage({ ...snooze, minutes }), undefined);
+  }
 
   const dismiss = { type: 'live:dismissSession', provider: 'shell', sessionId: 'fleet:one', lastOccurredAt: '2026-12-01T10:00:00Z' };
   assert.deepEqual(parseWebviewMessage(dismiss), dismiss);

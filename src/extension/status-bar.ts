@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { activeAlertSnooze } from '../shared/alerts';
 import { PROVIDER_CATALOG } from '../shared/providers';
 import { displayedQuotaPercent, quotaPaceDetails, quotaPoolName, quotaSeriesKey, quotaWarning, quotaWindowName,
   resetWindow, summarizeQuotaWindows, type AccountQuotaCardSnapshot, type QuotaPercentMode, type QuotaRefreshResult,
@@ -40,7 +41,8 @@ export class StatusBarController implements vscode.Disposable {
   }
 
   updateActivity(activity: ActivityStatus): void {
-    if (activity.activeCount === this.activity.activeCount && activity.muted === this.activity.muted) return;
+    if (activity.activeCount === this.activity.activeCount && activity.muted === this.activity.muted &&
+        activity.snoozedUntil === this.activity.snoozedUntil) return;
     this.activity = activity;
     if (this.settings.show) this.renderQuota();
   }
@@ -87,15 +89,18 @@ export class StatusBarController implements vscode.Disposable {
     const direction = format === 'minimal' && labels.length ? `${percentMode === 'used' ? '↑' : '↓'} ` : '';
     const quotaLabel = labels.length ? direction + labels.join(' · ') : 'AgentDeck';
     const { activeCount, muted } = this.activity;
+    const snoozedUntil = activeAlertSnooze(this.activity, now);
     const liveLabel = activeCount ? ` · ● ${activeCount} live` : '';
-    this.item.text = `$(dashboard) ${quotaLabel}${liveLabel}${muted ? ' · $(bell-slash)' : ''}`;
+    this.item.text = `$(dashboard) ${quotaLabel}${liveLabel}${muted || snoozedUntil ? ' · $(bell-slash)' : ''}`;
     if (!tooltip.value) tooltip.appendMarkdown('No recent quota readings\n\n');
     const activityLabel = `${activeCount} active or waiting ${activeCount === 1 ? 'session' : 'sessions'}`;
-    tooltip.appendText(`${activityLabel}${muted ? ' · Alerts muted' : ''}`).appendMarkdown('\n\n');
+    const quiet = [muted ? 'Alerts muted' : '', snoozedUntil ? `Snoozed until ${new Date(snoozedUntil).toLocaleString()}` : ''];
+    tooltip.appendText([activityLabel, ...quiet.filter(Boolean)].join(' · ')).appendMarkdown('\n\n');
     const toggleLabel = percentMode === 'used' ? 'Show left instead' : 'Show used instead';
-    const muteLabel = muted ? 'Unmute alerts' : 'Mute alerts';
+    const muteLabel = snoozedUntil ? 'End snooze' : muted ? 'Unmute alerts' : 'Mute alerts';
     tooltip.appendMarkdown(`[${toggleLabel}](command:agentDeck.togglePercentMode) · ` +
       `[${muteLabel}](command:agentDeck.snoozeAlerts) · ` +
+      '[Snooze 30 min](command:agentDeck.snoozeAlerts?%5B30%5D) · ' +
       '[Open AgentDeck](command:agentDeck.open) · [Refresh quotas](command:agentDeck.refresh)');
     this.item.tooltip = tooltip;
   }

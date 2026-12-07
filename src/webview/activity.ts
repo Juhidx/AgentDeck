@@ -1,5 +1,5 @@
 import { isLiveProvider, PROVIDER_CATALOG, type LiveProvider } from '../shared/providers.js';
-import type { AlertEvent, AlertRecord, AlertSettings } from '../shared/alerts.js';
+import type { AlertEvent, AlertQuietSettings, AlertRecord, AlertSettings } from '../shared/alerts.js';
 import { relayJobLabel } from '../shared/relay.js';
 import type { LiveTreeNode } from '../shared/live-tree.js';
 import type { ActivityFeedbackScope, ActivityMessage, LiveRow, UiFeedback } from '../shared/rpc.js';
@@ -42,6 +42,8 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
   const settingsForm = element('alert-settings', HTMLFormElement);
   const saveButton = element('save-alerts', HTMLButtonElement);
   const feedback = element('alert-feedback', HTMLElement);
+  const alertQuickControl = element('alert-quick-control', HTMLSelectElement);
+  const alertQuickFeedback = element('alert-quick-feedback', HTMLElement);
   const titleSettings = element('title-settings', HTMLElement);
   const workerOrigins = { relay: 'MCP Relay', subagent: 'Subagent', swarm: 'Swarm' };
   const statusNames = {
@@ -371,6 +373,14 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     saveButton.disabled = saving || changedSettings.size === 0;
   }
 
+  function showAlertQuiet({ muted, snoozedUntil }: AlertQuietSettings) {
+    const time = snoozedUntil ? new Date(snoozedUntil).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
+    const placeholder = alertQuickControl.options[0];
+    const toggleOption = alertQuickControl.options[1];
+    if (placeholder) placeholder.textContent = time ? `Snoozed until ${time}` : muted ? 'Alerts muted' : 'Alerts';
+    if (toggleOption) toggleOption.textContent = time ? 'End snooze' : muted ? 'Unmute alerts' : 'Mute alerts';
+  }
+
   function updateLiveFilterButtons() {
     for (const button of liveFilter.querySelectorAll('button')) {
       button.setAttribute('aria-pressed', String(button.dataset.provider === state.liveFilter));
@@ -389,6 +399,15 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     renderLive();
   });
   titleSettings.addEventListener('click', () => postMessage({ type: 'live:titleSettings' }));
+  alertQuickControl.addEventListener('change', () => {
+    const selection = alertQuickControl.value;
+    if (!selection || alertQuickControl.disabled) return;
+    alertQuickControl.value = '';
+    alertQuickControl.disabled = true;
+    alertQuickFeedback.textContent = '';
+    postMessage(selection === 'toggle' ? { type: 'alerts:toggleSnooze' } :
+      { type: 'alerts:toggleSnooze', minutes: Number(selection) });
+  });
   historyFilter.addEventListener('change', () => {
     if (isAlertFilter(historyFilter.value)) state.selectAlertFilter(historyFilter.value);
     renderHistory();
@@ -450,6 +469,10 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
         saveButton.disabled = false;
         feedback.textContent = feedbackText(message);
         break;
+      case 'alerts:snooze':
+        alertQuickControl.disabled = false;
+        alertQuickFeedback.textContent = feedbackText(message);
+        break;
     }
   }
 
@@ -480,6 +503,12 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
           changedSettings.clear();
           showSettings(message.settings);
           feedback.textContent = 'Saved.';
+          break;
+        case 'alerts:quiet':
+          showAlertQuiet(message.settings);
+          break;
+        case 'alerts:snoozeSaved':
+          alertQuickControl.disabled = false;
           break;
         case 'ui:feedback':
           handleFeedback(message);

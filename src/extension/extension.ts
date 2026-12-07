@@ -152,11 +152,11 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     vscode.commands.registerCommand('agentDeck.refresh', async () => (await scheduler.refresh()).profiles.codex),
     vscode.commands.registerCommand('agentDeck.refreshAll', async () => quotaCards(await scheduler.refresh())),
     vscode.commands.registerCommand('agentDeck.togglePercentMode', () => settings.togglePercentMode()),
-    vscode.commands.registerCommand('agentDeck.snoozeAlerts', async () => {
+    vscode.commands.registerCommand('agentDeck.snoozeAlerts', async (minutes?: unknown) => {
       try {
-        return await dashboard.toggleAlertMute();
+        return await dashboard.toggleAlertSnooze(minutes);
       } catch {
-        if (!disposed) void vscode.window.showWarningMessage('AgentDeck could not update alert mute. Try again.');
+        if (!disposed) void vscode.window.showWarningMessage('AgentDeck could not change alert mute or snooze. Try again.');
       }
     }),
     vscode.commands.registerCommand('agentDeck.switchAccount', (target?: unknown) => accounts.switchAccount(target)),

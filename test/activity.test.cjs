@@ -58,12 +58,16 @@ test('status tracking sees agent activity and mute changes with the sidebar clos
   await clock.advance(5000);
   assert.deepEqual(statuses.at(-1), { activeCount: 1, muted: false });
   assert.deepEqual(messages, []);
-  await panel.toggleMute();
+  await panel.toggleSnooze();
   assert.deepEqual(statuses.at(-1), { activeCount: 1, muted: true });
 
   const finishedAt = new Date(clock.now()).toISOString();
   await storeEvent({ ...event, occurredAt: finishedAt, kind: 'agent.finished', sourceEvent: 'Stop' }, home);
   await clock.advance(5000);
+  assert.deepEqual(statuses.at(-1), { activeCount: 0, muted: true });
+  await panel.toggleSnooze(1);
+  assert.deepEqual(statuses.at(-1), { activeCount: 0, muted: true, snoozedUntil: new Date(clock.now() + 60_000).toISOString() });
+  await clock.advance(60_000);
   assert.deepEqual(statuses.at(-1), { activeCount: 0, muted: true });
   assert.deepEqual(messages, []);
   panel.trackStatus(undefined);
