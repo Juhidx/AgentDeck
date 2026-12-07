@@ -24,7 +24,7 @@ test('repository source tree satisfies all architectural boundaries, cycle check
 test('architecture analyzer detects layer violations, hot-path imports, cycles, and unreachable files', async t => {
   const root = await tempDirectory(t, 'agentdeck-arch-');
   await writeFiles(root, {
-    'src/shared/bad.ts': "import { readFile } from 'node:fs/promises';\nexport const x = readFile;\n",
+    'src/shared/bad.ts': "import { readFile } from 'node:fs/promises';\nimport { join } from 'path';\nexport const x = [readFile, join];\n",
     'src/runtime/cli.ts': [
       "import * as vscode from 'vscode';",
       "import { hook } from './hooks/sample';",
@@ -43,7 +43,8 @@ test('architecture analyzer detects layer violations, hot-path imports, cycles, 
   });
 
   const { violations } = analyzeArchitecture(root, ['src/extension/extension.ts', 'src/runtime/cli.ts']);
-  assert.ok(violations.some(v => v.includes('src/shared/bad.ts must stay pure')));
+  assert.ok(violations.some(v => v.includes('src/shared/bad.ts must stay pure') && v.includes('"node:fs/promises"')));
+  assert.ok(violations.some(v => v.includes('src/shared/bad.ts must stay pure') && v.includes('"path"')));
   assert.ok(violations.some(v => v.includes('src/runtime/cli.ts must stay independent of VS Code')));
   assert.ok(violations.some(v => v.includes('Hot-path: src/runtime/hooks/sample.ts')));
   assert.ok(violations.some(v => v.includes('src/extension/extension.ts must keep direct filesystem access in src/runtime')));

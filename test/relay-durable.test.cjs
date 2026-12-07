@@ -559,3 +559,31 @@ test('a detached Relay worker survives its caller and publishes the verified res
     await finished(stubbornRun);
   }
 });
+
+test('Relay binary resolution rejects UNC paths, sanitizes probe environments, and validates Antigravity cleanup IDs', async t => {
+  const { resolveRelayBinary } = require('../dist/runtime/relay/providers/executable');
+  const { AgyRelayAdapter } = require('../dist/runtime/relay/providers/agy');
+  const { withEnvOverrides } = require('./helpers/fixture.cjs');
+
+  let discoveredCalled = false;
+  if (process.platform === 'win32') {
+    withEnvOverrides(t, { AGY_BIN: '\\\\server\\share\\agy.exe' });
+    await assert.rejects(
+      resolveRelayBinary('AGY_BIN', async () => { discoveredCalled = true; return undefined; }),
+      /AGY_BIN must point to an executable Antigravity binary\./,
+    );
+    assert.equal(discoveredCalled, false);
+    withEnvOverrides(t, { AGY_BIN: undefined });
+    assert.equal(await resolveRelayBinary('AGY_BIN', async () => '\\\\server\\share\\agy.exe'), undefined);
+  } else {
+    withEnvOverrides(t, { AGY_BIN: 'relative/agy' });
+    await assert.rejects(
+      resolveRelayBinary('AGY_BIN', async () => undefined),
+      /AGY_BIN must point to an executable Antigravity binary\./,
+    );
+  }
+
+  const adapter = new AgyRelayAdapter();
+  await assert.rejects(adapter.cleanupRun('/unused', '..'), /Invalid Antigravity Relay job identifier\./);
+  await assert.rejects(adapter.cleanupRun('/unused', 'not-hex'), /Invalid Antigravity Relay job identifier\./);
+});

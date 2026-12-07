@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
+const { fixtureEnvironment, tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
 const { execFile } = require('node:child_process');
 const { chmod, mkdir, readdir, readFile, rm, symlink, utimes, writeFile } = require('node:fs/promises');
 const { createServer } = require('node:http');
@@ -283,7 +283,7 @@ test('CLI queries only the advertised loopback hub and caches normalized reading
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
-  const env = { ...process.env, ANTIGRAVITY_HOME: provider, AGENTDECK_HOME: join(root, 'agentdeck') };
+  const env = fixtureEnvironment(root, { ANTIGRAVITY_HOME: provider, AGENTDECK_HOME: join(root, 'agentdeck') });
   const collect = (...args) => run(process.execPath, [cli, 'quotas', 'antigravity', ...args], { env, timeout: 10_000 });
   assert.deepEqual(JSON.parse((await collect()).stdout), unavailable);
 
@@ -309,7 +309,7 @@ test('Antigravity CLI tracks concurrent accounts, keeps their last verified quot
   const provider = join(root, 'provider home');
   const home = join(root, 'agentdeck');
   const reset = new Date(Date.now() + 60 * 60_000).toISOString();
-  const env = { ...process.env, ANTIGRAVITY_HOME: provider, AGENTDECK_HOME: home, AGENTDECK_ANTIGRAVITY_CLI: '0' };
+  const env = fixtureEnvironment(root, { ANTIGRAVITY_HOME: provider, AGENTDECK_HOME: home, AGENTDECK_ANTIGRAVITY_CLI: '0' });
   const cliJson = async (...args) => JSON.parse((await run(process.execPath, [cli, ...args], { env, timeout: 10_000 })).stdout);
 
   const personal = await accountHub(t, provider, 'personal@example.test', 0.75, reset);

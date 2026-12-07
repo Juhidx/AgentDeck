@@ -36,8 +36,8 @@ async function main() {
     throw new Error('Pass the path to Code.exe with --code when running smoke tests on Windows.');
   }
   const fixture = await mkdtemp(join(tmpdir(), 'AgentDeck VS Code smoke '));
+  const env = fixtureEnvironment(fixture, { AGENTDECK_SMOKE_ROOT: fixture, AGENTDECK_SMOKE_SCENARIOS: selection.join(',') });
   try {
-    const env = fixtureEnvironment(fixture, { AGENTDECK_SMOKE_ROOT: fixture, AGENTDECK_SMOKE_SCENARIOS: selection.join(',') });
     const profile = join(fixture, 'profile');
     const extensions = join(fixture, 'extensions');
     const extension = join(fixture, 'extension');
@@ -53,6 +53,7 @@ async function main() {
     if (selection.includes('runtime')) await verifyRelayAfterHost(fixture, env.FLEET_DIR);
     console.log('AgentDeck smoke passed.');
   } finally {
+    if (selection.includes('runtime')) await releaseRelayAfterHost(fixture, env.FLEET_DIR).catch(() => undefined);
     if (values.keep) console.log(`Kept smoke fixtures at ${fixture}`);
     else {
       const location = relative(resolve(tmpdir()), resolve(fixture));
@@ -82,6 +83,20 @@ async function verifyRelayAfterHost(fixture, fleetDirectory) {
   assert.equal((await readFile(join(workspace, ...relayRunParts, jobId, 'stdout.log'), 'utf8')).trim(),
     'Relay finished after VS Code exited');
   console.log('AgentDeck verified that a silent Relay worker survived the VS Code host exit.');
+}
+
+async function releaseRelayAfterHost(fixture, fleetDirectory) {
+  const { FleetJobReader } = require('../dist/runtime/sources/fleet');
+  const workspace = join(fixture, 'extension host Relay fixture');
+  const marker = join(workspace, 'relay-after-host');
+  const jobId = await readFile(marker, 'utf8').catch(() => undefined);
+  await writeFile(join(workspace, 'release-after-vscode'), '', { flag: 'wx' }).catch(() => undefined);
+  const fleet = new FleetJobReader(fleetDirectory);
+  const filter = jobId && /^[a-f0-9]{16}$/.test(jobId) ? { workspace, jobId } : { workspace };
+  await eventually(async () => {
+    const jobs = await fleet.readRelayJobs(filter);
+    return jobs.every(job => Boolean(job.finishedAt));
+  }, { attempts: 100, interval: 50, message: 'Timed out releasing smoke Relay worker.' }).catch(() => undefined);
 }
 
 async function prepareFixtures(profile, env) {

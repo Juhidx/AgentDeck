@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { tempDirectory } = require('./helpers/fixture.cjs');
+const { fixtureEnvironment, tempDirectory } = require('./helpers/fixture.cjs');
 const { execFile, spawnSync } = require('node:child_process');
 const { access, mkdir, readdir, readFile, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
@@ -286,7 +286,7 @@ test('overlapping standalone Copilot refreshes issue one request across processe
     };
   `);
   const start = child => runAsync(process.execPath, ['--require', preload, cli, 'quotas', 'copilot', '--refresh'], {
-    env: { ...process.env, AGENTDECK_HOME: root, AGENTDECK_FIXTURE_CHILD: child, NODE_OPTIONS: '' },
+    env: fixtureEnvironment(root, { AGENTDECK_HOME: root, AGENTDECK_FIXTURE_CHILD: child }),
     timeout: 10_000,
   });
   const children = [start('first')];

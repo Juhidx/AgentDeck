@@ -12,14 +12,14 @@ const { routeAgentEvent, routeQuotaReset } = require('../dist/runtime/alerts/rou
 const { EditorFocusLease } = require('../dist/runtime/focus');
 const { handleDueQuotaReset, readQuotaResets, rememberQuotaResetReadings, rememberQuotaResets, resetCatchUpMs } = require('../dist/runtime/quota-resets');
 const { processDueQuotaResets, watchQuotaResets } = require('../dist/runtime/quota-reset-watcher');
-const { preloadLauncher, tempDirectory } = require('./helpers/fixture.cjs');
+const { fixtureEnvironment, preloadLauncher, tempDirectory } = require('./helpers/fixture.cjs');
 
 const cli = resolve(__dirname, '../dist/runtime/cli.js');
 const iso = value => new Date(value).toISOString();
 
 async function temporaryHomes(t) {
   const home = await tempDirectory(t, 'AgentDeck quota resets ');
-  const env = { ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'provider home') };
+  const env = fixtureEnvironment(home, { AGENTDECK_HOME: home, CODEX_HOME: join(home, 'provider home') });
   return { home, env };
 }
 

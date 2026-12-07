@@ -116,7 +116,7 @@ function checkBoundaries(from, edges, violations) {
     }
 
     if (from.startsWith('src/shared/')) {
-      if (specifier === 'vscode' || specifier.startsWith('node:') ||
+      if (specifier === 'vscode' || specifier.startsWith('node:') || isBuiltin(specifier) ||
           (target && (target.startsWith('src/runtime/') || target.startsWith('src/extension/')))) {
         violations.push(`Boundary: ${from} must stay pure (forbidden ${kind} dependency on "${specifier}").`);
       }

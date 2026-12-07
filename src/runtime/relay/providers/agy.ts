@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { relayJobIdentifier } from '../../../shared/events';
 import { maxRelayPromptBytes, type RelayModelOverrides } from '../../../shared/relay';
 import { recursiveCleanup } from '../../artifact-cleanup';
+import { sanitizedChildEnv } from '../../child-environment';
 import { executablePath, findExecutable, pathDirectories } from '../../executables';
 import { errorCode, object, RuntimeError } from '../../files';
 import { installedRuntime, launcherPath } from '../../install';
@@ -30,7 +31,7 @@ export class AgyRelayAdapter extends RelayProviderAdapter {
     const executable = await this.resolveBinary().catch(() => undefined);
     if (!executable) return false;
     return new Promise(resolve => {
-      execFile(executable, ['--version'], { timeout: 5000, windowsHide: true, maxBuffer: 1024 }, (error, output) => {
+      execFile(executable, ['--version'], { env: sanitizedChildEnv(), timeout: 5000, windowsHide: true, maxBuffer: 1024 }, (error, output) => {
         const match = /^(?:agy\s+)?(\d+)\.(\d+)\.(\d+)\s*$/i.exec(output);
         if (error || !match) return resolve(false);
         const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])];
@@ -52,6 +53,7 @@ export class AgyRelayAdapter extends RelayProviderAdapter {
   override completedAnswer(stdout: string): string | undefined { return stdout.trim() || undefined; }
 
   override async cleanupRun(_directory: string, jobId: string): Promise<void> {
+    if (!relayJobIdentifier(jobId)) throw new RuntimeError('Invalid Antigravity Relay job identifier.');
     try {
       const path = await jobDirectory(await canonicalDirectory(agentDeckHome()), [privateRuns, jobId], false);
       await rm(path, recursiveCleanup);
