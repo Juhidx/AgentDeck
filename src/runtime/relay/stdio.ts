@@ -1,6 +1,7 @@
 import { TextDecoder } from 'node:util';
 import { isRelayRoute, maxRelayPromptBytes, providerForRoute } from '../../shared/relay';
 import { object, RuntimeError } from '../files';
+import { activeAgyWorkspace, AgyWorkspaceReader } from './agy-read';
 import { RelayConsultSlots, RelayConsultTool } from './consult';
 import { activeCopilotNotifyJob, CopilotNotifyTool } from './copilot-notify';
 import { RelayStatusTool } from './status';
@@ -201,6 +202,11 @@ async function serveRelayTools(tools: RelayMcpTool[]): Promise<void> {
     process.stdout.off('error', stopTransport);
   }
   if (writeError) throw writeError;
+}
+
+export async function runAgyReadStdio(workspace: string): Promise<void> {
+  const root = await activeAgyWorkspace(workspace, process.env.AGENTDECK_RELAY_JOB_ID);
+  return serveRelayTools([new AgyWorkspaceReader(root)]);
 }
 
 function writeFrame(response: object): Promise<void> {

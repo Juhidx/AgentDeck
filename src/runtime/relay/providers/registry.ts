@@ -1,6 +1,7 @@
 import type { RelayProvider } from '../../../shared/relay';
 import { RuntimeError } from '../../files';
 import type { RelayProviderAdapter } from './adapter';
+import { AgyRelayAdapter } from './agy';
 import { ClaudeRelayAdapter } from './claude';
 import { CodexRelayAdapter } from './codex';
 import { CopilotRelayAdapter } from './copilot';
@@ -31,6 +32,7 @@ export class RelayAdapterRegistry {
 export const defaultRelayAdapters = new RelayAdapterRegistry([
   new CodexRelayAdapter(),
   new ClaudeRelayAdapter(),
+  new AgyRelayAdapter(),
   new CopilotRelayAdapter(),
   new KimiRelayAdapter(),
 ]);

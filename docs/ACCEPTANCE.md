@@ -137,7 +137,7 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   workspace and refusal of direct and linked reads and searches outside it.
   Keep `--disallow-temp-dir` in the adapter so the CLI's default permission
   for system temporary files does not extend the consultation's scope.
-- **Synchronous read-only consults**: Codex, Claude, and Copilot advertise
+- **Synchronous read-only consults**: Codex, Claude, Antigravity, and Copilot advertise
   `ask_{agent}` alongside the durable start tool, as does Kimi with explicit
   model credentials or an active supported sign-in. Verify that a consult waits
   for the redacted answer, and that stopping the wait leaves the job running
@@ -240,10 +240,8 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
     isolated CLI home and a Gemini-compatible fixture on loopback. It verifies
     one stdin turn, a native read by absolute path, the tool declarations sent
     to the model, and rejection of an unknown profile before any model request.
-    The startup event reports the CLI tool registry and cannot attest to the
-    custom agent's allowlist. The session settings tested during development
-    still allowed a read outside the requested workspace. The Antigravity Relay
-    route remains status-only pending verified workspace-scoped reads.
+    The startup event reports the CLI tool registry. Inspect model requests
+    to verify the selected profile's actual tools.
     Run the opt-in `test/native/agy-acp.test.cjs` with the same executable to
     evaluate ACP's approval boundary. On Windows with agy 1.5.25, the fixture
     observed one approval for an assigned file and then a native read outside
@@ -255,15 +253,20 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
     refused direct and linked reads of the named outside directory, and a
     wildcard deny refused every read, including the assigned file. A
     workspace allow alone and a hook that exited unsuccessfully both let
-    outside contents reach the loopback model. Keep the route status-only
-    until a usable read boundary holds through hook failure.
+    outside contents reach the loopback model. The installed Relay worker
+    uses a private home and its owned reader to avoid this native read path.
     The same fixture also checks a separate CLI home and a scratch profile
     with an authenticated, workspace-scoped reader. The model sees the
     reader and the CLI's task and resource tools. The reader returns the
     assigned file and refuses both direct and linked outside paths. The
-    private home keeps the global fixture server disconnected. This fixture
-    uses a synthetic Gemini key. Verify account continuity and ensure
-    resource tools reach only the owned server before migration.
+    private home keeps the global fixture server disconnected. The installed
+    worker exposes the same reader through the stable launcher. Verify that
+    resource tools cannot reach the global server or read a file URI through
+    the owned server. The worker test uses a synthetic Gemini key. On Windows,
+    a separate native `/usage` check with a fresh private home found four
+    quota windows using the existing sign-in without sending a model prompt.
+    Verify tool discovery and migration when Antigravity CLI 1.5.25 or newer
+    is available. If unavailable, keep existing Frenemy registrations.
   - **Antigravity SDK compatibility**. Install `google-antigravity==0.1.24`
     in a dedicated Python environment and set `AGENTDECK_TEST_AGY_SDK_PYTHON`
     to its absolute Python executable path. Run
@@ -271,8 +274,7 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
     model sees only the fixture's workspace reader. Verify an assigned file
     read, refusal of direct and linked outside paths, and rejection of the
     disabled built-in reader. The SDK test uses a synthetic Gemini API key.
-    The Antigravity CLI sign-in and existing quota route still need a scoped
-    transport before Relay can replace the Frenemy registration.
+    The native CLI worker is the transport used for existing-account Relay.
   - **Kimi native compatibility**. Set `AGENTDECK_TEST_KIMI` to an absolute Kimi Code executable path or an unpacked Kimi Code npm `dist/main.mjs` path. Run `npm run test:fast -- test/native/kimi-kap.test.cjs`. The probe uses an environment-configured fixture model on loopback. It checks request authentication, rejects missing profiles, verifies workspace-profile precedence, and checks that a private working directory keeps the consult profile while reading a project file by absolute path and returning a completed reply. It uses temporary homes and runs only when explicitly selected.
   - **Kimi detached consults**. Verify that the explicitly configured route
     sends prompts through private stdin and a bearer-authenticated loopback

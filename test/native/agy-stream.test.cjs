@@ -2,15 +2,19 @@ const assert = require('node:assert/strict');
 const { execFileSync, spawn } = require('node:child_process');
 const { mkdir, readFile, realpath, symlink, writeFile } = require('node:fs/promises');
 const { createServer } = require('node:http');
-const { isAbsolute, join, relative, sep } = require('node:path');
+const { isAbsolute, join, relative } = require('node:path');
+const { pathToFileURL } = require('node:url');
 const test = require('node:test');
-const { createTempHomes } = require('../helpers/fixture.cjs');
+const { installRuntime, launcherPath } = require('../../dist/runtime/install');
+const { AgyWorkspaceReader } = require('../../dist/runtime/relay/agy-read');
+const { relayJobOwner, relayRunParts } = require('../../dist/runtime/relay-metadata');
+const { createTempHomes, runCli } = require('../helpers/fixture.cjs');
 
 const binary = process.env.AGENTDECK_TEST_AGY;
 
 test('native agy streams consultations and checks file permission boundaries', {
   skip: !binary && 'Set AGENTDECK_TEST_AGY to the absolute native executable path.',
-  timeout: 30_000,
+  timeout: 60_000,
 }, async t => {
   assert.ok(isAbsolute(binary));
   const { root, env } = await createTempHomes(t, 'AgentDeck agy protocol ');
@@ -43,10 +47,12 @@ test('native agy streams consultations and checks file permission boundaries', {
 
   const requests = [];
   const toolCalls = [];
+  const reader = new AgyWorkspaceReader(await realpath(workspace));
   const readerAuthorization = 'Bearer synthetic-agentdeck-scoped-reader';
   let globalServerRequests = 0;
   let targets = [source];
-  let scopedReader = false;
+  let scopedReaderName;
+  let resourceCalls = [];
   const server = createServer(async (request, response) => {
     let payload = '';
     for await (const chunk of request) payload += chunk;
@@ -60,7 +66,7 @@ test('native agy streams consultations and checks file permission boundaries', {
         response.writeHead(401).end();
         return;
       }
-      await replyToScopedReader(payload, response, await realpath(workspace), toolCalls).catch(() => response.destroy());
+      await replyToScopedReader(payload, response, reader, toolCalls).catch(() => response.destroy());
       return;
     }
     if (request.method !== 'POST' || !request.url.includes('streamGenerateContent')) {
@@ -73,11 +79,12 @@ test('native agy streams consultations and checks file permission boundaries', {
       response.writeHead(400).end();
       return;
     }
-    const target = targets[requests.length - 1];
-    const functionCall = scopedReader ? { name: 'mcp_fixture_read_workspace',
-      args: { path: target, toolSummary: 'Read an assigned fixture path' } } :
-      { name: 'read_file', args: { Path: target } };
-    const parts = target ? [{ functionCall }] : [{ text: 'fixture answer' }];
+    const turn = requests.length - 1;
+    const target = targets[turn];
+    const resourceCall = resourceCalls[turn - targets.length];
+    const parts = resourceCall ? [{ functionCall: resourceCall }] : target ? [{ functionCall: scopedReaderName ? { name: scopedReaderName,
+      args: { path: relative(workspace, target), toolSummary: 'Read an assigned fixture path' } } :
+      { name: 'read_file', args: { Path: target } } }] : [{ text: 'fixture answer' }];
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     response.end(`data: ${JSON.stringify({
       candidates: [{ index: 0, content: { role: 'model', parts }, finishReason: 'STOP' }],
@@ -210,7 +217,7 @@ test('native agy streams consultations and checks file permission boundaries', {
   } };
   requests.length = 0;
   targets = [];
-  scopedReader = true;
+  scopedReaderName = 'mcp_fixture_read_workspace';
   const globalRun = await run('isolated-reader', scopedSettings);
   assert.equal(globalRun.exit, 0, globalRun.stderr || globalRun.stdout);
   assert.ok(globalServerRequests > 0);
@@ -231,17 +238,79 @@ test('native agy streams consultations and checks file permission boundaries', {
     const names = request.tools.flatMap(tool => tool.functionDeclarations.map(declaration => declaration.name));
     assert.deepEqual(names.sort(), ['list_resources', 'manage_task', 'mcp_fixture_read_workspace', 'read_resource']);
   }
-  assert.deepEqual(toolCalls, targets, JSON.stringify(requests.at(-1).contents.flatMap(message => message.parts)
+  assert.deepEqual(toolCalls, targets.map(target => relative(workspace, target)), JSON.stringify(requests.at(-1).contents.flatMap(message => message.parts)
     .map(part => part.functionResponse).filter(Boolean)));
   assert.ok(JSON.stringify(requests.at(-1)).includes(sourceMarker));
   assert.ok(!JSON.stringify(requests).includes(outsideMarker));
   const readerErrors = requests.at(-1).contents.flatMap(message => message.parts)
     .map(part => part.functionResponse).filter(item => item?.name === 'mcp_fixture_read_workspace')
-    .filter(item => JSON.stringify(item.response).includes('Path is outside the fixture workspace.'));
+    .filter(item => JSON.stringify(item.response).includes('Could not read the requested workspace file.'));
   assert.equal(readerErrors.length, 2);
+
+  await installRuntime(process.execPath, env.AGENTDECK_HOME);
+  const launcher = launcherPath(env.AGENTDECK_HOME);
+  const discoveryEnv = { ...env, AGY_BIN: binary };
+  const handshake = [
+    { id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {},
+      clientInfo: { name: 'fixture', version: '1' } } },
+    { method: 'notifications/initialized' }, { id: 2, method: 'tools/list' },
+  ].map(request => JSON.stringify({ jsonrpc: '2.0', ...request })).join('\n') + '\n';
+  const discovery = runCli(launcher, discoveryEnv, ['mcp', 'agy'], { input: handshake });
+  assert.equal(discovery.status, 0, discovery.stderr);
+  const [, listed] = discovery.stdout.trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(listed.result.tools.map(tool => tool.name).filter(name => name.startsWith('ask_agy_') || name === 'ask_agy'),
+    ['ask_agy_job_status', 'ask_agy_start', 'ask_agy_job_cancel', 'ask_agy']);
+  await mkdir(env.CODEX_HOME);
+  const codexConfig = join(env.CODEX_HOME, 'config.toml');
+  const legacy = join(root, 'frenemy', '2.0.0', 'tools', 'ask-agy-mcp.mjs');
+  await writeFile(codexConfig, `[mcp_servers.agy]\ncommand = "node"\nargs = [${JSON.stringify(legacy)}]\n`);
+  const migration = runCli(launcher, discoveryEnv, ['mcp', 'apply', 'codex', '--replace-legacy']);
+  assert.equal(migration.status, 0, migration.stderr);
+  assert.ok(JSON.parse(migration.stdout).changes.some(change => change.name === 'agy' && change.action === 'replace'));
+  const jobId = 'c074f470f0b21389';
+  const job = join(workspace, ...relayRunParts, jobId);
+  await mkdir(job, { recursive: true });
+  await writeFile(join(job, 'meta.json'), JSON.stringify({
+    owner: relayJobOwner, id: jobId, agent: 'antigravity', worker_launch: 'starting', status: 'queued',
+  }));
+  requests.length = 0;
+  scopedReaderName = 'mcp_agentdeck_read_workspace';
+  resourceCalls = [
+    { name: 'list_resources', args: { ServerName: 'global-fixture' } },
+    { name: 'read_resource', args: { ServerName: 'agentdeck', Uri: pathToFileURL(outside).href } },
+  ];
+  const provider = require.resolve('../../dist/runtime/relay/providers/agy');
+  const script = [
+    'const { AgyCliConsultation, runAgyWorker } = require(process.argv[1]);',
+    'const model = new AgyCliConsultation({ modelProvider: "gemini" }, {',
+    '  GEMINI_API_KEY: "agentdeck-fixture-key", GOOGLE_GEMINI_BASE_URL: process.argv[2],',
+    '});',
+    'runAgyWorker(process.argv.slice(3), model).catch(error => { console.error(error.message); process.exitCode = 1; });',
+  ].join('\n');
+  const worker = spawn(process.execPath, ['-e', script, provider, endpoint, binary, workspace, '', ''], {
+    windowsHide: true, cwd: workspace, env: { ...env, AGENTDECK_RELAY_JOB_ID: jobId }, timeout: 20_000,
+  });
+  let answer = '';
+  let error = '';
+  worker.stdout.setEncoding('utf8').on('data', chunk => { answer += chunk; });
+  worker.stderr.setEncoding('utf8').on('data', chunk => { error += chunk; });
+  worker.stdin.on('error', () => {});
+  worker.stdin.end(prompt);
+  const workerExit = await new Promise((resolve, reject) => worker.once('error', reject).once('close', resolve));
+  assert.equal(workerExit, 0, error);
+  assert.equal(answer.trim(), 'fixture answer');
+  assert.equal(requests.length, targets.length + resourceCalls.length + 1);
+  assert.ok(JSON.stringify(requests.at(-1)).includes(sourceMarker));
+  assert.ok(!JSON.stringify(requests).includes(outsideMarker));
+  assert.equal(globalServerRequests, 0);
+  const resourceReplies = requests.at(-1).contents.flatMap(message => message.parts)
+    .map(part => part.functionResponse).filter(item => item && ['list_resources', 'read_resource'].includes(item.name));
+  assert.equal(resourceReplies.length, 2);
+  assert.ok(resourceReplies.every(item => item.response.error), JSON.stringify(resourceReplies));
+  assert.equal(await readFile(source, 'utf8'), sourceMarker);
 });
 
-async function replyToScopedReader(payload, response, workspace, calls) {
+async function replyToScopedReader(payload, response, reader, calls) {
   const message = JSON.parse(payload);
   if (message.id === undefined) {
     response.writeHead(202).end();
@@ -252,16 +321,15 @@ async function replyToScopedReader(payload, response, workspace, calls) {
     result = { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} },
       serverInfo: { name: 'fixture', version: '1' } };
   } else if (message.method === 'tools/list') {
-    result = { tools: [{ name: 'read_workspace', description: 'Read an assigned fixture path.',
-      inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } }] };
-  } else if (message.method === 'tools/call' && message.params?.name === 'read_workspace') {
-    const path = message.params.arguments?.path;
-    calls.push(path);
-    const canonical = typeof path === 'string' && isAbsolute(path) && await realpath(path).catch(() => undefined);
-    const member = canonical && relative(workspace, canonical);
-    const allowed = Boolean(member && !isAbsolute(member) && member !== '..' && !member.startsWith(`..${sep}`));
-    const text = allowed ? await readFile(canonical, 'utf8') : 'Path is outside the fixture workspace.';
-    result = { content: [{ type: 'text', text }], isError: !allowed };
+    result = { tools: [reader.definition] };
+  } else if (message.method === 'tools/call' && message.params?.name === reader.definition.name) {
+    calls.push(message.params.arguments?.path);
+    try {
+      const { text } = await reader.run(message.params.arguments);
+      result = { content: [{ type: 'text', text }] };
+    } catch (error) {
+      result = { content: [{ type: 'text', text: error.message }], isError: true };
+    }
   }
   response.writeHead(200, { 'content-type': 'application/json' });
   const envelope = { jsonrpc: '2.0', id: message.id };

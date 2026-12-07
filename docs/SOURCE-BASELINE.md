@@ -109,8 +109,8 @@ Windows, agy 1.5.25 sent the contents of an outside file to the model after
 the client approved a different, assigned file once. The outside read did
 not produce a second permission request or a client filesystem callback,
 even with strict review, an explicit read-ask rule, plan mode, and the
-terminal sandbox. Relay keeps this route status-only while the workspace
-read boundary is unverified.
+terminal sandbox. Relay uses a private native CLI session and an owned
+workspace reader for this route.
 [Antigravity ACP reference](https://antigravity.google/docs/ide/extensions/acp/)
 
 In Windows agy 1.5.25 stream JSON, a workspace allow rule let the model read
@@ -120,8 +120,8 @@ assigned file, even when the scope hook returned `auto_approve`. A healthy
 `PreToolUse` hook blocked both outside paths and allowed the assigned file.
 When the same registered hook exited with an error, the CLI returned the
 outside contents to the loopback model. These cases use fixture files and
-synthetic authentication. The CLI route still needs a read boundary that
-holds when the hook fails.
+synthetic authentication. The Relay profile omits the native reader and
+the private home excludes the saved hook.
 [Antigravity CLI permissions](https://antigravity.google/docs/permissions/#cli-fine-grained-permissions)
 [Antigravity hook behavior](https://antigravity.google/docs/build-plugins/#lifecycle-hooks)
 
@@ -134,8 +134,8 @@ fixture's workspace check runs inside the registered reader. The SDK's own
 directories. The SDK wheel adds Python and its bundled `localharness`.
 Google documents Gemini API keys, Vertex credentials, and offline models
 for SDK authentication. The fixture used a synthetic Gemini API key.
-Native Antigravity CLI sign-in and quota compatibility remain open, so the
-SDK fixture is development-only and Relay preserves the Frenemy route.
+Relay uses the native CLI for existing-account authentication. The SDK
+fixture remains a development comparison.
 [Antigravity SDK tools](https://antigravity.google/docs/sdk/tools/)
 
 A separate native CLI profile in a scratch directory connects to an
@@ -144,11 +144,11 @@ home, the built-in file reader stays out of the model's tool list. The
 fixture reader returns the assigned file and refuses direct and linked
 reads outside the canonical workspace. No request reaches a global server
 that the same profile connects to when using the ordinary fixture home.
-The CLI also exposes task and MCP resource tools. The probe verifies the
-scoped read transport with synthetic Gemini authentication. Isolating the
-native account session and confirming
-that the resource tools stay confined to the owned server remain required
-before replacing the Frenemy route.
+The installed Relay worker uses the same workspace reader over stdio. Its
+resource tools could neither reach the global server nor read a file URI.
+The native worker fixture uses synthetic Gemini authentication. A separate
+Windows CLI `/usage` run found four quota windows from a fresh private home
+using the existing sign-in, without sending a model prompt.
 [Antigravity CLI MCP configuration](https://antigravity.google/docs/mcp/#global-and-workspace-server-configs)
 [Antigravity SDK policies](https://antigravity.google/docs/sdk/policies/)
 [Antigravity SDK authentication](https://antigravity.google/docs/sdk/authentication/)

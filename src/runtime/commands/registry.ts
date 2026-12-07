@@ -58,6 +58,15 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
     const { runCopilotNotifyStdio } = require('../relay/stdio') as typeof import('../relay/stdio');
     return runCopilotNotifyStdio(options[0]);
   }],
+  ['relay-agy-read', async options => {
+    if (options.length !== 1 || !options[0]) return false;
+    const { runAgyReadStdio } = require('../relay/stdio') as typeof import('../relay/stdio');
+    return runAgyReadStdio(options[0]);
+  }],
+  ['relay-agy-worker', async options => {
+    const { runAgyWorker } = require('../relay/providers/agy') as typeof import('../relay/providers/agy');
+    await runAgyWorker(options);
+  }],
   ['relay-kimi-worker', async options => {
     const { runKimiWorker } = require('../relay/providers/kimi') as typeof import('../relay/providers/kimi');
     await runKimiWorker(options);

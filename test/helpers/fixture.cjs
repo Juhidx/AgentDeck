@@ -24,7 +24,7 @@ function fixtureEnvironment(root, overrides = {}) {
   }
   const clean = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !fixtureFlags.test(key) && !overridesByName.has(key.toUpperCase())));
-  return { ...clean, ...Object.fromEntries(overridesByName.values()) };
+  return { ...clean, AGY_BIN: join(root, 'unavailable-standalone-agy'), ...Object.fromEntries(overridesByName.values()) };
 }
 
 async function tempDirectory(t, prefix) {

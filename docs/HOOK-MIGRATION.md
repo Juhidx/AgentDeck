@@ -438,6 +438,16 @@ activity because this hook feed carries session events. Live shows a masked
 initial when the Cursor hook supplies a signed-in email. Only that mask is
 stored in the session projection. [Cursor hook reference](https://cursor.com/docs/hooks).
 
+## Antigravity Relay consultations
+
+Antigravity CLI 1.5.25 or newer enables `ask_agy` and `ask_agy_start`.
+Set `AGY_BIN` if the CLI is outside the standard install locations or `PATH`.
+Relay starts the CLI with a private home and uses the CLI's existing OS
+sign-in. It sends prompts through stdin and supplies one read-only tool for
+exact workspace-relative UTF-8 files up to 32 KiB. Links and paths outside
+the requested workspace are refused. Keep the AgentDeck runtime home
+outside the requested workspace and outside Git worktrees.
+
 ## Kimi Code hooks
 
 ```text
