@@ -5,14 +5,32 @@ import { executablePath, findExecutable, pathDirectories } from '../../executabl
 import { object, RuntimeError } from '../../files';
 import { installedRuntime } from '../../install';
 import { RelayProviderAdapter } from './adapter';
+import { claudeEfforts, claudeStageSandbox, cleanupClaudeStageSandbox, prepareClaudeStage } from './claude-stage';
 import { resolveRelayBinary } from './executable';
 
 /** Keeps Claude's consult route restricted to local file-reading tools. */
 export class ClaudeRelayAdapter extends RelayProviderAdapter {
   readonly provider = 'claude';
-  readonly reasoningEfforts = ['low', 'medium', 'high', 'max'] as const;
+  readonly reasoningEfforts = claudeEfforts;
 
-  constructor(private readonly resolveCommand = resolveClaudeCommand) { super(); }
+  constructor(private readonly resolveCommand = resolveClaudeCommand,
+    private readonly resolveSandbox = claudeStageSandbox) { super(); }
+
+  override async supportsWrite(): Promise<boolean> {
+    return process.platform === 'win32' && Boolean(await this.resolveSandbox()) &&
+      Boolean(await this.resolveCommand().catch(() => undefined));
+  }
+
+  override async prepareWrite(overrides: RelayModelOverrides, workspace: string) {
+    const sandbox = process.platform === 'win32' && await this.resolveSandbox();
+    const claude = await this.resolveCommand();
+    if (!sandbox || !claude) throw new RuntimeError('Claude staged writes require the Claude Code CLI and a compatible Codex Windows sandbox.');
+    return prepareClaudeStage(claude, sandbox, workspace, this.validateOverrides(overrides));
+  }
+
+  override async cleanupRun(directory: string): Promise<void> {
+    await cleanupClaudeStageSandbox(directory);
+  }
 
   protected async prepareRead({ model, reasoningEffort }: RelayModelOverrides) {
     const command = await this.resolveCommand();

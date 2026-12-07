@@ -91,10 +91,14 @@ settings can disable managed hooks. On Windows, Claude Code documents
 `C:\Program Files\ClaudeCode\` and `SOFTWARE\Policies\ClaudeCode` in HKLM and
 HKCU as endpoint-managed sources. Eligible OAuth sessions and directly
 configured API keys can receive server policy that is cached for startup.
-The loopback fixture covers saved user, project, and local settings. Staged
-writes stay unavailable until AgentDeck can enforce the launch's write
-boundary independently of managed policy. The Windows Job Object provides
-process-tree containment and cancellation. Claude Code documents its Bash
+The loopback fixture covers saved user, project, and local settings. On
+Windows, the staged adapter runs the whole Claude process inside the
+installed Codex CLI's unelevated filesystem sandbox. This provides a
+write boundary for descendants independently of Claude's settings. The
+Windows Job Object still contains the process tree for cancellation. The
+native fixture verifies writes to the staged copy and denial for the
+original and an outside temp file from a simulated managed hook process.
+The fixture uses isolated configuration. Claude Code documents its Bash
 sandbox for macOS, Linux, and WSL2. Its file tools and command hooks run
 outside that sandbox.
 [Claude Code sandbox coverage](https://code.claude.com/docs/en/sandboxing#what-runs-outside-the-sandbox)

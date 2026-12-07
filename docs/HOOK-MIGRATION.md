@@ -438,6 +438,14 @@ activity because this hook feed carries session events. Live shows a masked
 initial when the Cursor hook supplies a signed-in email. Only that mask is
 stored in the session projection. [Cursor hook reference](https://cursor.com/docs/hooks).
 
+## Claude Code Relay staged writes
+
+On Windows, `ask_claude_write_start` and `ask_claude_write` require Claude
+Code and a Codex CLI with the native Windows sandbox. Use `CLAUDE_BIN` and
+`CODEX_BIN` to point to alternate executables. The sandbox wraps Claude
+and its descendants while the Job Object supervises the job. Keep the
+changes in staging until they are explicitly reviewed and applied.
+
 ## Antigravity Relay consultations
 
 Antigravity CLI 1.5.25 or newer enables `ask_agy` and `ask_agy_start`.

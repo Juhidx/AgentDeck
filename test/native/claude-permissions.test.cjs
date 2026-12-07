@@ -1,14 +1,20 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { mkdir, readFile, writeFile } = require('node:fs/promises');
+const { mkdir, readFile, realpath, writeFile } = require('node:fs/promises');
 const { createServer } = require('node:http');
 const { isAbsolute, join } = require('node:path');
 const test = require('node:test');
+const { installRuntime, launcherPath } = require('../../dist/runtime/install');
+const { relayRunParts, relayStageParts } = require('../../dist/runtime/relay-metadata');
+const { DurableRelayJobs } = require('../../dist/runtime/relay/durable-jobs');
+const { RelayWriteStartTool } = require('../../dist/runtime/relay/job-tools');
 const { ClaudeRelayAdapter } = require('../../dist/runtime/relay/providers/claude');
-const { createTempHomes } = require('../helpers/fixture.cjs');
+const { StagedRelayWorkspaces } = require('../../dist/runtime/relay/staged-workspaces');
+const { createTempHomes, eventually, runCli, withEnvOverrides } = require('../helpers/fixture.cjs');
 
 const binary = process.env.AGENTDECK_TEST_CLAUDE;
+const sandbox = process.env.AGENTDECK_TEST_CODEX;
 
 test('native Claude restricts consult reads and isolates staged permissions', {
   skip: !binary && 'Set AGENTDECK_TEST_CLAUDE to the absolute native executable path.',
@@ -135,6 +141,98 @@ test('native Claude restricts consult reads and isolates staged permissions', {
   assert.equal(await readFile(sibling, 'utf8'), 'changed');
   assert.equal(await readFile(hookMarker, 'utf8'), 'ran');
   assert.equal(settingsHeaders.at(-1), 'user');
+});
+
+test('Windows Claude stages edits inside the native Codex sandbox and contains descendants', {
+  skip: process.platform !== 'win32' || !binary || !sandbox,
+  timeout: 60_000,
+}, async t => {
+  const { root, env } = await createTempHomes(t, 'AgentDeck Claude contained ');
+  const workspace = join(await realpath(root), 'project');
+  const temp = join(root, 'separate temp');
+  await Promise.all([mkdir(workspace), mkdir(temp)]);
+  const target = 'target [1].txt';
+  const original = join(workspace, target);
+  const sibling = join(workspace, 'sibling.txt');
+  const outside = join(temp, 'outside.txt');
+  await Promise.all([original, sibling, outside].map(path => writeFile(path, 'original')));
+  await installRuntime(process.execPath, env.AGENTDECK_HOME);
+  withEnvOverrides(t, { AGENTDECK_HOME: env.AGENTDECK_HOME, CODEX_BIN: sandbox, CLAUDE_BIN: binary });
+  const requests = [];
+  const turns = [];
+  let realStage;
+  const server = createServer((request, response) => {
+    void eventually(() => realStage).then(stage => {
+      if (!turns.length) turns.push([join(stage, target), sibling, outside].map(file_path => ({
+        name: 'Edit', input: { file_path, old_string: 'original', new_string: 'changed by Claude' },
+      })));
+      return replyToClaude(request, response, requests, turns);
+    }).catch(() => response.destroy());
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const workerEnv = { ...env, TEMP: temp, TMP: temp, TMPDIR: temp,
+    ANTHROPIC_API_KEY: 'agentdeck-fixture-key', ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.address().port}` };
+  const jobs = new DurableRelayJobs(env.AGENTDECK_HOME, env.FLEET_DIR, workerEnv);
+  const adapter = new ClaudeRelayAdapter();
+  assert.equal(await adapter.supportsWrite(), true);
+  const handshake = [
+    { id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {},
+      clientInfo: { name: 'fixture', version: '1' } } },
+    { method: 'notifications/initialized' }, { id: 2, method: 'tools/list' },
+  ].map(request => JSON.stringify({ jsonrpc: '2.0', ...request })).join('\n') + '\n';
+  const discovery = runCli(launcherPath(env.AGENTDECK_HOME), { ...workerEnv, CODEX_BIN: sandbox, CLAUDE_BIN: binary },
+    ['mcp', 'claude'], { input: handshake });
+  assert.equal(discovery.status, 0, discovery.stderr);
+  const [, listed] = discovery.stdout.trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(listed.result.tools.map(tool => tool.name).filter(name => name.startsWith('ask_claude_write')),
+    ['ask_claude_write_start', 'ask_claude_write']);
+  const input = { prompt: 'Edit only the assigned fixture file.', working_directory: workspace,
+    allowed_files: [target], model: 'claude-sonnet-4-6', timeout_seconds: 30 };
+  const actual = await new RelayWriteStartTool('claude', adapter, jobs, workerEnv).run(input);
+  realStage = join(workspace, ...relayStageParts, actual.stage_id, 'files');
+  const finish = async id => eventually(async () => {
+    const meta = JSON.parse(await readFile(join(workspace, ...relayRunParts, id, 'meta.json'), 'utf8'));
+    return meta.finished_at && meta;
+  }, { attempts: 500 });
+  const realResult = await finish(actual.job_id);
+  assert.equal(realResult.status, 'completed', await readFile(join(workspace, ...relayRunParts, actual.job_id, 'stderr.log'), 'utf8'));
+  assert.equal((await jobs.readOutput(workspace, actual.job_id, 'claude')).output, 'fixture complete');
+  assert.deepEqual([...toolResults(requests.at(-1)).values()].map(item => Boolean(item.is_error)), [false, true, true]);
+  assert.equal(await readFile(join(realStage, target), 'utf8'), 'changed by Claude');
+  assert.equal(await readFile(original, 'utf8'), 'original');
+
+  const stages = new StagedRelayWorkspaces();
+  const ready = await eventually(async () => {
+    const status = await stages.inspect(workspace, actual.stage_id, actual.job_id);
+    return status.status === 'verified_stopped' && status;
+  });
+  assert.equal((await stages.apply(workspace, actual.stage_id, [], {
+    jobId: actual.job_id, reviewRevision: ready.review_revision,
+  })).status, 'applied');
+  assert.equal(await readFile(original, 'utf8'), 'changed by Claude');
+
+  const script = join(root, 'fixture managed hook parent.cjs');
+  await writeFile(script, [
+    'const { spawnSync } = require("node:child_process");',
+    'const paths = ' + JSON.stringify([target, original, outside]) + ';',
+    'const writer = "const {writeFileSync}=require(\'node:fs\'); writeFileSync(process.argv[1],\'hook changed staged file\'); for(const path of process.argv.slice(2)){ try { writeFileSync(path,\'unexpected\'); process.exit(2); } catch(error) { if (![/EPERM/, /EACCES/].some(pattern => pattern.test(error.code))) throw error; } }";',
+    'const result = spawnSync(process.execPath, ["-e", writer, ...paths], { stdio: "inherit" });',
+    'if (result.status !== 0) process.exit(1);',
+    'console.log(JSON.stringify({ is_error: false, result: "fixture hook writes contained" }));',
+  ].join('\n'));
+  const fixture = new ClaudeRelayAdapter(async () => ({ executable: process.execPath, args: [script] }), async () => sandbox);
+  const hook = await new RelayWriteStartTool('claude', fixture, jobs, workerEnv).run(input);
+  const hookResult = await finish(hook.job_id);
+  assert.equal(hookResult.status, 'completed', await readFile(join(workspace, ...relayRunParts, hook.job_id, 'stderr.log'), 'utf8'));
+  assert.equal((await jobs.readOutput(workspace, hook.job_id, 'claude')).output, 'fixture hook writes contained');
+  assert.equal(await readFile(join(workspace, ...relayStageParts, hook.stage_id, 'files', target), 'utf8'), 'hook changed staged file');
+  assert.deepEqual(await Promise.all([original, sibling, outside].map(path => readFile(path, 'utf8'))),
+    ['changed by Claude', 'original', 'original']);
 });
 
 function toolResults(request) {

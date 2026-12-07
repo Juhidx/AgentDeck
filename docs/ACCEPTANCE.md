@@ -126,8 +126,15 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   `Write` calls, refuse unassigned files including a nested same-name file,
   and leave saved user, project, and local rules and hooks inactive. The
   control run confirms the fixture's saved user rule and hook work when enabled.
-  Claude staged writes remain pending an independent write boundary for
-  launches subject to managed configuration.
+- **Claude staged writes**: Windows advertises `ask_claude_write_start`
+  and `ask_claude_write` when Claude Code and a compatible Codex Windows
+  sandbox are installed. Run `test/native/claude-permissions.test.cjs` with
+  both `AGENTDECK_TEST_CLAUDE` and `AGENTDECK_TEST_CODEX` set. Verify that
+  the real Claude CLI edits the assigned staged copy and refuses unassigned
+  files. A separate descendant fixture simulates a managed hook: it can
+  write inside the stage while the OS sandbox refuses writes to the original
+  and system temporary workspace. Confirm that only reviewed apply updates
+  the original. The test uses isolated homes and the loopback model.
 - **Copilot read-only adapter**: Verify framed stdin, the byte limit including
   the consult guard, the read-tool allowlist, native Windows npm discovery,
   cancellation, and redacted results. An empty answer fails the job.

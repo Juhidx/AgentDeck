@@ -136,7 +136,8 @@ test('stage tool handlers validate scope and refuse worker mutations before reac
 });
 
 test('the installed launcher negotiates stdio and advertises the status tool for each Relay route', async t => {
-  const { env } = await createTempHomes(t, 'AgentDeck Relay launcher ');
+  const { root, env } = await createTempHomes(t, 'AgentDeck Relay launcher ');
+  env.CODEX_BIN = join(root, 'unavailable-codex-sandbox');
   await installRuntime(process.execPath, env.AGENTDECK_HOME);
   const launcher = launcherPath(env.AGENTDECK_HOME);
   const status = runCli(launcher, env, ['relay', 'status', 'kimi'], { cwd: env.USERPROFILE });

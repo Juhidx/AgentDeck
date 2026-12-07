@@ -430,7 +430,7 @@ export interface AnalyticsUtcHourIndexV1 {
 | `agentdeck accounts sign-in codex [--label <label>]` | `[DONE]` | Add a saved account through the installed Codex CLI and local browser. Cancel with Ctrl+C. |
 | `agentdeck accounts diagnostics` | `[DONE]` | Report credential storage compatibility and Windows vault placement as redacted JSON. |
 | `agentdeck analytics <summary\|daily\|monthly\|sessions\|projects\|insights\|compare\|export\|pricing\|config\|inventory\|rebuild\|clear> [...]` | `[NEW]` | Full standalone Deep Usage Analytics CLI usable with VS Code closed (aligned tables or `--json`, local SVG/Markdown/CSV/JSON export). |
-| Internal launcher routes: `hook <provider> <event>`, `mcp <agent>`, `relay-run`, `relay-copilot-notify`, `relay-kimi-worker`, `deliver-alert <id>`, `watch-quota-resets` | `[EXTEND]` | Used for hooks, MCP hosts, Relay runners and provider workers, and alert delivery. |
+| Internal launcher routes: `hook <provider> <event>`, `mcp <agent>`, `relay-run`, `relay-agy-worker`, `relay-agy-read`, `relay-claude-worker`, `relay-copilot-notify`, `relay-kimi-worker`, `deliver-alert <id>`, `watch-quota-resets` | `[EXTEND]` | Used for hooks, MCP hosts, Relay runners and provider workers, and alert delivery. |
 
 After a committed Codex switch or restore, **Manual** mode can write restart
 guidance to CLI stderr or offer a VS Code action. **Auto** mode uses the

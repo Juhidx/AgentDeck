@@ -157,7 +157,7 @@ export async function runRelayStdio(route: string | undefined, adapters = defaul
     const slots = new RelayConsultSlots();
     const start = new RelayStartTool(route, adapter, jobs);
     tools.push(start, new RelayCancelTool(route, provider, jobs), new RelayConsultTool(route, start, status, undefined, 'read', slots));
-    if (adapter.prepareWrite && supervisor.supportsStagedWrites) {
+    if (adapter.prepareWrite && supervisor.supportsStagedWrites && await adapter.supportsWrite?.() !== false) {
       const write = new RelayWriteStartTool(route, adapter, jobs);
       tools.push(write, new RelayConsultTool(route, write, status, undefined, 'write', slots));
     }

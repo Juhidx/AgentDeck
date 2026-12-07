@@ -67,6 +67,10 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
     const { runAgyWorker } = require('../relay/providers/agy') as typeof import('../relay/providers/agy');
     await runAgyWorker(options);
   }],
+  ['relay-claude-worker', async options => {
+    const { runClaudeStagedWorker } = require('../relay/providers/claude-stage') as typeof import('../relay/providers/claude-stage');
+    await runClaudeStagedWorker(options);
+  }],
   ['relay-kimi-worker', async options => {
     const { runKimiWorker } = require('../relay/providers/kimi') as typeof import('../relay/providers/kimi');
     await runKimiWorker(options);

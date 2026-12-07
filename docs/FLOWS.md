@@ -369,14 +369,16 @@ lists stages in one workspace or reviews one by `stage_id`.
 apply, abandon, or recover through these tools. Apply refuses a contended
 stage lock immediately so a later lock release does not trigger a write.
 
-On Windows, `ask_codex_write_start` and the configured `ask_kimi_write_start`
-validate `allowed_files` and create the stage within the durable submission
-lock. Both return `job_id` and `stage_id`. Codex starts in the stage with its
+On Windows, Codex, Claude, and Kimi staged write starts validate
+`allowed_files` and create the stage within the durable submission lock.
+Each returns `job_id` and `stage_id`. Codex starts in the stage with its
 workspace-write sandbox and approval escalation disabled. Kimi runs from a
 private directory and AgentDeck checks each requested file operation against
-the stage manifest. Review and apply remain separate operations.
+the stage manifest. Claude runs in the stage under the Codex CLI's native
+Windows sandbox. Review and apply remain separate operations.
 
-The synchronous `ask_codex_write` and `ask_kimi_write` use the same durable start. Each waits
+The synchronous `ask_codex_write`, `ask_claude_write`, and `ask_kimi_write`
+use the same durable start. Each waits
 for a terminal status and returns the job and stage IDs with the available
 answer. A caller timeout or cancellation ends the wait, while the detached
 runner continues. Read and write calls share the per-server waiting limit.
