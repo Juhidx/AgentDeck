@@ -94,13 +94,16 @@ export class StatusBarController implements vscode.Disposable {
     this.item.text = `$(dashboard) ${quotaLabel}${liveLabel}${muted || snoozedUntil ? ' · $(bell-slash)' : ''}`;
     if (!tooltip.value) tooltip.appendMarkdown('No recent quota readings\n\n');
     const activityLabel = `${activeCount} active or waiting ${activeCount === 1 ? 'session' : 'sessions'}`;
-    const quiet = [muted ? 'Alerts muted' : '', snoozedUntil ? `Snoozed until ${new Date(snoozedUntil).toLocaleString()}` : ''];
+    const snoozeLabel = snoozedUntil === 'indefinite' ? 'Snoozed until resumed' :
+      snoozedUntil ? `Snoozed until ${new Date(snoozedUntil).toLocaleString()}` : '';
+    const quiet = [muted ? 'Alerts muted' : '', snoozeLabel];
     tooltip.appendText([activityLabel, ...quiet.filter(Boolean)].join(' · ')).appendMarkdown('\n\n');
     const toggleLabel = percentMode === 'used' ? 'Show left instead' : 'Show used instead';
     const muteLabel = snoozedUntil ? 'End snooze' : muted ? 'Unmute alerts' : 'Mute alerts';
     tooltip.appendMarkdown(`[${toggleLabel}](command:agentDeck.togglePercentMode) · ` +
       `[${muteLabel}](command:agentDeck.snoozeAlerts) · ` +
       '[Snooze 30 min](command:agentDeck.snoozeAlerts?%5B30%5D) · ' +
+      '[Snooze until resumed](command:agentDeck.snoozeAlerts?%5B%22indefinite%22%5D) · ' +
       '[Open AgentDeck](command:agentDeck.open) · [Refresh quotas](command:agentDeck.refresh)');
     this.item.tooltip = tooltip;
   }

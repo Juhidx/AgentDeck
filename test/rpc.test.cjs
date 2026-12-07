@@ -20,6 +20,9 @@ test('sidebar requests use a discriminator and validate payloads before dispatch
   const snooze = { type: 'alerts:toggleSnooze' };
   assert.deepEqual(parseWebviewMessage(snooze), snooze);
   assert.deepEqual(parseWebviewMessage({ ...snooze, minutes: 30 }), { ...snooze, minutes: 30 });
+  assert.deepEqual(parseWebviewMessage({ ...snooze, indefinite: true }), { ...snooze, indefinite: true });
+  assert.equal(parseWebviewMessage({ ...snooze, indefinite: true, minutes: 30 }), undefined);
+  assert.equal(parseWebviewMessage({ ...snooze, indefinite: 'true' }), undefined);
   for (const minutes of [0, -1, 0.5, '30', null, Infinity]) {
     assert.equal(parseWebviewMessage({ ...snooze, minutes }), undefined);
   }

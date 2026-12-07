@@ -39,7 +39,8 @@ export type WebviewToExtension =
   | { type: 'live:titleSettings' }
   | { type: 'tab:select'; tab: SidebarTab }
   | { type: 'alerts:saveSettings'; settings: Partial<AlertSettings> }
-  | { type: 'alerts:toggleSnooze'; minutes?: number }
+  | { type: 'alerts:toggleSnooze'; minutes?: number; indefinite?: never }
+  | { type: 'alerts:toggleSnooze'; indefinite: true; minutes?: never }
   | { type: 'relay:cancel'; jobId: string; cancelId: string }
   | { type: 'relay:recover'; jobId: string; recoverId: string }
   | { type: 'relay:logs'; jobId: string; logsId: string }
@@ -197,6 +198,8 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
       return;
     }
     case 'alerts:toggleSnooze':
+      if (value.indefinite === true && value.minutes === undefined) return { type: value.type, indefinite: true };
+      if (value.indefinite !== undefined) return;
       if (value.minutes === undefined) return { type: value.type };
       if (isSnoozeMinutes(value.minutes)) return { type: value.type, minutes: value.minutes };
       return;

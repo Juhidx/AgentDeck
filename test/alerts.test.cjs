@@ -44,8 +44,8 @@ test('alerts quarantine unreadable JSON and preserve future settings during edit
   assert.equal(JSON.parse(await readFile(path, 'utf8')).settings.futureSetting, false);
 });
 
-test('timed snooze suppresses routing and queued delivery and expires independently of mute', async t => {
-  const { home } = await tempHome(t);
+test('timed and indefinite snooze suppress delivery and preserve the mute setting', async t => {
+  const { home, env } = await tempHome(t);
   await updateAlertSettings({ desktopEnabled: true }, home);
   const now = Date.now();
   const event = { kind: 'relay.job', provider: 'antigravity', route: 'agy', jobId: '0123456789abcdef',
@@ -65,6 +65,19 @@ test('timed snooze suppresses routing and queued delivery and expires independen
   await toggleAlertSnooze(1, home, () => now - 60_000);
   assert.equal((await routeRelayJob({ ...event, jobId: '2123456789abcdef' }, home)).delivery, 'queued');
   assert.equal((await toggleAlertSnooze(undefined, home, () => now)).muted, true);
+  assert.equal((await toggleAlertSnooze('indefinite', home)).muted, true);
+  assert.equal((await toggleAlertSnooze(undefined, home)).muted, true);
+  await updateAlertSettings({ muted: false, sound: true }, home);
+  await toggleAlertSnooze('indefinite', home, () => now - 7 * 24 * 60 * 60_000);
+  const indefinite = runCli(env, 'alerts').settings;
+  assert.equal(indefinite.snoozedUntil, 'indefinite');
+  assert.equal(indefinite.sound, true);
+  await hook(cli, env, 'claude', { hook_event_name: 'Stop', session_id: 'indefinite-snooze' });
+  assert.equal((await readAlerts(home)).history.find(record => record.event.sessionId === 'indefinite-snooze')?.delivery, 'muted');
+  assert.equal((await routeRelayJob({ ...event, jobId: '3123456789abcdef' }, home)).delivery, 'muted');
+  assert.equal((await toggleAlertSnooze(undefined, home)).muted, false);
+  assert.equal((await readAlerts(home)).settings.snoozedUntil, undefined);
+  assert.equal((await routeRelayJob({ ...event, jobId: '4123456789abcdef' }, home)).delivery, 'queued');
 });
 
 test('Relay outcomes deduplicate by job and status and can be claimed only once', async t => {

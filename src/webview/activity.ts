@@ -374,11 +374,12 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
   }
 
   function showAlertQuiet({ muted, snoozedUntil }: AlertQuietSettings) {
-    const time = snoozedUntil ? new Date(snoozedUntil).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
+    const until = snoozedUntil === 'indefinite' ? 'resumed' :
+      snoozedUntil ? new Date(snoozedUntil).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
     const placeholder = alertQuickControl.options[0];
     const toggleOption = alertQuickControl.options[1];
-    if (placeholder) placeholder.textContent = time ? `Snoozed until ${time}` : muted ? 'Alerts muted' : 'Alerts';
-    if (toggleOption) toggleOption.textContent = time ? 'End snooze' : muted ? 'Unmute alerts' : 'Mute alerts';
+    if (placeholder) placeholder.textContent = until ? `Snoozed until ${until}` : muted ? 'Alerts muted' : 'Alerts';
+    if (toggleOption) toggleOption.textContent = until ? 'End snooze' : muted ? 'Unmute alerts' : 'Mute alerts';
   }
 
   function updateLiveFilterButtons() {
@@ -405,8 +406,9 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     alertQuickControl.value = '';
     alertQuickControl.disabled = true;
     alertQuickFeedback.textContent = '';
-    postMessage(selection === 'toggle' ? { type: 'alerts:toggleSnooze' } :
-      { type: 'alerts:toggleSnooze', minutes: Number(selection) });
+    if (selection === 'toggle') postMessage({ type: 'alerts:toggleSnooze' });
+    else if (selection === 'indefinite') postMessage({ type: 'alerts:toggleSnooze', indefinite: true });
+    else postMessage({ type: 'alerts:toggleSnooze', minutes: Number(selection) });
   });
   historyFilter.addEventListener('change', () => {
     if (isAlertFilter(historyFilter.value)) state.selectAlertFilter(historyFilter.value);

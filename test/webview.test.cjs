@@ -221,7 +221,12 @@ test('RPC error replies unblock refresh, alert and account actions without losin
   send({ type: 'ui:feedback', scope: 'alerts:snooze', level: 'error', message: 'Fixture snooze failure' });
   assert.equal(alertControl.disabled, false);
   assert.equal(document.getElementById('alert-quick-feedback').textContent, 'Fixture snooze failure');
-  send({ type: 'alerts:quiet', settings: { muted: false, snoozedUntil: resetsAt } });
+  alertControl.value = 'indefinite';
+  change(alertControl);
+  assert.deepEqual(requests.at(-1), { type: 'alerts:toggleSnooze', indefinite: true });
+  send({ type: 'alerts:quiet', settings: { muted: false, snoozedUntil: 'indefinite' } });
+  send({ type: 'alerts:snoozeSaved' });
+  assert.equal(alertControl.options[0].textContent, 'Snoozed until resumed');
   assert.equal(alertControl.options[1].textContent, 'End snooze');
   alertControl.value = 'toggle';
   change(alertControl);

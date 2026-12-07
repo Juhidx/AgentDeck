@@ -42,6 +42,12 @@ async function verifyCore(api, messages, root) {
   assert.equal(JSON.parse(await readFile(alertFile, 'utf8')).settings.snoozedUntil, quiet.settings.snoozedUntil);
   assert.equal(await vscode.commands.executeCommand('agentDeck.snoozeAlerts'), false);
   assert.equal(JSON.parse(await readFile(alertFile, 'utf8')).settings.snoozedUntil, undefined);
+  api.sendRequest({ type: 'alerts:toggleSnooze', indefinite: true });
+  await eventually(() => messages.findLast(message =>
+    message.type === 'alerts:quiet' && message.settings.snoozedUntil === 'indefinite'));
+  assert.equal(JSON.parse(await readFile(alertFile, 'utf8')).settings.snoozedUntil, 'indefinite');
+  assert.equal(await vscode.commands.executeCommand('agentDeck.snoozeAlerts'), false);
+  assert.equal(JSON.parse(await readFile(alertFile, 'utf8')).settings.snoozedUntil, undefined);
   assert.equal(await vscode.commands.executeCommand('agentDeck.snoozeAlerts'), true);
   try {
     assert.equal(JSON.parse(await readFile(alertFile, 'utf8')).settings.muted, true);

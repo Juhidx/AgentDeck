@@ -62,7 +62,8 @@ function parseStoredAlerts(value: unknown): StoredAlerts | undefined {
   const history = state.history.filter(isAlertRecord).slice(0, historyLimit).map(sanitizedAlert);
   const lowQuotaCycles = Array.isArray(state.lowQuotaCycles) ? state.lowQuotaCycles.filter(isLowQuotaCycle).slice(0, lowQuotaCycleLimit) : [];
   const storedSettings = object(state.settings);
-  const snoozedUntil = isoTimestamp(storedSettings?.snoozedUntil);
+  const storedSnooze = storedSettings?.snoozedUntil;
+  const snoozedUntil = storedSnooze === 'indefinite' ? storedSnooze : isoTimestamp(storedSnooze);
   const settings = { ...defaults, ...parseAlertSettingsPatch(storedSettings, false).patch, ...(snoozedUntil && { snoozedUntil }) };
   const unknownSettings = Object.fromEntries(Object.entries(storedSettings ?? {})
     .filter(([key]) => key !== 'snoozedUntil' && !Object.hasOwn(defaults, key)));
@@ -168,12 +169,16 @@ export async function updateAlertSettings(update: unknown, home = agentDeckHome(
   });
 }
 
-export async function toggleAlertSnooze(minutes?: unknown, home = agentDeckHome(), clock = Date.now): Promise<AlertSettings> {
-  if (minutes !== undefined && !isSnoozeMinutes(minutes)) throw new RuntimeError('Snooze duration must be a positive whole number of minutes.');
+export async function toggleAlertSnooze(duration?: unknown, home = agentDeckHome(), clock = Date.now): Promise<AlertSettings> {
+  if (duration !== undefined && duration !== 'indefinite' && !isSnoozeMinutes(duration)) {
+    throw new RuntimeError('Snooze duration must be a positive whole number of minutes or indefinite.');
+  }
   return editAlerts(home, async state => {
     const now = clock();
-    if (minutes !== undefined) {
-      const deadline = isoFromMillis(now + minutes * 60_000);
+    if (duration === 'indefinite') {
+      state.settings.snoozedUntil = duration;
+    } else if (duration !== undefined) {
+      const deadline = isoFromMillis(now + duration * 60_000);
       if (!deadline) throw new RuntimeError('Snooze duration exceeds the supported date range.');
       state.settings.snoozedUntil = deadline;
     } else {

@@ -194,9 +194,9 @@ export class ActivityPanel {
     }
   }
 
-  async toggleSnooze(minutes?: unknown): Promise<boolean | undefined> {
+  async toggleSnooze(duration?: unknown): Promise<boolean | undefined> {
     if (this.disposed) return;
-    const settings = await toggleAlertSnooze(minutes, this.home, this.clock.now);
+    const settings = await toggleAlertSnooze(duration, this.home, this.clock.now);
     if (!this.disposed) {
       this.alertSettingsChanged(settings);
       await this.poll();

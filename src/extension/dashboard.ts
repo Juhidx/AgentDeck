@@ -44,8 +44,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     this.activity.trackStatus(listener);
   }
 
-  toggleAlertSnooze(minutes?: unknown): Promise<boolean | undefined> {
-    return this.activity.toggleSnooze(minutes);
+  toggleAlertSnooze(duration?: unknown): Promise<boolean | undefined> {
+    return this.activity.toggleSnooze(duration);
   }
 
   resetTitles(): void {
@@ -107,7 +107,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         void this.activity.saveSettings(request.settings, reply => this.post(reply, view));
         break;
       case 'alerts:toggleSnooze':
-        void this.toggleAlertSnooze(request.minutes).then(() => this.post({ type: 'alerts:snoozeSaved' }, view))
+        void this.toggleAlertSnooze(request.indefinite ? 'indefinite' : request.minutes)
+          .then(() => this.post({ type: 'alerts:snoozeSaved' }, view))
           .catch(error => this.post(errorFeedback('alerts:snooze', 'Could not change alert mute or snooze.', error), view));
         break;
       case 'live:dismissSession':
@@ -157,7 +158,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     if (type === 'alerts:saveSettings') {
       this.post(errorFeedback('alerts:settings', 'Could not save invalid alert settings.'));
     } else if (type === 'alerts:toggleSnooze') {
-      this.post(errorFeedback('alerts:snooze', 'Enter a positive whole number of minutes.'));
+      this.post(errorFeedback('alerts:snooze', 'Choose a positive whole number of minutes or snooze until resumed.'));
     } else if (type === 'accounts:read') {
       this.post({ type: 'accounts:readRejected' });
     } else if (type === 'accounts:action' || type === 'accounts:patchPolicy') {
@@ -276,6 +277,7 @@ function dashboardHtml(source: string, script: string, style: string): string {
       <option value="15">Snooze for 15 minutes</option>
       <option value="30">Snooze for 30 minutes</option>
       <option value="60">Snooze for 1 hour</option>
+      <option value="indefinite">Snooze until resumed</option>
     </select>
     <span id="alert-quick-feedback" class="muted feedback" role="status"></span>
   </header>
