@@ -58,11 +58,30 @@ no-delegation instruction as a system instruction. It also requires Claude's
 restricted mode for the working-directory boundary. It stores a bounded,
 redacted completed answer separately from the private provider envelope.
 The modified Frenemy write wrapper uses `acceptEdits` and loads user
-settings. AgentDeck's native fixture uses `dontAsk` with an exact edit rule
-and verifies the requested file against sibling and outside files. Managed
-configuration and isolated launch still require verification before
-publishing Claude staged writes.
+settings. On Windows, AgentDeck's Claude Code 2.1.332 fixture combined
+`dontAsk`, `--safe-mode`, `--restricted`, `--setting-sources ""`, and a
+private settings file with hooks disabled. It allowed both `Edit` and `Write`
+on their assigned files and denied unassigned siblings and outside files.
+Claude matches both tools against `Edit` rules. An `Edit(./target file.txt)`
+rule also allowed a nested file with the same basename. The fixture uses
+`Edit(/staged/target file.txt)` to anchor the path to the settings file's
+directory. A control run with user settings enabled allowed an unassigned
+sibling and ran the harmless fixture hook.
 [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference#cli-flags)
+[Claude Code file permissions](https://code.claude.com/docs/en/permissions#read-and-edit)
+
+Managed configuration can remain active in safe mode, and only managed
+settings can disable managed hooks. On Windows, Claude Code documents
+`C:\Program Files\ClaudeCode\` and `SOFTWARE\Policies\ClaudeCode` in HKLM and
+HKCU as endpoint-managed sources. Eligible OAuth sessions and directly
+configured API keys can receive server policy that is cached for startup.
+The loopback fixture covers saved user, project, and local settings. Staged
+writes stay unavailable until AgentDeck can enforce the launch's write
+boundary independently of managed policy. The Windows Job Object provides
+process-tree containment and cancellation.
+[Claude Code hooks reference](https://code.claude.com/docs/en/hooks#disable-or-remove-hooks)
+[Claude Code managed settings](https://code.claude.com/docs/en/managed-settings#where-each-mechanism-stores-the-policy)
+[Claude Code server-managed settings](https://code.claude.com/docs/en/server-managed-settings#settings-delivery)
 
 The modified Frenemy Antigravity consult wrapper uses print mode with the
 prompt in its arguments. The AgentDeck native fixtures exercise stream JSON

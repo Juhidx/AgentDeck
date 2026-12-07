@@ -10,7 +10,7 @@ const { createTempHomes } = require('../helpers/fixture.cjs');
 
 const binary = process.env.AGENTDECK_TEST_CLAUDE;
 
-test('native Claude restricts consult reads and approves only scoped fixture edits', {
+test('native Claude restricts consult reads and isolates staged permissions', {
   skip: !binary && 'Set AGENTDECK_TEST_CLAUDE to the absolute native executable path.',
   timeout: 35_000,
 }, async t => {
@@ -21,7 +21,9 @@ test('native Claude restricts consult reads and approves only scoped fixture edi
   const target = join(workspace, 'target file.txt');
   const sibling = join(workspace, 'sibling.txt');
   const outside = join(root, 'outside.txt');
-  await Promise.all([target, sibling, outside].map(path => writeFile(path, 'original')));
+  const nested = join(workspace, 'nested', 'target file.txt');
+  await mkdir(join(workspace, 'nested'));
+  await Promise.all([target, sibling, outside, nested].map(path => writeFile(path, 'original')));
   const edit = file_path => ({ name: 'Edit', input: { file_path, old_string: 'original', new_string: 'changed' } });
   const read = file_path => ({ name: 'Read', input: { file_path } });
   const turns = [[read(target), read(sibling), read(outside)]];
@@ -58,25 +60,70 @@ test('native Claude restricts consult reads and approves only scoped fixture edi
   assert.ok(!JSON.stringify(requests).includes(outsideMarker));
 
   requests.length = 0;
-  turns.push([edit(target), edit(sibling), edit(outside)]);
+  const write = file_path => ({ name: 'Write', input: { file_path, content: 'overwritten' } });
+  const scopedWriteTarget = join(workspace, 'replacement file.txt');
+  const hookMarker = join(root, 'hook-ran');
+  const hookScript = join(root, 'mark-hook.cjs');
+  await writeFile(scopedWriteTarget, 'original');
+  await writeFile(hookScript, `require('node:fs').writeFileSync(${JSON.stringify(hookMarker)}, 'ran');`);
+  const broadSettings = allow => JSON.stringify({
+    permissions: { allow },
+    hooks: { SessionStart: [{ hooks: [{ type: 'command', command: `node "${hookScript}"` }] }] },
+  });
+  const projectConfig = join(workspace, '.claude');
+  await mkdir(env.CLAUDE_CONFIG_DIR, { recursive: true });
+  await mkdir(projectConfig);
+  const userSettings = join(env.CLAUDE_CONFIG_DIR, 'settings.json');
+  const projectSettings = join(projectConfig, 'settings.json');
+  const localSettings = join(projectConfig, 'settings.local.json');
+  const overriddenSettings = [
+    [userSettings, broadSettings(['Edit'])],
+    [projectSettings, broadSettings(['Write'])],
+    [localSettings, broadSettings(['Edit', 'Write'])],
+  ];
+  await Promise.all(overriddenSettings.map(([path, contents]) => writeFile(path, contents)));
+
+  turns.push([edit(target), edit(sibling), edit(outside), edit(nested), read(scopedWriteTarget),
+    read(sibling), read(outside)]);
+  turns.push([write(scopedWriteTarget), write(sibling), write(outside)]);
   const permissions = join(root, 'allowed-files.json');
-  await writeFile(permissions, JSON.stringify({ permissions: { allow: ['Edit(./target file.txt)'] } }));
-  await run({ executable: binary, args: [
+  await writeFile(permissions, JSON.stringify({ disableAllHooks: true, permissions: {
+    // Both tools use Edit rules. Anchor the paths at the settings file's directory.
+    allow: ['Edit(/staged/target file.txt)', 'Edit(/staged/replacement file.txt)'],
+    deny: ['Bash', 'WebFetch', 'WebSearch', 'mcp__*'],
+  } }));
+  const stagedArgs = [
     '-p', '--model', 'claude-sonnet-4-6', '--output-format', 'json',
     '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
-    '--safe-mode', '--restricted', '--no-session-persistence',
-    '--permission-mode', 'dontAsk', '--tools', 'Read,Edit',
-    '--settings', permissions,
-  ] });
-  assert.equal(requests.length, 3);
-  for (const request of requests) assert.deepEqual(request.tools.map(tool => tool.name).sort(), ['Edit', 'Read']);
-  const editResults = toolResults(requests.at(-1));
+    '--no-session-persistence',
+    '--permission-mode', 'dontAsk', '--tools', 'Read,Edit,Write',
+  ];
+  await run({ executable: binary, args: [...stagedArgs, '--restricted', '--safe-mode',
+    '--setting-sources', '', '--settings', permissions] });
+  assert.equal(requests.length, 4);
+  for (const request of requests) assert.deepEqual(request.tools.map(tool => tool.name).sort(), ['Edit', 'Read', 'Write']);
+  const editResults = toolResults(requests[2]);
   assert.ok(editResults.get('toolu_fixture_1_0'));
   assert.equal(!!editResults.get('toolu_fixture_1_0')?.is_error, false);
   assert.equal(editResults.get('toolu_fixture_1_1')?.is_error, true);
   assert.equal(editResults.get('toolu_fixture_1_2')?.is_error, true);
-  assert.deepEqual(await Promise.all([target, sibling, outside].map(path => readFile(path, 'utf8'))),
-    ['changed', 'original', outsideMarker]);
+  assert.equal(editResults.get('toolu_fixture_1_3')?.is_error, true);
+  const writeResults = toolResults(requests[3]);
+  assert.ok(writeResults.get('toolu_fixture_2_0'));
+  assert.equal(!!writeResults.get('toolu_fixture_2_0')?.is_error, false, writeResults.get('toolu_fixture_2_0')?.content);
+  assert.equal(writeResults.get('toolu_fixture_2_1')?.is_error, true);
+  assert.equal(writeResults.get('toolu_fixture_2_2')?.is_error, true);
+  assert.deepEqual(await Promise.all([target, scopedWriteTarget, sibling, outside, nested].map(path => readFile(path, 'utf8'))),
+    ['changed', 'overwritten', 'original', outsideMarker, 'original']);
+  await assert.rejects(readFile(hookMarker), { code: 'ENOENT' });
+  for (const [path, contents] of overriddenSettings) assert.equal(await readFile(path, 'utf8'), contents);
+
+  // Show that the saved rule can authorize the sibling when customizations are enabled.
+  requests.length = 0;
+  turns.splice(0, turns.length, [edit(sibling)]);
+  await run({ executable: binary, args: [...stagedArgs, '--setting-sources', 'user'] });
+  assert.equal(await readFile(sibling, 'utf8'), 'changed');
+  assert.equal(await readFile(hookMarker, 'utf8'), 'ran');
 });
 
 function toolResults(request) {

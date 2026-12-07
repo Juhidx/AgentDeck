@@ -110,9 +110,14 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   Run the opt-in native check with `AGENTDECK_TEST_CLAUDE` set to an absolute
   executable path and `npm run test:fast -- test/native/claude-permissions.test.cjs`.
   The loopback fixture verifies that restricted mode permits a workspace
-  read and denies an outside-workspace read. A separate fixture session
-  verifies an exact edit allow rule. Claude staged writes remain pending
-  verification of managed configuration and isolated launch.
+  read and denies an outside-workspace read. A separate fixture session uses
+  `--setting-sources ""`, restricted and safe modes, and a private settings file.
+  Verify that anchored `Edit` path rules authorize the assigned `Edit` and
+  `Write` calls, refuse unassigned files including a nested same-name file,
+  and leave saved user, project, and local rules and hooks inactive. The
+  control run confirms the fixture's saved user rule and hook work when enabled.
+  Claude staged writes remain pending an independent write boundary for
+  launches subject to managed configuration.
 - **Copilot read-only adapter**: Verify framed stdin, the byte limit including
   the consult guard, the read-tool allowlist, native Windows npm discovery,
   cancellation, and redacted results. An empty answer fails the job.
