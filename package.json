@@ -190,6 +190,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.webview.json --noEmit",
     "lint": "eslint --max-warnings 0 src scripts test",
     "check:arch": "node scripts/check-architecture.cjs",
+    "check:docs": "node scripts/check-docs.cjs",
     "pretest": "npm run build",
     "test": "node scripts/test.cjs",
     "test:fast": "node scripts/test.cjs",

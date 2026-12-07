@@ -4,7 +4,7 @@ const { mkdir, readFile, writeFile } = require('node:fs/promises');
 
 const { join } = require('node:path');
 const { test } = require('node:test');
-const { preloadLauncher, tempDirectory } = require('./helpers/fixture.cjs');
+const { fixtureEnvironment, preloadLauncher, tempDirectory } = require('./helpers/fixture.cjs');
 const { setTimeout } = require('node:timers/promises');
 const { AutoSwitchCoordinator, publishAutoSwitchAlert } = require('../dist/runtime/accounts/auto-switch');
 const { chooseAutoSwitchAccount } = require('../dist/runtime/accounts/auto-switch-policy');
@@ -198,7 +198,7 @@ test('auto-switch alerts migrate old settings and record suppressed changes once
 test('the installed runtime delivers a repeated automatic switch alert exactly once', async t => {
   const { home, profile } = await vaultFixture(t);
   const cli = require.resolve('../dist/runtime/cli');
-  const env = { ...process.env, AGENTDECK_HOME: home, CODEX_HOME: profile, NODE_OPTIONS: '' };
+  const env = fixtureEnvironment(home, { AGENTDECK_HOME: home, CODEX_HOME: profile });
   const run = (args, environment = env) => execFileSync(process.execPath, args, { env: environment, encoding: 'utf8', timeout: 8000 });
   run([cli, 'runtime', 'install']);
   const settings = JSON.parse(run([cli, 'alerts', 'settings', 'desktopEnabled=true', 'autoSwitch=true']));

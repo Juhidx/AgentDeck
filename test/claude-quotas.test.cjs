@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { tempDirectory } = require('./helpers/fixture.cjs');
+const { fixtureEnvironment, tempDirectory } = require('./helpers/fixture.cjs');
 const { spawnSync } = require('node:child_process');
 const { existsSync } = require('node:fs');
 const fs = require('node:fs/promises');
@@ -16,7 +16,7 @@ const cli = resolve(__dirname, '../dist/runtime/cli.js');
 
 async function temporaryHomes(t) {
   const root = await tempDirectory(t, "AgentDeck's Claude limits ");
-  const env = { ...process.env, AGENTDECK_HOME: join(root, 'agentdeck'), CLAUDE_CONFIG_DIR: join(root, 'claude home') };
+  const env = fixtureEnvironment(root, { AGENTDECK_HOME: join(root, 'agentdeck'), CLAUDE_CONFIG_DIR: join(root, 'claude home') });
   await mkdir(env.CLAUDE_CONFIG_DIR);
   return env;
 }

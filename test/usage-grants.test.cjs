@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { tempDirectory } = require('./helpers/fixture.cjs');
+const { fixtureEnvironment, tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
 const { spawnSync } = require('node:child_process');
 const { mkdir, readFile, writeFile } = require('node:fs/promises');
 
@@ -12,7 +12,6 @@ const { claudeUsageUrl, curlClaudeUsage, parseCurlUsage } =
 const { readClaudeCredentials } = require('../dist/runtime/sources/claude-source');
 const { claudeHome, claudeHomes, useClaudeKeychain } = require('../dist/runtime/paths');
 const { readHttpJson, readHttpText, retryAfterDelay } = require('../dist/runtime/http');
-const { withEnvOverrides } = require('./helpers/fixture.cjs');
 
 const now = Date.parse('2026-12-01T10:00:00Z');
 const hour = 3600_000;
@@ -181,10 +180,10 @@ test('the CLI makes no credential-backed requests by default and merges opted-in
   const { home, claude, codex, codexFile, claudeFile, codexAuth, claudeAuth } = await fixture(t);
   const trace = join(home, 'requests.log');
   const preload = join(home, 'fetch.cjs');
-  const env = {
-    ...process.env, AGENTDECK_HOME: home, CODEX_HOME: codex, CLAUDE_CONFIG_DIR: claude, ANTIGRAVITY_HOME: join(home, 'agy'),
-    AGENTDECK_CODEX_RESET_GRANTS: '0', AGENTDECK_CLAUDE_USAGE_LIMITS: '0', NODE_OPTIONS: '',
-  };
+  const env = fixtureEnvironment(home, {
+    AGENTDECK_HOME: home, CODEX_HOME: codex, CLAUDE_CONFIG_DIR: claude, ANTIGRAVITY_HOME: join(home, 'agy'),
+    AGENTDECK_CODEX_RESET_GRANTS: '0', AGENTDECK_CLAUDE_USAGE_LIMITS: '0',
+  });
   await writeFile(preload, `
     global.fetch = async (url, options) => {
       const assert = require('node:assert/strict');

@@ -1,5 +1,7 @@
 # AgentDeck Deep Usage Analytics — Integration & UX Architecture Blueprint
 
+> **Archival Note:** This research draft predates later product decisions. [`REQUIREMENTS.md`](../REQUIREMENTS.md) and [`docs/`](../docs/ARCHITECTURE.md) are authoritative wherever they supersede sections below (in particular, opt-in sealed BYOK AI Advice, optional `public_repo` GitHub export, and programmatic vector Milestones are in Milestone H scope).
+
 > **Product Mandate:** *"We are now creating a simple panel for usage and it should stay so. But we should be able to also look at the usage as deeply as Claude Code Usage allows to."*
 >
 > **Scope & Grounding:** This blueprint specifies how **AgentDeck** (`D:\Projects\AgentDeck`, post-Milestone A commit `1c78858`) integrates the deep historical usage analytics capabilities of `growthjack.claude-code-usage` `2.5.2` (`C:\Users\juhid\.vscode\extensions\growthjack.claude-code-usage-2.5.2`, MIT) while strictly preserving AgentDeck's dual-entry-point architecture, OOP provider design, zero-runtime-dependency discipline, strict privacy boundaries, Windows-native support, and the clean Option B sidebar specified in `docs/UI-DESIGN.md`.

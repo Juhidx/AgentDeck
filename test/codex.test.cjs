@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { tempDirectory } = require('./helpers/fixture.cjs');
+const { fixtureEnvironment, tempDirectory } = require('./helpers/fixture.cjs');
 const { execFileSync } = require('node:child_process');
 const { mkdir, readFile, readdir, rm, utimes, writeFile } = require('node:fs/promises');
 
@@ -157,7 +157,7 @@ test('standalone quota refresh preserves context-only readings in the shared cac
     contextEvent(time, 50_000),
     JSON.stringify({ type: 'response_item', payload: { type: 'function_call_output', output: 'x'.repeat(300 * 1024) } }),
   ]);
-  const env = { ...process.env, AGENTDECK_HOME: join(home, 'agentdeck'), CODEX_HOME: home };
+  const env = fixtureEnvironment(home, { AGENTDECK_HOME: join(home, 'agentdeck'), CODEX_HOME: home });
   const cli = resolve(__dirname, '../dist/runtime/cli.js');
   const first = execFileSync(process.execPath, [cli, 'quotas'], { env, encoding: 'utf8' });
   const snapshot = JSON.parse(first);
@@ -263,7 +263,7 @@ test('the CLI returns normalized Codex quotas and shares its cache only within t
   const cli = resolve(__dirname, '../dist/runtime/cli.js');
   function quota(profile, ...args) {
     return JSON.parse(execFileSync(process.execPath, [cli, 'quotas', ...args], {
-      env: { ...process.env, CODEX_HOME: profile, AGENTDECK_HOME: shared }, encoding: 'utf8',
+      env: fixtureEnvironment(home, { CODEX_HOME: profile, AGENTDECK_HOME: shared }), encoding: 'utf8',
     }));
   }
 

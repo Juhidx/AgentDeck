@@ -12,8 +12,10 @@ with VS Code closed.
   sign-in flow.
 - Follow hook activity from Codex, Claude Code, Antigravity, Cursor,
   and Kimi Code, including supported subagent and worker activity.
-- See recent durable jobs from existing Fleet records in the Relay tab,
-  including jobs running in other workspaces.
+- Run durable no-kill Relay consultations across Codex, Claude Code,
+  Antigravity, GitHub Copilot, and Kimi Code (plus Windows isolated staged
+  writes for Codex, Claude Code, and Kimi Code), manage MCP registrations with
+  `agentdeck mcp`, and track cross-workspace jobs in the Relay tab.
 - Enable desktop alerts for completion, input requests, failures,
   low quota, and reported 5-hour or weekly reset deadlines.
 
@@ -23,4 +25,5 @@ alerts, install Node.js 20 or later. Open the
 configuration, and rollback commands.
 
 The [product requirements](https://github.com/Juhidx/AgentDeck/blob/main/REQUIREMENTS.md)
-track the rest of Relay and the planned Deep Usage Analytics milestone.
+track the remaining Milestone F UI/status-bar parity, Milestone G hardening,
+and Milestone H Deep Usage Analytics milestones.

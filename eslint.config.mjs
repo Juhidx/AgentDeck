@@ -71,6 +71,7 @@ export default defineConfig([
         {
           paths: [
             { name: 'vscode', message: 'src/shared must remain independent of the VS Code API.' },
+            ...builtinModules.map(name => ({ name, message: 'src/shared must remain pure and independent of Node.js APIs.' })),
           ],
           patterns: [
             { group: ['node:*'], message: 'src/shared must remain pure and independent of Node.js APIs.' },

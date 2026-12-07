@@ -47,6 +47,7 @@ flowchart TD
 1. **Zero Startup Blocking:** Sidebar `init` flushes immediately from cached snapshots and `~/.agentdeck/alerts.json`; fresh reads stream in asynchronously via `quotas:update`, `live:update`, `alerts:update`, `accounts:update`, and `relay:update`.
 2. **Electron Safety:** Any detached background spawn (`deliver-alert`, `watch-quota-resets`, `durable-runner`) resolves `installedRuntime(home).node` + `launcherPath(home)` — **never** `process.execPath` (`Code.exe`).
 3. **Corrupt State Resilience:** If any derived JSON file (`quotas/*.json`, `alerts.json`, `quota-resets.json`, `analytics/*.index.json`) fails JSON parse or schema validation, quarantine a copy to `{file}.corrupt-{epochMs}` (bounded), fall back to safe defaults/rebuild, and surface a sanitized diagnostic — never crash activation.
+4. **One-Shot `quotaNexus.*` First-Run Import Contract:** Guarded by `globalState` key `agentDeck.quotaNexusImported`. Runs at most once, reads existing `quotaNexus.*` user settings and Quota Nexus history strictly read-only (never mutating Quota Nexus data), writes an `agentDeck.*` setting **only** when `config.inspect(targetKey)?.globalValue === undefined` (never overwriting user-edited AgentDeck settings), merges historical samples without duplicating timestamps, persists the `globalState` marker only after completing cleanly (or when no Quota Nexus data exists), and degrades silently on missing/unreadable source files.
 
 ---
 
@@ -66,7 +67,7 @@ sequenceDiagram
 
   CLI->>L: Spawn hook + JSON payload on stdin
   alt Runtime missing or corrupt
-    L-->>CLI: Emit provider neutral JSON (Codex Stop/SubagentStop {}, Cursor subagentStart allow) and exit 0
+    L-->>CLI: Emit provider neutral JSON (Codex Stop/SubagentStop {}, Antigravity PostToolUse {}, Cursor stop/subagentStop {} / subagentStart allow) and exit 0
   else Runtime loaded
     L->>D: dispatchHook(provider, eventName)
     D-->>CLI: Write required neutral stdout immediately before I/O
@@ -244,7 +245,7 @@ Opt-in Codex token renewal runs during saved-account quota collection. It requir
 
 ## 6. Durable No-Kill Relay, Cross-Agent Delegation & Copilot MCP `notify`
 
-All 5 CLI adapters (**`codex`**, **`claude`**, **`agy`**, **`copilot`**, **`kimi`**) expose synchronous tools (`ask_{agent}`, `ask_{agent}_write`) and durable async tools (`ask_{agent}_start`, `ask_{agent}_write_start`, `ask_{agent}_job_status`, `ask_{agent}_job_cancel`, `crew_job_status`, `crew_job_apply`, `crew_job_abandon`, `crew_job_recover`) via `launcher.cjs mcp {agent}`.
+All 5 CLI adapters (**`codex`**, **`claude`**, **`agy`**, **`copilot`**, **`kimi`**) expose read-only synchronous (`ask_{agent}`) and durable async (`ask_{agent}_start`, `ask_{agent}_job_status`, `ask_{agent}_job_cancel`) consultation tools via `launcher.cjs mcp {agent}`. On Windows, **`codex`**, **`claude`** (inside Codex's native Windows sandbox), and **`kimi`** also expose isolated staged-write tools (`ask_{agent}_write`, `ask_{agent}_write_start`, `crew_job_status`, `crew_job_apply`, `crew_job_abandon`, `crew_job_recover`); **`agy`** and **`copilot`** remain read-only consultations.
 
 The read-only synchronous tool waits on the same detached job and returns its
 status and bounded result. Cancelling the MCP request or closing the transport
@@ -263,10 +264,10 @@ sequenceDiagram
   participant FL as ~/.fleet/jobs + EventStore + AlertRouter
 
   DRV->>MCP: ask_{agent}_write_start(prompt, workdir, allowed_files, model?, reasoning_effort?, timeout_seconds=0)
-  MCP->>DJ: Validate paths + idempotency_key + check quota advisory (>=80% warn) + stage isolated workspace
+  MCP->>DJ: Validate paths + idempotency_key + stage isolated workspace (Windows: codex / claude / kimi)
   DJ->>RUN: Spawn detached runner (timeout_seconds=0 => unlimited, maxSilenceS=86400)
   DJ->>FL: Write ~/.fleet/jobs discovery pointer { jobId, workdir, durableRunDir, parentProvider?, parentSessionId?, parentJobId? }
-  DJ-->>MCP: Return { job_id, workspace_job_id, status: running } immediately
+  DJ-->>MCP: Return { job_id, stage_id } immediately
   MCP-->>DRV: Immediate return (survives MCP timeout, relay restart, VS Code close)
 
   RUN->>SUP: Launch target CLI atomically inside non-breakaway Job Object or POSIX PGID
@@ -276,9 +277,9 @@ sequenceDiagram
     Note over RUN,WRK: timeout_seconds=0 => NEVER kill on silence or elapsed time
   end
 
-  alt Copilot worker invokes best-effort MCP notify tool
-    WRK->>MCP: notify(kind, summary, sessionId?)
-    MCP->>FL: Normalize sanitized AgentEvent -> EventStore (.seq) -> AlertRouter (never blocks worker)
+  alt Copilot worker invokes session-only relay-copilot-notify server
+    WRK->>MCP: agentdeck-notify: notify(kind) (summary/sessionId discarded)
+    MCP->>FL: Record sanitized AgentEvent -> EventStore (.seq) -> AlertRouter for agent.needsInput only
   end
 
   alt Driver calls ask_{agent}_job_cancel OR explicit timeout_seconds>0 expires
@@ -290,8 +291,8 @@ sequenceDiagram
   SUP-->>RUN: Confirm 0 live processes => quiescence.state = verified_stopped
   RUN->>FL: Mark fleet job done/failed/cancelled + routeAlert(relayJob) -> detached OS notification
   DRV->>MCP: ask_{agent}_job_status(job_id, working_directory)
-  MCP-->>DRV: Return status, quiescence, log tails, enveloped output
-  DRV->>MCP: crew_job_apply(working_directory, workspace_job_id)
+  MCP-->>DRV: Return status, quiescence, bounded output
+  DRV->>MCP: crew_job_apply(working_directory, stage_id)
   MCP->>DJ: Enforce Isolated Write Workspace gates (Section 7) -> atomic apply
 ```
 
@@ -300,7 +301,7 @@ sequenceDiagram
 2. **Honest Windows Containment (Zero `node-gyp`):** Carry over Frenemy 2.0.0's C# non-breakaway Windows Job Object supervisor (`KILL_ON_JOB_CLOSE`), compiled on-demand via built-in .NET `csc.exe` and cached **once per user** under `~/.agentdeck/bin/windows-job-supervisor-{hash}.exe` (NOT inside each project repo), while keeping per-run state in `{project}/.worker-state/durable-jobs/runs/{id}/`.
 3. **Cross-Workspace Discovery & Parent-Child Lineage:** Every durable job writes a lightweight pointer `{ jobId, workdir, durableRunDir, parentProvider?, parentSessionId?, parentJobId? }` in `~/.fleet/jobs/` and propagates `AGENTDECK_PARENT_PROVIDER`, `AGENTDECK_PARENT_SESSION_ID`, `AGENTDECK_PARENT_JOB_ID`, and `AGENTDECK_RELAY_JOB_ID` to the child environment so the `Relay` tab discovers jobs across workspaces and the `Live` tab nests cross-provider & multi-agent children cleanly under their parent without duplicating child hook rows.
 4. **MCP Migration Safety:** `agentdeck mcp plan|apply|remove|rollback <agent> [--replace-legacy]` migrates legacy Frenemy MCP registrations to `launcher.cjs mcp <agent>` using the same dry-run diff, base64 backup, concurrent-edit hash check, and unrelated-server preservation guarantees as `agentdeck hooks`.
-5. **Sync Backstops & Quota Advisory:** Preserve `agy`'s high sync backstop (`tool_timeout_sec = 3600`) and startup-retry/lock serialization. Surface non-blocking `QuotaAdvisory` warnings when a target adapter's active account is `>=80%` weekly used.
+5. **Sync Backstops & Quota Advisory:** `agentdeck mcp apply --replace-legacy` preserves existing driver server options (such as `tool_timeout_sec`) when migrating legacy entries. Non-blocking `QuotaAdvisory` sidebar banners (`>=80%` weekly used warning, `>=90%` critical) are scheduled for Milestone F.
 
 ---
 
@@ -336,7 +337,7 @@ stateDiagram-v2
 1. **Strict `verified_stopped` Gate:** `crew_job_apply` MUST refuse if `quiescence.state !== 'verified_stopped'`, preventing partial reads of files still being written by a live child process.
 2. **Path & Symlink Containment:** Every modified file in staging is checked against canonicalized `allowed_files` under `working_directory`; any path traversal (`..`) or symlink escaping the workspace transitions to `scope_rejected` without modifying a single target file.
 3. **Non-Destructive Drift Block:** If the user or another agent modified a target file after staging began, `crew_job_apply` halts in `drift_blocked`, preserving the staged artifacts so the driver can inspect diff (`crew_job_status` / `Review Diff`), recover, or cleanly `crew_job_abandon`.
-4. **Crash Recovery (`crew_job_recover`):** If a runner crashes or the machine reboots mid-run, `crew_job_recover` probes OS process identity/Job Object liveness, confirms zero surviving workers, transitions `orphaned → verified_stopped`, and unlocks safe inspection, apply, or abandon.
+4. **Crash Recovery (`crew_job_recover`):** If a runner crashes or the machine reboots mid-run, `crew_job_recover` probes OS process identity / Job Object receipt liveness, confirms zero surviving workers (or verified pre-launch non-start), transitions the run to `runner_lost` with `verified_stopped`, and unlocks safe inspection and abandon while keeping **apply blocked**.
 
 The standalone `relay stage` command prepares offline workspaces under
 `.worker-state/agentdeck-workspaces/`. It copies exact allowed files, reserves
@@ -460,8 +461,11 @@ flowchart TD
   end
 
   P_CC --> M_EST & M_STRICT
-  P_CX & P_AG --> M_STRICT
-  M_STRICT & M_EST --> WV & INS & CMP
+  P_CX --> M_EXACT
+  P_AG --> M_STRICT
+  M_EXACT & M_STRICT & M_EST --> WV & INS & CMP
+  M_EXACT & M_STRICT & M_EST --> M_HEAT
+  M_HEAT --> CMP
   P_OT --> CMP
 ```
 
