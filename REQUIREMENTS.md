@@ -103,11 +103,14 @@ receive desktop and sound alerts while VS Code is closed.
   grant redemption and does not confirm the provider refreshed the balance.
 - **`Relay` tab**: Frenemy cross-agent delegation status, MCP adapter health,
   and durable async job inspection/management.
-- **Status Bar**: Unified status bar with threshold warning colors, rich
-  markdown hover tooltip (ASCII bars, burn-rate pace forecasts, reset times,
-  quick actions including `Usage Analytics`), live active-agent indicator, mute
-  indicator, and Quota Nexus's optional second status bar item for Context
-  Window (`agentDeck.contextWindow.display`).
+- **Status Bar**: Unified status bar with a neutral default background (never
+  tinting the combined multi-provider bar yellow or red when a single
+  subscription runs low or out of quota; per-provider low-quota state belongs
+  in the tooltip and sidebar `Quotas` cards), rich markdown hover tooltip
+  (ASCII bars, burn-rate pace forecasts, reset times, quick actions including
+  `Usage Analytics`), live active-agent indicator, mute indicator, and Quota
+  Nexus's optional second status bar item for Context Window
+  (`agentDeck.contextWindow.display`).
 - **Simple sidebar + Full-width Deep Usage Explorer (`agentDeck.usageAnalytics`)**:
   - The Activity Bar sidebar (`Quotas | Live | Alerts | Relay`) MUST stay
     simple, compact, and fast (zero historical charts, tables, or cold-start
