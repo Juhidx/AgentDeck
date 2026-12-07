@@ -25,8 +25,8 @@ export class CodexRelayAdapter extends RelayProviderAdapter {
     const executable = await this.resolveBinary();
     if (!executable) throw new RuntimeError('Install the Codex CLI and make it available on PATH to start Relay jobs.');
     // Keep approval, sandbox, and MCP configuration independent of the calling agent.
-    const args = ['exec', '--sandbox', staged ? 'workspace-write' : 'read-only', '--ignore-user-config', '--disable', 'apps',
-      '--ephemeral', '--skip-git-repo-check', '--color', 'never', '-c', 'approval_policy="never"',
+    const args = ['exec', '--sandbox', staged ? 'workspace-write' : 'read-only', '--ignore-user-config', '--ignore-rules',
+      '--disable', 'apps', '--ephemeral', '--skip-git-repo-check', '--color', 'never', '-c', 'approval_policy="never"',
       '--strict-config', '--disable', 'hooks', '--disable', 'multi_agent',
       '-c', 'project_root_markers=[]', '-c', 'mcp_servers={}'];
     if (workspace !== undefined) {
@@ -38,7 +38,7 @@ export class CodexRelayAdapter extends RelayProviderAdapter {
     }
     if (staged) {
       // The staged directory is the only project root granted to the native sandbox.
-      args.push('--ignore-rules', '-c', 'windows.sandbox="unelevated"',
+      args.push('-c', 'windows.sandbox="unelevated"',
         '-c', 'sandbox_workspace_write.writable_roots=[]',
         '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true',
         '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',

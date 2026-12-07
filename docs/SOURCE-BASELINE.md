@@ -42,7 +42,14 @@ The Codex Relay adapter was compared against the locally modified
 `tools/relay-core.mjs`, and `tools/durable-jobs.mjs`. It retains the
 read-only sandbox, stdin prompt, `CODEX_BIN` override, and model and effort
 flags. AgentDeck uses ephemeral sessions, sets approval to never, skips the
-Codex user configuration, and disables Apps, lifecycle hooks, and subagents.
+Codex user configuration and local command rules, and disables Apps,
+lifecycle hooks, and subagents. The Windows Codex CLI 0.174.0 fixture found
+that `--ignore-user-config` still loaded a saved `.rules` file and aborted
+on its parse error. Both consultations and staged writes now use
+`--ignore-rules`. The consultation fixture also verifies that the
+read-only sandbox refuses a requested write to the assigned file.
+[Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode)
+
 Read-only consultations mark the working directory untrusted for the current
 invocation to prevent project-defined MCP startup. Windows overrides must
 resolve to a native executable. AgentDeck accepts the same 200,000 UTF-8

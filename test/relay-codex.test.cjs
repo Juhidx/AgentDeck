@@ -291,7 +291,7 @@ test('Codex Relay deduplicates fixture launches and scopes cancellation and resu
     assert.equal(invoked.input, prompt);
     assert.equal(invoked.jobId, id);
     assert.equal(invoked.parentSessionId, 'fixture-parent');
-    assert.deepEqual(invoked.args, ['--sandbox', 'read-only', '--ignore-user-config', '--disable', 'apps',
+    assert.deepEqual(invoked.args, ['--sandbox', 'read-only', '--ignore-user-config', '--ignore-rules', '--disable', 'apps',
       '--ephemeral', '--skip-git-repo-check', '--color', 'never', '-c', 'approval_policy="never"',
       '--strict-config', '--disable', 'hooks', '--disable', 'multi_agent',
       '-c', 'project_root_markers=[]', '-c', 'mcp_servers={}',

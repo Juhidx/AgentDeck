@@ -103,6 +103,12 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   and idempotency key refer to one job. Cancellation requires matching
   AgentDeck ownership, workspace, and provider. Completed stdout is returned
   on request, with a size bound and credential redaction.
+  Run `npm run test:fast -- test/native/codex-relay.test.cjs` with
+  `AGENTDECK_TEST_CODEX` set to the absolute native executable path. The
+  loopback fixture verifies that the installed CLI reads stdin, applies
+  model and effort overrides, and skips user configuration, project
+  configuration, and local command rules. On Windows, it also verifies
+  that a requested write to an assigned fixture file is refused.
 - **Claude read-only adapter**: Verify stdin, the read-tool allowlist, model
   and effort overrides, native Windows npm discovery, and the scoped job
   lifecycle. A completed answer exposes only the redacted result. An error
