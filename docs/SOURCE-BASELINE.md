@@ -94,6 +94,21 @@ terminal sandbox. Relay keeps this route status-only while the workspace
 read boundary is unverified.
 [Antigravity ACP reference](https://antigravity.google/docs/ide/extensions/acp/)
 
+A separate Windows fixture used Google Antigravity SDK 0.1.24 with all
+built-in tools disabled and one custom Python file reader. A loopback model
+received the assigned file and only errors for a sibling directory, a link
+into that directory, and a request for the disabled built-in reader. The
+fixture's workspace check runs inside the registered reader. The SDK's own
+`workspace_only` policy also covers its app data, skills, and OS temporary
+directories. The SDK wheel adds Python and its bundled `localharness`.
+Google documents Gemini API keys, Vertex credentials, and offline models
+for SDK authentication. The fixture used a synthetic Gemini API key.
+Native Antigravity CLI sign-in and quota compatibility remain open, so the
+SDK fixture is development-only and Relay preserves the Frenemy route.
+[Antigravity SDK tools](https://antigravity.google/docs/sdk/tools/)
+[Antigravity SDK policies](https://antigravity.google/docs/sdk/policies/)
+[Antigravity SDK authentication](https://antigravity.google/docs/sdk/authentication/)
+
 The Copilot consult route follows the locally modified
 `tools/ask-copilot-mcp.mjs` and `tools/ask-copilot-wrapper.mjs` for
 `COPILOT_BIN`, piped stdin, model and effort flags, and the guard text before

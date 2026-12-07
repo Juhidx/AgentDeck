@@ -229,6 +229,15 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
     the workspace with no second approval and no client filesystem callback.
     The fixture uses plan mode, strict review, an explicit read-ask rule, and
     the terminal sandbox. The outside file contains only synthetic data.
+  - **Antigravity SDK compatibility**. Install `google-antigravity==0.1.24`
+    in a dedicated Python environment and set `AGENTDECK_TEST_AGY_SDK_PYTHON`
+    to its absolute Python executable path. Run
+    `npm run test:fast -- test/native/agy-sdk-scope.test.cjs`. The loopback
+    model sees only the fixture's workspace reader. Verify an assigned file
+    read, refusal of direct and linked outside paths, and rejection of the
+    disabled built-in reader. The SDK test uses a synthetic Gemini API key.
+    The Antigravity CLI sign-in and existing quota route still need a scoped
+    transport before Relay can replace the Frenemy registration.
   - **Kimi native compatibility**. Set `AGENTDECK_TEST_KIMI` to an absolute Kimi Code executable path or an unpacked Kimi Code npm `dist/main.mjs` path. Run `npm run test:fast -- test/native/kimi-kap.test.cjs`. The probe uses an environment-configured fixture model on loopback. It checks request authentication, rejects missing profiles, verifies workspace-profile precedence, and checks that a private working directory keeps the consult profile while reading a project file by absolute path and returning a completed reply. It uses temporary homes and runs only when explicitly selected.
   - **Kimi detached consults**. Verify that the explicitly configured route
     sends prompts through private stdin and a bearer-authenticated loopback
