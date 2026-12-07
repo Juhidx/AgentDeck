@@ -47,6 +47,7 @@ flowchart TD
 1. **Zero Startup Blocking:** Sidebar `init` flushes immediately from cached snapshots and `~/.agentdeck/alerts.json`; fresh reads stream in asynchronously via `quotas:update`, `live:update`, `alerts:update`, `accounts:update`, and `relay:update`.
 2. **Electron Safety:** Any detached background spawn (`deliver-alert`, `watch-quota-resets`, `durable-runner`) resolves `installedRuntime(home).node` + `launcherPath(home)` — **never** `process.execPath` (`Code.exe`).
 3. **Corrupt State Resilience:** If any derived JSON file (`quotas/*.json`, `alerts.json`, `quota-resets.json`, `analytics/*.index.json`) fails JSON parse or schema validation, quarantine a copy to `{file}.corrupt-{epochMs}` (bounded), fall back to safe defaults/rebuild, and surface a sanitized diagnostic — never crash activation.
+4. **One-Shot `quotaNexus.*` First-Run Import Contract:** Guarded by `globalState` key `agentDeck.quotaNexusImported`. Runs at most once, reads existing `quotaNexus.*` user settings and Quota Nexus history strictly read-only (never mutating Quota Nexus data), writes an `agentDeck.*` setting **only** when `config.inspect(targetKey)?.globalValue === undefined` (never overwriting user-edited AgentDeck settings), merges historical samples without duplicating timestamps, persists the `globalState` marker only after completing cleanly (or when no Quota Nexus data exists), and degrades silently on missing/unreadable source files.
 
 ---
 
