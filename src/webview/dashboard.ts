@@ -1,6 +1,6 @@
 import { PROVIDER_CATALOG, type LiveProvider } from '../shared/providers.js';
-import { quotaWarning, type AntigravityContextSnapshot, type AntigravityConversationContext, type ClaudeContextReading,
-  type QuotaPace, type QuotaWindow, type UsageResetGrant } from '../shared/quotas.js';
+import { displayedQuotaPercent, quotaWarning, type AntigravityContextSnapshot, type AntigravityConversationContext,
+  type ClaudeContextReading, type QuotaPace, type QuotaPercentMode, type QuotaWindow, type UsageResetGrant } from '../shared/quotas.js';
 import type { ContextTitleProvider, DashboardQuota, ExtensionToWebview, SavedQuotasUpdate, SidebarTab } from '../shared/rpc.js';
 import { AccountPanel } from './accounts.js';
 import { createActivityPanel } from './activity.js';
@@ -42,7 +42,9 @@ const savedQuotaProviders = [
 const antigravityPools = PROVIDER_CATALOG.antigravity.pools;
 let antigravityAccountCount = 0;
 let antigravityHasActiveAccount = false;
-const contextSnapshots = new Map<ContextTitleProvider, QuotaFor<ContextTitleProvider>>();
+const profileSnapshots = new Map<DashboardQuota['provider'], DashboardQuota>();
+let savedQuotaCards: SavedQuotasUpdate['cards'] = [];
+let percentMode: QuotaPercentMode = 'used';
 const contextTitles = new Map<ContextTitleProvider, Record<string, string>>();
 const accountPanel = new AccountPanel(postMessage, requestQuotaRefresh);
 const dashboardActivity = createActivityPanel(postMessage, state);
@@ -92,7 +94,8 @@ function describeDuration(window: QuotaWindow) {
   return `${window.durationMinutes} minutes`;
 }
 
-function renderWindow(window: QuotaWindow, scope: string, pace: QuotaPace | undefined, name = describeDuration(window), usageText = `${Math.round(window.usedPercent)}% used`, showReset = true) {
+function renderWindow(window: QuotaWindow, scope: string, pace: QuotaPace | undefined, name = describeDuration(window),
+  usageText = `${displayedQuotaPercent(window.usedPercent, percentMode)}% ${percentMode}`, showReset = true) {
   const resetTime = Date.parse(window.resetsAt ?? '');
   const reset = Number.isFinite(resetTime) ? new Date(resetTime) : undefined;
   const resetDue = reset !== undefined && resetTime <= Date.now();
@@ -162,10 +165,18 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
       accountPanel.handle(message);
       break;
     case 'quotas:profile':
+      profileSnapshots.set(message.snapshot.provider, message.snapshot);
       renderProfile(message.snapshot);
       break;
+    case 'quotas:display':
+      if (message.percentMode === percentMode) break;
+      percentMode = message.percentMode;
+      for (const snapshot of profileSnapshots.values()) renderProfile(snapshot);
+      renderSavedQuotas(savedQuotaCards);
+      break;
     case 'quotas:update':
-      renderSavedQuotas(message.cards);
+      savedQuotaCards = message.cards;
+      renderSavedQuotas(savedQuotaCards);
       refresh.disabled = false;
       accountPanel.refreshFinished();
       refreshFeedback.textContent = '';
@@ -221,7 +232,7 @@ function updateContextTitles(provider: ContextTitleProvider, titles?: Record<str
   if (JSON.stringify(titles) === JSON.stringify(contextTitles.get(provider))) return;
   if (titles) contextTitles.set(provider, titles);
   else contextTitles.delete(provider);
-  const reading = contextSnapshots.get(provider);
+  const reading = profileSnapshots.get(provider);
   if (reading) renderProfile(reading);
 }
 
@@ -231,11 +242,9 @@ function renderProfile(snapshot: DashboardQuota) {
       renderCopilotQuota(snapshot);
       break;
     case 'antigravity':
-      contextSnapshots.set(snapshot.provider, snapshot);
       renderAntigravityQuota(snapshot);
       break;
     case 'codex':
-      contextSnapshots.set(snapshot.provider, snapshot);
       renderQuotaSnapshot(snapshot);
       break;
     case 'claude':
@@ -256,7 +265,7 @@ function renderSavedQuotas(cards: SavedQuotasUpdate['cards']) {
     if (provider === 'antigravity') {
       antigravityAccountCount = accounts.length;
       antigravityHasActiveAccount = accounts.some(card => card.isActive);
-      const profile = contextSnapshots.get(provider);
+      const profile = profileSnapshots.get(provider);
       if (profile?.provider === 'antigravity') renderAntigravityQuota(profile);
     }
   }
@@ -381,7 +390,7 @@ function renderCopilotQuota(snapshot: QuotaFor<'copilot'>) {
   const observed = document.createElement('p');
   observed.className = 'muted';
   observed.textContent = `Last received ${new Date(snapshot.observedAt).toLocaleString()}`;
-  const usage = used === null ? undefined : `${amount.format(used)} / ${amount.format(limit)} used`;
+  const usage = used === null || percentMode === 'left' ? undefined : `${amount.format(used)} / ${amount.format(limit)} used`;
   const quota = renderWindow(snapshot.windows[0], providerDisplayName(snapshot.provider), undefined, name, usage);
   if (resetDate) {
     const reset = document.createElement('p');

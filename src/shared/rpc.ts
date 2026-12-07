@@ -5,7 +5,7 @@ import { AlertSettings, AlertSnapshot, parseAlertSettingsPatch } from './alerts'
 import { eventIdentifier, relayJobIdentifier } from './events';
 import { LiveTreeNode } from './live-tree';
 import { isLiveProvider, LiveProvider } from './providers';
-import { AccountQuotaCardSnapshot, QuotaPace, UsageQuotaSnapshot } from './quotas';
+import { AccountQuotaCardSnapshot, QuotaPace, type QuotaPercentMode, UsageQuotaSnapshot } from './quotas';
 import type { DurableJobSummary, RelayLogStream } from './relay';
 import { LiveSession } from './sessions';
 import { object } from './validation';
@@ -133,6 +133,7 @@ export interface SavedQuotasUpdate {
 
 export type ExtensionToWebview =
   | { type: 'quotas:profile'; snapshot: DashboardQuota }
+  | { type: 'quotas:display'; percentMode: QuotaPercentMode }
   | { type: 'quotas:contextTitles'; provider: ContextTitleProvider; titles: Record<string, string> }
   | SavedQuotasUpdate
   | ActivityMessage

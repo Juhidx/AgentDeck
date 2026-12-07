@@ -112,11 +112,21 @@ test('generated status line opens the stable launcher, captures readings and pre
 
   const snapshot = cliJson(env, 'quotas', 'claude');
   assert.equal(snapshot.windows.length, 2);
-  assert.deepEqual(snapshot.context, { usedPercent: 37, capacityTokens: 200_000, sessionId: 'statusline-session' });
+  assert.deepEqual(snapshot.context, { usedPercent: 37, capacityTokens: 200_000, sessionId: 'statusline-session',
+    observedAt: snapshot.observedAt });
   assert.doesNotMatch(JSON.stringify(snapshot), /fixture private/);
   const schedules = await readQuotaResets(env.AGENTDECK_HOME);
   assert.deepEqual(schedules.map(entry => [entry.provider, entry.window]), [['claude', 'five-hour'], ['claude', 'weekly']]);
   assert.equal(await readFile(settingsFile, 'utf8'), originalSettings);
+
+  run(process.execPath, [cli, 'claude-statusline'], env,
+    JSON.stringify({ rate_limits: {
+      five_hour: { used_percentage: 66, resets_at: reset },
+      seven_day: { used_percentage: 89, resets_at: reset },
+    } }));
+  const quotaOnlyUpdate = cliJson(env, 'quotas', 'claude');
+  assert.deepEqual(quotaOnlyUpdate.context, snapshot.context);
+  assert.ok(quotaOnlyUpdate.observedAt > snapshot.context.observedAt);
 
   const malformed = run(process.execPath, [cli, 'claude-statusline'], env, '{invalid');
   assert.equal(malformed.trim(), 'Claude Code');

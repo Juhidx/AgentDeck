@@ -186,10 +186,10 @@ test('one workspace listener classifies related settings changes and disposes wi
 
   changes.fire({ affectsConfiguration: section => section === 'editor' });
   assert.equal(received.length, 0);
-  const sections = new Set(['agentDeck.refresh', 'agentDeck.claudeCode.fetchUsageLimits', 'agentDeck.live']);
+  const sections = new Set(['agentDeck.refresh', 'agentDeck.claudeCode.fetchUsageLimits', 'agentDeck.live', 'agentDeck.statusBar']);
   changes.fire({ affectsConfiguration: section => sections.has(section) });
   assert.deepEqual(received, [{
-    refreshSchedule: true, quotas: true, claudeUsage: true, chatTitles: true, antigravityData: false,
+    refreshSchedule: true, quotas: true, claudeUsage: true, chatTitles: true, antigravityData: false, quotaDisplay: true,
   }]);
   settings.dispose();
   assert.equal(changes.listeners.size, 0);
@@ -223,16 +223,26 @@ test('status bar favors live saved readings and excludes expired and cached quot
   const now = Date.parse('2026-12-03T10:00:00Z');
   const iso = timestamp => new Date(timestamp).toISOString();
   const window = (usedPercent, reset) => ({ kind: 'primary', usedPercent, durationMinutes: 300, resetsAt: iso(reset) });
-  const item = { show: t.mock.fn(), dispose: t.mock.fn() };
-  const status = new StatusBarController(item, () => now);
+  const statusItem = () => ({
+    show() { this.visible = true; },
+    hide() { this.visible = false; },
+    dispose: t.mock.fn(),
+  });
+  const item = statusItem();
+  const context = statusItem();
+  const status = new StatusBarController(item, context, () => now);
   assert.equal(item.command, 'agentDeck.open');
-  assert.equal(item.show.mock.callCount(), 1);
+  const display = { show: true, format: 'descriptive', percentMode: 'used', contextDisplay: 'auto' };
+  status.configure(display);
+  assert.equal(item.visible, true);
+  assert.equal(context.visible, false);
   status.update({
     profiles: {
-      codex: { provider: 'codex', status: 'available', observedAt: iso(now), windows: [window(80, now + 60_000)] },
+      codex: { provider: 'codex', status: 'available', observedAt: iso(now), windows: [window(80, now + 60_000)],
+        context: { active: { usedPercent: 51, observedAt: iso(now - 16 * 60_000) } } },
       claude: { provider: 'claude', status: 'available', observedAt: iso(now), windows: [], context: { usedPercent: 24 } },
       antigravity: { provider: 'antigravity', status: 'unavailable' },
-      copilot: { provider: 'copilot', status: 'unavailable', disabled: true },
+      copilot: { provider: 'copilot', status: 'available', observedAt: iso(now), windows: [window(40, now + 60_000)] },
     },
     accounts: [
       { provider: 'codex', accountLabel: 'Work', isActive: true, status: 'available', source: 'oauth-api',
@@ -242,17 +252,33 @@ test('status bar favors live saved readings and excludes expired and cached quot
         windows: [window(100, now + 60_000)], observedAt: iso(now) },
     ],
   });
-  assert.equal(item.text, '$(dashboard) Codex reset due · Claude context 24%');
+  assert.equal(item.text, '$(dashboard) Codex reset due · Copilot 40% used');
+  assert.equal(context.text, '$(symbol-numeric) Claude 24%');
+  assert.equal(context.visible, true);
   assert.equal(item.backgroundColor, undefined);
-  assert.deepEqual(item.tooltip.isTrusted, { enabledCommands: ['agentDeck.open', 'agentDeck.refresh'] });
+  assert.deepEqual(item.tooltip.isTrusted, { enabledCommands: ['agentDeck.open', 'agentDeck.refresh', 'agentDeck.togglePercentMode'] });
   assert.match(item.tooltip.value, /● Codex .*Work/);
   assert.ok(item.tooltip.text.includes('5-hour · Reset due'));
   assert.ok(item.tooltip.text.includes('○ Codex ([Sign in](command:agentDeck.uninstall) # injected heading)'));
   assert.ok(item.tooltip.text.some(text => text.includes('· Cached')));
   assert.ok(item.tooltip.text.some(text => text.includes('100% used (0% left) · Limit reached')));
   assert.doesNotMatch(item.tooltip.value, /\]\(command:agentDeck\.uninstall\)/);
+  status.configure({ ...display, percentMode: 'left', format: 'compact', contextDisplay: 'all' });
+  assert.equal(item.text, '$(dashboard) CX reset due · CP 60%↓');
+  assert.match(item.tooltip.value, /Show used instead/);
+  assert.equal(context.text, '$(symbol-numeric) Claude 24% · Codex 51%');
+  status.configure({ ...display, format: 'minimal', contextDisplay: 'codex' });
+  assert.equal(item.text, '$(dashboard) ↑ CX reset due · CP 40%');
+  assert.equal(context.text, '$(symbol-numeric) Codex 51%');
+  status.configure({ ...display, show: false });
+  assert.equal(item.visible, false);
+  assert.equal(context.visible, true);
+  status.configure({ ...display, contextDisplay: 'off' });
+  assert.equal(item.visible, true);
+  assert.equal(context.visible, false);
   status.dispose();
   assert.equal(item.dispose.mock.callCount(), 1);
+  assert.equal(context.dispose.mock.callCount(), 1);
 });
 
 test('dashboard publishes cached quota after ready, rejects invalid RPC, and releases a stale view', t => {
@@ -269,7 +295,10 @@ test('dashboard publishes cached quota after ready, rejects invalid RPC, and rel
   assert.deepEqual(first.messages, []);
 
   first.receive({ type: 'ready', tab: 'quotas' });
-  assert.deepEqual(first.messages[0], { type: 'quotas:profile', snapshot: { provider: 'codex', status: 'no-data', pace: {} } });
+  assert.deepEqual(first.messages.slice(0, 2), [
+    { type: 'quotas:display', percentMode: 'used' },
+    { type: 'quotas:profile', snapshot: { provider: 'codex', status: 'no-data', pace: {} } },
+  ]);
   first.receive({ type: 'accounts:read', provider: 'codex' });
   assert.deepEqual(first.messages.at(-1), { type: 'accounts:readRejected' });
   first.receive({ type: 'quotas:refresh' });

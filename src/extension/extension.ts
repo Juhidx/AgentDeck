@@ -41,6 +41,12 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     smokeMessages && (message => smokeMessages.fire(message)));
   const output = vscode.window.createOutputChannel('AgentDeck');
   const status = new StatusBarController();
+  const configureQuotaDisplay = () => {
+    const display = settings.statusBar;
+    status.configure(display);
+    dashboard.updatePercentMode(display.percentMode);
+  };
+  configureQuotaDisplay();
 
   let disposed = false;
   const accountUi: { manager?: AccountManager } = {};
@@ -124,6 +130,7 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
       if (change.chatTitles) dashboard.updateChatTitleSettings(settings.chatTitles);
       if (change.antigravityData) dashboard.resetTitles();
       if (change.claudeUsage) dashboard.publishAccountMessage({ type: 'accounts:changed', provider: 'claude' });
+      if (change.quotaDisplay) configureQuotaDisplay();
       if (change.quotas) void scheduler.refreshAfterCurrent().catch(onRefreshFailure);
     }),
     vscode.authentication.onDidChangeSessions(event => {
@@ -137,6 +144,7 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     vscode.commands.registerCommand('agentDeck.open', () => vscode.commands.executeCommand('agentDeck.dashboard.focus')),
     vscode.commands.registerCommand('agentDeck.refresh', async () => (await scheduler.refresh()).profiles.codex),
     vscode.commands.registerCommand('agentDeck.refreshAll', async () => quotaCards(await scheduler.refresh())),
+    vscode.commands.registerCommand('agentDeck.togglePercentMode', () => settings.togglePercentMode()),
     vscode.commands.registerCommand('agentDeck.switchAccount', (target?: unknown) => accounts.switchAccount(target)),
     vscode.commands.registerCommand('agentDeck.showDiagnostics', async () => {
       const report = await accountDiagnostics({ vaults, codexAccountsManager: codexAccountsManagerStatus() });

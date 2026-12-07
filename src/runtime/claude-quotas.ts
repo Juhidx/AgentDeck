@@ -81,7 +81,11 @@ function parseQuotaReading(value: unknown): ClaudeQuotaSnapshot | undefined {
     };
     return [parsed];
   });
-  const context = parseContext(data.context);
+  const parsedContext = parseContext(data.context);
+  const context = parsedContext && {
+    ...parsedContext,
+    observedAt: isoTimestamp(object(data.context)?.observedAt) ?? data.observedAt,
+  };
   if (windows.length === 0 && !context) return { provider: 'claude', status: 'no-data' };
   return { provider: 'claude', status: 'available', observedAt: data.observedAt, windows, ...(context && { context }) };
 }
@@ -100,12 +104,17 @@ export async function saveClaudeQuotas(reading: ClaudeStatuslineReading, home = 
       const previous = await readClaudeQuotaFile(path, true);
       if (previous.status === 'available' && previous.observedAt > reading.observedAt) return false;
       const windows = reading.replaceWindows ? reading.windows : previous.status === 'available' ? previous.windows : [];
-      const context = reading.context === null ? undefined : (reading.context ?? (previous.status === 'available' ? previous.context : undefined));
+      const previousContext = previous.status === 'available' ? previous.context : undefined;
+      const context = reading.context === null ? undefined : reading.context ?? previousContext;
       if (previous.status === 'no-data' && !windows.length && !context) return false;
-      if (previous.status === 'available' && isDeepStrictEqual([windows, context], [previous.windows, previous.context]) &&
+      const comparableContext = context && { ...context, observedAt: previousContext?.observedAt };
+      if (previous.status === 'available' && isDeepStrictEqual([windows, comparableContext], [previous.windows, previousContext]) &&
           Date.parse(reading.observedAt) - Date.parse(previous.observedAt) < 30_000) return false;
+      // Quota-only updates can advance the snapshot clock without touching context.
+      const observedContext = reading.context ? { ...reading.context, observedAt: reading.observedAt } : context;
       const snapshot: ClaudeReading = {
-        provider: 'claude', status: 'available', observedAt: reading.observedAt, windows, ...(context && { context }),
+        provider: 'claude', status: 'available', observedAt: reading.observedAt, windows,
+        ...(observedContext && { context: observedContext }),
       };
       await writeAtomically(path, json(snapshot));
       if (reading.windows.length) {

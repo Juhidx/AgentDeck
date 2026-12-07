@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { titleKey } from '../runtime/session-titles';
 import { multiAccountProviders } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
-import type { AccountQuotaCardSnapshot, QuotaSample, UsageQuotaSnapshot } from '../shared/quotas';
+import type { AccountQuotaCardSnapshot, QuotaPercentMode, QuotaSample, UsageQuotaSnapshot } from '../shared/quotas';
 import { AccountPanelMessage, AccountPanelRequest, ContextTitleProvider, DashboardQuota, ExtensionToWebview,
   parseWebviewMessage, SavedQuotasUpdate, type WebviewToExtension } from '../shared/rpc';
 import { object } from '../shared/validation';
@@ -23,6 +23,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private viewDisposables: vscode.Disposable[] = [];
   private readonly quotas = new Map<UsageQuotaSnapshot['provider'], DashboardQuota>();
   private savedQuotas: SavedQuotasUpdate | undefined;
+  private percentMode: QuotaPercentMode = 'used';
   private accountActionBusy = false;
   private readonly activity: ActivityPanel;
   private readonly relayReview = new RelayReview();
@@ -168,6 +169,12 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     this.post(this.savedQuotas);
   }
 
+  updatePercentMode(percentMode: QuotaPercentMode): void {
+    if (this.percentMode === percentMode) return;
+    this.percentMode = percentMode;
+    this.post({ type: 'quotas:display', percentMode });
+  }
+
   update(snapshot: UsageQuotaSnapshot, history: readonly QuotaSample[] = []): void {
     const message = { ...snapshot, pace: projectQuotaPace(snapshot, history) };
     this.quotas.set(snapshot.provider, message);
@@ -202,6 +209,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   }
 
   private sendSnapshot(): void {
+    this.post({ type: 'quotas:display', percentMode: this.percentMode });
     for (const snapshot of this.quotas.values()) this.post({ type: 'quotas:profile', snapshot });
     if (this.savedQuotas) this.post(this.savedQuotas);
     this.publishAccountMessage({ type: 'accounts:busy', busy: this.accountActionBusy });

@@ -23,6 +23,18 @@ async function verifyCore(api, messages, root) {
   assert.equal(profiles.claude.context.usedPercent, 37);
   assert.equal(profiles.antigravity.provider, 'antigravity');
   assert.equal(profiles.copilot, undefined);
+  const display = vscode.workspace.getConfiguration('agentDeck.display');
+  const previousMode = display.inspect('percentMode').globalValue;
+  assert.equal(display.get('percentMode'), 'used');
+  try {
+    assert.equal(await vscode.commands.executeCommand('agentDeck.togglePercentMode'), 'left');
+    await eventually(() => messages.findLast(message => message.type === 'quotas:display')?.percentMode === 'left');
+    assert.equal(vscode.workspace.getConfiguration('agentDeck.display').get('percentMode'), 'left');
+    assert.equal(await vscode.commands.executeCommand('agentDeck.togglePercentMode'), 'used');
+    await eventually(() => messages.findLast(message => message.type === 'quotas:display')?.percentMode === 'used');
+  } finally {
+    await display.update('percentMode', previousMode, vscode.ConfigurationTarget.Global);
+  }
   const codex = messages.findLast(message => message.type === 'quotas:profile' && message.snapshot.provider === 'codex');
   assert.equal(codex.snapshot.pace.primary.burnRatePerHour, 24);
   assert.deepEqual(codex.snapshot.pace.primary.forecast, { kind: 'lasts' });

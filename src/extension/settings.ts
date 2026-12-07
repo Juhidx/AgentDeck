@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import type { QuotaPercentMode } from '../shared/quotas';
 import type { QuotaRefreshSettings } from './quota-refresh';
 
 type SettingsWorkspace = Pick<typeof vscode.workspace, 'getConfiguration' | 'onDidChangeConfiguration'>;
@@ -8,12 +9,20 @@ export interface ChatTitleSettings {
   maskEmails: boolean;
 }
 
+export interface StatusBarSettings {
+  show: boolean;
+  format: 'descriptive' | 'compact' | 'minimal';
+  percentMode: QuotaPercentMode;
+  contextDisplay: 'auto' | 'antigravity' | 'claudeCode' | 'codex' | 'all' | 'off';
+}
+
 export interface SettingsChange {
   refreshSchedule: boolean;
   quotas: boolean;
   claudeUsage: boolean;
   chatTitles: boolean;
   antigravityData: boolean;
+  quotaDisplay: boolean;
 }
 
 export class ExtensionSettingsService implements vscode.Disposable {
@@ -31,6 +40,8 @@ export class ExtensionSettingsService implements vscode.Disposable {
           event.affectsConfiguration('agentDeck.antigravity') || event.affectsConfiguration('agentDeck.codex.fetchResetGrants'),
         chatTitles: event.affectsConfiguration('agentDeck.live'),
         antigravityData: event.affectsConfiguration('agentDeck.antigravity.dataDirectory'),
+        quotaDisplay: event.affectsConfiguration('agentDeck.display.percentMode') ||
+          event.affectsConfiguration('agentDeck.statusBar') || event.affectsConfiguration('agentDeck.contextWindow.display'),
       };
       if (Object.values(changes).some(Boolean)) this.changes.fire(changes);
     });
@@ -48,6 +59,29 @@ export class ExtensionSettingsService implements vscode.Disposable {
   get chatTitles(): ChatTitleSettings {
     const config = this.workspace.getConfiguration('agentDeck.live');
     return { enabled: config.get('showChatTitles', true), maskEmails: config.get('maskChatTitleEmails', true) };
+  }
+
+  get percentMode(): QuotaPercentMode {
+    return this.workspace.getConfiguration('agentDeck.display').get<string>('percentMode') === 'left' ? 'left' : 'used';
+  }
+
+  async togglePercentMode(): Promise<QuotaPercentMode> {
+    const mode = this.percentMode === 'used' ? 'left' : 'used';
+    await this.workspace.getConfiguration('agentDeck.display').update('percentMode', mode, vscode.ConfigurationTarget.Global);
+    return mode;
+  }
+
+  get statusBar(): StatusBarSettings {
+    const config = this.workspace.getConfiguration('agentDeck.statusBar');
+    const format = config.get<string>('format');
+    const contextDisplay = this.workspace.getConfiguration('agentDeck.contextWindow').get<string>('display');
+    return {
+      show: config.get('show', true),
+      format: format === 'compact' || format === 'minimal' ? format : 'descriptive',
+      percentMode: this.percentMode,
+      contextDisplay: contextDisplay === 'antigravity' || contextDisplay === 'claudeCode' ||
+        contextDisplay === 'codex' || contextDisplay === 'all' || contextDisplay === 'off' ? contextDisplay : 'auto',
+    };
   }
 
   get copilotEnabled(): boolean {

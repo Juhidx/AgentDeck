@@ -16,6 +16,13 @@ export interface QuotaWindow {
 
 export const lowQuotaThresholds = [20, 5] as const;
 
+export type QuotaPercentMode = 'used' | 'left';
+
+export function displayedQuotaPercent(usedPercent: number, mode: QuotaPercentMode): number {
+  const used = Math.round(usedPercent);
+  return mode === 'used' ? used : Math.max(0, 100 - used);
+}
+
 export function quotaWarning(usedPercent: number): string | undefined {
   const remaining = 100 - usedPercent;
   if (remaining <= 0) return 'Limit reached';
@@ -66,6 +73,7 @@ export interface CodexContextSnapshot {
 
 export interface ClaudeContextReading {
   sessionId?: string;
+  observedAt?: string;
   usedPercent: number;
   capacityTokens: number | null;
 }
