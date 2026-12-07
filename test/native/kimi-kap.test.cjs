@@ -15,9 +15,12 @@ const reply = 'Fixture reply';
 const fixtureReadMarker = 'AgentDeck isolated workspace fixture marker';
 const heldPrompt = 'Keep this fixture turn active for Relay cancellation';
 
-test('native Kimi applies profile precedence and exposes file permission requests', { timeout: 30_000 }, async t => {
-  const command = process.env.AGENTDECK_TEST_KIMI;
-  assert.ok(command && isAbsolute(command), 'Set AGENTDECK_TEST_KIMI to an absolute Kimi executable or npm main.mjs path.');
+const kimiCommand = process.env.AGENTDECK_TEST_KIMI && isAbsolute(process.env.AGENTDECK_TEST_KIMI)
+  ? process.env.AGENTDECK_TEST_KIMI : undefined;
+const skip = !kimiCommand && 'Set AGENTDECK_TEST_KIMI to an absolute Kimi executable or npm main.mjs path.';
+
+test('native Kimi applies profile precedence and exposes file permission requests', { skip, timeout: 30_000 }, async t => {
+  const command = kimiCommand;
   const { root, env } = await createTempHomes(t, 'AgentDeck Kimi compatibility ');
   const workspace = join(root, 'workspace');
   const stage = join(root, 'stage');
@@ -166,9 +169,8 @@ test('native Kimi applies profile precedence and exposes file permission request
   }
 });
 
-test('installed Relay runs, cancels and recovers Kimi jobs in private homes', { timeout: 85_000 }, async t => {
-  const command = process.env.AGENTDECK_TEST_KIMI;
-  assert.ok(command && isAbsolute(command), 'Set AGENTDECK_TEST_KIMI to an absolute Kimi Code path.');
+test('installed Relay runs, cancels and recovers Kimi jobs in private homes', { skip, timeout: 85_000 }, async t => {
+  const command = kimiCommand;
   const { root, env } = await createTempHomes(t, 'AgentDeck durable Kimi ');
   const project = join(root, 'project');
   await mkdir(project);
@@ -374,9 +376,8 @@ test('installed Relay runs, cancels and recovers Kimi jobs in private homes', { 
   }
 });
 
-test('native Kimi uses a synthetic access token without a refresh credential in the worker home', { timeout: 30_000 }, async t => {
-  const command = process.env.AGENTDECK_TEST_KIMI;
-  assert.ok(command && isAbsolute(command), 'Set AGENTDECK_TEST_KIMI to an absolute Kimi Code path.');
+test('native Kimi uses a synthetic access token without a refresh credential in the worker home', { skip, timeout: 30_000 }, async t => {
+  const command = kimiCommand;
   const { root, env } = await createTempHomes(t, 'AgentDeck Kimi access token ');
   const credentials = join(env.KIMI_CODE_HOME, 'credentials');
   const source = join(credentials, 'kimi-code.json');

@@ -587,3 +587,14 @@ test('Relay binary resolution rejects UNC paths, sanitizes probe environments, a
   await assert.rejects(adapter.cleanupRun('/unused', '..'), /Invalid Antigravity Relay job identifier\./);
   await assert.rejects(adapter.cleanupRun('/unused', 'not-hex'), /Invalid Antigravity Relay job identifier\./);
 });
+
+test('processStartedAt and recordedRunnerExited detect PID reuse across platforms without false positives', async () => {
+  const { processStartedAt } = require('../dist/runtime/processes');
+  const { recordedRunnerExited } = require('../dist/runtime/relay/run-record');
+
+  const startedAt = await processStartedAt(process.pid);
+  assert.equal(typeof startedAt, 'number');
+  assert.ok(startedAt > 0 && startedAt <= Date.now() + 5_000);
+  assert.equal(await recordedRunnerExited({ pid: process.pid, started_at: startedAt }), false);
+  assert.equal(await recordedRunnerExited({ pid: process.pid, started_at: startedAt - 10_000 }), true);
+});

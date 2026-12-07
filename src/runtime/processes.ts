@@ -25,6 +25,12 @@ export function isPidAlive(pid: number): boolean {
   return status === 'running' || status === 'denied';
 }
 
+export async function processStartedAt(pid: number): Promise<number | undefined> {
+  if (!isProcessId(pid)) return;
+  if (process.platform === 'win32') return windowsProcessStartedAt(pid);
+  return posixProcessStartedAt(pid);
+}
+
 export async function windowsProcessStartedAt(pid: number): Promise<number | undefined> {
   const systemRoot = process.env.SystemRoot;
   if (process.platform !== 'win32' || !isProcessId(pid) || !systemRoot || !isAbsolute(systemRoot)) return;
@@ -37,4 +43,19 @@ export async function windowsProcessStartedAt(pid: number): Promise<number | und
         resolve(!error && Number.isSafeInteger(startedAt) && startedAt > 0 ? startedAt : undefined);
       });
   }).catch(() => undefined);
+}
+
+async function posixProcessStartedAt(pid: number): Promise<number | undefined> {
+  const env = { ...sanitizedChildEnv(), LC_ALL: 'C', TZ: 'UTC' };
+  for (const ps of ['/bin/ps', 'ps']) {
+    const startedAt = await new Promise<number | 'missing' | undefined>(resolve => {
+      execFile(ps, ['-o', 'lstart=', '-p', String(pid)], { env, encoding: 'utf8', timeout: 4000 }, (error, stdout) => {
+        if (error) return resolve(errorCode(error) === 'ENOENT' ? 'missing' : undefined);
+        const text = stdout.trim();
+        const parsed = text ? Date.parse(`${text} UTC`) : NaN;
+        resolve(Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined);
+      });
+    }).catch(() => undefined);
+    if (startedAt !== 'missing') return startedAt;
+  }
 }

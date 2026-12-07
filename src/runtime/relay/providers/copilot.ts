@@ -1,14 +1,13 @@
-import { realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { maxRelayPromptBytes, type RelayModelOverrides } from '../../../shared/relay';
 import { findExecutable, pathDirectories } from '../../executables';
 import { RuntimeError } from '../../files';
-import { installedRuntime, launcherPath } from '../../install';
 import { copilotNotifyCommand, copilotNotifyServer } from '../copilot-notify';
 import { canonicalDirectory } from '../workspace-paths';
 import { RelayProviderAdapter } from './adapter';
 import { resolveRelayBinary } from './executable';
+import { tryInstalledLauncher } from './worker-support';
 
 const copilotConsultGuard = 'Complete only the assigned task using your own tools. Respect the caller\'s file scope. ' +
   'Do not delegate or invoke MCP tools except AgentDeck notify, if available. ' +
@@ -51,13 +50,12 @@ export class CopilotRelayAdapter extends RelayProviderAdapter {
 }
 
 async function notifyRegistration(workspace: string): Promise<string | undefined> {
-  const runtime = await installedRuntime();
-  if (!runtime) return;
-  const launcher = await realpath(launcherPath());
+  const installed = await tryInstalledLauncher();
+  if (!installed) return;
   return JSON.stringify({
     mcpServers: {
       [copilotNotifyServer]: {
-        type: 'local', command: runtime.node, args: [launcher, copilotNotifyCommand, workspace], tools: ['notify'],
+        type: 'local', command: installed.node, args: [installed.launcher, copilotNotifyCommand, workspace], tools: ['notify'],
       },
     },
   });

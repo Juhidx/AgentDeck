@@ -1,12 +1,10 @@
 import { TextDecoder } from 'node:util';
-import { relayJobIdentifier } from '../../shared/events';
 import { object, RuntimeError } from '../files';
-import { relayRunParts } from '../relay-metadata';
 import type { RelayMcpTool } from './mcp-tool';
-import { readOwnedRun } from './run-record';
+import { requireActiveOwnedRun } from './providers/worker-support';
 import { readScopedFile } from './stage-files';
 import { normalizeStageScope } from './staged-workspaces';
-import { canonicalDirectory, jobDirectory } from './workspace-paths';
+import { canonicalDirectory } from './workspace-paths';
 
 const maxReadBytes = 32 * 1024;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
@@ -41,13 +39,8 @@ export class AgyWorkspaceReader implements RelayMcpTool {
 }
 
 export async function activeAgyWorkspace(workingDirectory: string, jobIdValue: unknown): Promise<string> {
-  const jobId = relayJobIdentifier(jobIdValue);
-  if (!jobId) throw new RuntimeError('Antigravity Relay requires an active owned run.');
-  const workspace = await canonicalDirectory(workingDirectory);
-  const directory = await jobDirectory(workspace, [...relayRunParts, jobId], false);
-  const record = await readOwnedRun(directory, jobId, 'antigravity');
-  if (record.worker_launch !== 'starting' || (record.status !== 'running' && record.status !== 'queued')) {
-    throw new RuntimeError('Antigravity Relay requires an active owned run.');
-  }
+  const { workspace } = await requireActiveOwnedRun(
+    workingDirectory, jobIdValue, 'antigravity', 'Antigravity Relay requires an active owned run.',
+  );
   return workspace;
 }

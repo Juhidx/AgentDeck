@@ -1,5 +1,5 @@
 import { lstat, realpath } from 'node:fs/promises';
-import { isAbsolute, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { AgentEvent, eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
 import { normalizeProviderAlias } from '../../shared/providers';
 import { DurableJobSummary, isRelayProvider, relayLogStreams, RelayLogStream, RelayModelOverrides, RelayProvider,
@@ -12,6 +12,7 @@ import { FileReadCache } from '../read-cache';
 import { maxRelayStageManifestBytes, readRelayMetadata, readRelayOverrides, recoverableFailureFinishedAt, relayJobOwner, relayStageKind,
   relayStageParts } from '../relay-metadata';
 import { activityRetentionMs } from '../stored-event';
+import { absoluteLocalPath, regularChildDirectory } from '../workspace-paths';
 
 const maxMetadataBytes = 64 * 1024;
 const maxRows = 300;
@@ -251,11 +252,11 @@ async function readDurableSnapshot(pointer: Record<string, unknown>, id: string,
   readMetadata: (path: string) => Promise<Record<string, unknown> | undefined>,
   workspaceScope?: string): Promise<DurableSnapshot | undefined> {
   const { workdir, durableRunDir } = pointer;
-  if (!localAbsolutePath(workdir) || !localAbsolutePath(durableRunDir)) return;
+  if (!absoluteLocalPath(workdir) || !absoluteLocalPath(durableRunDir)) return;
   const target = ['.worker-state', 'durable-jobs', 'runs', id];
   if (relative(join(workdir, ...target), durableRunDir) !== '') return;
   const workspace = await realpath(workdir);
-  if (!localAbsolutePath(workspace)) return;
+  if (!absoluteLocalPath(workspace)) return;
   if (workspaceScope !== undefined && relative(workspaceScope, workspace) !== '') return;
   const store = await regularChildDirectory(workspace, target.slice(0, 2));
   if (!store) return;
@@ -278,25 +279,11 @@ async function readDurableSnapshot(pointer: Record<string, unknown>, id: string,
   return legacy || current;
 }
 
-async function regularChildDirectory(parent: string, parts: readonly string[]): Promise<string | undefined> {
-  for (const part of parts) {
-    parent = join(parent, part);
-    const info = await lstat(parent).catch(() => undefined);
-    if (!info?.isDirectory()) return;
-  }
-  if (relative(parent, await realpath(parent)) === '') return parent;
-}
-
-function localAbsolutePath(value: unknown): value is string {
-  if (typeof value !== 'string' || !isAbsolute(value) || /[\0\r\n]/.test(value)) return false;
-  return process.platform !== 'win32' || /^[a-z]:[\\/][^:]*$/i.test(value);
-}
-
 async function resolveWorkspace(path: string): Promise<string> {
   const invalid = () => new RuntimeError('The Relay working directory must be an existing absolute local directory.');
-  if (path.length > 4096 || !localAbsolutePath(path)) throw invalid();
+  if (path.length > 4096 || !absoluteLocalPath(path)) throw invalid();
   const workspace = await realpath(path).catch(() => undefined);
-  if (!localAbsolutePath(workspace) || !(await lstat(workspace).catch(() => undefined))?.isDirectory()) throw invalid();
+  if (!absoluteLocalPath(workspace) || !(await lstat(workspace).catch(() => undefined))?.isDirectory()) throw invalid();
   return workspace;
 }
 
