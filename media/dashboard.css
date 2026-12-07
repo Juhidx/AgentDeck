@@ -53,6 +53,9 @@ header, .quota-label {
 }
 
 .dashboard-actions {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
   justify-content: flex-end;
   padding: 0.35rem 0.85rem;
 }

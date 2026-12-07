@@ -212,6 +212,10 @@ test('RPC error replies unblock refresh, alert and account actions without losin
   assert.equal(refresh.disabled, false);
   assert.equal(feedback.hidden, false);
   assert.equal(feedback.textContent, 'Fixture failure (EACCES)');
+  click('open-diagnostics');
+  assert.deepEqual(requests.at(-1), { type: 'ui:showDiagnostics' });
+  send({ type: 'ui:feedback', scope: 'diagnostics', level: 'error', message: 'Fixture diagnostics failure' });
+  assert.equal(document.getElementById('diagnostics-feedback').textContent, 'Fixture diagnostics failure');
 
   const alertControl = document.getElementById('alert-quick-control');
   alertControl.value = '15';

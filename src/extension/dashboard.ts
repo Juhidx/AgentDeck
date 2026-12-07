@@ -151,6 +151,10 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         void Promise.resolve(vscode.commands.executeCommand('workbench.action.openSettings', 'agentDeck.live')).catch(error =>
           this.post(errorFeedback('live', 'Could not open chat title settings.', error), view));
         break;
+      case 'ui:showDiagnostics':
+        void Promise.resolve(vscode.commands.executeCommand('agentDeck.showDiagnostics')).catch(error =>
+          this.post(errorFeedback('diagnostics', 'Could not open AgentDeck diagnostics.', error), view));
+        break;
     }
   }
 
@@ -413,6 +417,10 @@ function dashboardHtml(source: string, script: string, style: string): string {
       <ul id="relay-jobs" class="session-list"></ul>
     </section>
   </main>
+  <footer class="dashboard-actions">
+    <button id="open-diagnostics" class="dashboard-button" type="button">Diagnostics</button>
+    <span id="diagnostics-feedback" class="muted feedback" role="status"></span>
+  </footer>
 </body>
 </html>`;
 }

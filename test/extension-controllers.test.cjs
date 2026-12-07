@@ -1,13 +1,53 @@
 const assert = require('node:assert/strict');
-const { mkdir, writeFile } = require('node:fs/promises');
+const { mkdir, readFile, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { projectQuotaPace } = require('../dist/extension/quota-presentation');
 const { AccountVaultRegistry } = require('../dist/runtime/accounts/registry');
 const { updateAlertSettings } = require('../dist/runtime/alerts/store');
 const { hasFocusedEditor } = require('../dist/runtime/focus');
-const { eventually, tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
+const { eventually, fixtureEnvironment, tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
 const { EventEmitter, loadExtensionModule, webviewFixture } = require('./helpers/vscode.cjs');
+
+test('diagnostics report known extension conflicts and registrations without exposing config data', async t => {
+  const root = await tempDirectory(t, 'AgentDeck diagnostics ');
+  const env = fixtureEnvironment(root);
+  const keys = ['AGENTDECK_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'ANTIGRAVITY_CONFIG_DIR', 'CURSOR_HOME', 'KIMI_CODE_HOME',
+    'COPILOT_HOME', 'USERPROFILE', 'HOME'];
+  withEnvOverrides(t, Object.fromEntries(keys.map(key => [key, env[key]])));
+  await Promise.all([mkdir(env.CLAUDE_CONFIG_DIR), mkdir(env.CODEX_HOME)]);
+  const claudeConfig = join(env.CLAUDE_CONFIG_DIR, '.claude.json');
+  const mcp = JSON.stringify({ mcpServers: {
+    codex: { command: 'node', args: [join(env.AGENTDECK_HOME, 'launcher.cjs'), 'mcp', 'codex'] },
+    agy: { type: 'http', url: 'https://owner@example.test/private-service' },
+    'private-server': { command: 'secret-command' },
+  } });
+  await writeFile(claudeConfig, mcp);
+  await writeFile(join(env.CODEX_HOME, 'config.toml'), 'private [invalid]');
+  const catalog = {
+    getExtension: id => id === 'local.snitch' ? { isActive: true } : undefined,
+    all: [
+      { isActive: true, packageJSON: { name: 'Claude-Code-Usage', publisher: 'GrowthJack' } },
+      { isActive: false, packageJSON: { name: 'codex-accounts-manager' } },
+      { isActive: true, packageJSON: { name: 'notifier', publisher: 'unrelated' } },
+    ],
+  };
+  const { collectDiagnostics } = loadExtensionModule(t, 'diagnostics', { extensions: catalog });
+  const report = await collectDiagnostics({ list: () => [] },
+    { antigravityEnabled: true, copilotEnabled: false, claudeUsageEnabled: false }, undefined, '0.1.0', true);
+  assert.equal(report.codex.accountsManager, 'enabled');
+  assert.equal(report.companion.state, 'not-installed');
+  assert.equal(report.quotaNexusImported, true);
+  assert.equal(report.extensions.find(extension => extension.id === 'kamalpulaparthi.notifier').state, 'inactive');
+  assert.ok(report.warnings.some(warning => warning.includes('Claude logs') && warning.includes('write back')));
+  const providers = new Map(report.providers.map(provider => [provider.provider, provider]));
+  assert.deepEqual(providers.get('claude').mcp, { state: 'registered', owned: 1, legacy: 0, conflicts: 1 });
+  assert.equal(providers.get('codex').mcp.state, 'unreadable');
+  assert.equal(providers.get('copilot').quota, 'disabled');
+  assert.equal(providers.get('cursor').quota, 'unsupported');
+  assert.doesNotMatch(JSON.stringify(report), /launcher\.cjs|owner@|secret-command|private-server|config\.toml/);
+  assert.equal(await readFile(claudeConfig, 'utf8'), mcp);
+});
 
 test('Relay logs open a bounded read-only preview and release its contents', async t => {
   const workspace = await tempDirectory(t, 'AgentDeck log controller ');

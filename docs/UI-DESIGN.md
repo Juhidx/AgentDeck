@@ -68,6 +68,8 @@ The canonical shipped sidebar protocol lives in [`src/shared/rpc.ts`](../src/sha
 
 - **Alert controls** use `alerts:toggleSnooze` with either `minutes` for a timed snooze or `indefinite: true` to snooze until resumed. Both modes persist in `~/.agentdeck/alerts.json` and preserve the mute setting. With neither field, the action clears an active snooze or toggles mute. The host publishes the effective mute and snooze state via `alerts:quiet` and acknowledges the request via `alerts:snoozeSaved`. Active snooze records suppressed alerts with `delivery: 'muted'`.
 
+- **Diagnostics** uses `ui:showDiagnostics` from the sidebar footer to open the same report as the Command Palette.
+
 ### 3.2 Milestone F & H Planned RPC Extensions
 The tables below specify the **target additions/deltas** for Milestone F (Option B UI parity) and Milestone H (`ui:openAnalytics`). Shipped message shapes above remain authoritative until Milestone F updates `src/shared/rpc.ts`:
 
@@ -88,7 +90,6 @@ The tables below specify the **target additions/deltas** for Milestone F (Option
 | `ui:openSettings` *(Milestone F)* | `{ query?: string }` | Open VS Code settings filtered to `agentDeck`. |
 | `ui:openAnalytics` *(Milestone H)* | `{ provider?: Provider, accountId?: string, tab?: AnalyticsViewTab }` | Open or reveal the singleton Main Editor `"AgentDeck: Usage Analytics"` `WebviewPanel` pre-selected to the requested provider, account, and view. |
 | `ui:copySummary` *(Milestone F)* | `{}` | Copy formatted plain-text quota summary to clipboard. |
-| `ui:showDiagnostics` *(Milestone F)* | `{}` | Open AgentDeck Diagnostics report. |
 | `alerts:patchSettings` *(Milestone F)* | `{ patch: Partial<AlertSettings> }` | Instant auto-save of a single toggled setting (optimistic UI with revert on error — replacing manual "Save" submit). |
 
 ---

@@ -37,6 +37,7 @@ export type WebviewToExtension =
   | { type: 'quotas:refresh' }
   | { type: 'copilot:signIn' }
   | { type: 'live:titleSettings' }
+  | { type: 'ui:showDiagnostics' }
   | { type: 'tab:select'; tab: SidebarTab }
   | { type: 'alerts:saveSettings'; settings: Partial<AlertSettings> }
   | { type: 'alerts:toggleSnooze'; minutes?: number; indefinite?: never }
@@ -57,7 +58,7 @@ export interface UiFeedback<Scope extends FeedbackScope = FeedbackScope> {
 }
 
 export type ActivityFeedbackScope = 'live' | 'live:dismissSession' | 'alerts' | 'alerts:settings' | 'alerts:snooze';
-export type FeedbackScope = ActivityFeedbackScope | 'quotas' | 'accounts' | 'copilot';
+export type FeedbackScope = ActivityFeedbackScope | 'quotas' | 'accounts' | 'copilot' | 'diagnostics';
 
 export type ActivityMessage =
   | { type: 'live:update'; rows: LiveRow[]; tree: LiveTreeNode[]; activeCount: number }
@@ -149,7 +150,7 @@ export type ExtensionToWebview =
   | RelayAbandonResult
   | RelayLogsResult
   | AccountPanelMessage
-  | UiFeedback<'quotas' | 'copilot'>;
+  | UiFeedback<'quotas' | 'copilot' | 'diagnostics'>;
 
 export function parseWebviewMessage(input: unknown): WebviewToExtension | undefined {
   const value = object(input);
@@ -162,6 +163,7 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
     case 'quotas:refresh':
     case 'copilot:signIn':
     case 'live:titleSettings':
+    case 'ui:showDiagnostics':
       return { type: value.type };
     case 'tab:select':
       if (isSidebarTab(value.tab)) return { type: value.type, tab: value.tab };

@@ -34,6 +34,11 @@ const antigravityReading = element('antigravity-quota-reading', HTMLElement);
 const antigravityProfileHeading = element('antigravity-profile-heading', HTMLElement);
 const refresh = element('refresh', HTMLButtonElement);
 const refreshFeedback = element('refresh-feedback', HTMLElement);
+const diagnosticsFeedback = element('diagnostics-feedback', HTMLElement);
+element('open-diagnostics', HTMLButtonElement).addEventListener('click', () => {
+  diagnosticsFeedback.textContent = '';
+  postMessage({ type: 'ui:showDiagnostics' });
+});
 const savedQuotaProviders = [
   { provider: 'codex', container: element('codex-saved-quotas', HTMLElement), heading: element('codex-profile-heading', HTMLElement) },
   { provider: 'claude', container: element('claude-saved-quotas', HTMLElement), heading: element('claude-profile-heading', HTMLElement) },
@@ -195,6 +200,9 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
       break;
     case 'ui:feedback':
       switch (message.scope) {
+        case 'diagnostics':
+          diagnosticsFeedback.textContent = feedbackText(message);
+          break;
         case 'quotas':
         case 'copilot': {
           const feedback = feedbackText(message);

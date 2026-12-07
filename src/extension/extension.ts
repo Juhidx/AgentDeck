@@ -1,7 +1,6 @@
 import * as vscode from 'vscode';
 import { AntigravityAccountVault } from '../runtime/accounts/antigravity';
 import { AutoSwitchCoordinator, publishAutoSwitchAlert } from '../runtime/accounts/auto-switch';
-import { accountDiagnostics } from '../runtime/accounts/diagnostics';
 import { createAccountVaultRegistry } from '../runtime/accounts/registry';
 import { syncInstalledRuntime } from '../runtime/install';
 import { antigravityHomes, antigravityTranscriptHomes } from '../runtime/paths';
@@ -18,10 +17,11 @@ import { PROVIDER_CATALOG } from '../shared/providers';
 import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult, type QuotaSample } from '../shared/quotas';
 import type { ExtensionToWebview, WebviewToExtension } from '../shared/rpc';
 import { AccountManager } from './account-manager';
-import { autoSwitchBlock, codexAccountsManagerStatus } from './account-ui-adapters';
+import { autoSwitchBlock } from './account-ui-adapters';
 import type { ActivityStatus } from './activity';
 import { readEditorGitHubToken, signInToGitHub } from './copilot-auth';
 import { Dashboard } from './dashboard';
+import { collectDiagnostics } from './diagnostics';
 import { EditorFocusReporter } from './focus';
 import { importQuotaNexusHistory, importQuotaNexusSettings } from './quota-nexus-import';
 import type { QuotaReading } from './quota-presentation';
@@ -55,6 +55,8 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
   configureQuotaDisplay();
 
   let disposed = false;
+  let lastQuotas: QuotaRefreshResult | undefined;
+  let diagnosticsOutput: vscode.OutputChannel | undefined;
   let settingsImportFinished = false;
   const importSettings = importQuotaNexusSettings(context.globalState);
   const settingsImport = importSettings.catch(() => undefined)
@@ -118,6 +120,7 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     const result = switched.length && !disposed ? await collectQuotas(false) : observed;
     const readings = await Promise.all(result.accounts.map(async card => ({ card, history: await registry.readAccountHistory(card) })));
     if (!disposed) {
+      lastQuotas = result;
       dashboard.updateSavedAccounts(readings);
       for (const { card, history } of readings) histories.set(card, history);
       status.update(result, histories);
@@ -171,24 +174,17 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     }),
     vscode.commands.registerCommand('agentDeck.switchAccount', (target?: unknown) => accounts.switchAccount(target)),
     vscode.commands.registerCommand('agentDeck.showDiagnostics', async () => {
-      const report = await accountDiagnostics({ vaults, codexAccountsManager: codexAccountsManagerStatus() });
+      const { version } = context.extension.packageJSON as { version?: unknown };
+      const report = await collectDiagnostics(vaults, settings, lastQuotas,
+        typeof version === 'string' ? version : 'unknown', context.globalState.get('agentDeck.quotaNexusImported', false));
       if (disposed) return report;
-      output.appendLine('AgentDeck account diagnostics');
-      output.appendLine(`Windows vault location: ${report.vaultLocation}`);
-      output.appendLine(`Codex credential store: ${report.codex.credentialStore}`);
-      output.appendLine(`Codex Accounts Manager: ${report.codex.accountsManager}`);
-      output.appendLine(`Claude Code credential store: ${report.claude.credentialStore}`);
-      output.appendLine(`Antigravity credential store: ${report.antigravity.credentialStore}`);
-      if (report.vaultLocation === 'outside-profile') {
-        output.appendLine('The account vault is outside the Windows user profile. Check its directory permissions.');
+      if (!diagnosticsOutput) {
+        diagnosticsOutput = vscode.window.createOutputChannel('AgentDeck Diagnostics');
+        context.subscriptions.push(diagnosticsOutput);
       }
-      if (report.codex.accountsManager === 'active' || report.codex.accountsManager === 'enabled') {
-        output.appendLine('Disable Codex Accounts Manager before using AgentDeck auto-switch or token refresh.');
-      }
-      if (report.claude.credentialStore === 'keychain-unsupported') {
-        output.appendLine('The default macOS Claude Code profile uses Keychain. Account switching requires a file-based profile.');
-      }
-      output.show(true);
+      diagnosticsOutput.clear();
+      diagnosticsOutput.appendLine(JSON.stringify(report, null, 2));
+      diagnosticsOutput.show(true);
       return report;
     }),
     vscode.commands.registerCommand('agentDeck.copilot.signIn', async () => {

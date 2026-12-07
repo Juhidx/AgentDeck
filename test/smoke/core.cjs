@@ -9,9 +9,14 @@ async function verifyCore(api, messages, root) {
   const report = await vscode.commands.executeCommand('agentDeck.showDiagnostics');
   assert.deepEqual(report.codex, { credentialStore: 'file', accountsManager: 'inactive' });
   assert.equal(report.antigravity.credentialStore, 'hub-managed');
+  assert.equal(report.extensions.length, 5);
+  assert.equal(report.providers.find(row => row.provider === 'copilot').quota, 'disabled');
+  assert.equal(report.providers.find(row => row.provider === 'kimi').quota, 'unsupported');
   assert.doesNotMatch(JSON.stringify(report), /auth\.json|fixture-|agentdeck home/i);
 
   const snapshot = await vscode.commands.executeCommand('agentDeck.refresh');
+  assert.equal((await vscode.commands.executeCommand('agentDeck.showDiagnostics')).providers
+    .find(row => row.provider === 'codex').quota, 'available');
   const settings = vscode.workspace.getConfiguration('agentDeck');
   assert.equal(settings.inspect('statusBar.format').globalValue, 'compact');
   assert.equal(settings.inspect('copilot.enable').globalValue, false);
