@@ -50,6 +50,13 @@ on its parse error. Both consultations and staged writes now use
 read-only sandbox refuses a requested write to the assigned file.
 [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode)
 
+The separate Windows staged-write fixture uses the installed Relay runner
+and real Codex CLI 0.174.0. The native workspace-write sandbox allowed an
+edit in the stage and refused writes to the original path and a file in
+the fixture's separate temporary directory. AgentDeck reviewed the change
+after verifying worker exit, then applied the reviewed revision. Both
+fixtures use a synthetic key and a loopback model.
+
 Read-only consultations mark the working directory untrusted for the current
 invocation to prevent project-defined MCP startup. Windows overrides must
 resolve to a native executable. AgentDeck accepts the same 200,000 UTF-8

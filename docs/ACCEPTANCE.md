@@ -220,6 +220,11 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   keeps user configuration out of the launch, and passes the prompt and scope
   over stdin. Verify keyed submissions return the same job and stage IDs,
   and that only a separate reviewed apply changes the original.
+  The opt-in `test/native/codex-relay.test.cjs` fixture also starts an
+  installed-runtime job with the real Windows CLI. Verify the staged copy
+  changes, the sandbox refuses writes to the original and a separate temp
+  file, review succeeds after verified worker exit, and applying the
+  reviewed revision changes the original.
 - **Synchronous Codex staged write**: Windows advertises `ask_codex_write`.
   Verify that the result includes both IDs and bounded output when available.
   Cancelling the call's wait must leave the detached job and stage active
