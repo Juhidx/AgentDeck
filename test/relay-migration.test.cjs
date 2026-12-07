@@ -27,6 +27,7 @@ test('Codex MCP cutover preserves user config, backs up exact bytes, and rolls b
     '[mcp_servers.claude.env]', 'PATH = "fixture-path"', 'PRIVATE_VALUE = "private-fixture"',
     '', '# Keep the user entry and its comment', '[mcp_servers.notes]', 'url = "https://fixture.invalid/mcp"',
     '[mcp_servers.kimi]', 'command = "node"', `args = [${legacy('kimi')}]`, '',
+    '[mcp_servers.agy]', 'command = "node"', `args = [${legacy('agy')}]`, '',
   ].join('\r\n');
   const source = '\uFEFF' + prelude + fixture;
   await writeFile(path, source);
@@ -41,6 +42,7 @@ test('Codex MCP cutover preserves user config, backs up exact bytes, and rolls b
 
   const preview = successful('plan', 'codex');
   assert.deepEqual(preview.legacy, ['claude']);
+  assert.deepEqual(preview.retainedLegacy, ['agy', 'kimi']);
   assert.deepEqual(preview.unavailable, ['agy', 'kimi']);
   assert.deepEqual(preview.changes, [{ name: 'copilot', action: 'add' }]);
   assert.equal(await readConfig(), source);
@@ -55,6 +57,7 @@ test('Codex MCP cutover preserves user config, backs up exact bytes, and rolls b
   assert.doesNotMatch(appliedResult.stdout, /private-fixture|fixture-path/);
   const applied = JSON.parse(appliedResult.stdout);
   assert.deepEqual(applied.changes, [{ name: 'claude', action: 'replace' }, { name: 'copilot', action: 'add' }]);
+  assert.deepEqual(applied.retainedLegacy, ['agy', 'kimi']);
   const migrated = await readConfig();
   assert.ok(migrated.startsWith('\uFEFF' + prelude));
   assert.match(migrated, /# Keep the user entry and its comment\r\n\[mcp_servers.notes\]\r\nurl = "https:\/\/fixture.invalid\/mcp"/);
@@ -67,8 +70,10 @@ test('Codex MCP cutover preserves user config, backs up exact bytes, and rolls b
   assert.equal(servers.claude.env.PRIVATE_VALUE, 'private-fixture');
   assert.deepEqual(servers.copilot.args, [canonicalLauncher, 'mcp', 'copilot']);
   assert.deepEqual(servers.kimi.args, [JSON.parse(legacy('kimi'))]);
-  const repeat = successful('apply', 'codex', '--replace-legacy');
+  assert.deepEqual(servers.agy.args, [JSON.parse(legacy('agy'))]);
+  const repeat = successful('apply', 'codex');
   assert.deepEqual(repeat.changes, []);
+  assert.deepEqual(repeat.retainedLegacy, ['agy', 'kimi']);
   assert.equal(repeat.backup, undefined);
   assert.equal(await readConfig(), migrated);
 
@@ -77,7 +82,7 @@ test('Codex MCP cutover preserves user config, backs up exact bytes, and rolls b
   const pruned = await readConfig();
   assert.ok(pruned.startsWith('\uFEFF' + prelude));
   const afterRemoval = parse(pruned.slice(1), { integersAsBigInt: true });
-  assert.deepEqual(Object.keys(afterRemoval.mcp_servers), ['notes', 'kimi']);
+  assert.deepEqual(Object.keys(afterRemoval.mcp_servers), ['notes', 'kimi', 'agy']);
   const drift = command('rollback', 'codex', applied.backup);
   assert.equal(drift.status, 1);
   assert.match(drift.stderr, /changed after this backup/);

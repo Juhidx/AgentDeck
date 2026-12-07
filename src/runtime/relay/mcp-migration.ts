@@ -16,6 +16,7 @@ interface McpPlan {
   path: string;
   changes: Array<{ name: RelayRoute; action: 'add' | 'replace' | 'remove' }>;
   legacy: RelayRoute[];
+  retainedLegacy: RelayRoute[];
   conflicts: RelayRoute[];
   unavailable: RelayRoute[];
   backup?: string;
@@ -71,6 +72,7 @@ export class McpMigrationService {
     const plan = (snapshot: FileSnapshot) => {
       const changes: McpPlan['changes'] = [];
       const legacy: RelayRoute[] = [];
+      const retainedLegacy: RelayRoute[] = [];
       const conflicts: RelayRoute[] = [];
       const unavailable: RelayRoute[] = [];
       const content = adapter.edit(snapshot, servers => {
@@ -85,11 +87,13 @@ export class McpMigrationService {
             continue;
           }
           if (route === driver) continue;
+          const frenemy = isFrenemyServer(entry, route);
           if (!execution.get(route)) {
             unavailable.push(route);
+            if (frenemy) retainedLegacy.push(route);
             continue;
           }
-          if (isFrenemyServer(entry, route)) {
+          if (frenemy) {
             legacy.push(route);
             if (!replaceLegacy) continue;
           } else if (Object.hasOwn(servers, route) && !owned) {
@@ -110,7 +114,7 @@ export class McpMigrationService {
       if (mode === 'apply' && legacy.length && !replaceLegacy) {
         throw new RuntimeError('Legacy Frenemy servers are present. Preview with mcp plan and pass --replace-legacy for cutover.');
       }
-      const result = { path, changes, legacy, conflicts, unavailable };
+      const result = { path, changes, legacy, retainedLegacy, conflicts, unavailable };
       return content === undefined ? { result } : { result, content };
     };
 

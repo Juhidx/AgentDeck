@@ -316,6 +316,9 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   - **Codex config**: Preview and migrate eligible peer registrations through
     the installed launcher. Verify nested legacy settings, same-name user
     entries, exact-byte rollback, and refusal after config drift.
+    Plan and apply report unavailable peers that still use Frenemy in
+    `retainedLegacy`. Verify those registrations survive migration and that
+    they do not require `--replace-legacy` for a subsequent apply.
   - **JSON driver configs**: Verify the equivalent lifecycle for Claude,
     Antigravity, Copilot, and Kimi user configs. Keep unrelated values and
     numeric literals intact and preserve user-supplied server options.
