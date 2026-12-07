@@ -1,13 +1,13 @@
 # AgentDeck Verification & Acceptance Contract
 
-This document tracks what SOL 6.2 has already completed and verified on `main`, retains completed milestone invariants as permanent regression gates, and defines objective **pass/fail acceptance gates** for pre-Milestone E/F debt paydown and each remaining milestone (Milestones E–H).
+This document tracks completed milestones on `main`, retains completed milestone invariants as permanent regression gates, and defines objective **pass/fail acceptance gates** for each remaining milestone (Milestones F–H).
 
 ---
 
 ## 1. Current Implementation Audit Snapshot
 
-**Already completed & well-tested on `main`** (`da3c40d` OOP hooks refactor + `1c78858` Milestone A + `fff1aaf` Milestone B + `fe41606` Milestone C + `594ef0d` Milestone D; 149 `node:test` cases across 17 suites + `test/vscode-smoke.cjs`):
-- Strict TypeScript dual-entry scaffold (`src/shared/`, `src/runtime/`, `src/extension/`, `media/`), clean `dist/` builds (`scripts/clean-build.cjs`), VSIX + runtime tarball packaging, and bundled `THIRD-PARTY-NOTICES.md`.
+**Already completed & well-tested on `main`** (Milestones A `1c78858`, B `fff1aaf`, C `fe41606`, D `594ef0d`, Debt Paydown Waves 1–3 `34bd056` / `7f90411` / `050b274` / `ec61e31`, Milestone E `80bbae3`, and Neutral Status Bar spec `1adc23d`):
+- Strict TypeScript dual-entry scaffold (`src/shared/`, `src/runtime/`, `src/extension/`, `src/webview/` → `media/modules/`), clean `dist/` builds (`scripts/clean-build.cjs`), ESLint (`--max-warnings 0`), AST boundary/cycle verification (`scripts/check-architecture.cjs`), VSIX + runtime tarball packaging (`scripts/verify-packages.cjs`), and bundled `THIRD-PARTY-NOTICES.md`.
 - Stable per-user launcher (`~/.agentdeck/launcher.cjs`), VSIX standalone-Node runtime bootstrap & `agentdeck uninstall`, hashed immutable releases, 7-day release pruning, version-downgrade guard.
 - Resilient Windows file primitives (`files.ts`: `fs.link` fallback on restricted FS, `renameWithRetry` on `EPERM`/`EACCES`/`EBUSY`, optional `tempDir` for watched dirs) and directory-rename locks (`locks.ts` always throwing `LockBusyError` with dead-PID recovery).
 - OOP hook migration (`HookProviderAdapter` → `JsonHookAdapter` → `GroupedJsonHookAdapter`, `HookProviderRegistry`, `HookMigrationService`, `HookDispatcher`) with token-based legacy matching, array-order preservation, base64 backups, and concurrent-edit guard for **Codex**, **Claude Code**, **Cursor** (user + `--workspace`), and **Kimi Code** (BOM/CRLF/comment-preserving TOML via vendored `smol-toml`).
@@ -68,16 +68,12 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
 - **Correlation & Multi-Agent Worker Tree**: Live session rows surface `last` + `trail` (up to 5 prior actions = 6 total), `projectLabel` (basename only), `contextPercent`, masked `accountLabel`, `Remove this row` dismissal, and unified parent→child `children[]` nesting for both same-provider subagents/swarms (`SubagentStart`, Codex forked rollouts, `AgyFeed`) and cross-provider AgentDeck Relay jobs (`parentProvider`, `parentSessionId`, `parentJobId`, `relayJobId` dedupe). Active children are promoted to top-level (`detachedFromParent: true`) if their parent ends or is dismissed, while independent peer sessions without verified parent lineage remain sibling top-level cards.
 - **Pass criteria**: Fixture tests verify zero duplicate subagent or Relay+hook rows across Antigravity, Codex forked rollouts, and `~/.fleet/jobs/`, deterministic parent-child and 2-level depth-cap lineage, detached survivor promotion, preserved `~/.fleet` compatibility, and real chat titles across Antigravity, Codex, and Claude Code.
 
----
+### Pre-Milestone E/F/H Software Debt Paydown `[DONE]` (`34bd056`, `7f90411`, `050b274`, `ec61e31`, see [`docs/DEBT-PAYDOWN.md`](./DEBT-PAYDOWN.md))
+- **Wave 1 (`D1`–`D12`)**: Hardened `locks.ts` Windows contention/legacy-race/PID-reuse recovery, extracted shared corrupt-JSON quarantine (`files.ts`), added looped `O_NOFOLLOW` `readBoundedFile()`, decoupled nested alert/reset locks, fixed Claude macOS Keychain precedence & `curl` fallback, lazy-loaded `antigravity-source.ts` off the hot hook path, fixed `ActivityPanel` & `QuotaRefreshScheduler` re-entrancy/disposal bugs, tightened `tsconfig.json`, and stabilized test fixture cleanup.
+- **Wave 2 (`D13`–`D20`)**: Added `src/shared/providers.ts` & `src/shared/rpc.ts`, extracted `ConfigFileMigrator` & CLI router, unified `QuotaCollector` base + `AccountVaultRegistry` capabilities + `AccountManager` UI adapters, added cross-OS GitHub Actions CI + ESLint + `check:arch` + `.gitattributes`, and isolated runtime tarball packaging.
+- **Wave 3 (`D21`–`D25`)**: Migrated `media/*.js` to strict TypeScript ES modules (`src/webview/*.ts`) with keyed CSSOM DOM patching & WCAG/HC support, added webview + extension controller tests, split `antigravity-source.ts` / added `sources/claude-source.ts` / `FileReadCache`, and split `test/vscode-smoke.cjs` into scripted modular scenarios.
 
-## 4. Remaining Work & Acceptance Gates
-
-### Pre-Milestone E/F/H Software Debt Paydown (see [`docs/DEBT-PAYDOWN.md`](./DEBT-PAYDOWN.md))
-- **Wave 1 (`D1`–`D12`, before Milestone E)**: Fix `locks.ts` Windows contention/legacy-race/PID-reuse gaps, extract shared corrupt-JSON quarantine (`current.json`, `alerts.json`, `quota-resets.json`, `claude-quotas.ts`), consolidate looped `O_NOFOLLOW` `readBoundedFile()`, decouple nested locks from `alerts.json.lock` & `quota-resets.json.lock`, fix Claude macOS Keychain precedence & `curl` fallback + privacy/staging gaps, lazy-load `antigravity-source.ts` off the hot hook path, fix `ActivityPanel` Alerts lockout / `poll()` re-entrancy / `dispose()` & `QuotaRefreshScheduler` forced-refresh downgrade, fix immediate WCAG/Dark-theme bugs, enable the 5 zero-error `tsconfig.json` flags, eliminate Windows `EBUSY` test cleanup flakes & env leaks, and sync Milestone B–D docs.
-- **Wave 2 (`D13`–`D20`, before Milestones E–F)**: Add `src/shared/providers.ts` & `src/shared/rpc.ts`, break inverted subsystem edges, extract reusable `ConfigFileMigrator` & CLI router, unify `QuotaCollector` base + single `AccountVaultRegistry` DI, split `AccountVault` capabilities & `AccountManager` provider adapters, add cross-OS GitHub Actions CI + ESLint + `.gitattributes`, and stop shipping VS Code files in the standalone runtime tarball.
-- **Wave 3 (`D21`–`D25`, before Milestones F–H)**: Migrate `media/*.js` to strict TS ES modules (`src/webview/*.ts`) with keyed non-destructive DOM patching & full WCAG/HC support, add automated webview + extension unit tests, split `antigravity-source.ts` / add `sources/claude-source.ts` / add `(mtime, size)` reader caches, and split `test/vscode-smoke.cjs` into scripted modular scenarios.
-
-### Milestone E — Frenemy 5-CLI MCP Runtime & Durable No-Kill Workers (`Relay`)
+### Milestone E `[DONE]` (`80bbae3`) — Frenemy 5-CLI MCP Runtime & Durable No-Kill Workers (`Relay`)
 - **Read-only discovery**: The Relay tab follows existing Fleet pointers across
   workspaces, supports Frenemy 2.0.0 and per-run metadata, and shows job status
   and reported timing without exposing prompts, logs, or absolute paths.
@@ -349,7 +345,11 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   - **Uninstall**: Verify owned hook and user MCP removal together. Preserve
     unrelated entries and report malformed configs while completing cleanup
     of the other files. Keep backup IDs available for rollback.
-- **Pass criteria**: Automated tests verify a silent detached worker survives parent MCP exit, `cancel` terminates the entire child process tree, `crew_job_recover` handles orphaned runs, `crew_job_apply` rejects active workers / out-of-scope edits / drifted files, Copilot `notify` routes cleanly, cross-workspace discovery finds the job, and completion fires exactly one `relayJob` alert.
+- **Pass criteria**: Automated tests verify a silent detached worker survives parent MCP exit and VS Code host shutdown, `cancel` terminates the entire child process tree, `crew_job_recover` handles orphaned runs, `crew_job_apply` rejects active workers / out-of-scope edits / drifted files, Copilot `notify` routes cleanly, cross-workspace discovery finds the job, and completion fires exactly one `relayJob` alert.
+
+---
+
+## 4. Remaining Work & Acceptance Gates
 
 ### Milestone F — Option B UI Parity, Status Bar & First-Run Import
 - Implements all visual components, tokens, interactions, and states specified in `docs/UI-DESIGN.md` and `docs/mockups/*.jpg`:
@@ -371,7 +371,7 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   registrations remain intact.
 - **Hook Latency Check**: Benchmark hook dispatcher (`codex`, `claude`, `cursor`, `kimi`, `antigravity` beat events) on Windows & POSIX targeting `<150ms` median.
 - **Release Reliability Check**: Verify corrupt derived JSON quarantine & graceful recovery (`{file}.corrupt-{epochMs}` capped at 3), bounded external timeouts & exponential backoff on failing endpoints, deterministic `Disposable` teardown of timers/watchers/workers, zero unhandled promise rejections, and redacted `agentDeck.showDiagnostics` report.
-- **CI Pipeline**: Runs clean `npm run typecheck`, `npm test`, `npm run package:vsix`, `npm run package:runtime`, and verifies the archives contain the project license, third-party notices, vendored parser licenses, and the Windows supervisor source and license. These files also ship in each staged `~/.agentdeck/runtime/releases/{sha256}/`.
+- **CI Pipeline**: Runs clean `npm run typecheck`, `npm run lint`, `npm run check:arch`, `npm run check:docs`, `npm test`, `npm run package:vsix`, `npm run package:runtime`, and `npm run verify:packages` to confirm the archives contain the project license, third-party notices, vendored parser licenses, and the Windows supervisor source and license. These files also ship in each staged `~/.agentdeck/runtime/releases/{sha256}/`.
 - **End-to-End Smoke**:
   - Verify desktop notification & window-reset alert delivery with **VS Code completely closed**.
   - Verify VSIX upgrade atomically updates runtime behind `launcher.cjs` without altering any provider hook file.

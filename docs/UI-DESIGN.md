@@ -61,51 +61,34 @@ flowchart TD
 
 ## 3. Typed Webview ↔ Extension RPC Contract (`src/shared/rpc.ts`)
 
-The Wave 2 sidebar uses a discriminated message union with readiness gating
-and scoped feedback. It hydrates cached profile quotas with
-`quotas:profile`, saved cards with `quotas:update`, and activity with
-`live:update` and `alerts:update`. The current Alerts form sends
-`alerts:saveSettings` and receives `alerts:settingsSaved` or `ui:feedback`.
-The tables below describe the target sidebar contract for later milestones.
+### 3.1 Shipped Sidebar RPC Contract (`src/shared/rpc.ts`)
+The canonical shipped sidebar protocol lives in [`src/shared/rpc.ts`](../src/shared/rpc.ts). It uses a discriminated union with readiness gating, scoped inline feedback (`ui:feedback`), and incremental hydration:
+- **Extension → Webview:** `quotas:profile`, `quotas:update`, `quotas:contextTitles`, `live:update`, `live:titleSettings`, `alerts:update`, `alerts:settingsSaved`, `accounts:busy`, `accounts:details` (including `{ status: 'unavailable', message, code? }`), `accounts:changed`, `accounts:readRejected`, `accounts:policySaved`, `relay:update` (`{ status: 'available', jobs: RelaySidebarJob[] } | { status: 'unavailable' }`), `relay:cancelResult`, `relay:recoverResult`, `relay:reviewResult`, `relay:applyResult`, `relay:abandonResult`, `relay:logsResult`, `ui:feedback`.
+- **Webview → Extension:** `ready`, `tab:select`, `quotas:refresh` (no payload), `quotas:selectConversation`, `copilot:signIn`, `live:dismissSession`, `live:clearTitles`, `alerts:saveSettings`, `accounts:read`, `accounts:action`, `accounts:patchPolicy`, `relay:cancel`, `relay:recover`, `relay:review`, `relay:apply`, `relay:abandon`, `relay:logs`.
 
-### Extension → Webview (`ExtensionToWebview`)
-| `type` | Payload | Purpose |
-| :--- | :--- | :--- |
-| `init` | `{ cards: AccountQuotaCardSnapshot[], sessions: LiveSession[], alerts: AlertSnapshot, accounts: Record<MultiAccountProvider, ProviderAccountsState>, relay: { adapters: McpAdapterStatus[], jobs: DurableJobSummary[], advisories: QuotaAdvisory[] }, uiPrefs: SidebarUiPrefs, runtimeStatus: RuntimeStatusSummary, lastUpdatedAt: string }` | Atomic hydration right after `ready`. **Must flush immediately from cached/in-memory state** — never block webview mount waiting on remote OAuth/API fetches; send follow-up `*:update` messages as fresh reads resolve. |
-| `quotas:update` | `{ cards: AccountQuotaCardSnapshot[], updatedAt: string }` | Incremental or manual refresh of **all visible account cards** keyed by `(provider, accountId)` — carries every saved account's independent bars, pace ticks, `resetGrants[]`, active-card `context`, `observedAt`, and degraded `hint` (e.g., 2× Codex, 2× Antigravity, 2× Claude Code, plus Copilot, Cursor, Kimi). |
-| `live:update` | `{ rows: LiveSession[], tree: LiveTreeNode[], activeCount: number }` | Updated Live rows and worker tree. Tree nodes reference rows by provider and session ID and carry breadcrumbs for flattened workers. |
-| `alerts:update` | `{ snapshot: AlertSnapshot }` | Synced shared alert settings, snooze state, and history. |
-| `accounts:update` | `{ providers: Record<'codex' \| 'claude' \| 'antigravity', ProviderAccountsState> }` | Updated saved accounts, active account, lock expiry, and auto-switch policy. |
-| `accounts:busy` | `{ busy: boolean }` | Disable account actions while a switch, import, backup, or restore is pending. |
-| `accounts:details` | `{ provider, requestId, status: 'available', accounts, backups, policy, lockUntil?, autoSwitchBlock? } \| { provider, requestId, status: 'unavailable' }` | Return local account, backup, and auto-switch settings for the selected provider. |
-| `accounts:changed` | `{ provider }` | Refresh the drawer after an automatic switch. |
-| `relay:update` | `{ adapters: McpAdapterStatus[], jobs: DurableJobSummary[], advisories: QuotaAdvisory[] }` | MCP health, quota-aware advisories, and durable job state. |
-| `ui:feedback` | `{ scope: string, level: 'info' \| 'warn' \| 'error', message: string }` | Non-blocking inline feedback (always re-enables pending buttons on error). |
+### 3.2 Milestone F & H Planned RPC Extensions
+The tables below specify the **target additions/deltas** for Milestone F (Option B UI parity) and Milestone H (`ui:openAnalytics`). Shipped message shapes above remain authoritative until Milestone F updates `src/shared/rpc.ts`:
 
-### Webview → Extension (`WebviewToExtension`)
-| `type` | Payload | Purpose |
+#### Target Extension → Webview Extensions
+| `type` | Planned Payload | Purpose |
 | :--- | :--- | :--- |
-| `ready` | `{}` | Webview mounted and listeners attached. |
-| `tab:select` | `{ tab: 'quotas' \| 'live' \| 'alerts' \| 'relay' }` | Sync active tab for smart polling / lazy hydration. |
-| `quotas:refresh` | `{ provider?: Provider, accountId?: string }` | Force refresh all cards, one provider's saved accounts, or one account card (always resolves with `quotas:update` or `ui:feedback` so Refresh never stays disabled). |
-| `quotas:selectConversation` | `{ provider: Provider, conversationId: string }` | Switch displayed context window conversation in the 10-conv dropdown. |
-| `ui:toggleCard` | `{ provider: Provider, accountId?: string, expanded: boolean }` | Persist collapse/expand preference independently per saved account card (`accountId` defaults to `'default'`). |
-| `ui:togglePercentMode` | `{}` | Toggle global `Used` vs `Left` display mode. |
-| `ui:toggleMaskEmails` | `{}` | Toggle global email masking across headers, tooltips, chat titles, and accounts. |
-| `ui:openSettings` | `{ query?: string }` | Open VS Code settings filtered to `agentDeck`. |
-| `ui:openAnalytics` | `{ provider?: Provider, accountId?: string, tab?: AnalyticsViewTab }` | Open or reveal the singleton Main Editor `"AgentDeck: Usage Analytics"` `WebviewPanel` pre-selected to the requested provider, account, and view. *(Only addition to sidebar RPC; `ExtensionToWebview` stays unchanged.)* |
-| `ui:copySummary` | `{}` | Copy formatted plain-text quota summary to clipboard. |
-| `ui:showDiagnostics` | `{}` | Open AgentDeck Diagnostics report (Output channel / markdown preview). |
-| `live:dismissSession` | `{ provider: Provider \| 'shell', sessionId: string, lastOccurredAt: string }` | Dismiss a ready or finished row, or an active or waiting row with no activity for 24 hours. The last action timestamp identifies the displayed row. |
-| `alerts:patchSettings` | `{ patch: Partial<AlertSettings> }` | Instant auto-save of a single toggled setting (optimistic UI with revert on error — no separate "Save" submit button). |
-| `alerts:toggleSnooze` | `{ minutes?: number }` | Toggle quick snooze / mute from header bell or pinned bottom strip. |
-| `accounts:read` | `{ provider, requestId }` | Read drawer metadata on open, provider change, or completion of an account action. |
-| `accounts:action` | `{ action: 'switch' \| 'signIn' \| 'signInAntigravity' \| 'importCurrent' \| 'importLegacy' \| 'lock' \| 'unlock' \| 'backup' \| 'restore', provider, accountId?, backupId? }` | Execute a provider-supported account operation. |
-| `accounts:patchPolicy` | `{ provider, settings: AutoSwitchSettings }` | Save auto-switch opt-in, quota thresholds, and lock duration. |
-| `relay:logs` | `{ jobId, logsId }` | Open the bounded log snapshot for the job. |
-| `relay:cancel` | `{ jobId, cancelId }` | Request cancellation of the job. |
-| `relay:recover` | `{ jobId, recoverId }` | Recheck stop evidence for a failed AgentDeck job whose worker exit was unverified. |
-| `relay:review`, `relay:apply`, `relay:abandon` | `{ jobId, reviewId }` | Review, apply, or abandon the linked stage. |
+| `init` *(Milestone F)* | `{ cards: AccountQuotaCardSnapshot[], sessions: LiveSession[], alerts: AlertSnapshot, accounts: Record<MultiAccountProvider, ProviderAccountsState>, relay: { adapters: McpAdapterStatus[], jobs: RelaySidebarJob[], advisories: QuotaAdvisory[] }, uiPrefs: { percentMode: 'used' \| 'left', maskEmails: boolean, collapsedCards: Record<string, boolean>, analyticsEnabled: boolean }, lastUpdatedAt: string }` | Optional atomic cached hydration right after `ready` (or keep incremental cached flushes — must never block webview mount on remote OAuth/API fetches). |
+| `relay:update` *(Milestone F extension)* | Extend available branch with `adapters: McpAdapterStatus[]` and `advisories: QuotaAdvisory[]` | Add 5-CLI MCP health pills (`ready` / `degraded` / `unavailable`, cached — never re-spawning version/help probes on every tab switch) and quota-aware advisory banner (`warn` at `>=80%` weekly used, `critical` at `>=90%`). |
+| `accounts:update` *(Milestone F)* | `{ providers: Record<'codex' \| 'claude' \| 'antigravity', ProviderAccountsState> }` | Keep sidebar cards and drawer synchronized on account state changes. |
+
+#### Target Webview → Extension Extensions
+| `type` | Planned Payload | Purpose |
+| :--- | :--- | :--- |
+| `quotas:refresh` *(Milestone F extension)* | `{ provider?: Provider, accountId?: string }` | Allow refreshing one provider or account card in addition to refreshing all. |
+| `ui:toggleCard` *(Milestone F)* | `{ provider: Provider, accountId?: string, expanded: boolean }` | Persist collapse/expand preference independently per saved account card (`accountId` defaults to `'default'`). |
+| `ui:togglePercentMode` *(Milestone F)* | `{}` | Toggle `agentDeck.display.percentMode` (`used` ↔ `left`). |
+| `ui:toggleMaskEmails` *(Milestone F)* | `{}` | Toggle `agentDeck.privacy.maskEmails`. |
+| `ui:openSettings` *(Milestone F)* | `{ query?: string }` | Open VS Code settings filtered to `agentDeck`. |
+| `ui:openAnalytics` *(Milestone H)* | `{ provider?: Provider, accountId?: string, tab?: AnalyticsViewTab }` | Open or reveal the singleton Main Editor `"AgentDeck: Usage Analytics"` `WebviewPanel` pre-selected to the requested provider, account, and view. |
+| `ui:copySummary` *(Milestone F)* | `{}` | Copy formatted plain-text quota summary to clipboard. |
+| `ui:showDiagnostics` *(Milestone F)* | `{}` | Open AgentDeck Diagnostics report. |
+| `alerts:patchSettings` *(Milestone F)* | `{ patch: Partial<AlertSettings> }` | Instant auto-save of a single toggled setting (optimistic UI with revert on error — replacing manual "Save" submit). |
+| `alerts:toggleSnooze` *(Milestone F)* | `{ minutes?: number }` | Toggle mute or timed snooze (`snoozedUntil?: string` in `~/.agentdeck/alerts.json`; omitting `minutes` toggles mute or clears an active snooze; passing `minutes` sets `snoozedUntil = now + minutes` without mutating `muted`, and active snooze reports `delivery: 'muted'`). |
 
 ---
 
@@ -132,8 +115,8 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 ## 5. Detailed Tab Blueprints
 
 ### 5.1 Global Chrome (Always Visible)
-- **Header (`view/title` actions OR compact webview header — single source, no duplicate buttons)**: Refresh (`$(refresh)`), Deep Usage Analytics (`$(graph)` — opens Main Editor Explorer; hidden when `agentDeck.analytics.enable === false`), Mute/Snooze (`$(bell)` / `$(bell-slash)`), Mask Emails (`$(eye)` / `$(eye-closed)`), Settings (`$(settings-gear)`).
-- **Underline Tab Bar (`role="tablist"`)**: `Quotas`, `Live` (pill badge showing `active + waiting` count; hidden when `0`), `Alerts`, `Relay` (pill badge when durable jobs are running). Full `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation preserved from SOL 6.2.
+- **Header (compact webview action bar as the single source — no duplicate `view/title` toolbar buttons):** Refresh (`$(refresh)`), Deep Usage Analytics (`$(graph)` — opens Main Editor Explorer; hidden when `agentDeck.analytics.enable === false`), Mute/Snooze (`$(bell)` / `$(bell-slash)`), Mask Emails (`$(eye)` / `$(eye-closed)`), Settings (`$(settings-gear)`).
+- **Underline Tab Bar (`role="tablist"`)**: `Quotas`, `Live` (pill badge showing `active + waiting` count; hidden when `0`), `Alerts`, `Relay` (pill badge when durable jobs are running). Full `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation preserved.
 - **Pinned Bottom Alert Strip**: Compact single-line status (`Sound On · Last: Codex finished (09:11)` or `Muted until 10:30`) with one-click Mute toggle; clicking the text switches to `Alerts`.
 - **Footer**: `Updated just now · Copy summary · Diagnostics`.
 
@@ -240,11 +223,11 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 
 ### 5.7 Unified Status Bar & Rich Markdown Hover Tooltip
 - **Primary Status Bar Item (`agentDeck.quotas`)**:
-  - Formats (`descriptive` | `compact` | `minimal`), `% used` / `% left` mode, neutral default background (**MUST NOT** set `statusBarItem.warningBackground` / `statusBarItem.errorBackground` or turn the combined multi-provider bar yellow/red when an individual subscription runs low or hits 0% — show per-provider low-quota status in the hover tooltip and sidebar `Quotas` cards instead), compact live-agent count (`● 3 live` when `>0`), and bell-slash icon when muted.
+  - Formats: `descriptive` (`Codex: 5h 16% · wk 84% | Claude: 5h 10% · wk 50%`), `compact` (`CX 16%/84% · CC 10%/50%`), and `minimal` (highest-utilization active provider summary); respects `% used` / `% left` mode, neutral default background (**MUST NOT** set `statusBarItem.warningBackground` / `statusBarItem.errorBackground` or turn the combined multi-provider bar yellow/red when an individual subscription runs low or hits 0% — show per-provider low-quota status in the hover tooltip and sidebar `Quotas` cards instead), compact live-agent count (`● 3 live` when `>0`), and bell-slash icon when muted.
   - **Rich Markdown Hover Tooltip (`vscode.MarkdownString`)**:
     - Security: **MUST** use scoped command trust `tooltip.isTrusted = { enabledCommands: ['agentDeck.open', 'agentDeck.openAnalytics', 'agentDeck.refresh', 'agentDeck.togglePercentMode', 'agentDeck.snoozeAlerts'] }` (NEVER blanket `isTrusted = true`!) AND escape all dynamic interpolated labels (account names, model names, plan tiers) before injecting into Markdown.
     - Content: Per-provider ASCII bar table listing **all saved accounts** (marking the active account with `●` and other accounts with `○` so browser-used accounts are visible in the tooltip too), `% used (% left)`, `Resets in (local time)`, burn-rate/pace forecast bullets (respecting the `>=2` samples / `>=5m` guard), active live sessions count, and footer command links (`Show left instead` · `Open AgentDeck` · `Usage Analytics`).
-- **Optional Second Status Bar Item (`agentDeck.contextWindow`)**: Controlled by `agentDeck.contextWindow.display` (`auto | antigravity | claudeCode | codex | all | off`), positioned adjacent to `agentDeck.quotas`.
+- **Optional Second Status Bar Item (`agentDeck.contextWindow`)**: Controlled by `agentDeck.contextWindow.display` (`auto | antigravity | claudeCode | codex | all | off`), positioned adjacent to `agentDeck.quotas`. Under `auto`, displays the most recently updated active conversation's context window (tie-breaking in provider catalog order: `codex`, `claudeCode`, `antigravity`).
 
 ---
 
