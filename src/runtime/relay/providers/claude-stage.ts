@@ -4,6 +4,7 @@ import { join, relative } from 'node:path';
 import { relayJobIdentifier } from '../../../shared/events';
 import type { RelayModelOverrides } from '../../../shared/relay';
 import { recursiveCleanup } from '../../artifact-cleanup';
+import { sanitizedChildEnv } from '../../child-environment';
 import { executablePath } from '../../executables';
 import { errorCode, RuntimeError } from '../../files';
 import { installedRuntime, launcherPath } from '../../install';
@@ -22,7 +23,7 @@ export async function claudeStageSandbox(): Promise<string | undefined> {
   const executable = await resolveRelayBinary('CODEX_BIN', findCodexBinary).catch(() => undefined);
   if (!executable) return;
   return new Promise(resolve => {
-    execFile(executable, ['sandbox', '--help'], { timeout: 5000, windowsHide: true, maxBuffer: 16 * 1024 },
+    execFile(executable, ['sandbox', '--help'], { env: sanitizedChildEnv(), timeout: 5000, windowsHide: true, maxBuffer: 16 * 1024 },
       (error, output) => resolve(!error && output.includes('Windows restricted token sandbox') ? executable : undefined));
   });
 }

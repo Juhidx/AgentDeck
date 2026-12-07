@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
+const { fixtureEnvironment, tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
 const { spawnSync } = require('node:child_process');
 const { mkdir, readdir, readFile, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
@@ -46,11 +46,11 @@ test('saved quota history follows the configured profile, runtime home, and cloc
 
 async function fixture(t) {
   const home = await tempDirectory(t, 'AgentDeck saved quota fixtures ');
-  const env = {
-    ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude'),
-    AGENTDECK_CODEX_RESET_GRANTS: '0', AGENTDECK_CLAUDE_USAGE_LIMITS: '0', NODE_OPTIONS: '', AGENTDECK_TEST_REJECT_USAGE: '',
+  const env = fixtureEnvironment(home, {
+    AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude'),
+    AGENTDECK_CODEX_RESET_GRANTS: '0', AGENTDECK_CLAUDE_USAGE_LIMITS: '0', AGENTDECK_TEST_REJECT_USAGE: '',
     AGENTDECK_TEST_LOW_QUOTA: '0',
-  };
+  });
   await Promise.all([mkdir(env.CODEX_HOME), mkdir(env.CLAUDE_CONFIG_DIR)]);
   const preload = join(home, 'mock-usage.cjs');
   const trace = join(home, 'provider-requests.log');

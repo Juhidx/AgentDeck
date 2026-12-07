@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { tempDirectory } = require('./helpers/fixture.cjs');
+const { fixtureEnvironment, tempDirectory } = require('./helpers/fixture.cjs');
 const { spawnSync } = require('node:child_process');
 const { mkdir, readFile, writeFile } = require('node:fs/promises');
 
@@ -95,7 +95,7 @@ test('named low-quota warnings absorb matching profile markers and stay separate
 
 test('local Codex and Claude CLI quota readings route low-quota alerts through shared settings', async t => {
   const home = await temporaryHome(t);
-  const env = { ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude') };
+  const env = fixtureEnvironment(home, { AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude') });
   const sessions = join(env.CODEX_HOME, 'sessions', '2026', '12', '01');
   const run = (args, input) => {
     const result = spawnSync(process.execPath, [cli, ...args], { env, input, encoding: 'utf8', timeout: 8000 });

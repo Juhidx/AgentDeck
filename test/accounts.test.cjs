@@ -30,10 +30,9 @@ async function fixture(t) {
   const codex = join(root, 'codex');
   const claude = join(root, 'claude');
   await Promise.all([mkdir(codex), mkdir(claude)]);
-  const env = {
-    ...process.env, AGENTDECK_HOME: home, CODEX_HOME: codex, CLAUDE_CONFIG_DIR: claude,
-    ANTIGRAVITY_HOME: join(root, 'antigravity'), NODE_OPTIONS: '',
-  };
+  const env = fixtureEnvironment(root, {
+    AGENTDECK_HOME: home, CODEX_HOME: codex, CLAUDE_CONFIG_DIR: claude, ANTIGRAVITY_HOME: join(root, 'antigravity'),
+  });
   const codexAuth = join(codex, 'auth.json');
   const claudeAuth = join(claude, '.credentials.json');
   const accountDir = provider => join(home, 'accounts', provider);

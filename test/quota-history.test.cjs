@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const { mkdir, readdir, readFile, writeFile } = require('node:fs/promises');
-const { tempDirectory } = require('./helpers/fixture.cjs');
+const { fixtureEnvironment, tempDirectory } = require('./helpers/fixture.cjs');
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { QuotaHistory } = require('../dist/runtime/quota-history');
@@ -141,7 +141,7 @@ test('older quota history retains both cycle boundaries and keeps model pools se
 
 test('Codex quota collection and the Claude statusline record history through the CLI', async t => {
   const home = await tempDirectory(t, 'AgentDeck quota history CLI ');
-  const env = { ...process.env, AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude') };
+  const env = fixtureEnvironment(home, { AGENTDECK_HOME: home, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude') });
   const cli = resolve(__dirname, '../dist/runtime/cli.js');
   const sessions = join(env.CODEX_HOME, 'sessions', '2026', '12', '01');
   const now = Date.now();

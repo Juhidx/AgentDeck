@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { tempDirectory } = require('./helpers/fixture.cjs');
+const { fixtureEnvironment, tempDirectory } = require('./helpers/fixture.cjs');
 const { spawnSync } = require('node:child_process');
 const { mkdir, readFile, readdir, writeFile } = require('node:fs/promises');
 
@@ -91,7 +91,7 @@ test('Windows CLI restarts after a committed Codex switch or restore and keeps a
   const auth = join(profile, 'auth.json');
   const preload = join(root, 'desktop-fixture.cjs');
   const log = join(root, 'operations.log');
-  const env = { ...process.env, AGENTDECK_HOME: home, CODEX_HOME: profile, HOME: root, USERPROFILE: root };
+  const env = fixtureEnvironment(root, { AGENTDECK_HOME: home, CODEX_HOME: profile, HOME: root, USERPROFILE: root });
   await mkdir(profile);
   const writeCredential = accessToken => writeFile(auth, JSON.stringify({ tokens: { access_token: accessToken } }));
   const vault = new FileAccountVault(new CodexCredentialFile(() => profile), home);

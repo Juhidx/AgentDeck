@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { isAbsolute, join } from 'node:path';
+import { sanitizedChildEnv } from './child-environment';
 import { errorCode } from './files';
 
 export function isProcessId(value: unknown): value is number {
@@ -31,7 +32,7 @@ export async function windowsProcessStartedAt(pid: number): Promise<number | und
   const command = `([DateTimeOffset](Get-Process -Id ${pid} -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds()`;
   return new Promise<number | undefined>(resolve => {
     execFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', command],
-      { encoding: 'utf8', timeout: 4000, windowsHide: true }, (error, stdout) => {
+      { env: sanitizedChildEnv(), encoding: 'utf8', timeout: 4000, windowsHide: true }, (error, stdout) => {
         const startedAt = Number(stdout?.trim());
         resolve(!error && Number.isSafeInteger(startedAt) && startedAt > 0 ? startedAt : undefined);
       });
