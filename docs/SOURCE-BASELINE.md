@@ -127,6 +127,11 @@ The Copilot consult route follows the locally modified
 and after the request. The 200,000-byte stdin budget includes that guard
 text. AgentDeck restricts the available tools to view, glob, and grep and
 resolves the standalone Windows or native npm executable directly.
+In the Windows Copilot CLI 1.0.117 fixture, the default temp-directory grant
+allowed a view of a sibling file. AgentDeck passes `--disallow-temp-dir` so
+the native CLI kept in-workspace reads and searches available and refused
+the tested outside targets, including a linked directory. The native test
+uses offline mode and a synthetic key against a loopback model.
 AgentDeck adds a session-only notification server through the installed launcher.
 The server exposes only `notify` and checks the active Copilot run's workspace
 and job ID. It records the notification kind with the Relay job identity and

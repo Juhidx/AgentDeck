@@ -102,7 +102,8 @@ test('Copilot durable consults frame stdin, enforce the byte cap, and return a b
   const invocation = JSON.parse(await readFile(join(root, 'invocation.json'), 'utf8'));
   assert.equal(invocation.input, `${guard}\n\n---\n${prompt}\n---\n\n${guard}`);
   assert.deepEqual(invocation.args, ['--silent', '--no-color', '--no-ask-user', '--stream', 'off', '--no-auto-update',
-    '--no-custom-instructions', '--disable-builtin-mcps', '--available-tools=view,glob,grep,mcp__agentdeck-notify__notify',
+    '--no-custom-instructions', '--disable-builtin-mcps', '--disallow-temp-dir',
+    '--available-tools=view,glob,grep,mcp__agentdeck-notify__notify',
     '--deny-tool=write', '--deny-tool=shell', '--deny-tool=url', '--deny-tool=memory',
     '--disable-mcp-server', 'agy', '--disable-mcp-server', 'codex', '--disable-mcp-server', 'claude',
     '--disable-mcp-server', 'copilot', '--disable-mcp-server', 'kimi', '--additional-mcp-config',

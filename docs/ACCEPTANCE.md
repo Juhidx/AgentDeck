@@ -121,6 +121,12 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
 - **Copilot read-only adapter**: Verify framed stdin, the byte limit including
   the consult guard, the read-tool allowlist, native Windows npm discovery,
   cancellation, and redacted results. An empty answer fails the job.
+  Run `npm run test:fast -- test/native/copilot-consult.test.cjs` with
+  `AGENTDECK_TEST_COPILOT` set to the absolute standalone executable path.
+  The offline loopback fixture verifies `view`, `grep`, and `glob` in the
+  workspace and refusal of direct and linked reads and searches outside it.
+  Keep `--disallow-temp-dir` in the adapter so the CLI's default permission
+  for system temporary files does not extend the consultation's scope.
 - **Synchronous read-only consults**: Codex, Claude, and Copilot advertise
   `ask_{agent}` alongside the durable start tool, as does Kimi with explicit
   model credentials or an active supported sign-in. Verify that a consult waits

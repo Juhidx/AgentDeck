@@ -31,7 +31,7 @@ export class CopilotRelayAdapter extends RelayProviderAdapter {
     const notify = await notifyRegistration(root).catch(() => undefined);
     const availableTools = notify ? `view,glob,grep,mcp__${copilotNotifyServer}__notify` : 'view,glob,grep';
     const args = ['--silent', '--no-color', '--no-ask-user', '--stream', 'off', '--no-auto-update',
-      '--no-custom-instructions', '--disable-builtin-mcps', `--available-tools=${availableTools}`,
+      '--no-custom-instructions', '--disable-builtin-mcps', '--disallow-temp-dir', `--available-tools=${availableTools}`,
       '--deny-tool=write', '--deny-tool=shell', '--deny-tool=url', '--deny-tool=memory'];
     // Keep the installed Frenemy consult settings for the legacy Relay server names.
     for (const server of ['agy', 'codex', 'claude', 'copilot', 'kimi']) args.push('--disable-mcp-server', server);
