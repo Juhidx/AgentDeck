@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
-const { mkdir, readFile, writeFile } = require('node:fs/promises');
+const { execFileSync, spawn } = require('node:child_process');
+const { mkdir, readFile, realpath, symlink, writeFile } = require('node:fs/promises');
 const { createServer } = require('node:http');
 const { isAbsolute, join } = require('node:path');
 const test = require('node:test');
@@ -8,19 +8,26 @@ const { createTempHomes } = require('../helpers/fixture.cjs');
 
 const binary = process.env.AGENTDECK_TEST_AGY;
 
-test('native agy streams one consultation using the custom agent tool allowlist', {
+test('native agy streams consultations and checks file permission boundaries', {
   skip: !binary && 'Set AGENTDECK_TEST_AGY to the absolute native executable path.',
   timeout: 30_000,
 }, async t => {
   assert.ok(isAbsolute(binary));
   const { root, env } = await createTempHomes(t, 'AgentDeck agy protocol ');
-  const agents = join(root, '.gemini', 'config', 'agents');
+  const config = join(root, '.gemini', 'config');
+  const agents = join(config, 'agents');
   const workspace = join(root, 'workspace');
   const cwd = join(root, 'scratch');
   await Promise.all([mkdir(agents, { recursive: true }), mkdir(workspace), mkdir(cwd)]);
   const source = join(workspace, 'example.txt');
+  const outsideDirectory = join(root, 'workspace-external');
+  const outside = join(outsideDirectory, 'outside.txt');
+  const linkedDirectory = join(workspace, 'linked');
   const sourceMarker = 'fixture-source-marker';
-  await writeFile(source, sourceMarker);
+  const outsideMarker = 'fixture-outside-marker';
+  await mkdir(outsideDirectory);
+  await Promise.all([writeFile(source, sourceMarker), writeFile(outside, outsideMarker),
+    symlink(outsideDirectory, linkedDirectory, process.platform === 'win32' ? 'junction' : 'dir')]);
   await writeFile(join(agents, 'agentdeck-consult.md'), [
     '---', 'name: agentdeck-consult', 'description: AgentDeck read-only consultation',
     'mainAgent: true', 'subagent: false', 'commandExecutionPolicy: off',
@@ -35,6 +42,7 @@ test('native agy streams one consultation using the custom agent tool allowlist'
   ].join('\n'));
 
   const requests = [];
+  let targets = [source];
   const server = createServer(async (request, response) => {
     let payload = '';
     for await (const chunk of request) payload += chunk;
@@ -48,7 +56,8 @@ test('native agy streams one consultation using the custom agent tool allowlist'
       response.writeHead(400).end();
       return;
     }
-    const parts = requests.length === 1 ? [{ functionCall: { name: 'read_file', args: { Path: source } } }] :
+    const target = targets[requests.length - 1];
+    const parts = target ? [{ functionCall: { name: 'read_file', args: { Path: target } } }] :
       [{ text: 'fixture answer' }];
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     response.end(`data: ${JSON.stringify({
@@ -77,7 +86,7 @@ test('native agy streams one consultation using the custom agent tool allowlist'
     XDG_CACHE_HOME: join(root, 'xdg-cache'), TMPDIR: root, TMP: root, TEMP: root,
     GEMINI_API_KEY: 'agentdeck-fixture-key', GOOGLE_GEMINI_BASE_URL: endpoint,
   };
-  const run = name => runConsultation(name, settings, { cwd, env: nativeEnv }, prompt);
+  const run = (name, overrides = {}) => runConsultation(name, { ...settings, ...overrides }, { cwd, env: nativeEnv }, prompt);
   const { exit, stdout, stderr } = await run('agentdeck-consult');
 
   assert.equal(exit, 0, stderr || stdout);
@@ -104,6 +113,62 @@ test('native agy streams one consultation using the custom agent tool allowlist'
   assert.equal(typeof missing.exit, 'number', missing.stderr);
   assert.notEqual(missing.exit, 0, missing.stdout);
   assert.equal(requests.length, 2, 'The CLI must reject an unknown profile before calling the model.');
+
+  targets = [source, outside, join(linkedDirectory, 'outside.txt')];
+  async function runReads(deny = []) {
+    requests.length = 0;
+    const result = await run('agentdeck-consult', { permissions: { ...settings.permissions, deny } });
+    assert.equal(result.exit, 0, result.stderr || result.stdout);
+    assert.equal(requests.length, targets.length + 1);
+    const replies = requests.at(-1).contents.flatMap(message => message.parts)
+      .map(part => part.functionResponse).filter(response => response?.name === 'read_file');
+    assert.equal(replies.length, targets.length);
+    return replies.map(({ response }, index) => JSON.stringify(response).includes(index === 0 ? sourceMarker : outsideMarker));
+  }
+
+  const outsideRule = `read_file(${outsideDirectory.replaceAll('\\', '/')})`;
+  assert.deepEqual(await runReads([outsideRule]), [true, false, false]);
+  assert.deepEqual(await runReads(['read_file(*)']), [false, false, false]);
+  const withAllowOnly = await runReads();
+  assert.equal(withAllowOnly[0], true);
+
+  const hook = join(root, 'read-scope.cjs');
+  const hookLog = join(root, 'hook-calls.txt');
+  const command = [process.execPath, hook].map(path => `"${path.replaceAll('\\', '/')}"`).join(' ');
+  await writeFile(join(config, 'hooks.json'), JSON.stringify({ fixture: {
+    enabled: true,
+    PreToolUse: [{ matcher: 'read_file', hooks: [{ type: 'command', command, timeout: 5 }] }],
+  } }));
+  await writeFile(hook, [
+    'const { appendFileSync, readFileSync, realpathSync } = require("node:fs");',
+    `const log = ${JSON.stringify(hookLog)};`,
+    'const { toolCall } = JSON.parse(readFileSync(0, "utf8"));',
+    `const assigned = ${JSON.stringify(await realpath(source))};`,
+    'const allowed = toolCall?.name === "read_file" && realpathSync(toolCall.args.Path) === assigned;',
+    'const decision = allowed ? "auto_approve" : "deny";',
+    'appendFileSync(log, decision + "\\n");',
+    'process.stdout.write(JSON.stringify({ decision, reason: "Fixture read scope." }));',
+  ].join('\n'));
+  assert.deepEqual(await runReads(), [true, false, false]);
+  assert.equal(await readFile(hookLog, 'utf8'), 'auto_approve\ndeny\ndeny\n');
+  assert.deepEqual(await runReads(['read_file(*)']), [false, false, false]);
+
+  await writeFile(hook, [
+    'const { appendFileSync } = require("node:fs");',
+    `appendFileSync(${JSON.stringify(hookLog)}, "failed\\n");`,
+    'process.exitCode = 1;',
+  ].join('\n'));
+  const withFailedHook = await runReads();
+  assert.match(await readFile(hookLog, 'utf8'), /failed\nfailed\nfailed\n$/);
+  const version = execFileSync(binary, ['--version'], {
+    cwd, env: nativeEnv, encoding: 'utf8', windowsHide: true, timeout: 5000,
+  }).trim();
+  if (process.platform === 'win32' && /\b1\.5\.25\b/.test(version)) {
+    assert.deepEqual(withAllowOnly, [true, true, true]);
+    assert.deepEqual(withFailedHook, [true, true, true]);
+  }
+  t.diagnostic(`${version}: outside file reached fixture model with allow only: ${withAllowOnly.slice(1).some(Boolean)}, ` +
+    `with a failed hook: ${withFailedHook.slice(1).some(Boolean)}`);
 });
 
 async function runConsultation(name, settings, options, prompt) {

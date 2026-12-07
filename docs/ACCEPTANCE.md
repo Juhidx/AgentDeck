@@ -229,6 +229,13 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
     the workspace with no second approval and no client filesystem callback.
     The fixture uses plan mode, strict review, an explicit read-ask rule, and
     the terminal sandbox. The outside file contains only synthetic data.
+    The stream JSON fixture also checks the CLI's allow, deny, and
+    `PreToolUse` behavior. On Windows with agy 1.5.25, a targeted deny
+    refused direct and linked reads of the named outside directory, and a
+    wildcard deny refused every read, including the assigned file. A
+    workspace allow alone and a hook that exited unsuccessfully both let
+    outside contents reach the loopback model. Keep the route status-only
+    until a usable read boundary holds through hook failure.
   - **Antigravity SDK compatibility**. Install `google-antigravity==0.1.24`
     in a dedicated Python environment and set `AGENTDECK_TEST_AGY_SDK_PYTHON`
     to its absolute Python executable path. Run

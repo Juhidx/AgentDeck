@@ -94,6 +94,18 @@ terminal sandbox. Relay keeps this route status-only while the workspace
 read boundary is unverified.
 [Antigravity ACP reference](https://antigravity.google/docs/ide/extensions/acp/)
 
+In Windows agy 1.5.25 stream JSON, a workspace allow rule let the model read
+both a sibling directory and a link into it. An explicit deny for that
+directory blocked both reads. A wildcard read deny also blocked the
+assigned file, even when the scope hook returned `auto_approve`. A healthy
+`PreToolUse` hook blocked both outside paths and allowed the assigned file.
+When the same registered hook exited with an error, the CLI returned the
+outside contents to the loopback model. These cases use fixture files and
+synthetic authentication. The CLI route still needs a read boundary that
+holds when the hook fails.
+[Antigravity CLI permissions](https://antigravity.google/docs/permissions/#cli-fine-grained-permissions)
+[Antigravity hook behavior](https://antigravity.google/docs/build-plugins/#lifecycle-hooks)
+
 A separate Windows fixture used Google Antigravity SDK 0.1.24 with all
 built-in tools disabled and one custom Python file reader. A loopback model
 received the assigned file and only errors for a sibling directory, a link
