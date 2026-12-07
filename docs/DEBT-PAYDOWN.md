@@ -1,5 +1,7 @@
 # AgentDeck Software Debt Paydown Specification (Post-Milestone D)
 
+> **Status: COMPLETED (Historical Record).** Waves 1–3 (`D1`–`D25`) were delivered on `main` across commits `34bd056` (Wave 1), `7f90411` (Wave 2), `050b274` (ESLint & architecture verifier), and `ec61e31` (Wave 3) ahead of Milestone E (`80bbae3`, which also added vendored `jsonc-parser`). Retained as the decision record for those paydown waves.
+
 **Baseline audited:** `main` @ `594ef0d` (Milestones A `1c78858`, B `fff1aaf`, C `fe41606`, and D `594ef0d` merged; 149 Windows `node:test` cases across 17 suites).
 
 This specification scopes concrete reliability bugs, architectural drag, test-harness leaks, and UI/accessibility debt uncovered after Milestones A–D into **three bounded, reviewable paydown waves (`D1`–`D25`)** designed to execute cleanly ahead of **Milestones E, F, G, and H** without mixing feature work into refactors.
