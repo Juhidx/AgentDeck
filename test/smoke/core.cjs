@@ -12,6 +12,11 @@ async function verifyCore(api, messages, root) {
   assert.doesNotMatch(JSON.stringify(report), /auth\.json|fixture-|agentdeck home/i);
 
   const snapshot = await vscode.commands.executeCommand('agentDeck.refresh');
+  const settings = vscode.workspace.getConfiguration('agentDeck');
+  assert.equal(settings.inspect('statusBar.format').globalValue, 'compact');
+  assert.equal(settings.inspect('copilot.enable').globalValue, false);
+  assert.equal(settings.inspect('refresh.activeIntervalMs').globalValue, 300_000);
+  assert.equal(vscode.workspace.getConfiguration('quotaNexus').inspect('statusBar.format').globalValue, 'compact');
   assert.equal(snapshot.status, 'available');
   assert.equal(snapshot.windows[0].usedPercent, 42);
   assert.equal(snapshot.context.active.usedPercent, 25);

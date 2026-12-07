@@ -23,6 +23,7 @@ import type { ActivityStatus } from './activity';
 import { readEditorGitHubToken, signInToGitHub } from './copilot-auth';
 import { Dashboard } from './dashboard';
 import { EditorFocusReporter } from './focus';
+import { importQuotaNexusSettings } from './quota-nexus-import';
 import type { QuotaReading } from './quota-presentation';
 import { QuotaRefreshScheduler } from './quota-refresh';
 import { ExtensionSettingsService } from './settings';
@@ -53,6 +54,9 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
   configureQuotaDisplay();
 
   let disposed = false;
+  let settingsImportFinished = false;
+  const settingsImport = importQuotaNexusSettings(context.globalState).catch(() => undefined)
+    .finally(() => { settingsImportFinished = true; });
   const accountUi: { manager?: AccountManager } = {};
   const mayChangeAccount = (provider: FileAccountProvider) =>
     !disposed && accountUi.manager?.isBusy() === false && !autoSwitchBlock(provider);
@@ -87,6 +91,8 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
   const autoSwitch = new AutoSwitchCoordinator(vaults, mayChangeAccount,
     provider => { if (!disposed) output.appendLine(`${PROVIDER_CATALOG[provider].shortName} automatic account switch could not finish.`); });
   const scheduler = new QuotaRefreshScheduler(async force => {
+    await settingsImport;
+    if (disposed) throw new Error('AgentDeck was disposed before quota collection.');
     const histories = new Map<QuotaReading, QuotaSample[]>();
     const collectQuotas = (forced: boolean) => registry.collectWithSavedAccounts(forced, (snapshot, history) => {
       if (disposed) return;
@@ -138,7 +144,7 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
       if (change.antigravityData) dashboard.resetTitles();
       if (change.claudeUsage) dashboard.publishAccountMessage({ type: 'accounts:changed', provider: 'claude' });
       if (change.quotaDisplay) configureQuotaDisplay();
-      if (change.quotas) void scheduler.refreshAfterCurrent().catch(onRefreshFailure);
+      if (change.quotas && settingsImportFinished) void scheduler.refreshAfterCurrent().catch(onRefreshFailure);
     }),
     vscode.authentication.onDidChangeSessions(event => {
       if (event.provider.id === 'github' && settings.copilotEnabled) void scheduler.refreshAfterCurrent().catch(onRefreshFailure);

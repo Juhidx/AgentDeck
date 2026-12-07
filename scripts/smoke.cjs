@@ -111,6 +111,7 @@ async function prepareFixtures(profile, env) {
     .map(path => mkdir(path, { recursive: true })));
   await writeFile(join(profile, 'User', 'settings.json'), JSON.stringify({
     'agentDeck.copilot.enable': false, 'agentDeck.refresh.activeIntervalMs': 300_000,
+    'quotaNexus.copilot.enable': true, 'quotaNexus.refresh.activeInterval': 120_000, 'quotaNexus.statusBar.format': 'compact',
     'telemetry.telemetryLevel': 'off', 'update.mode': 'none', 'workbench.startupEditor': 'none',
   }));
   const reset = now + 90 * 60_000;

@@ -203,6 +203,54 @@ test('one workspace listener classifies related settings changes and disposes wi
   otherSettings.dispose();
 });
 
+test('Quota Nexus settings import retries incomplete writes and preserves explicit AgentDeck globals', async t => {
+  const { importQuotaNexusSettings } = loadExtensionModule(t, 'quota-nexus-import', { ConfigurationTarget: { Global: 1 } });
+  const legacy = new Map([
+    ['antigravity.enable', { globalValue: false }],
+    ['copilot.enable', { globalValue: true }],
+    ['display.percentMode', { workspaceValue: 'left', defaultValue: 'used' }],
+    ['statusBar.show', { globalValue: false }],
+    ['statusBar.format', { globalValue: 'unsupported' }],
+    ['refresh.activeInterval', { globalValue: 120_000 }],
+  ]);
+  const saved = new Map([['copilot.enable', false]]);
+  const marker = new Map();
+  const writes = [];
+  let writeError = new Error('Fixture write failure');
+  const workspace = {
+    getConfiguration(section) {
+      if (section === 'quotaNexus') return {
+        inspect: key => legacy.get(key),
+        update() { assert.fail('Quota Nexus settings must remain read-only.'); },
+      };
+      assert.equal(section, 'agentDeck');
+      return {
+        inspect: key => ({ globalValue: saved.get(key) }),
+        async update(key, value, target) {
+          assert.equal(target, 1);
+          if (key === 'refresh.activeIntervalMs' && writeError) throw writeError;
+          writes.push(key);
+          saved.set(key, value);
+        },
+      };
+    },
+  };
+  const state = { get: key => marker.get(key), update: async (key, value) => marker.set(key, value) };
+  await assert.rejects(importQuotaNexusSettings(state, workspace), writeError);
+  assert.equal(marker.size, 0);
+  assert.equal(saved.get('antigravity.enable'), false);
+  writeError = undefined;
+  await importQuotaNexusSettings(state, workspace);
+  assert.deepEqual(writes, ['statusBar.show', 'antigravity.enable', 'refresh.activeIntervalMs']);
+  assert.equal(saved.get('copilot.enable'), false);
+  assert.equal(saved.get('refresh.activeIntervalMs'), 120_000);
+  assert.deepEqual([...marker], [['agentDeck.quotaNexusSettingsImported', true]]);
+
+  saved.delete('statusBar.show');
+  await importQuotaNexusSettings(state, workspace);
+  assert.equal(saved.has('statusBar.show'), false);
+});
+
 test('status bar favors live saved readings and excludes expired and cached quota from the active summary', t => {
   class MarkdownString {
     value = '';
