@@ -46,6 +46,30 @@ test('activity replies after hiding, reruns a busy poll, and releases its timers
   assert.equal(clock.scheduled(), false);
 });
 
+test('status tracking sees agent activity and mute changes with the sidebar closed', async t => {
+  const { home, env } = await tempHome(t);
+  const clock = manualClock();
+  const messages = [];
+  const statuses = [];
+  const panel = activityPanel(t, env, message => messages.push(message), undefined, { read: async () => [] }, clock);
+  panel.trackStatus(status => statuses.push(status));
+  const event = { provider: 'codex', sessionId: 'status-bar-session', occurredAt: new Date(clock.now()).toISOString() };
+  await storeEvent({ ...event, kind: 'agent.active', sourceEvent: 'UserPromptSubmit' }, home);
+  await clock.advance(5000);
+  assert.deepEqual(statuses.at(-1), { activeCount: 1, muted: false });
+  assert.deepEqual(messages, []);
+  await panel.toggleMute();
+  assert.deepEqual(statuses.at(-1), { activeCount: 1, muted: true });
+
+  const finishedAt = new Date(clock.now()).toISOString();
+  await storeEvent({ ...event, occurredAt: finishedAt, kind: 'agent.finished', sourceEvent: 'Stop' }, home);
+  await clock.advance(5000);
+  assert.deepEqual(statuses.at(-1), { activeCount: 0, muted: true });
+  assert.deepEqual(messages, []);
+  panel.trackStatus(undefined);
+  assert.equal(clock.scheduled(), false);
+});
+
 test('Live worker tree caps nesting and represents peers, detached workers and cyclic lineage once', () => {
   const rows = [
     { provider: 'codex', sessionId: 'driver' },

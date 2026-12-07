@@ -1,13 +1,19 @@
 import * as vscode from 'vscode';
 import { PROVIDER_CATALOG } from '../shared/providers';
-import { displayedQuotaPercent, quotaPoolName, quotaWarning, quotaWindowName, resetWindow, summarizeQuotaWindows,
-  type QuotaPercentMode, type QuotaRefreshResult, type QuotaWindow, type UsageQuotaSnapshot } from '../shared/quotas';
+import { displayedQuotaPercent, quotaPaceDetails, quotaPoolName, quotaSeriesKey, quotaWarning, quotaWindowName,
+  resetWindow, summarizeQuotaWindows, type AccountQuotaCardSnapshot, type QuotaPercentMode, type QuotaRefreshResult,
+  type QuotaWindow, type UsageQuotaSnapshot } from '../shared/quotas';
+import type { ActivityStatus } from './activity';
+import { projectQuotaPace, type QuotaHistories } from './quota-presentation';
 import type { StatusBarSettings } from './settings';
 
 type StatusItem = Pick<vscode.StatusBarItem, 'name' | 'text' | 'command' | 'tooltip' | 'show' | 'hide' | 'dispose'>;
+type QuotaReadingWithWindows = Extract<UsageQuotaSnapshot, { status: 'available' }> | AccountQuotaCardSnapshot;
 
 export class StatusBarController implements vscode.Disposable {
   private result: QuotaRefreshResult | undefined;
+  private histories: QuotaHistories = new Map();
+  private activity: ActivityStatus = { activeCount: 0, muted: false };
   private settings: StatusBarSettings = { show: true, format: 'descriptive', percentMode: 'used', contextDisplay: 'auto' };
 
   constructor(
@@ -27,9 +33,16 @@ export class StatusBarController implements vscode.Disposable {
     this.render();
   }
 
-  update(result: QuotaRefreshResult): void {
+  update(result: QuotaRefreshResult, histories: QuotaHistories = new Map()): void {
     this.result = result;
+    this.histories = histories;
     this.render();
+  }
+
+  updateActivity(activity: ActivityStatus): void {
+    if (activity.activeCount === this.activity.activeCount && activity.muted === this.activity.muted) return;
+    this.activity = activity;
+    if (this.settings.show) this.renderQuota();
   }
 
   private render(): void {
@@ -47,7 +60,7 @@ export class StatusBarController implements vscode.Disposable {
     const { percentMode, format } = this.settings;
     const labels: string[] = [];
     const tooltip = new vscode.MarkdownString();
-    tooltip.isTrusted = { enabledCommands: ['agentDeck.open', 'agentDeck.refresh', 'agentDeck.togglePercentMode'] };
+    tooltip.isTrusted = { enabledCommands: ['agentDeck.open', 'agentDeck.refresh', 'agentDeck.togglePercentMode', 'agentDeck.snoozeAlerts'] };
     const accounts = this.result?.accounts ?? [];
     for (const snapshot of Object.values(this.result?.profiles ?? {})) {
       const { shortName, monogram } = PROVIDER_CATALOG[snapshot.provider];
@@ -62,22 +75,45 @@ export class StatusBarController implements vscode.Disposable {
       }
       if (snapshot.status === 'available' && !active) {
         const scope = accounts.some(card => card.provider === snapshot.provider) ? ' local profile' : '';
-        appendReading(tooltip, `${shortName}${scope}`, snapshot.windows, now, percentMode, snapshot.observedAt);
+        this.appendReading(tooltip, `${shortName}${scope}`, snapshot, now);
       }
     }
     for (const card of accounts) {
       const marker = card.isActive ? '●' : '○';
       const plan = card.planTier ? ` · ${card.planTier}` : '';
       const label = `${marker} ${PROVIDER_CATALOG[card.provider].shortName} (${card.accountLabel})${plan}`;
-      appendReading(tooltip, label, card.windows, now, percentMode, card.observedAt, card.source === 'cached-inactive');
+      this.appendReading(tooltip, label, card, now);
     }
     const direction = format === 'minimal' && labels.length ? `${percentMode === 'used' ? '↑' : '↓'} ` : '';
-    this.item.text = `$(dashboard) ${direction}${labels.length ? labels.join(' · ') : 'AgentDeck'}`;
+    const quotaLabel = labels.length ? direction + labels.join(' · ') : 'AgentDeck';
+    const { activeCount, muted } = this.activity;
+    const liveLabel = activeCount ? ` · ● ${activeCount} live` : '';
+    this.item.text = `$(dashboard) ${quotaLabel}${liveLabel}${muted ? ' · $(bell-slash)' : ''}`;
     if (!tooltip.value) tooltip.appendMarkdown('No recent quota readings\n\n');
+    const activityLabel = `${activeCount} active or waiting ${activeCount === 1 ? 'session' : 'sessions'}`;
+    tooltip.appendText(`${activityLabel}${muted ? ' · Alerts muted' : ''}`).appendMarkdown('\n\n');
     const toggleLabel = percentMode === 'used' ? 'Show left instead' : 'Show used instead';
+    const muteLabel = muted ? 'Unmute alerts' : 'Mute alerts';
     tooltip.appendMarkdown(`[${toggleLabel}](command:agentDeck.togglePercentMode) · ` +
+      `[${muteLabel}](command:agentDeck.snoozeAlerts) · ` +
       '[Open AgentDeck](command:agentDeck.open) · [Refresh quotas](command:agentDeck.refresh)');
     this.item.tooltip = tooltip;
+  }
+
+  private appendReading(tooltip: vscode.MarkdownString, label: string, reading: QuotaReadingWithWindows, now: number): void {
+    const { observedAt, windows } = reading;
+    const received = observedAt ? ` · Last received ${new Date(observedAt).toLocaleString()}` : '';
+    const cached = 'accountId' in reading && reading.source === 'cached-inactive';
+    const pace = projectQuotaPace(reading, this.histories.get(reading) ?? [], now);
+    tooltip.appendMarkdown('**').appendText(label.replace(/\s+/g, ' ')).appendMarkdown('**');
+    tooltip.appendText(`${cached && observedAt ? ' · Cached' : ''}${received}`).appendMarkdown('\n\n');
+    for (const window of windows) {
+      tooltip.appendMarkdown('- ').appendText(describeWindow(window, now, this.settings.percentMode)).appendMarkdown('\n');
+      const forecast = pace[quotaSeriesKey(window)];
+      if (forecast?.forecast) tooltip.appendMarkdown('  - ').appendText(quotaPaceDetails(forecast)).appendMarkdown('\n');
+    }
+    if (!windows.length) tooltip.appendMarkdown('- Quota unavailable\n');
+    tooltip.appendMarkdown('\n');
   }
 
   private renderContext(): void {
@@ -132,18 +168,6 @@ function contextReadings(snapshot: UsageQuotaSnapshot): ContextReading[] {
   const observedAt = Date.parse(context.observedAt ?? snapshot.observedAt);
   if (context.usedPercent === null || !Number.isFinite(context.usedPercent) || !Number.isFinite(observedAt)) return [];
   return [{ provider: snapshot.provider, usedPercent: context.usedPercent, observedAt }];
-}
-
-function appendReading(tooltip: vscode.MarkdownString, label: string, windows: readonly QuotaWindow[],
-  now: number, mode: QuotaPercentMode, observedAt?: string, cached = false): void {
-  const received = observedAt ? ` · Last received ${new Date(observedAt).toLocaleString()}` : '';
-  tooltip.appendMarkdown('**').appendText(label.replace(/\s+/g, ' ')).appendMarkdown('**');
-  tooltip.appendText(`${cached && observedAt ? ' · Cached' : ''}${received}`).appendMarkdown('\n\n');
-  for (const window of windows) {
-    tooltip.appendMarkdown('- ').appendText(describeWindow(window, now, mode)).appendMarkdown('\n');
-  }
-  if (!windows.length) tooltip.appendMarkdown('- Quota unavailable\n');
-  tooltip.appendMarkdown('\n');
 }
 
 function describeWindow(window: QuotaWindow, now: number, mode: QuotaPercentMode): string {

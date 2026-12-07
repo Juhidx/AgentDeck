@@ -1,5 +1,5 @@
 import { PROVIDER_CATALOG, type LiveProvider } from '../shared/providers.js';
-import { displayedQuotaPercent, quotaWarning, type AntigravityContextSnapshot, type AntigravityConversationContext,
+import { displayedQuotaPercent, quotaPaceDetails, quotaWarning, type AntigravityContextSnapshot, type AntigravityConversationContext,
   type ClaudeContextReading, type QuotaPace, type QuotaPercentMode, type QuotaWindow, type UsageResetGrant } from '../shared/quotas.js';
 import type { ContextTitleProvider, DashboardQuota, ExtensionToWebview, SavedQuotasUpdate, SidebarTab } from '../shared/rpc.js';
 import { AccountPanel } from './accounts.js';
@@ -142,17 +142,6 @@ function renderWindow(window: QuotaWindow, scope: string, pace: QuotaPace | unde
   }
 
   return group;
-}
-
-function quotaPaceDetails(pace: QuotaPace) {
-  const elapsed = `${Math.round(pace.elapsedPercent)}% of the window elapsed`;
-  if (!pace.forecast) return elapsed;
-  if (pace.forecast.kind === 'stable') return `${elapsed} · Stable at current pace`;
-  const rate = `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(pace.burnRatePerHour ?? 0)}%/hr`;
-  if (pace.forecast.kind !== 'runs-out') return `${elapsed} · ${rate} · At this pace it lasts until the reset`;
-  const minutes = Math.ceil(pace.forecast.minutes);
-  const time = minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-  return `${elapsed} · ${rate} · At this pace it ${minutes === 0 ? 'has run out' : `runs out in ${time}`}`;
 }
 
 window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToWebview>) => {

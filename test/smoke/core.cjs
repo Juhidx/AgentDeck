@@ -35,6 +35,15 @@ async function verifyCore(api, messages, root) {
   } finally {
     await display.update('percentMode', previousMode, vscode.ConfigurationTarget.Global);
   }
+  const alertFile = join(process.env.AGENTDECK_HOME, 'alerts.json');
+  assert.equal(await vscode.commands.executeCommand('agentDeck.snoozeAlerts'), true);
+  try {
+    assert.equal(JSON.parse(await readFile(alertFile, 'utf8')).settings.muted, true);
+  } finally {
+    assert.equal(await vscode.commands.executeCommand('agentDeck.snoozeAlerts'), false);
+  }
+  assert.equal(JSON.parse(await readFile(alertFile, 'utf8')).settings.muted, false);
+
   const codex = messages.findLast(message => message.type === 'quotas:profile' && message.snapshot.provider === 'codex');
   assert.equal(codex.snapshot.pace.primary.burnRatePerHour, 24);
   assert.deepEqual(codex.snapshot.pace.primary.forecast, { kind: 'lasts' });

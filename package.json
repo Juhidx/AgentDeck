@@ -160,6 +160,10 @@
         "title": "AgentDeck: Toggle Used / Left Display"
       },
       {
+        "command": "agentDeck.snoozeAlerts",
+        "title": "AgentDeck: Toggle Alert Mute"
+      },
+      {
         "command": "agentDeck.refreshAll",
         "title": "AgentDeck: Refresh All Providers & Accounts"
       },

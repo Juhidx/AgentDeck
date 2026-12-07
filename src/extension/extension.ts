@@ -15,13 +15,15 @@ import { createQuotaCollectorRegistry } from '../runtime/quotas/registry';
 import { AntigravityHubSource } from '../runtime/sources/antigravity-hub';
 import type { FileAccountProvider } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
-import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult } from '../shared/quotas';
+import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult, type QuotaSample } from '../shared/quotas';
 import type { ExtensionToWebview, WebviewToExtension } from '../shared/rpc';
 import { AccountManager } from './account-manager';
 import { autoSwitchBlock, codexAccountsManagerStatus } from './account-ui-adapters';
+import type { ActivityStatus } from './activity';
 import { readEditorGitHubToken, signInToGitHub } from './copilot-auth';
 import { Dashboard } from './dashboard';
 import { EditorFocusReporter } from './focus';
+import type { QuotaReading } from './quota-presentation';
 import { QuotaRefreshScheduler } from './quota-refresh';
 import { ExtensionSettingsService } from './settings';
 import { StatusBarController } from './status-bar';
@@ -41,10 +43,12 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     smokeMessages && (message => smokeMessages.fire(message)));
   const output = vscode.window.createOutputChannel('AgentDeck');
   const status = new StatusBarController();
+  const updateActivityStatus = (activity: ActivityStatus) => status.updateActivity(activity);
   const configureQuotaDisplay = () => {
     const display = settings.statusBar;
     status.configure(display);
     dashboard.updatePercentMode(display.percentMode);
+    dashboard.trackActivityStatus(display.show ? updateActivityStatus : undefined);
   };
   configureQuotaDisplay();
 
@@ -82,11 +86,13 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
   const runtimeSync = syncInstalledRuntime();
   const autoSwitch = new AutoSwitchCoordinator(vaults, mayChangeAccount,
     provider => { if (!disposed) output.appendLine(`${PROVIDER_CATALOG[provider].shortName} automatic account switch could not finish.`); });
-  const collectQuotas = (force: boolean) =>
-    registry.collectWithSavedAccounts(force, (snapshot, history) => {
-      if (!disposed) dashboard.update(snapshot, history);
-    });
   const scheduler = new QuotaRefreshScheduler(async force => {
+    const histories = new Map<QuotaReading, QuotaSample[]>();
+    const collectQuotas = (forced: boolean) => registry.collectWithSavedAccounts(forced, (snapshot, history) => {
+      if (disposed) return;
+      histories.set(snapshot, history);
+      dashboard.update(snapshot, history);
+    });
     const observed = await collectQuotas(force);
     const switched = await autoSwitch.evaluate(observed.accounts);
     await Promise.all(switched.map(async ({ provider, event }) => {
@@ -103,7 +109,8 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     const readings = await Promise.all(result.accounts.map(async card => ({ card, history: await registry.readAccountHistory(card) })));
     if (!disposed) {
       dashboard.updateSavedAccounts(readings);
-      status.update(result);
+      for (const { card, history } of readings) histories.set(card, history);
+      status.update(result, histories);
     }
     return result;
   }, settings.refresh, vscode.window.state.focused);
@@ -145,6 +152,13 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     vscode.commands.registerCommand('agentDeck.refresh', async () => (await scheduler.refresh()).profiles.codex),
     vscode.commands.registerCommand('agentDeck.refreshAll', async () => quotaCards(await scheduler.refresh())),
     vscode.commands.registerCommand('agentDeck.togglePercentMode', () => settings.togglePercentMode()),
+    vscode.commands.registerCommand('agentDeck.snoozeAlerts', async () => {
+      try {
+        return await dashboard.toggleAlertMute();
+      } catch {
+        if (!disposed) void vscode.window.showWarningMessage('AgentDeck could not update alert mute. Try again.');
+      }
+    }),
     vscode.commands.registerCommand('agentDeck.switchAccount', (target?: unknown) => accounts.switchAccount(target)),
     vscode.commands.registerCommand('agentDeck.showDiagnostics', async () => {
       const report = await accountDiagnostics({ vaults, codexAccountsManager: codexAccountsManagerStatus() });

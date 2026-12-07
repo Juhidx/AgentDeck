@@ -156,7 +156,18 @@ export interface QuotaSample {
 export interface QuotaPace {
   elapsedPercent: number;
   burnRatePerHour?: number;
-  forecast?: { kind: 'stable' | 'lasts' } | { kind: 'runs-out'; minutes: number };
+  forecast?: { kind: 'stable' } | { kind: 'lasts' } | { kind: 'runs-out'; minutes: number };
+}
+
+export function quotaPaceDetails(pace: QuotaPace): string {
+  const elapsed = `${Math.round(pace.elapsedPercent)}% of the window elapsed`;
+  if (!pace.forecast) return elapsed;
+  if (pace.forecast.kind === 'stable') return `${elapsed} · Stable at current pace`;
+  const rate = `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(pace.burnRatePerHour ?? 0)}%/hr`;
+  if (pace.forecast.kind === 'lasts') return `${elapsed} · ${rate} · At this pace it lasts until the reset`;
+  const minutes = Math.ceil(pace.forecast.minutes);
+  const time = minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  return `${elapsed} · ${rate} · At this pace it ${minutes === 0 ? 'has run out' : `runs out in ${time}`}`;
 }
 
 const minuteMs = 60_000;

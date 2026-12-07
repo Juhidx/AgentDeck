@@ -236,32 +236,37 @@ test('status bar favors live saved readings and excludes expired and cached quot
   status.configure(display);
   assert.equal(item.visible, true);
   assert.equal(context.visible, false);
+  const copilot = { provider: 'copilot', status: 'available', observedAt: iso(now), windows: [window(40, now + 60_000)] };
+  const histories = new Map([[copilot, [{ ...copilot.windows[0], observedAt: now - 5 * 60_000,
+    resetsAt: now + 60_000, usedPercent: 38 }]]]);
   status.update({
     profiles: {
       codex: { provider: 'codex', status: 'available', observedAt: iso(now), windows: [window(80, now + 60_000)],
         context: { active: { usedPercent: 51, observedAt: iso(now - 16 * 60_000) } } },
       claude: { provider: 'claude', status: 'available', observedAt: iso(now), windows: [], context: { usedPercent: 24 } },
       antigravity: { provider: 'antigravity', status: 'unavailable' },
-      copilot: { provider: 'copilot', status: 'available', observedAt: iso(now), windows: [window(40, now + 60_000)] },
+      copilot,
     },
     accounts: [
       { provider: 'codex', accountLabel: 'Work', isActive: true, status: 'available', source: 'oauth-api',
         windows: [window(62, now - 1)], observedAt: iso(now) },
-      { provider: 'codex', accountLabel: '[Sign in](command:agentDeck.uninstall)\n# injected heading',
+      { provider: 'codex', accountId: 'personal', accountLabel: '[Sign in](command:agentDeck.uninstall)\n# injected heading',
         isActive: false, status: 'available', source: 'cached-inactive',
         windows: [window(100, now + 60_000)], observedAt: iso(now) },
     ],
-  });
+  }, histories);
   assert.equal(item.text, '$(dashboard) Codex reset due · Copilot 40% used');
   assert.equal(context.text, '$(symbol-numeric) Claude 24%');
   assert.equal(context.visible, true);
   assert.equal(item.backgroundColor, undefined);
-  assert.deepEqual(item.tooltip.isTrusted, { enabledCommands: ['agentDeck.open', 'agentDeck.refresh', 'agentDeck.togglePercentMode'] });
+  assert.deepEqual(item.tooltip.isTrusted,
+    { enabledCommands: ['agentDeck.open', 'agentDeck.refresh', 'agentDeck.togglePercentMode', 'agentDeck.snoozeAlerts'] });
   assert.match(item.tooltip.value, /● Codex .*Work/);
   assert.ok(item.tooltip.text.includes('5-hour · Reset due'));
   assert.ok(item.tooltip.text.includes('○ Codex ([Sign in](command:agentDeck.uninstall) # injected heading)'));
   assert.ok(item.tooltip.text.some(text => text.includes('· Cached')));
   assert.ok(item.tooltip.text.some(text => text.includes('100% used (0% left) · Limit reached')));
+  assert.ok(item.tooltip.text.some(text => text.includes('24%/hr · At this pace it lasts until the reset')));
   assert.doesNotMatch(item.tooltip.value, /\]\(command:agentDeck\.uninstall\)/);
   status.configure({ ...display, percentMode: 'left', format: 'compact', contextDisplay: 'all' });
   assert.equal(item.text, '$(dashboard) CX reset due · CP 60%↓');
@@ -276,6 +281,10 @@ test('status bar favors live saved readings and excludes expired and cached quot
   status.configure({ ...display, contextDisplay: 'off' });
   assert.equal(item.visible, true);
   assert.equal(context.visible, false);
+  status.updateActivity({ activeCount: 2, muted: true });
+  assert.match(item.text, /● 2 live · \$\(bell-slash\)$/);
+  assert.match(item.tooltip.value, /Unmute alerts/);
+  assert.equal(item.backgroundColor, undefined);
   status.dispose();
   assert.equal(item.dispose.mock.callCount(), 1);
   assert.equal(context.dispose.mock.callCount(), 1);

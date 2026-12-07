@@ -1,8 +1,11 @@
 import { calculateQuotaPace, quotaSeriesKey, type AccountQuotaCardSnapshot, type QuotaPace,
   type QuotaSample, type QuotaWindow, type UsageQuotaSnapshot } from '../shared/quotas';
 
+export type QuotaReading = UsageQuotaSnapshot | AccountQuotaCardSnapshot;
+export type QuotaHistories = ReadonlyMap<QuotaReading, readonly QuotaSample[]>;
+
 export function projectQuotaPace(
-  reading: UsageQuotaSnapshot | AccountQuotaCardSnapshot,
+  reading: QuotaReading,
   history: readonly QuotaSample[],
   now = Date.now(),
 ): Partial<Record<string, QuotaPace>> {

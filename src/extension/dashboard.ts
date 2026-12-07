@@ -6,7 +6,7 @@ import type { AccountQuotaCardSnapshot, QuotaPercentMode, QuotaSample, UsageQuot
 import { AccountPanelMessage, AccountPanelRequest, ContextTitleProvider, DashboardQuota, ExtensionToWebview,
   parseWebviewMessage, SavedQuotasUpdate, type WebviewToExtension } from '../shared/rpc';
 import { object } from '../shared/validation';
-import { ActivityPanel } from './activity';
+import { ActivityPanel, type ActivityStatus } from './activity';
 import { projectQuotaPace } from './quota-presentation';
 import { RelayLogs } from './relay-logs';
 import { RelayReview } from './relay-review';
@@ -38,6 +38,14 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   updateChatTitleSettings(settings: ChatTitleSettings): void {
     this.activity.setTitleOptions(settings.enabled, settings.maskEmails);
     this.publishContextTitles();
+  }
+
+  trackActivityStatus(listener: ((status: ActivityStatus) => void) | undefined): void {
+    this.activity.trackStatus(listener);
+  }
+
+  toggleAlertMute(): Promise<boolean | undefined> {
+    return this.activity.toggleMute();
   }
 
   resetTitles(): void {
@@ -193,8 +201,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   }
 
   dispose(): void {
-    this.releaseView();
     this.activity.dispose();
+    this.releaseView();
     this.relayReview.dispose();
     this.relayLogs.dispose();
     this.refreshRequested.dispose();

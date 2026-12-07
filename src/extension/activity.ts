@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { alertPath, readAlerts, updateAlertSettings } from '../runtime/alerts/store';
+import { alertPath, readAlerts, toggleAlertMute, updateAlertSettings } from '../runtime/alerts/store';
 import { activityChangeStamp, SessionEventFallback } from '../runtime/event-store';
 import { fileStamp } from '../runtime/files';
 import { dismissSession, readSessions, SupplementalSessionReader, supplementalSessionSources } from '../runtime/live';
@@ -17,6 +17,11 @@ import { dismissibleAt, LiveSession } from '../shared/sessions';
 import { errorFeedback } from './ui-feedback';
 
 const systemClock = { now: Date.now, set: setTimeout, clear: clearTimeout };
+
+export interface ActivityStatus {
+  activeCount: number;
+  muted: boolean;
+}
 
 interface RelayActionTarget {
   actionId: string;
@@ -41,6 +46,7 @@ export class ActivityPanel {
   private timer: NodeJS.Timeout | undefined;
   private eventStamp: string | undefined;
   private alertStamp: string | undefined;
+  private alertRevision = 0;
   private relayStamp: string | undefined;
   private relayTargets = new Map<string, RelayActionTarget>();
   private readonly pendingRelayCancels = new Set<string>();
@@ -58,6 +64,8 @@ export class ActivityPanel {
   private contextVersion = 0;
   private readonly contexts = new Map<string, Map<string, number>>();
   private readonly titles = new Map<string, string>();
+  private status: ActivityStatus = { activeCount: 0, muted: false };
+  private statusListener: ((status: ActivityStatus) => void) | undefined;
 
   constructor(
     private readonly send: (message: ActivityMessage | RelayJobsUpdate) => void,
@@ -72,20 +80,42 @@ export class ActivityPanel {
   }
 
   setVisible(visible: boolean): void {
-    if (this.disposed) return;
+    if (this.disposed || this.watching === visible) return;
     this.watching = visible;
     this.clock.clear(this.timer);
     this.timer = undefined;
     this.relayTargets.clear();
-    if (!visible) this.pendingPoll = false;
+    if (!this.shouldPoll) this.pendingPoll = false;
     if (visible) {
       this.eventStamp = undefined;
       this.lastLiveRows = undefined;
       this.alertStamp = undefined;
       this.relayStamp = undefined;
       this.nextSupplementalRead = 0;
-      void this.poll();
     }
+    if (this.shouldPoll) void this.poll();
+  }
+
+  trackStatus(listener: ((status: ActivityStatus) => void) | undefined): void {
+    if (this.disposed || this.statusListener === listener) return;
+    this.statusListener = listener;
+    listener?.(this.status);
+    this.eventStamp = undefined;
+    this.alertStamp = undefined;
+    this.clock.clear(this.timer);
+    this.timer = undefined;
+    if (this.shouldPoll) void this.poll();
+  }
+
+  private get shouldPoll(): boolean {
+    return !this.disposed && (this.watching || this.statusListener !== undefined);
+  }
+
+  private updateStatus(update: Partial<ActivityStatus>): void {
+    const next = { ...this.status, ...update };
+    if (next.activeCount === this.status.activeCount && next.muted === this.status.muted) return;
+    this.status = next;
+    this.statusListener?.(next);
   }
 
   selectTab(tab: SidebarTab): void {
@@ -153,13 +183,29 @@ export class ActivityPanel {
     try {
       const settings = await updateAlertSettings(update, this.home);
       if (this.disposed) return;
+      this.alertSettingsChanged(settings.muted);
       void startQuotaResetWatcher(this.home).catch(() => undefined);
-      this.alertStamp = undefined;
       reply({ type: 'alerts:settingsSaved', settings });
       await this.poll();
     } catch (error) {
       if (!this.disposed) reply(errorFeedback('alerts:settings', 'Could not save alert settings.', error));
     }
+  }
+
+  async toggleMute(): Promise<boolean | undefined> {
+    if (this.disposed) return;
+    const settings = await toggleAlertMute(this.home);
+    if (!this.disposed) {
+      this.alertSettingsChanged(settings.muted);
+      await this.poll();
+    }
+    return settings.muted;
+  }
+
+  private alertSettingsChanged(muted: boolean): void {
+    this.alertRevision++;
+    this.alertStamp = undefined;
+    this.updateStatus({ muted });
   }
 
   async dismissRow(request: Omit<LiveDismissRequest, 'type'>): Promise<void> {
@@ -249,8 +295,12 @@ export class ActivityPanel {
   }
 
   dispose(): void {
-    this.setVisible(false);
     this.disposed = true;
+    this.watching = false;
+    this.statusListener = undefined;
+    this.clock.clear(this.timer);
+    this.timer = undefined;
+    this.relayTargets.clear();
     this.eventFallback = undefined;
     this.titleGeneration++;
     this.titleReader = undefined;
@@ -272,7 +322,7 @@ export class ActivityPanel {
   }
 
   private async poll(): Promise<void> {
-    if (!this.watching) return;
+    if (!this.shouldPoll) return;
     if (this.reading) {
       this.pendingPoll = true;
       return;
@@ -280,16 +330,16 @@ export class ActivityPanel {
     this.reading = true;
     this.clock.clear(this.timer);
     try {
-      if (this.showingRelay) await this.updateRelay();
-      if (this.watching) await this.updateLive();
-      if (this.watching && this.showingAlerts) await this.updateAlerts();
+      if (this.watching && this.showingRelay) await this.updateRelay();
+      if (this.shouldPoll) await this.updateLive();
+      if (this.statusListener || (this.watching && this.showingAlerts)) await this.updateAlerts();
     } finally {
       this.reading = false;
       const again = this.pendingPoll;
       this.pendingPoll = false;
-      if (this.watching) {
+      if (this.shouldPoll) {
         if (again) void this.poll();
-        else this.timer = this.clock.set(() => { void this.poll(); }, 1500);
+        else this.timer = this.clock.set(() => { void this.poll(); }, this.watching ? 1500 : 5000);
       }
     }
   }
@@ -327,18 +377,20 @@ export class ActivityPanel {
   private async updateLive(): Promise<void> {
     try {
       const next = `${await activityChangeStamp(this.home)}:${this.contextVersion}`;
-      const liveTab = this.showingLive;
+      const liveTab = this.watching && this.showingLive;
       await this.updateSupplemental();
       const showTitles = liveTab && this.titlesEnabled;
       const readTitles = showTitles && this.clock.now() >= this.nextTitleRead;
       if (next === this.eventStamp && !readTitles) return;
       const generation = this.titleGeneration;
       const rows = await readSessions(this.home, this.supplementalRows, this.eventFallback);
-      if (!this.watching) return;
-      if (readTitles && this.showingLive && generation === this.titleGeneration) await this.resolveTitles(rows);
-      if (generation !== this.titleGeneration || liveTab !== this.showingLive) return;
-      if (!this.watching) return;
+      if (!this.shouldPoll) return;
+      const activeCount = rows.filter(row => row.status === 'active' || row.status === 'waiting').length;
+      this.updateStatus({ activeCount });
+      if (readTitles && this.watching && this.showingLive && generation === this.titleGeneration) await this.resolveTitles(rows);
+      if (!this.shouldPoll || generation !== this.titleGeneration || liveTab !== (this.watching && this.showingLive)) return;
       this.eventStamp = next;
+      if (!this.watching) return;
       const liveRows = rows.map(row => {
         const displayTitle = showTitles ? this.titles.get(titleKey(row)) : undefined;
         const contextPercent = this.contexts.get(row.provider)?.get(row.sessionId);
@@ -348,14 +400,12 @@ export class ActivityPanel {
       const signature = JSON.stringify(liveRows);
       if (signature === this.lastLiveRows) return;
       this.liveRows = new Map(liveRows.map(row => [titleKey(row), row]));
-      this.send({ type: 'live:update', rows: liveRows, tree: liveWorkerTree(liveRows) });
+      this.send({ type: 'live:update', rows: liveRows, tree: liveWorkerTree(liveRows), activeCount });
       this.lastLiveRows = signature;
     } catch (error) {
-      if (this.watching) {
-        this.eventStamp = undefined;
-        this.lastLiveRows = undefined;
-        this.send(errorFeedback('live', 'Could not read local events.', error));
-      }
+      this.eventStamp = undefined;
+      this.lastLiveRows = undefined;
+      if (this.watching) this.send(errorFeedback('live', 'Could not read local events.', error));
     }
   }
 
@@ -363,7 +413,7 @@ export class ActivityPanel {
     if (!this.supplemental || this.clock.now() < this.nextSupplementalRead) return;
     const rows = await this.supplemental.read();
     if (this.disposed) return;
-    this.nextSupplementalRead = this.clock.now() + (this.showingLive ? 3000 : 10_000);
+    this.nextSupplementalRead = this.clock.now() + (this.watching && this.showingLive ? 3000 : 10_000);
     if (JSON.stringify(this.supplementalRows) === JSON.stringify(rows)) return;
     this.supplementalRows = rows;
     this.eventStamp = undefined;
@@ -380,14 +430,16 @@ export class ActivityPanel {
 
   private async updateAlerts(): Promise<void> {
     try {
+      const revision = this.alertRevision;
       const next = await fileStamp(alertPath(this.home)) ?? 'missing';
       if (next === this.alertStamp) return;
       const snapshot = await readAlerts(this.home);
-      if (!this.watching) return;
+      if (!this.shouldPoll || revision !== this.alertRevision) return;
       this.alertStamp = next;
-      this.send({ type: 'alerts:update', snapshot });
+      this.updateStatus({ muted: snapshot.settings.muted });
+      if (this.watching && this.showingAlerts) this.send({ type: 'alerts:update', snapshot });
     } catch (error) {
-      if (this.watching) this.send(errorFeedback('alerts', 'Could not read alert history.', error));
+      if (this.watching && this.showingAlerts) this.send(errorFeedback('alerts', 'Could not read alert history.', error));
     }
   }
 }

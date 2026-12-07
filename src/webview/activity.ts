@@ -68,6 +68,7 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
   const terminalStatuses = new Set<SessionStatus>(['finished', 'failed', 'interrupted', 'ended']);
   let sessions: LiveRow[] = [];
   let liveTree: LiveTreeNode[] = [];
+  let activeCount = 0;
   let history: AlertRecord[] = [];
   let nextDismissibleAt = Infinity;
   let saving = false;
@@ -101,10 +102,9 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     const now = Date.now();
     nextDismissibleAt = sessions.reduce((next, row) => row.dismissibleAt > now ? Math.min(next, row.dismissibleAt) : next, Infinity);
 
-    const active = sessions.filter(isWorking).length;
-    liveCount.hidden = active === 0;
-    liveCount.textContent = String(active);
-    liveCount.setAttribute('aria-label', `${active} active or waiting sessions`);
+    liveCount.hidden = activeCount === 0;
+    liveCount.textContent = String(activeCount);
+    liveCount.setAttribute('aria-label', `${activeCount} active or waiting sessions`);
     const empty = selectedProvider === 'all' ? 'No recent agent or job activity.' : 'No recent activity for this provider.';
     patch(liveList, roots.length ? [sessionList(roots)] : [empty], id => {
       const summaries = [...liveList.querySelectorAll<HTMLElement>('summary[data-focus-id]')];
@@ -460,6 +460,7 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
           liveFeedback.textContent = '';
           sessions = message.rows;
           liveTree = message.tree;
+          activeCount = message.activeCount;
           renderLive();
           showProviderActivity(cursorActivity, 'cursor');
           showProviderActivity(kimiActivity, 'kimi');

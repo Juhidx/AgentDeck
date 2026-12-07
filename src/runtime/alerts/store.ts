@@ -164,6 +164,13 @@ export async function updateAlertSettings(update: unknown, home = agentDeckHome(
   });
 }
 
+export async function toggleAlertMute(home = agentDeckHome()): Promise<AlertSettings> {
+  return editAlerts(home, async state => {
+    state.settings.muted = !state.settings.muted;
+    return { value: state.settings, changed: true };
+  });
+}
+
 export async function editAlerts<T>(home: string, edit: (state: StoredAlerts) => Promise<{ value: T; changed: boolean }>): Promise<T> {
   const path = alertPath(home);
   return withFileLock(`${path}.lock`, async () => {

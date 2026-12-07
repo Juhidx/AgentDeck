@@ -58,7 +58,7 @@ export type ActivityFeedbackScope = 'live' | 'live:dismissSession' | 'alerts' | 
 export type FeedbackScope = ActivityFeedbackScope | 'quotas' | 'accounts' | 'copilot';
 
 export type ActivityMessage =
-  | { type: 'live:update'; rows: LiveRow[]; tree: LiveTreeNode[] }
+  | { type: 'live:update'; rows: LiveRow[]; tree: LiveTreeNode[]; activeCount: number }
   | { type: 'alerts:update'; snapshot: AlertSnapshot }
   | { type: 'alerts:settingsSaved'; settings: AlertSettings }
   | { type: 'live:clearTitles' }
