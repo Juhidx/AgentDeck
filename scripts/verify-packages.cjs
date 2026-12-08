@@ -14,7 +14,7 @@ const supervisorSource = 'dist/runtime/relay/native/windows-job-supervisor.cs';
 const supervisorLicense = 'dist/runtime/relay/native/LICENSE';
 const notices = 'THIRD-PARTY-NOTICES.md';
 const packageDocs = ['docs/HOOK-MIGRATION.md', 'docs/SOURCE-BASELINE.md', notices];
-const runtimeFiles = [bin.agentdeck.slice(2), 'dist/runtime/launcher.js',
+const runtimeFiles = [bin.agentdeck.slice(2), 'dist/runtime/launcher.js', 'dist/runtime/hook-dispatch.js',
   'dist/runtime/vendor/smol-toml/index.js', vendorLicense,
   'dist/runtime/vendor/jsonc-parser/main.js', ...['edit', 'format', 'parser', 'scanner', 'string-intern']
     .map(name => `dist/runtime/vendor/jsonc-parser/impl/${name}.js`), jsonParserLicense, supervisorSource, supervisorLicense];
@@ -35,7 +35,7 @@ async function verifyVsix(expected) {
     [`extension/${supervisorLicense}`, expected.supervisorLicense],
   ]);
   const seen = new Set();
-  const allowed = new Set(['package.json', 'readme.md', 'LICENSE.txt', extensionMain.slice(2), 'dist/runtime/hook-dispatch.js',
+  const allowed = new Set(['package.json', 'readme.md', 'LICENSE.txt', extensionMain.slice(2),
     ...packageDocs, ...runtimeFiles, ...mediaFiles]);
   try {
     for await (const entry of zip.eachEntry()) {

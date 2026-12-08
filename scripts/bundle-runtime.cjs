@@ -35,16 +35,17 @@ for (const name of ['windows-job-supervisor.cs', 'LICENSE']) {
 
 // Keep optional parsing and alert delivery on demand. The rest of the hook
 // dispatcher loads from one file instead of opening a module per subprocess.
+const runtimeDirectory = resolve(__dirname, '..', 'dist', 'runtime');
 buildSync({
-  absWorkingDir: resolve(__dirname, '..', 'dist', 'runtime', 'hooks'),
-  entryPoints: ['dispatch.js'],
-  outfile: 'dispatch.js',
-  allowOverwrite: true,
+  absWorkingDir: runtimeDirectory,
+  entryPoints: ['hooks/dispatch.js'],
+  outfile: 'hook-dispatch.js',
   bundle: true,
   platform: 'node',
   target: 'node20',
   format: 'cjs',
   minify: true,
   keepNames: true,
-  external: ['../alerts/router', '../alerts/desktop', '../sources/antigravity-transcripts.js', '../vendor/smol-toml'],
+  external: ['alerts/router.js', 'alerts/desktop.js', 'sources/antigravity-transcripts.js', 'vendor/smol-toml/index.js']
+    .map(path => resolve(runtimeDirectory, path)),
 });

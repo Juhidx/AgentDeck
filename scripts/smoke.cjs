@@ -73,6 +73,7 @@ async function prepareRuntimeUpgrade(fixture, env) {
   for (const directory of ['runtime', 'shared']) {
     await cp(join(root, 'dist', directory), join(previous, 'dist', directory), { recursive: true });
   }
+  await rm(join(previous, 'dist', 'runtime', 'hook-dispatch.js'), { force: true });
   for (const file of ['LICENSE', 'THIRD-PARTY-NOTICES.md']) {
     await copyFile(join(root, file), join(previous, file));
   }
