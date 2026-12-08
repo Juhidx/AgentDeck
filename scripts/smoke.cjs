@@ -54,7 +54,7 @@ async function main() {
       '--disable-extensions', '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--disable-gpu',
     ], env);
     if (selection.includes('runtime')) await verifyRelayAfterHost(fixture, env.FLEET_DIR);
-    if (upgrade) await verifyRuntimeUpgrade(upgrade, env);
+    if (upgrade) await verifyRuntimeUpgrade(upgrade, env, extension);
     if (selection.includes('cutover')) await verifyCutover(fixture, extension, values['native-desktop']);
     console.log('AgentDeck smoke passed.');
   } finally {
@@ -105,7 +105,7 @@ async function prepareRuntimeUpgrade(fixture, env) {
   return { release, launcher, hooks };
 }
 
-async function verifyRuntimeUpgrade(previous, env) {
+async function verifyRuntimeUpgrade(previous, env, extension) {
   const current = JSON.parse(await readFile(join(env.AGENTDECK_HOME, 'runtime', 'current.json'), 'utf8'));
   const expectedVersion = require('../package.json').version;
   assert.equal(current.version, expectedVersion);
@@ -117,6 +117,8 @@ async function verifyRuntimeUpgrade(previous, env) {
     assert.deepEqual(await readFile(path), original, `Packaged upgrade changed provider hook config ${path}`);
   }
   const release = join(env.AGENTDECK_HOME, 'runtime', 'releases', current.release);
+  const dispatcher = 'dist/runtime/hook-dispatch.js';
+  assert.deepEqual(await readFile(join(release, dispatcher)), await readFile(join(extension, dispatcher)));
   const artifacts = [
     'LICENSE', 'THIRD-PARTY-NOTICES.md',
     'dist/runtime/vendor/jsonc-parser/LICENSE', 'dist/runtime/vendor/smol-toml/LICENSE',

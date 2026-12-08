@@ -45,7 +45,7 @@ async function codexWrapper(launcher, env) {
   const { hooks } = JSON.parse(await readFile(join(env.CODEX_HOME, 'hooks.json'), 'utf8'));
   const { commandWindows } = hooks.PostToolUse[0].hooks[0];
   assert.equal(typeof commandWindows, 'string');
-  const shell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const shell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   return [shell, ['-NoProfile', '-NonInteractive', '-Command', commandWindows]];
 }
 
@@ -55,6 +55,9 @@ async function benchmark(root, cli, beat, wrapper = false) {
   const env = fixtureEnvironment(join(root, `${provider}-${transport}`));
   const installation = runCli(cli, env, ['runtime', 'install']);
   assert.equal(installation.status, 0, installation.stderr);
+  const { release } = JSON.parse(installation.stdout);
+  const installed = join(env.AGENTDECK_HOME, 'runtime', 'releases', release, 'dist', 'runtime');
+  assert.ok((await readdir(installed)).includes('hook-dispatch.js'), 'The installed release must contain the hook dispatcher.');
   const launcher = join(env.AGENTDECK_HOME, 'launcher.cjs');
   const [command, args] = wrapper
     ? await codexWrapper(launcher, env)
@@ -74,8 +77,7 @@ async function benchmark(root, cli, beat, wrapper = false) {
   }
   const [cold, ...warm] = samples;
   warm.sort((left, right) => left - right);
-  const middle = warm.length / 2;
-  const median = (warm[middle - 1] + warm[middle]) / 2;
+  const median = (warm[Math.floor((warm.length - 1) / 2)] + warm[Math.floor(warm.length / 2)]) / 2;
   return { provider, transport, cold, median };
 }
 

@@ -6,8 +6,6 @@ const { cleanupOptions, fixtureEnvironment } = require('../test/helpers/fixture.
 
 const requested = process.argv.slice(2);
 const windowsActionsRunner = process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true';
-const benchmarkOnHostedPosix = requested.length === 0 && process.env.GITHUB_ACTIONS === 'true' &&
-  (process.platform === 'darwin' || process.platform === 'linux') && process.versions.node.startsWith('22.');
 const explicitConcurrency = requested.some(argument => argument === '--test-concurrency' || argument.startsWith('--test-concurrency='));
 // Limit overlapping PowerShell and hook subprocesses on hosted Windows runners.
 const concurrency = windowsActionsRunner && !explicitConcurrency ? ['--test-concurrency=2'] : [];
@@ -26,13 +24,6 @@ try {
     { stdio: 'inherit', env: fixtureEnvironment(root) });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;
-  // Measure on the same host after the parallel tests and their fixtures exit.
-  if (process.exitCode === 0 && benchmarkOnHostedPosix) {
-    const benchmark = spawnSync(process.execPath, [join(__dirname, 'benchmark-hooks.cjs')],
-      { stdio: 'inherit', env: fixtureEnvironment(root), timeout: 120_000 });
-    if (benchmark.error) throw benchmark.error;
-    process.exitCode = benchmark.status ?? 1;
-  }
 } finally {
   rmSync(root, cleanupOptions);
 }

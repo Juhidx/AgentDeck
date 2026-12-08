@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
@@ -30,7 +31,9 @@ export async function startQuotaResetWatcher(home = agentDeckHome()): Promise<vo
     if (!(await readQuotaResets(home)).some(entry => !entry.handled && entry.resetsAt >= cutoff)) return;
     const runtime = await installedRuntime(home);
     if (!runtime) return;
-    const child = spawn(runtime.node, [launcherPath(home), 'watch-quota-resets'], {
+    const launcher = launcherPath(home);
+    await access(launcher);
+    const child = spawn(runtime.node, [launcher, 'watch-quota-resets'], {
       detached: true, stdio: 'ignore', windowsHide: true, cwd: tmpdir(), env: runtimeChildEnv(home),
     });
     await once(child, 'spawn');
@@ -41,8 +44,10 @@ export async function startQuotaResetWatcher(home = agentDeckHome()): Promise<vo
 }
 
 export async function watchQuotaResets(home = agentDeckHome()): Promise<void> {
+  let acquiredWatcherLock = false;
   try {
     await withFileLock(watcherLock(home), async renewLease => {
+      acquiredWatcherLock = true;
       let watchedRelease: string | null | undefined;
       let failures = 0;
       let renewAt = 0;
@@ -81,7 +86,7 @@ export async function watchQuotaResets(home = agentDeckHome()): Promise<void> {
       }
     }, { verifyOwnerIdentity: true, sweepStaging: true, lease: true });
   } catch (error) {
-    if (error instanceof LockBusyError) return;
+    if (!acquiredWatcherLock && error instanceof LockBusyError) return;
     await recordBackgroundFailure({ component: 'quota-reset-watcher', phase: 'watch' }, error, home);
     throw error;
   }

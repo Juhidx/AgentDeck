@@ -174,6 +174,10 @@ Statuses reflect the verified codebase state on `main`: `[DONE]` (implemented & 
 
 ### 3.1 Canonical Shared Domain Contracts (`src/shared/`)
 
+Antigravity Relay execution is available on Windows. The `agy` route still
+exposes job status on macOS and Linux, where migration retains existing legacy
+Antigravity registrations.
+
 Quota cards and accounts describe current payloads. The worker lineage and
 Relay blocks describe the target contracts. Shipped worker projections use
 `LiveSession` in `src/shared/sessions.ts` and `LiveTreeNode` in
@@ -512,7 +516,7 @@ account change intact.
 | `agentDeck.togglePercentMode` | `AgentDeck: Toggle Used / Left Display` | `[DONE]` | Toggle `agentDeck.display.percentMode` between `used` and `left` from the Command Palette or status bar tooltip. |
 | `agentDeck.snoozeAlerts` | `AgentDeck: Mute / Snooze Alerts` | `[DONE]` | With no argument, clear an active snooze or toggle mute in `~/.agentdeck/alerts.json`. Pass a positive whole number of minutes for a timed snooze or `'indefinite'` to snooze until resumed. Both snooze modes preserve the mute setting. |
 | `agentDeck.switchAccount` | `AgentDeck: Switch Provider Account…` | `[DONE]` | Quick-pick a saved account or switch from its quota card. Codex and Claude use the vault's atomic switch and backup. Antigravity guides the user through provider sign-in and verifies the selected account on the newest hub. |
-| `agentDeck.showDiagnostics` | `AgentDeck: Show Diagnostics` | `[DONE]` | Open the redacted report from the sidebar or Command Palette. Reports runtime installation, recent quota status, account storage compatibility, user hook and MCP registrations, Quota Nexus import state, and coexisting extension conflicts. |
+| `agentDeck.showDiagnostics` | `AgentDeck: Show Diagnostics` | `[DONE]` | Open the redacted report from the sidebar or Command Palette. Reports runtime installation, recent quota status, account storage compatibility, user hook and MCP registrations, Quota Nexus import state, coexisting extension conflicts, and recent hook and quota-reset watcher failures in `backgroundFailures`. |
 | `agentDeck.copilot.signIn` | `AgentDeck: Connect GitHub for Copilot Usage` | `[DONE]` | Request GitHub sign-in for Copilot quota usage. |
 | `agentDeck.uninstall` | `AgentDeck: Remove Hook and MCP Registrations` | `[DONE]` | Remove AgentDeck-owned user and workspace hooks and user MCP registrations while preserving unrelated entries. |
 | `agentDeck.openAnalytics` | `AgentDeck: Open Usage Analytics` | Milestone H | Opens/reveals singleton Main Editor `"AgentDeck: Usage Analytics"` panel (accepts optional `{ provider, accountId, tab }`). |

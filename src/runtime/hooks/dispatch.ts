@@ -3,6 +3,7 @@ import { AgentEvent, relayJobIdentifier } from '../../shared/events';
 import { recordBackgroundFailure } from '../background-diagnostics';
 import { storeEvent } from '../event-store';
 import { readStdinJson } from '../input';
+import { agentDeckHome } from '../paths';
 import { HookProvider } from './adapter';
 import { isHookProvider } from './events';
 import { defaultHookRegistry, HookProviderRegistry } from './registry';
@@ -54,7 +55,7 @@ export class HookDispatcher {
       const { projectLabel: _projectLabel, accountLabel: _accountLabel, relayJobId: _relayJobId, ...activity } = event;
       await this.notify(activity);
     } catch (error) {
-      await recordBackgroundFailure({ component: 'hook', provider }, error);
+      await recordBackgroundFailure({ component: 'hook', provider }, error, agentDeckHome(this.env));
     }
   }
 

@@ -85,6 +85,26 @@ async function verifyDesktopDelivery(env, call, command, args, toastLog) {
   const nativeDesktop = toastLog === undefined;
   if (nativeDesktop) console.log('Observe the Claude completion and two Codex reset notifications with sound enabled.');
   call(['alerts', 'settings', 'desktopEnabled=true', `sound=${nativeDesktop}`, 'minimumDurationSeconds=0', 'lowQuota=false']);
+  try {
+    await observeDesktopDelivery(env, call, command, args, toastLog);
+    await waitForResetWatcher(env.AGENTDECK_HOME);
+  } catch (error) {
+    try {
+      try {
+        call(['alerts', 'settings', 'desktopEnabled=false']);
+      } finally {
+        await waitForResetWatcher(env.AGENTDECK_HOME);
+      }
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], 'Desktop cutover verification and watcher cleanup failed.',
+        { cause: cleanupError });
+    }
+    throw error;
+  }
+}
+
+async function observeDesktopDelivery(env, call, command, args, toastLog) {
+  const nativeDesktop = toastLog === undefined;
   const completion = spawnSync(command, args, {
     env, encoding: 'utf8', windowsHide: true, timeout: 8000, input: JSON.stringify({
       hook_event_name: 'Stop', session_id: 'retired-components', turn_id: 'finished',
@@ -109,7 +129,10 @@ async function verifyDesktopDelivery(env, call, command, args, toastLog) {
     const { history: entries } = await readAlerts(env.AGENTDECK_HOME);
     const expected = entries.filter(alert => alert.category === 'completion' || alert.category === 'quotaReset');
     return expected.length === 3 && expected.every(alert => alert.delivery === 'sent') && expected;
-  }, { message: 'The completion and both reset windows did not reach desktop delivery.' });
+  }, {
+    attempts: nativeDesktop ? 400 : 200,
+    message: 'The completion and both reset windows did not reach desktop delivery.',
+  });
   assert.deepEqual(history.map(alert => alert.category).sort(), ['completion', 'quotaReset', 'quotaReset']);
   assert.deepEqual(history.filter(alert => alert.category === 'quotaReset').map(alert => alert.event.window).sort(),
     ['five-hour', 'weekly']);
@@ -118,15 +141,19 @@ async function verifyDesktopDelivery(env, call, command, args, toastLog) {
     assert.equal(commands.length, 3);
     assert.ok(commands.every(executable => /(?:powershell\.exe|osascript|notify-send)$/.test(executable)));
   }
+}
+
+async function waitForResetWatcher(home) {
+  // The watcher may be asleep for up to 15 seconds before reading settings.
   await eventually(async () => {
     try {
-      await stat(join(env.AGENTDECK_HOME, 'quota-reset-watcher.lock'));
+      await stat(join(home, 'quota-reset-watcher.lock'));
       return false;
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
       return true;
     }
-  }, { message: 'The reset watcher did not release its fixture lock.' });
+  }, { attempts: 400, message: 'The reset watcher did not release its fixture lock.' });
 }
 
 module.exports = { verifyCutover };

@@ -35,7 +35,7 @@ exports.run = async function () {
     await vscode.commands.executeCommand('agentDeck.open');
     await eventually(() => messages.some(message => message.type === 'accounts:busy'));
     const { snapshot, profiles } = await verifyCore(api, messages, root, scenarios.has('upgrade'));
-    const needsRuntime = scenarios.has('runtime') || scenarios.has('accounts');
+    const needsRuntime = ['runtime', 'accounts', 'upgrade'].some(scenario => scenarios.has(scenario));
     const companion = needsRuntime ? await verifyRuntime(extension) : undefined;
     if (scenarios.has('runtime')) await verifyAccountImport(companion.node, companion.launcher);
     if (scenarios.has('providers')) {

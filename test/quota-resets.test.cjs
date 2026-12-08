@@ -9,9 +9,12 @@ const { setTimeout } = require('node:timers/promises');
 const { alertText } = require('../dist/shared/alerts');
 const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
 const { routeAgentEvent, routeQuotaReset } = require('../dist/runtime/alerts/router');
+const { readBackgroundFailures } = require('../dist/runtime/background-diagnostics');
 const { EditorFocusLease } = require('../dist/runtime/focus');
+const { installRuntime, launcherPath } = require('../dist/runtime/install');
+const { LockBusyError } = require('../dist/runtime/locks');
 const { handleDueQuotaReset, readQuotaResets, rememberQuotaResetReadings, rememberQuotaResets, resetCatchUpMs } = require('../dist/runtime/quota-resets');
-const { processDueQuotaResets, watchQuotaResets } = require('../dist/runtime/quota-reset-watcher');
+const { processDueQuotaResets, startQuotaResetWatcher, watchQuotaResets } = require('../dist/runtime/quota-reset-watcher');
 const { fixtureEnvironment, preloadLauncher, tempDirectory } = require('./helpers/fixture.cjs');
 
 const cli = resolve(__dirname, '../dist/runtime/cli.js');
@@ -259,6 +262,38 @@ test('watcher retries transient reads and releases its lock when the reset categ
   await assert.rejects(stat(join(home, 'quota-reset-watcher.lock')), { code: 'ENOENT' });
   assert.equal((await readAlerts(home)).history.length, 0);
   assert.ok((await readQuotaResets(home)).every(entry => !entry.handled));
+});
+
+test('watcher records lock contention in the schedule after exhausting retries', async t => {
+  const { home } = await temporaryHomes(t);
+  await updateAlertSettings({ desktopEnabled: true }, home);
+  const busy = new LockBusyError('Reset schedule is locked.');
+  const scheduleRead = t.mock.method(require('../dist/runtime/quota-resets'), 'readQuotaResets', async () => {
+    throw busy;
+  });
+  t.mock.method(require('node:timers/promises'), 'setTimeout', async () => {});
+
+  await assert.rejects(watchQuotaResets(home), error => error === busy);
+  assert.equal(scheduleRead.mock.callCount(), 9);
+  await assert.rejects(stat(join(home, 'quota-reset-watcher.lock')), { code: 'ENOENT' });
+  const [failure] = await readBackgroundFailures(home);
+  assert.equal(failure.component, 'quota-reset-watcher');
+  assert.equal(failure.phase, 'watch');
+});
+
+test('watcher start records a missing launcher when a reset is pending', async t => {
+  const { home, env } = await temporaryHomes(t);
+  await installRuntime(process.execPath, home);
+  await fs.unlink(launcherPath(home));
+  await updateAlertSettings({ desktopEnabled: true }, home);
+  const now = Date.now();
+  await rememberQuotaResets(quotaSnapshot(now, now + 60_000, now + 120_000), env.CODEX_HOME, home, now);
+
+  await startQuotaResetWatcher(home);
+  const [failure] = await readBackgroundFailures(home);
+  assert.equal(failure.component, 'quota-reset-watcher');
+  assert.equal(failure.phase, 'start');
+  assert.equal(failure.code, 'ENOENT');
 });
 
 test('quota reset delivery respects focus and discards stale deadlines outside the catch-up window', async t => {

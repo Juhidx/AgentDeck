@@ -7,7 +7,6 @@
 !dist/runtime/cli.js
 !dist/runtime/launcher.js
 !dist/runtime/hook-dispatch.js
-!dist/runtime/vendor/**/*.js
 !dist/runtime/vendor/smol-toml/LICENSE
 !dist/runtime/vendor/jsonc-parser/LICENSE
 !dist/runtime/relay/native/windows-job-supervisor.cs

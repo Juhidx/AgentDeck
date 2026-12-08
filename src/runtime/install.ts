@@ -108,7 +108,8 @@ export async function installRuntime(node: string, home = agentDeckHome(), onlyU
     // directory can have concurrent publishers, so only sweep long-idle temp files.
     await Promise.all([
       sweepStaleArtifacts(releases, /^\.staged-[a-zA-Z0-9]{6}$/, 'directory'),
-      ...[home, runtime, join(home, '.tmp')].map(directory => sweepStaleArtifacts(directory, atomicTempName, 'file')),
+      ...[home, runtime, join(home, '.tmp'), join(home, 'diagnostics')]
+        .map(directory => sweepStaleArtifacts(directory, atomicTempName, 'file')),
     ].map(cleanup => cleanup.catch(() => undefined)));
     await pruneReleases(releases, new Set([release, active?.release])).catch(() => undefined);
     return installation;

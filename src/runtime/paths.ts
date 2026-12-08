@@ -70,8 +70,8 @@ export function antigravityTranscriptHomes(override = process.env.ANTIGRAVITY_HO
   return roots;
 }
 
-export function agentDeckHome(): string {
-  return configuredHome(process.env.AGENTDECK_HOME, join(homedir(), '.agentdeck'));
+export function agentDeckHome(env = process.env): string {
+  return configuredHome(env.AGENTDECK_HOME, join(homedir(), '.agentdeck'));
 }
 
 export function fleetDir(): string {

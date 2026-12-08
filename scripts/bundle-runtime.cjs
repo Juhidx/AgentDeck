@@ -36,7 +36,10 @@ for (const name of ['windows-job-supervisor.cs', 'LICENSE']) {
 // Keep optional parsing and alert delivery on demand. The rest of the hook
 // dispatcher loads from one file instead of opening a module per subprocess.
 const runtimeDirectory = resolve(__dirname, '..', 'dist', 'runtime');
-buildSync({
+const deferredModules = [
+  './alerts/router.js', './alerts/desktop.js', './sources/antigravity-transcripts.js', './vendor/smol-toml/index.js',
+];
+const { metafile } = buildSync({
   absWorkingDir: runtimeDirectory,
   entryPoints: ['hooks/dispatch.js'],
   outfile: 'hook-dispatch.js',
@@ -46,6 +49,10 @@ buildSync({
   format: 'cjs',
   minify: true,
   keepNames: true,
-  external: ['alerts/router.js', 'alerts/desktop.js', 'sources/antigravity-transcripts.js', 'vendor/smol-toml/index.js']
-    .map(path => resolve(runtimeDirectory, path)),
+  metafile: true,
+  external: deferredModules,
 });
+const imports = metafile.outputs['hook-dispatch.js'].imports;
+for (const path of deferredModules) {
+  assert.ok(imports.some(entry => entry.external && entry.path === path), `Hook dispatcher bundled deferred module ${path}`);
+}
