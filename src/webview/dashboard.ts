@@ -453,6 +453,12 @@ function renderSavedQuota(card: SavedQuotaCard) {
     summary.append(active);
   }
   if (card.planTier) summary.append(` · ${card.planTier}`);
+  if (card.source === 'cached-inactive' && card.windows.length) {
+    const cached = document.createElement('span');
+    cached.className = 'badge';
+    cached.textContent = 'Cached';
+    summary.append(cached);
+  }
   if (resetCount) {
     const badge = document.createElement('span');
     badge.className = 'badge quota-reset-count';
@@ -510,10 +516,7 @@ function renderSavedQuota(card: SavedQuotaCard) {
     hint.textContent = card.hint;
     details.append(hint);
   }
-  if (card.observedAt) {
-    const label = card.source === 'cached-inactive' ? 'Cached reading' : 'Last received';
-    details.append(renderQuotaFooter(card.observedAt, label));
-  }
+  if (card.observedAt) details.append(renderQuotaFooter(card.observedAt));
   group.append(header, details, preview);
   if (!card.isActive) {
     const button = document.createElement('button');

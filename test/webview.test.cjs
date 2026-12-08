@@ -83,9 +83,17 @@ test('local profile context and fallback windows stay separate from saved limits
   update({ ...saved, source: 'cached-inactive' });
   assert.deepEqual(barLabels(profile), ['Claude Code 5 hours usage', 'Claude Code 1 week usage', 'Claude Code context usage']);
   const savedFooter = document.querySelector('#claude-saved-quotas footer.quota-card-footer');
-  assert.match(savedFooter.textContent, /^Cached reading /);
+  assert.match(savedFooter.textContent, /^Last received /);
   assert.equal(savedFooter.querySelector('time').dateTime, observedAt);
+  const savedToggle = document.querySelector('#claude-saved-quotas .saved-quota-toggle');
+  assert.match(savedToggle.textContent, /Cached/);
+  savedToggle.click();
+  assert.equal(savedFooter.parentElement.hidden, true);
+  assert.match(savedToggle.textContent, /Cached/);
+  update({ ...saved, source: 'cached-inactive', status: 'no-data', observedAt: undefined, windows: [] });
+  assert.doesNotMatch(savedToggle.textContent, /Cached/);
   update({ ...saved, windows: [{ ...quotaWindow, resetsAt: observedAt }, weekly] });
+  assert.doesNotMatch(savedToggle.textContent, /Cached/);
   assert.deepEqual(barLabels(profile), ['Claude Code 5 hours usage', 'Claude Code context usage']);
 
   send({ type: 'quotas:profile', snapshot: { provider: 'codex', status: 'available', observedAt, windows: [quotaWindow] } });
