@@ -57,7 +57,9 @@ export async function readSessions(home = agentDeckHome(), supplementalRows?: re
     if (!row.parentSessionId || (row.status !== 'active' && row.status !== 'waiting')) return [row];
     const parentKey = sessionKey({ provider: row.parentProvider ?? row.provider, sessionId: row.parentSessionId });
     const parent = rows.get(parentKey);
-    return hidden.has(parentKey) || parent?.status === 'ended' || (parent?.relayJobId && terminalJob(parent))
+    const finishedParent = parent && (parent.status === 'ended' ||
+      ((row.relayJobId || parent.relayJobId) && terminalJob(parent)));
+    return hidden.has(parentKey) || finishedParent
       ? [{ ...row, detachedFromParent: true as const }]
       : [row];
   });

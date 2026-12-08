@@ -289,7 +289,7 @@ test('Live follows durable Fleet pointers to in-workspace job metadata and ignor
   assert.equal(await readFile(join(run, 'meta.json'), 'utf8'), finalBytes);
 });
 
-test('Live merges verified Relay jobs with hook sessions and detaches ongoing workers from a dismissed parent', async t => {
+test('Live merges verified Relay jobs and detaches ongoing workers when a parent stops or is dismissed', async t => {
   const { home, env } = await tempHome(t);
   const { dismissSession } = require('../dist/runtime/live');
   const jobs = join(env.FLEET_DIR, 'jobs');
@@ -332,6 +332,7 @@ test('Live merges verified Relay jobs with hook sessions and detaches ongoing wo
   assert.equal(merged.relayJobId, workerId);
   assert.equal(merged.parentProvider, 'claude');
   assert.equal(merged.parentSessionId, 'driver');
+  assert.equal(merged.detachedFromParent, undefined);
   assert.equal(merged.status, 'active');
   assert.equal(merged.last.sourceEvent, 'Stop');
   assert.deepEqual(merged.progress, { step: 2, total: 4 });
@@ -342,7 +343,13 @@ test('Live merges verified Relay jobs with hook sessions and detaches ongoing wo
   assert.doesNotMatch(JSON.stringify(await readAlerts(home)), /relayJobId/);
 
   await hook(cli, env, 'claude', { ...driver, hook_event_name: 'Stop' });
-  await dismissSession(get(sessions(), 'driver'), home);
+  const stopped = sessions();
+  const finishedDriver = get(stopped, 'driver');
+  assert.equal(finishedDriver.status, 'finished');
+  assert.equal(get(stopped, 'agy-worker').detachedFromParent, true);
+  const detachedWorker = liveWorkerTree(stopped).find(node => node.key === 'antigravity:agy-worker');
+  assert.deepEqual(detachedWorker?.children.map(node => node.key), [`kimi:fleet:${chainedId}`]);
+  await dismissSession(finishedDriver, home);
   const detached = sessions();
   assert.equal(get(detached, 'driver'), undefined);
   assert.equal(get(detached, 'agy-worker').detachedFromParent, true);

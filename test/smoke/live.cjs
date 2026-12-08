@@ -121,6 +121,17 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     assert.deepEqual(codexTree?.children.map(node => node.key), ['antigravity:smoke-relay-worker']);
     console.log('AgentDeck published one reconciled Relay worker under its cross-provider parent.');
 
+    await storeEvent({ provider: 'codex', sessionId: codexContext.sessionId, sourceEvent: 'Stop',
+      kind: 'agent.finished', occurredAt: time(3000) }, runtime);
+    const updatedLive = await eventually(() => {
+      const update = latestRows();
+      return update?.rows.some(row => row.provider === 'codex' && row.sessionId === codexContext.sessionId &&
+        row.status === 'finished') && update.tree.some(node => node.key === 'antigravity:smoke-relay-worker') && update;
+    }, { message: 'Live did not promote the running Relay worker after its Codex parent stopped.' });
+    const detached = updatedLive.rows.filter(row => row.relayJobId === relayId);
+    assert.equal(detached.length, 1);
+    assert.equal(detached[0].detachedFromParent, true);
+
     await writeFile(fleetPath, JSON.stringify({ ...job, state: 'done', step: 3, beat: seconds + 3 }));
     const row = await eventually(() => latestRows()?.rows.find(row => row.sessionId === 'fleet:smoke-build' && row.status === 'finished'));
     api.sendRequest({ type: 'live:dismissSession', provider: row.provider, sessionId: row.sessionId, lastOccurredAt: row.last.occurredAt });
