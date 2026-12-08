@@ -12,9 +12,9 @@ import { FleetJobReader } from '../runtime/sources/fleet';
 import { activeAlertSnooze, type AlertQuietSettings } from '../shared/alerts';
 import { AntigravityQuotaSnapshot, ClaudeQuotaSnapshot, CodexQuotaSnapshot, type QuotaRefreshResult } from '../shared/quotas';
 import { liveWorkerTree } from '../shared/live-tree';
-import type { RelayProvider } from '../shared/relay';
+import { isRelayProvider, type RelayProvider } from '../shared/relay';
 import { ActivityMessage, LiveDismissRequest, LiveRow, RelayCancelResult, RelayJobsUpdate, RelayHealthUpdate, RelayRecoverResult,
-  SidebarTab } from '../shared/rpc';
+  RelayRunningCountUpdate, SidebarTab } from '../shared/rpc';
 import { dismissibleAt, LiveSession } from '../shared/sessions';
 import { object } from '../shared/validation';
 import { relayHealthUpdate } from './relay-quota';
@@ -51,6 +51,7 @@ export class ActivityPanel {
   private alertStamp: string | undefined;
   private alertRevision = 0;
   private relayStamp: string | undefined;
+  private relayRunningCount: number | undefined;
   private relayHealthStamp: string | undefined;
   private checkingRelayHealth = false;
   private relayQuotas: QuotaRefreshResult | undefined;
@@ -74,7 +75,7 @@ export class ActivityPanel {
   private statusListener: ((status: ActivityStatus) => void) | undefined;
 
   constructor(
-    private readonly send: (message: ActivityMessage | RelayJobsUpdate | RelayHealthUpdate) => void,
+    private readonly send: (message: ActivityMessage | RelayJobsUpdate | RelayHealthUpdate | RelayRunningCountUpdate) => void,
     private readonly antigravityRoots = antigravityTranscriptHomes,
     supplemental?: Pick<SupplementalSessionReader, 'read'>,
     private readonly clock = systemClock,
@@ -98,6 +99,7 @@ export class ActivityPanel {
       this.lastLiveRows = undefined;
       this.alertStamp = undefined;
       this.relayStamp = undefined;
+      this.relayRunningCount = undefined;
       this.relayHealthStamp = undefined;
       this.nextSupplementalRead = 0;
     }
@@ -455,9 +457,22 @@ export class ActivityPanel {
     const rows = await this.supplemental.read();
     if (this.disposed) return;
     this.nextSupplementalRead = this.clock.now() + (this.watching && this.showingLive ? 3000 : 10_000);
+    if (this.watching) this.publishRelayRunningCount(rows);
     if (JSON.stringify(this.supplementalRows) === JSON.stringify(rows)) return;
     this.supplementalRows = rows;
     this.eventStamp = undefined;
+  }
+
+  private publishRelayRunningCount(rows: readonly LiveSession[]): void {
+    // Count Fleet's durable rows before Live can merge a worker into its native session.
+    const runningJobs = new Set<string>();
+    for (const row of rows) {
+      if (row.source === 'fleet' && row.origin === 'relay' && row.relayJobId &&
+          row.status === 'active' && isRelayProvider(row.provider)) runningJobs.add(row.relayJobId);
+    }
+    if (runningJobs.size === this.relayRunningCount) return;
+    this.relayRunningCount = runningJobs.size;
+    this.send({ type: 'relay:runningCount', count: runningJobs.size });
   }
 
   private async resolveTitles(rows: LiveSession[]): Promise<void> {

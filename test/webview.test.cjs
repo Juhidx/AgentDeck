@@ -358,6 +358,17 @@ test('RPC error replies unblock refresh, alert and account actions without losin
 
 test('Relay renders empty and unavailable states and updates a job card in place', async t => {
   const { document, requests, send, click } = await sidebar(t);
+  const runningBadge = document.getElementById('relay-count');
+  const tab = document.getElementById('tab-relay');
+  assert.equal(runningBadge.hidden, true);
+  send({ type: 'relay:runningCount', count: 2 });
+  assert.equal(document.getElementById('relay').hidden, true);
+  assert.equal(runningBadge.hidden, false);
+  assert.equal(runningBadge.textContent, '2');
+  assert.equal(tab.getAttribute('aria-label'), 'Relay, 2 running jobs');
+  send({ type: 'relay:runningCount', count: 0 });
+  assert.equal(runningBadge.hidden, true);
+  assert.equal(tab.hasAttribute('aria-label'), false);
   const setInterval = t.mock.method(document.defaultView, 'setInterval');
   const clearInterval = t.mock.method(document.defaultView, 'clearInterval');
   const start = Date.parse(observedAt);

@@ -33,6 +33,8 @@ const antigravityQuota = element('antigravity-quota', HTMLElement);
 const antigravityReading = element('antigravity-quota-reading', HTMLElement);
 const antigravityProfileHeading = element('antigravity-profile-heading', HTMLElement);
 const refresh = element('refresh', HTMLButtonElement);
+const relayTab = element('tab-relay', HTMLButtonElement);
+const relayCount = element('relay-count', HTMLElement);
 const refreshFeedback = element('refresh-feedback', HTMLElement);
 const maskEmails = element('mask-emails', HTMLButtonElement);
 const privacyFeedback = element('privacy-feedback', HTMLElement);
@@ -223,6 +225,12 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
     case 'relay:abandonResult':
     case 'relay:logsResult':
       relayPanel.handle(message);
+      break;
+    case 'relay:runningCount':
+      relayCount.hidden = message.count === 0;
+      relayCount.textContent = String(message.count);
+      if (message.count) relayTab.setAttribute('aria-label', `Relay, ${message.count} running ${message.count === 1 ? 'job' : 'jobs'}`);
+      else relayTab.removeAttribute('aria-label');
       break;
     case 'ui:feedback':
       switch (message.scope) {

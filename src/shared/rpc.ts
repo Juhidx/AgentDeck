@@ -88,6 +88,11 @@ export type RelayJobsUpdate =
   | { type: 'relay:update'; status: 'available'; jobs: RelaySidebarJob[] }
   | { type: 'relay:update'; status: 'unavailable' };
 
+export interface RelayRunningCountUpdate {
+  type: 'relay:runningCount';
+  count: number;
+}
+
 export interface RelayHealthUpdate {
   type: 'relay:healthUpdate';
   adapters: McpAdapterStatus[];
@@ -156,6 +161,7 @@ export type ExtensionToWebview =
   | SavedQuotasUpdate
   | ActivityMessage
   | RelayJobsUpdate
+  | RelayRunningCountUpdate
   | RelayHealthUpdate
   | RelayCancelResult
   | RelayRecoverResult

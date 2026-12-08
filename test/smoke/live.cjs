@@ -82,6 +82,7 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
   await storeEvent({ ...hook, sessionId: 'smoke-relay-worker', relayJobId: relayId }, runtime);
 
   const latestRows = () => messages.findLast(message => message.type === 'live:update');
+  const relayRunningCount = () => messages.findLast(message => message.type === 'relay:runningCount')?.count;
   let createdIndex = false;
   try {
     await writeFile(codexIndex, JSON.stringify({ id: codexContext.sessionId, thread_name: indexedTitle }) + '\n', { flag: 'wx' });
@@ -89,6 +90,7 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     api.sendRequest({ type: 'tab:select', tab: 'live' });
     await eventually(() => latestRows()?.rows.some(row => row.sessionId === 'fleet:smoke-build') &&
       latestRows()?.rows.some(row => row.displayTitle === 'Review fixture in [path]'));
+    await eventually(() => relayRunningCount() === 1, { message: 'Relay badge did not count the running job on the Live tab.' });
     const { rows: live, tree: liveTree } = latestRows();
     const children = live?.filter(row => row.sessionId === child) ?? [];
     assert.equal(children.length, 1);
@@ -165,7 +167,10 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     assert.equal(cancelling.canCancel, undefined);
     const failedMetadata = { ...relayMetadata, status: 'failed', finished_at: Date.now(),
       runner: { pid: process.pid }, quiescence: { state: 'unknown' } };
+    api.sendRequest({ type: 'tab:select', tab: 'live' });
     await writeFile(relayMetadataPath, JSON.stringify(failedMetadata));
+    await eventually(() => relayRunningCount() === 0, { message: 'Relay badge did not clear the terminal job on the Live tab.' });
+    api.sendRequest({ type: 'tab:select', tab: 'relay' });
     const workerless = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.status === 'failed'));
     assert.equal(workerless.recoverId, undefined);
     await writeFile(relayMetadataPath, JSON.stringify({ ...failedMetadata, worker: { pid: process.pid } }));
