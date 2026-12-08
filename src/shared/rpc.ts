@@ -38,6 +38,7 @@ export type WebviewToExtension =
   | { type: 'copilot:signIn' }
   | { type: 'live:titleSettings' }
   | { type: 'ui:toggleMaskEmails' }
+  | { type: 'ui:togglePercentMode' }
   | { type: 'ui:openSettings'; query?: string }
   | { type: 'ui:copySummary' }
   | { type: 'ui:showDiagnostics' }
@@ -61,7 +62,8 @@ export interface UiFeedback<Scope extends FeedbackScope = FeedbackScope> {
 }
 
 export type ActivityFeedbackScope = 'live' | 'live:dismissSession' | 'alerts' | 'alerts:snooze';
-export type FeedbackScope = ActivityFeedbackScope | 'alerts:settings' | 'quotas' | 'accounts' | 'copilot' | 'diagnostics' | 'settings' | 'privacy' | 'summary';
+export type FeedbackScope = ActivityFeedbackScope | 'alerts:settings' | 'quotas' | 'accounts' | 'copilot' |
+  'diagnostics' | 'settings' | 'privacy' | 'summary' | 'quotaDisplay';
 
 export type AlertSettingsResult =
   | { type: 'alerts:settingsResult'; requestId: string; outcome: 'saved' }
@@ -173,7 +175,8 @@ export type ExtensionToWebview =
   | AccountPanelMessage
   | { type: 'ui:maskEmails'; enabled: boolean }
   | { type: 'ui:maskEmailsSaved' }
-  | UiFeedback<'quotas' | 'copilot' | 'diagnostics' | 'settings' | 'privacy' | 'summary'>;
+  | { type: 'ui:percentModeSaved' }
+  | UiFeedback<'quotas' | 'copilot' | 'diagnostics' | 'settings' | 'privacy' | 'summary' | 'quotaDisplay'>;
 
 export function parseWebviewMessage(input: unknown): WebviewToExtension | undefined {
   const value = object(input);
@@ -187,6 +190,7 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
     case 'copilot:signIn':
     case 'live:titleSettings':
     case 'ui:toggleMaskEmails':
+    case 'ui:togglePercentMode':
     case 'ui:copySummary':
     case 'ui:showDiagnostics':
       return { type: value.type };

@@ -432,6 +432,11 @@ test('dashboard publishes cached quota after ready, routes settings, and release
   await eventually(() => first.messages.at(-1)?.scope === 'settings');
   assert.deepEqual(first.messages.at(-1), { type: 'ui:feedback', scope: 'settings', level: 'error',
     message: 'Could not open AgentDeck settings.', code: 'EACCES' });
+  first.receive({ type: 'ui:togglePercentMode' });
+  await eventually(() => first.messages.at(-1)?.scope === 'quotaDisplay');
+  assert.deepEqual(executeCommand.mock.calls[1].arguments, ['agentDeck.togglePercentMode']);
+  assert.deepEqual(first.messages.at(-1), { type: 'ui:feedback', scope: 'quotaDisplay', level: 'error',
+    message: 'Could not change the quota percentage display.', code: 'EACCES' });
   assert.deepEqual(first.messages.find(message => message.type === 'ui:maskEmails'), { type: 'ui:maskEmails', enabled: true });
   first.receive({ type: 'ui:toggleMaskEmails' });
   await eventually(() => first.messages.at(-1)?.type === 'ui:maskEmailsSaved');

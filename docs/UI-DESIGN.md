@@ -70,6 +70,7 @@ The canonical shipped sidebar protocol lives in [`src/shared/rpc.ts`](../src/sha
 
 - **Footer actions** use `ui:showDiagnostics` to open the same report as the Command Palette and `ui:copySummary` to copy a plain-text summary of the last quota readings. The summary includes saved accounts, cached labels and reset information. The footer timestamp reflects the last completed quota refresh.
 - **Sidebar actions** send `quotas:refresh` from the shared header and report refresh failures there. `ui:openSettings` opens VS Code settings filtered to AgentDeck and accepts an optional text search. `ui:toggleMaskEmails` saves `agentDeck.privacy.maskEmails`. The host publishes the effective setting as `ui:maskEmails` and acknowledges a successful write with `ui:maskEmailsSaved`.
+- **Quota display** uses `ui:togglePercentMode` from the Quotas header to invoke the same command as the status bar. The host publishes the effective `agentDeck.display.percentMode` as `quotas:display` and acknowledges the sidebar request with `ui:percentModeSaved`.
 - **Relay health** uses `relay:healthUpdate` with `adapters: McpAdapterStatus[]` and `advisories: QuotaAdvisory[]`. Job updates stream independently of readiness probes. The runtime shares one probe across callers and caches adapter status for 60 seconds when the companion is installed. Fresh active-account weekly usage warns at 80% and becomes critical at 90%.
 - **Instant alert settings** send one field in each `alerts:patchSettings` request. The host replies with a matching `requestId` in `alerts:settingsResult`. If a write fails, the webview restores the affected field's last confirmed value and shows inline feedback.
 
@@ -87,7 +88,6 @@ The tables below specify the **target additions/deltas** for Milestone F (Option
 | :--- | :--- | :--- |
 | `quotas:refresh` *(Milestone F extension)* | `{ provider?: Provider, accountId?: string }` | Allow refreshing one provider or account card in addition to refreshing all. |
 | `ui:toggleCard` *(Milestone F)* | `{ provider: Provider, accountId?: string, expanded: boolean }` | Persist collapse/expand preference independently per saved account card (`accountId` defaults to `'default'`). |
-| `ui:togglePercentMode` *(Milestone F)* | `{}` | Toggle `agentDeck.display.percentMode` (`used` ↔ `left`). |
 | `ui:openAnalytics` *(Milestone H)* | `{ provider?: Provider, accountId?: string, tab?: AnalyticsViewTab }` | Open or reveal the singleton Main Editor `"AgentDeck: Usage Analytics"` `WebviewPanel` pre-selected to the requested provider, account, and view. |
 
 ---

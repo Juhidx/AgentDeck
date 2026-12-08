@@ -47,7 +47,9 @@ async function verifyCore(api, messages, root) {
   const previousMode = display.inspect('percentMode').globalValue;
   assert.equal(display.get('percentMode'), 'used');
   try {
-    assert.equal(await vscode.commands.executeCommand('agentDeck.togglePercentMode'), 'left');
+    const first = messages.length;
+    api.sendRequest({ type: 'ui:togglePercentMode' });
+    await eventually(() => messages.slice(first).some(message => message.type === 'ui:percentModeSaved'));
     await eventually(() => messages.findLast(message => message.type === 'quotas:display')?.percentMode === 'left');
     assert.equal(vscode.workspace.getConfiguration('agentDeck.display').get('percentMode'), 'left');
     assert.equal(await vscode.commands.executeCommand('agentDeck.togglePercentMode'), 'used');

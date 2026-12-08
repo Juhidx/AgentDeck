@@ -66,6 +66,11 @@ const quotaWindow = { kind: 'primary', usedPercent: 42, durationMinutes: 300, re
 test('quota cards render text safely and survive refresh and switch-button removal', async t => {
   const { document, requests, send, persisted } = await sidebar(t);
   assert.deepEqual(requests, [{ type: 'ready', tab: 'quotas' }]);
+  const percentToggle = document.getElementById('toggle-percent-mode');
+  const displayFeedback = document.getElementById('quota-display-feedback');
+  assert.equal(percentToggle.disabled, true);
+  send({ type: 'quotas:display', percentMode: 'used' });
+  assert.equal(percentToggle.disabled, false);
   const card = { schemaVersion: 1, provider: 'codex', accountId: 'codex-work', accountLabel: '<img src=x onerror=alert(1)>',
     profileHash: 'fixture', isActive: false, status: 'available', source: 'oauth-api',
     observedAt, windows: [quotaWindow], pace: { primary: { elapsedPercent: 20 } },
@@ -100,7 +105,21 @@ test('quota cards render text safely and survive refresh and switch-button remov
   currentSwitch.focus();
   update({ planTier: 'Plus', windows: [{ ...quotaWindow, usedPercent: 97 }] });
   assert.match(panel.querySelector('.quota-label').textContent, /97% used · Critically low quota/);
+  percentToggle.click();
+  assert.deepEqual(requests.at(-1), { type: 'ui:togglePercentMode' });
+  const attempts = requests.length;
+  percentToggle.click();
+  assert.equal(requests.length, attempts);
+  send({ type: 'ui:feedback', scope: 'quotaDisplay', level: 'error', message: 'Fixture display failure' });
+  assert.equal(percentToggle.hasAttribute('aria-busy'), false);
+  assert.equal(percentToggle.textContent, 'Show left instead');
+  assert.equal(displayFeedback.textContent, 'Fixture display failure');
+  percentToggle.click();
+  assert.equal(displayFeedback.textContent, '');
   send({ type: 'quotas:display', percentMode: 'left' });
+  send({ type: 'ui:percentModeSaved' });
+  assert.equal(percentToggle.textContent, 'Show used instead');
+  assert.equal(percentToggle.hasAttribute('aria-busy'), false);
   assert.match(panel.querySelector('.quota-label').textContent, /3% left · Critically low quota/);
   assert.equal(document.activeElement, currentSwitch);
   assert.equal(grants.isConnected && grants.open, true);

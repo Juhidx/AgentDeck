@@ -36,6 +36,14 @@ const refresh = element('refresh', HTMLButtonElement);
 const relayTab = element('tab-relay', HTMLButtonElement);
 const relayCount = element('relay-count', HTMLElement);
 const refreshFeedback = element('refresh-feedback', HTMLElement);
+const togglePercentMode = element('toggle-percent-mode', HTMLButtonElement);
+const quotaDisplayFeedback = element('quota-display-feedback', HTMLElement);
+togglePercentMode.addEventListener('click', () => {
+  if (togglePercentMode.disabled || togglePercentMode.hasAttribute('aria-busy')) return;
+  quotaDisplayFeedback.textContent = '';
+  togglePercentMode.setAttribute('aria-busy', 'true');
+  postMessage({ type: 'ui:togglePercentMode' });
+});
 const maskEmails = element('mask-emails', HTMLButtonElement);
 const privacyFeedback = element('privacy-feedback', HTMLElement);
 maskEmails.addEventListener('click', () => {
@@ -191,10 +199,15 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
       renderProfile(message.snapshot);
       break;
     case 'quotas:display':
+      togglePercentMode.textContent = message.percentMode === 'used' ? 'Show left instead' : 'Show used instead';
+      togglePercentMode.disabled = false;
       if (message.percentMode === percentMode) break;
       percentMode = message.percentMode;
       for (const snapshot of profileSnapshots.values()) renderProfile(snapshot);
       renderSavedQuotas(savedQuotaCards);
+      break;
+    case 'ui:percentModeSaved':
+      togglePercentMode.removeAttribute('aria-busy');
       break;
     case 'quotas:update':
       savedQuotaCards = message.cards;
@@ -246,6 +259,10 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
       break;
     case 'ui:feedback':
       switch (message.scope) {
+        case 'quotaDisplay':
+          togglePercentMode.removeAttribute('aria-busy');
+          quotaDisplayFeedback.textContent = feedbackText(message);
+          break;
         case 'summary':
           copySummary.removeAttribute('aria-busy');
           summaryFeedback.textContent = feedbackText(message);

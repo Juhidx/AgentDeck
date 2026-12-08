@@ -171,6 +171,9 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       case 'ui:toggleMaskEmails':
         void this.changeMaskEmails(view);
         break;
+      case 'ui:togglePercentMode':
+        void this.changePercentMode(view);
+        break;
       case 'ui:openSettings': {
         const search = ['@ext:juhidx.agentdeck', request.query].filter(Boolean).join(' ');
         void Promise.resolve(vscode.commands.executeCommand('workbench.action.openSettings', search)).catch(error =>
@@ -184,6 +187,15 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       case 'ui:copySummary':
         void this.copySummary(view);
         break;
+    }
+  }
+
+  private async changePercentMode(view: vscode.WebviewView): Promise<void> {
+    try {
+      await vscode.commands.executeCommand('agentDeck.togglePercentMode');
+      this.post({ type: 'ui:percentModeSaved' }, view);
+    } catch (error) {
+      this.post(errorFeedback('quotaDisplay', 'Could not change the quota percentage display.', error), view);
     }
   }
 
@@ -360,8 +372,10 @@ function dashboardHtml(source: string, script: string, style: string): string {
     <section id="quotas" role="tabpanel" aria-labelledby="tab-quotas">
       <div id="quota-overview">
         <header><h2>Quota usage</h2><div class="account-toolbar">
+          <button id="toggle-percent-mode" class="dashboard-button" type="button" disabled>Show left instead</button>
           <button id="open-accounts" class="account-control" type="button" aria-controls="accounts-panel" aria-expanded="false">Accounts</button>
         </div></header>
+        <p id="quota-display-feedback" class="muted feedback" role="status"></p>
         <h3>${PROVIDER_CATALOG.codex.name}</h3>
         <div id="codex-saved-quotas" class="saved-quotas"></div>
         <h4 id="codex-profile-heading" hidden>Local profile</h4>
