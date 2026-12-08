@@ -78,9 +78,13 @@ test('local profile context and fallback windows stay separate from saved limits
   update(saved);
   assert.equal(heading.hidden, false);
   assert.deepEqual(barLabels(profile), ['Claude Code 1 week usage', 'Claude Code context usage']);
+  assert.equal(profile.querySelector('footer.quota-card-footer time').dateTime, observedAt);
   assert.ok(barLabels(document.getElementById('claude-saved-quotas')).every(label => label === 'Claude Code Work 5 hours usage'));
   update({ ...saved, source: 'cached-inactive' });
   assert.deepEqual(barLabels(profile), ['Claude Code 5 hours usage', 'Claude Code 1 week usage', 'Claude Code context usage']);
+  const savedFooter = document.querySelector('#claude-saved-quotas footer.quota-card-footer');
+  assert.match(savedFooter.textContent, /^Cached reading /);
+  assert.equal(savedFooter.querySelector('time').dateTime, observedAt);
   update({ ...saved, windows: [{ ...quotaWindow, resetsAt: observedAt }, weekly] });
   assert.deepEqual(barLabels(profile), ['Claude Code 5 hours usage', 'Claude Code context usage']);
 
@@ -188,6 +192,7 @@ test('quota cards render text safely and survive refresh and switch-button remov
   assert.equal(toggle.nextElementSibling, switchButton);
   assert.equal(panel.querySelector('progress').getAttribute('aria-label'), `Codex ${card.accountLabel} 5 hours usage`);
   assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(panel.querySelector('footer.quota-card-footer').parentElement.hidden, true);
   const preview = panel.querySelector('.saved-quota-preview .quota');
   assert.match(preview.title, /5 hours: 42% used · Resets in .+ · 20% of the window elapsed/);
   assert.doesNotMatch(preview.title, /%\/hr|At this pace/);
@@ -453,7 +458,7 @@ test('RPC error replies unblock refresh, alert and account actions without losin
   send({ type: 'ui:maskEmailsSaved' });
   assert.equal(maskEmails.getAttribute('aria-pressed'), 'false');
   assert.equal(maskEmails.hasAttribute('aria-busy'), false);
-  assert.ok(refresh.closest('.dashboard-toolbar'));
+  assert.equal(refresh.closest('#dashboard-toolbar'), document.querySelector('header.dashboard-toolbar'));
   assert.equal(refresh.closest('[hidden]'), null);
   click('open-settings');
   assert.deepEqual(requests.at(-1), { type: 'ui:openSettings' });

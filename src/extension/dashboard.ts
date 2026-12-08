@@ -409,7 +409,7 @@ function dashboardHtml(source: string, script: string, style: string): string {
 </head>
 <body>
   <div class="dashboard-content">
-  <header class="dashboard-actions dashboard-toolbar" aria-label="AgentDeck controls">
+  <header id="dashboard-toolbar" class="dashboard-actions dashboard-toolbar" aria-label="AgentDeck controls">
     <button id="refresh" class="dashboard-button" type="button" aria-label="Refresh all providers and accounts">Refresh All</button>
     <select id="alert-quick-control" aria-label="Mute or snooze alerts">
       <option value="" selected disabled>Alerts</option>

@@ -466,18 +466,15 @@ function renderSavedQuota(card: SavedQuotaCard) {
 
   const grantDetails = renderResetGrants(`grants:${accountKey}`, grants);
   if (grantDetails) details.append(grantDetails);
-  if (card.observedAt) {
-    const observed = document.createElement('p');
-    observed.className = 'muted';
-    const source = card.source === 'cached-inactive' ? 'Cached reading' : 'Last received';
-    observed.textContent = `${source} ${new Date(card.observedAt).toLocaleString()}`;
-    details.append(observed);
-  }
   if (card.hint) {
     const hint = document.createElement('p');
     hint.className = 'muted';
     hint.textContent = card.hint;
     details.append(hint);
+  }
+  if (card.observedAt) {
+    const label = card.source === 'cached-inactive' ? 'Cached reading' : 'Last received';
+    details.append(renderQuotaFooter(card.observedAt, label));
   }
   group.append(header, details, preview);
   if (!card.isActive) {
@@ -515,6 +512,18 @@ function wireCardRefresh(button: HTMLButtonElement, target: QuotaRefreshTarget):
   };
 }
 
+function renderQuotaFooter(observedAt: string, label = 'Last received'): HTMLElement {
+  const footer = document.createElement('footer');
+  footer.className = 'quota-card-footer muted';
+  const observation = document.createElement('span');
+  const time = document.createElement('time');
+  time.dateTime = observedAt;
+  time.textContent = new Date(observedAt).toLocaleString();
+  observation.append(`${label} `, time);
+  footer.append(observation);
+  return footer;
+}
+
 function renderCopilotQuota(snapshot: QuotaFor<'copilot'>) {
   copilotQuota.hidden = snapshot.status !== 'available' && snapshot.disabled === true;
   if (snapshot.status === 'auth-required') {
@@ -536,9 +545,6 @@ function renderCopilotQuota(snapshot: QuotaFor<'copilot'>) {
   const { used, limit, unit, resetDate } = snapshot.premium;
   const amount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
   const name = unit === 'credits' ? 'Copilot AI credits' : 'Premium requests';
-  const observed = document.createElement('p');
-  observed.className = 'muted';
-  observed.textContent = `Last received ${new Date(snapshot.observedAt).toLocaleString()}`;
   const usage = used === null || percentMode === 'left' ? undefined : `${amount.format(used)} / ${amount.format(limit)} used`;
   const quota = renderWindow(snapshot.windows[0], providerDisplayName(snapshot.provider), undefined, name, usage);
   if (resetDate) {
@@ -548,7 +554,7 @@ function renderCopilotQuota(snapshot: QuotaFor<'copilot'>) {
     reset.textContent = `Reset date ${calendarDate}`;
     quota.append(reset);
   }
-  patch(copilotReading, [quota, observed], () => refresh);
+  patch(copilotReading, [quota, renderQuotaFooter(snapshot.observedAt)], () => refresh);
 }
 
 function renderAntigravityQuota(snapshot: QuotaFor<'antigravity'>) {
@@ -568,13 +574,10 @@ function renderAntigravityQuota(snapshot: QuotaFor<'antigravity'>) {
     groups.push(heading, ...poolWindows.map(window =>
       renderWindow(window, `${providerDisplayName(snapshot.provider)} ${label}`, snapshot.pace?.[`${pool}:${window.kind}`])));
   }
-  const observed = document.createElement('p');
-  observed.className = 'muted';
-  const source = snapshot.source === 'cli' ? ' from Antigravity CLI' : '';
-  observed.textContent = `Last received${source} ${new Date(snapshot.observedAt).toLocaleString()}`;
+  const source = snapshot.source === 'cli' ? 'Last received from Antigravity CLI' : 'Last received';
   if (showUnavailableLimits) groups.push('Quota usage is unavailable from the local Antigravity hub.');
   if (snapshot.context) groups.push(renderConversationContext(snapshot.context, 'antigravity', providerDisplayName('antigravity')));
-  patch(antigravityReading, [...groups, observed], () => refresh);
+  patch(antigravityReading, [...groups, renderQuotaFooter(snapshot.observedAt, source)], () => refresh);
 }
 
 function renderQuotaSnapshot(snapshot: QuotaFor<'codex' | 'claude'>) {
@@ -588,9 +591,6 @@ function renderQuotaSnapshot(snapshot: QuotaFor<'codex' | 'claude'>) {
     return;
   }
 
-  const observed = document.createElement('p');
-  observed.className = 'muted';
-  observed.textContent = `Last received ${new Date(snapshot.observedAt).toLocaleString()}`;
   const sections: (HTMLElement | string)[] = [];
   sections.push(...windows.map(window => renderWindow(window, providerDisplayName(snapshot.provider), snapshot.pace?.[window.kind])));
   const grantDetails = renderResetGrants(`grants:${snapshot.provider}`, grants);
@@ -600,7 +600,7 @@ function renderQuotaSnapshot(snapshot: QuotaFor<'codex' | 'claude'>) {
     const name = providerDisplayName(snapshot.provider);
     sections.push(snapshot.provider === 'codex' ? renderConversationContext(snapshot.context, 'codex', name) : renderContext(snapshot.context, name));
   }
-  patch(container, [...sections, observed], () => refresh);
+  patch(container, [...sections, renderQuotaFooter(snapshot.observedAt)], () => refresh);
 }
 
 function renderResetGrants(disclosure: string, grants: UsageResetGrant[]) {

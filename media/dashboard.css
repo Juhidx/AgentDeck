@@ -203,6 +203,15 @@ select {
   padding: 0.55rem;
 }
 
+.quota-card-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.25rem 0.5rem;
+  overflow-wrap: anywhere;
+}
+
 .saved-quota-header {
   display: flex;
   align-items: baseline;
