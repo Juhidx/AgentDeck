@@ -19,8 +19,6 @@ export class AccountPanel {
   #detailsFeedback = element('account-details-feedback', HTMLElement);
   #actionFeedback = element('account-action-feedback', HTMLElement);
   #overviewFeedback = element('refresh-feedback', HTMLElement);
-  #refresh = element('accounts-refresh', HTMLButtonElement);
-  #refreshFeedback = element('accounts-refresh-feedback', HTMLElement);
   #backups = element('account-backups', HTMLSelectElement);
   #backupControls = element('account-backup-controls', HTMLElement);
   #restore = element('restore-backup', HTMLButtonElement);
@@ -47,7 +45,7 @@ export class AccountPanel {
   #busy = false;
   #postMessage: PostMessage;
 
-  constructor(postMessage: PostMessage, refreshQuotas: () => void) {
+  constructor(postMessage: PostMessage) {
     this.#postMessage = postMessage;
     this.#openButton.addEventListener('click', () => this.open());
     this.#backButton.addEventListener('click', () => this.#setOpen(false));
@@ -60,7 +58,6 @@ export class AccountPanel {
         button.addEventListener('click', () => this.#selectProvider(provider));
       }
     }
-    this.#refresh.addEventListener('click', refreshQuotas);
     this.#backups.addEventListener('change', () => { this.#restore.disabled = !this.#backups.value; });
     this.wireAction(this.#signIn, () => this.#provider === 'codex' && ({ type: 'accounts:action', action: 'signIn', provider: 'codex' }));
     this.wireAction(this.#signInAntigravity, () => this.#provider === 'antigravity' &&
@@ -107,17 +104,9 @@ export class AccountPanel {
     };
   }
 
-  refreshStarted() {
-    this.#refresh.disabled = true;
-    this.#refreshFeedback.textContent = '';
-  }
-
-  refreshFinished(message = '') {
-    const refreshed = this.#refresh.disabled;
-    this.#refresh.disabled = false;
-    this.#refreshFeedback.textContent = message;
+  refreshFinished(requested: boolean) {
     this.#showLock();
-    if (refreshed && !this.#panel.hidden) this.#readDetails();
+    if (requested && !this.#panel.hidden) this.#readDetails();
   }
 
   handle(message: AccountPanelMessage) {

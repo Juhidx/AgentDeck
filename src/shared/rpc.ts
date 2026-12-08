@@ -37,6 +37,7 @@ export type WebviewToExtension =
   | { type: 'quotas:refresh' }
   | { type: 'copilot:signIn' }
   | { type: 'live:titleSettings' }
+  | { type: 'ui:openSettings'; query?: string }
   | { type: 'ui:showDiagnostics' }
   | { type: 'tab:select'; tab: SidebarTab }
   | { type: 'alerts:patchSettings'; requestId: string; patch: Partial<AlertSettings> }
@@ -58,7 +59,7 @@ export interface UiFeedback<Scope extends FeedbackScope = FeedbackScope> {
 }
 
 export type ActivityFeedbackScope = 'live' | 'live:dismissSession' | 'alerts' | 'alerts:snooze';
-export type FeedbackScope = ActivityFeedbackScope | 'alerts:settings' | 'quotas' | 'accounts' | 'copilot' | 'diagnostics';
+export type FeedbackScope = ActivityFeedbackScope | 'alerts:settings' | 'quotas' | 'accounts' | 'copilot' | 'diagnostics' | 'settings';
 
 export type AlertSettingsResult =
   | { type: 'alerts:settingsResult'; requestId: string; outcome: 'saved' }
@@ -162,7 +163,7 @@ export type ExtensionToWebview =
   | RelayAbandonResult
   | RelayLogsResult
   | AccountPanelMessage
-  | UiFeedback<'quotas' | 'copilot' | 'diagnostics'>;
+  | UiFeedback<'quotas' | 'copilot' | 'diagnostics' | 'settings'>;
 
 export function parseWebviewMessage(input: unknown): WebviewToExtension | undefined {
   const value = object(input);
@@ -177,6 +178,12 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
     case 'live:titleSettings':
     case 'ui:showDiagnostics':
       return { type: value.type };
+    case 'ui:openSettings': {
+      if (value.query === undefined) return { type: value.type };
+      if (typeof value.query !== 'string' || value.query.includes('@')) return;
+      const query = value.query.trim();
+      return { type: value.type, ...(query && { query }) };
+    }
     case 'tab:select':
       if (isSidebarTab(value.tab)) return { type: value.type, tab: value.tab };
       return;

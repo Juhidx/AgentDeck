@@ -114,7 +114,13 @@ async function verifyCore(api, messages, root) {
   }
   const recovered = await vscode.commands.executeCommand('agentDeck.refresh');
   assert.equal(recovered.windows[0].usedPercent, 42);
-  console.log('AgentDeck verified quota readings, pace, masked context titles, and refresh recovery.');
+  api.sendRequest({ type: 'ui:openSettings' });
+  const settingsTab = await eventually(() => {
+    const active = vscode.window.tabGroups.activeTabGroup.activeTab;
+    return active?.label === 'Settings' ? active : undefined;
+  }, { message: 'Sidebar settings did not open the VS Code Settings tab.' });
+  await vscode.window.tabGroups.close(settingsTab);
+  console.log('AgentDeck verified quota readings, pace, masked context titles, refresh recovery, and sidebar settings.');
   return { snapshot, profiles };
 }
 

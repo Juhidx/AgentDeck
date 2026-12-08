@@ -251,6 +251,16 @@ test('RPC error replies unblock refresh, alert and account actions without losin
   const { document, requests, send, click, change } = await sidebar(t);
   const refresh = document.getElementById('refresh');
   const feedback = document.getElementById('refresh-feedback');
+  click('tab-live');
+  assert.ok(refresh.closest('.dashboard-toolbar'));
+  assert.equal(refresh.closest('[hidden]'), null);
+  click('open-settings');
+  assert.deepEqual(requests.at(-1), { type: 'ui:openSettings' });
+  send({ type: 'ui:feedback', scope: 'settings', level: 'error', message: 'Fixture settings failure' });
+  const settingsFeedback = document.getElementById('settings-feedback');
+  assert.equal(settingsFeedback.textContent, 'Fixture settings failure');
+  click('open-settings');
+  assert.equal(settingsFeedback.textContent, '');
   click('refresh');
   assert.equal(refresh.disabled, true);
   assert.deepEqual(requests.at(-1), { type: 'quotas:refresh' });

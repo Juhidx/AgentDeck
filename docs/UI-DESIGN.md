@@ -69,6 +69,7 @@ The canonical shipped sidebar protocol lives in [`src/shared/rpc.ts`](../src/sha
 - **Alert controls** use `alerts:toggleSnooze` with either `minutes` for a timed snooze or `indefinite: true` to snooze until resumed. Both modes persist in `~/.agentdeck/alerts.json` and preserve the mute setting. With neither field, the action clears an active snooze or toggles mute. The host publishes the effective mute and snooze state via `alerts:quiet` and acknowledges the request via `alerts:snoozeSaved`. Active snooze records suppressed alerts with `delivery: 'muted'`.
 
 - **Diagnostics** uses `ui:showDiagnostics` from the sidebar footer to open the same report as the Command Palette.
+- **Sidebar actions** send `quotas:refresh` from the shared header and report refresh failures there. `ui:openSettings` opens VS Code settings filtered to AgentDeck and accepts an optional text search.
 - **Relay health** uses `relay:healthUpdate` with `adapters: McpAdapterStatus[]` and `advisories: QuotaAdvisory[]`. Job updates stream independently of readiness probes. The runtime shares one probe across callers and caches adapter status for 60 seconds when the companion is installed. Fresh active-account weekly usage warns at 80% and becomes critical at 90%.
 - **Instant alert settings** send one field in each `alerts:patchSettings` request. The host replies with a matching `requestId` in `alerts:settingsResult`. If a write fails, the webview restores the affected field's last confirmed value and shows inline feedback.
 
@@ -88,7 +89,6 @@ The tables below specify the **target additions/deltas** for Milestone F (Option
 | `ui:toggleCard` *(Milestone F)* | `{ provider: Provider, accountId?: string, expanded: boolean }` | Persist collapse/expand preference independently per saved account card (`accountId` defaults to `'default'`). |
 | `ui:togglePercentMode` *(Milestone F)* | `{}` | Toggle `agentDeck.display.percentMode` (`used` ↔ `left`). |
 | `ui:toggleMaskEmails` *(Milestone F)* | `{}` | Toggle `agentDeck.privacy.maskEmails`. |
-| `ui:openSettings` *(Milestone F)* | `{ query?: string }` | Open VS Code settings filtered to `agentDeck`. |
 | `ui:openAnalytics` *(Milestone H)* | `{ provider?: Provider, accountId?: string, tab?: AnalyticsViewTab }` | Open or reveal the singleton Main Editor `"AgentDeck: Usage Analytics"` `WebviewPanel` pre-selected to the requested provider, account, and view. |
 | `ui:copySummary` *(Milestone F)* | `{}` | Copy formatted plain-text quota summary to clipboard. |
 
@@ -160,7 +160,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 - **Context section** (shown on the active account card when attribution is verified): Model + effort label, `% · usedTokens / capacityTokens`, blue bar, dropdown of up to **10 recent conversations** (`Latest: {sanitized title}`), and `{leftTokens} left`. Rollout and status-line context without verified account attribution stays in the provider's `Local profile` section.
 - **Multi-Account controls**:
   - Active account cards display a green `Active` badge; non-active saved account cards display a one-click `Switch` button in their header.
-  - A compact `Accounts` action in the `Quotas` header (next to `Refresh`) opens the **Multi-Account Manager Drawer** for adding via OAuth, importing, locking, configuring auto-switch, or backup/restore.
+- The `Accounts` action in the `Quotas` header opens the **Multi-Account Manager Drawer** for adding via OAuth, importing, locking, configuring auto-switch, or backup/restore. The sidebar header's `Refresh All` action remains available while the drawer is open.
 
 #### Collapsed Account Card Anatomy (2-Column Mini Bars + Pace Ticks)
 - Any collapsed account card for **Antigravity**, **Codex**, **Claude Code**, or **GitHub Copilot** renders compact 2-column mini progress bars WITH vertical pace ticks (plus a compact `Context` mini bar on the active account and `{N} reset` pill when `resetGrants.length > 0`).

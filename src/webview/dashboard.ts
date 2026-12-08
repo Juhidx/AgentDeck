@@ -34,6 +34,11 @@ const antigravityReading = element('antigravity-quota-reading', HTMLElement);
 const antigravityProfileHeading = element('antigravity-profile-heading', HTMLElement);
 const refresh = element('refresh', HTMLButtonElement);
 const refreshFeedback = element('refresh-feedback', HTMLElement);
+const settingsFeedback = element('settings-feedback', HTMLElement);
+element('open-settings', HTMLButtonElement).addEventListener('click', () => {
+  settingsFeedback.textContent = '';
+  postMessage({ type: 'ui:openSettings' });
+});
 const diagnosticsFeedback = element('diagnostics-feedback', HTMLElement);
 element('open-diagnostics', HTMLButtonElement).addEventListener('click', () => {
   diagnosticsFeedback.textContent = '';
@@ -51,7 +56,7 @@ const profileSnapshots = new Map<DashboardQuota['provider'], DashboardQuota>();
 let savedQuotaCards: SavedQuotasUpdate['cards'] = [];
 let percentMode: QuotaPercentMode = 'used';
 const contextTitles = new Map<ContextTitleProvider, Record<string, string>>();
-const accountPanel = new AccountPanel(postMessage, requestQuotaRefresh);
+const accountPanel = new AccountPanel(postMessage);
 const dashboardActivity = createActivityPanel(postMessage, state);
 const relayPanel = new RelayPanel(postMessage, () => {
   selectTab('quotas');
@@ -175,8 +180,8 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
     case 'quotas:update':
       savedQuotaCards = message.cards;
       renderSavedQuotas(savedQuotaCards);
+      accountPanel.refreshFinished(refresh.disabled);
       refresh.disabled = false;
-      accountPanel.refreshFinished();
       refreshFeedback.textContent = '';
       break;
     case 'quotas:contextTitles':
@@ -206,6 +211,9 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
       break;
     case 'ui:feedback':
       switch (message.scope) {
+        case 'settings':
+          settingsFeedback.textContent = feedbackText(message);
+          break;
         case 'diagnostics':
           diagnosticsFeedback.textContent = feedbackText(message);
           break;
@@ -213,8 +221,8 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
         case 'copilot': {
           const feedback = feedbackText(message);
           if (message.scope === 'quotas') {
+            accountPanel.refreshFinished(refresh.disabled);
             refresh.disabled = false;
-            accountPanel.refreshFinished(feedback);
           }
           refreshFeedback.textContent = feedback;
           break;
@@ -562,7 +570,6 @@ function requestQuotaRefresh() {
   if (refresh.disabled) return;
   refresh.disabled = true;
   refreshFeedback.textContent = '';
-  accountPanel.refreshStarted();
   postMessage({ type: 'quotas:refresh' });
 }
 

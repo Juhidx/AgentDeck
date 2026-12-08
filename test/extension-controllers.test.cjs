@@ -385,8 +385,9 @@ test('status bar favors live saved readings and excludes expired and cached quot
   assert.equal(context.dispose.mock.callCount(), 1);
 });
 
-test('dashboard publishes cached quota after ready, rejects invalid RPC, and releases a stale view', t => {
-  const { Dashboard } = loadExtensionModule(t, 'dashboard');
+test('dashboard publishes cached quota after ready, routes settings, and releases a stale view', async t => {
+  const executeCommand = t.mock.fn(async () => { throw Object.assign(new Error('private/path'), { code: 'EACCES' }); });
+  const { Dashboard } = loadExtensionModule(t, 'dashboard', { commands: { executeCommand } });
   const dashboard = new Dashboard('https://fixture.invalid/extension', () => [], { enabled: true, maskEmails: true });
   t.after(() => dashboard.dispose());
   const first = webviewFixture();
@@ -395,7 +396,9 @@ test('dashboard publishes cached quota after ready, rejects invalid RPC, and rel
   const refresh = t.mock.fn();
   dashboard.onRefresh(refresh);
   first.receive({ type: 'quotas:refresh' });
+  first.receive({ type: 'ui:openSettings' });
   assert.equal(refresh.mock.callCount(), 0);
+  assert.equal(executeCommand.mock.callCount(), 0);
   assert.deepEqual(first.messages, []);
 
   first.receive({ type: 'ready', tab: 'quotas' });
@@ -407,6 +410,13 @@ test('dashboard publishes cached quota after ready, rejects invalid RPC, and rel
   assert.deepEqual(first.messages.at(-1), { type: 'accounts:readRejected' });
   first.receive({ type: 'quotas:refresh' });
   assert.equal(refresh.mock.callCount(), 1);
+  first.receive({ type: 'ui:openSettings', query: '@ext:another.extension' });
+  assert.equal(executeCommand.mock.callCount(), 0);
+  first.receive({ type: 'ui:openSettings', query: 'quota' });
+  assert.deepEqual(executeCommand.mock.calls[0].arguments, ['workbench.action.openSettings', '@ext:juhidx.agentdeck quota']);
+  await eventually(() => first.messages.at(-1)?.scope === 'settings');
+  assert.deepEqual(first.messages.at(-1), { type: 'ui:feedback', scope: 'settings', level: 'error',
+    message: 'Could not open AgentDeck settings.', code: 'EACCES' });
 
   const next = webviewFixture();
   dashboard.resolveWebviewView(next.view);

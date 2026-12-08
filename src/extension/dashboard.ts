@@ -160,6 +160,12 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         void Promise.resolve(vscode.commands.executeCommand('workbench.action.openSettings', 'agentDeck.live')).catch(error =>
           this.post(errorFeedback('live', 'Could not open chat title settings.', error), view));
         break;
+      case 'ui:openSettings': {
+        const search = ['@ext:juhidx.agentdeck', request.query].filter(Boolean).join(' ');
+        void Promise.resolve(vscode.commands.executeCommand('workbench.action.openSettings', search)).catch(error =>
+          this.post(errorFeedback('settings', 'Could not open AgentDeck settings.', error), view));
+        break;
+      }
       case 'ui:showDiagnostics':
         void Promise.resolve(vscode.commands.executeCommand('agentDeck.showDiagnostics')).catch(error =>
           this.post(errorFeedback('diagnostics', 'Could not open AgentDeck diagnostics.', error), view));
@@ -290,7 +296,8 @@ function dashboardHtml(source: string, script: string, style: string): string {
 </head>
 <body>
   <div class="dashboard-content">
-  <header class="dashboard-actions">
+  <header class="dashboard-actions dashboard-toolbar" aria-label="AgentDeck controls">
+    <button id="refresh" class="dashboard-button" type="button" aria-label="Refresh all providers and accounts">Refresh All</button>
     <select id="alert-quick-control" aria-label="Mute or snooze alerts">
       <option value="" selected disabled>Alerts</option>
       <option value="toggle">Mute alerts</option>
@@ -299,6 +306,9 @@ function dashboardHtml(source: string, script: string, style: string): string {
       <option value="60">Snooze for 1 hour</option>
       <option value="indefinite">Snooze until resumed</option>
     </select>
+    <button id="open-settings" class="dashboard-button" type="button" aria-label="Open AgentDeck settings">Settings</button>
+    <p id="refresh-feedback" class="muted feedback" role="status"></p>
+    <p id="settings-feedback" class="muted feedback" role="status"></p>
   </header>
   <nav role="tablist" aria-label="AgentDeck sections">
     <button id="tab-quotas" type="button" role="tab" aria-controls="quotas" aria-selected="true">Quotas</button>
@@ -310,10 +320,8 @@ function dashboardHtml(source: string, script: string, style: string): string {
     <section id="quotas" role="tabpanel" aria-labelledby="tab-quotas">
       <div id="quota-overview">
         <header><h2>Quota usage</h2><div class="account-toolbar">
-          <button id="refresh" class="dashboard-button" type="button">Refresh All</button>
           <button id="open-accounts" class="account-control" type="button" aria-controls="accounts-panel" aria-expanded="false">Accounts</button>
         </div></header>
-        <p id="refresh-feedback" class="muted feedback" role="status"></p>
         <h3>${PROVIDER_CATALOG.codex.name}</h3>
         <div id="codex-saved-quotas" class="saved-quotas"></div>
         <h4 id="codex-profile-heading" hidden>Local profile</h4>
@@ -347,9 +355,7 @@ function dashboardHtml(source: string, script: string, style: string): string {
           <button id="sign-in-antigravity" class="account-control" type="button" hidden>Sign In With Another Account…</button>
           <button id="import-current" class="account-control" type="button">Import Current</button>
           <button id="import-legacy" class="account-control" type="button">Import Codex JSON…</button>
-          <button id="accounts-refresh" class="account-control" type="button">Refresh All</button>
         </div>
-        <p id="accounts-refresh-feedback" class="muted feedback" role="status"></p>
         <p id="account-action-feedback" class="muted feedback" role="status"></p>
         <h3 id="saved-accounts-heading">Saved accounts</h3>
         <ul id="managed-accounts" class="session-list managed-accounts" aria-labelledby="saved-accounts-heading"></ul>

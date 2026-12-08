@@ -9,7 +9,11 @@ test('sidebar requests use a discriminator and validate payloads before dispatch
   const patch = { type: 'alerts:patchSettings', requestId: '00000000-0000-4000-8000-000000000001' };
   assert.deepEqual(parseWebviewMessage(ready), ready);
   assert.deepEqual(parseWebviewMessage({ ...ready, tab: 'live' }), { ...ready, tab: 'live' });
+  const openSettings = { type: 'ui:openSettings' };
+  assert.deepEqual(parseWebviewMessage(openSettings), openSettings);
+  assert.deepEqual(parseWebviewMessage({ ...openSettings, query: '  quota  ' }), { ...openSettings, query: 'quota' });
   for (const message of ['ready', 'copilot-sign-in', null, [], { provider: 'codex' },
+    { ...openSettings, query: '@ext:another.extension' }, { ...openSettings, query: 1 },
     { type: 'ready', tab: 'unknown' },
     { type: 'tab:select', tab: 'analytics' }, { ...patch, patch: { sound: 1 } },
     { ...patch, patch: { minimumDurationSeconds: 3601 } },
