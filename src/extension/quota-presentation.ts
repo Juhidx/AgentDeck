@@ -1,6 +1,6 @@
 import { safeAccountLabel } from '../runtime/private-text';
 import { PROVIDER_CATALOG } from '../shared/providers';
-import { activeQuotaAccount, calculateQuotaPace, displayedQuotaPercent, quotaPoolName, quotaResetTiming, quotaSeriesKey, quotaWarning, quotaWindowName,
+import { activeQuotaAccount, calculateQuotaPace, displayedQuotaPercent, localQuotaWindows, quotaPoolName, quotaResetTiming, quotaSeriesKey, quotaWarning, quotaWindowName,
   resetWindow, type AccountQuotaCardSnapshot, type QuotaPace, type QuotaPercentMode, type QuotaProvider, type QuotaSample, type QuotaWindow,
   type UsageQuotaSnapshot } from '../shared/quotas';
 
@@ -18,12 +18,16 @@ export function quotaSummaryText(
     if (!quotas) continue;
     const saved = accounts.filter(account => account.provider === id);
     const profile = profiles.get(id);
-    if (profile?.status === 'available' && !activeQuotaAccount(saved, id)) {
+    if (profile?.status === 'available') {
+      const active = activeQuotaAccount(saved, id);
+      const windows = localQuotaWindows(profile.windows, active, now);
       const label = saved.length ? `${name} (local profile)` : name;
       const resetDate = profile.provider === 'copilot' ? profile.premium.resetDate : undefined;
-      const lines = describeReading(label, profile.windows, profile.observedAt, now, mode);
-      if (resetDate) lines.push(`  Reset date ${resetDate}`);
-      sections.push(lines.join('\n'));
+      if (!active || windows.length) {
+        const lines = describeReading(label, windows, profile.observedAt, now, mode);
+        if (resetDate) lines.push(`  Reset date ${resetDate}`);
+        sections.push(lines.join('\n'));
+      }
     }
     for (const account of saved) {
       const accountName = safeAccountLabel(account.accountLabel) ?? 'Saved account';

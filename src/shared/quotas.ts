@@ -149,6 +149,15 @@ export function activeQuotaAccount(accounts: readonly AccountQuotaCardSnapshot[]
     card.source !== 'cached-inactive' && card.windows.length > 0);
 }
 
+export function localQuotaWindows<W extends QuotaWindow>(windows: readonly W[], active: AccountQuotaCardSnapshot | undefined,
+  now: number): readonly W[] {
+  if (!active) return windows;
+  // An expired saved window cannot cover a fresh local cycle.
+  return windows.filter(window => !active.windows.some(saved => saved.kind === window.kind && saved.pool === window.pool &&
+    saved.durationMinutes === window.durationMinutes &&
+    !(Date.parse(saved.resetsAt ?? '') <= now && Date.parse(window.resetsAt ?? '') > now)));
+}
+
 export type ProfileQuotaCardSnapshot = UsageQuotaSnapshot & {
   schemaVersion: 1;
   accountId: 'default';

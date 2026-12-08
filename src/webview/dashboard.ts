@@ -1,5 +1,5 @@
 import { PROVIDER_CATALOG, type LiveProvider } from '../shared/providers.js';
-import { activeQuotaAccount, availableResetGrants, displayedQuotaPercent, quotaPaceDetails, quotaRefreshKey, quotaResetTiming, quotaWarning, type AntigravityContextSnapshot,
+import { activeQuotaAccount, availableResetGrants, displayedQuotaPercent, localQuotaWindows, quotaPaceDetails, quotaRefreshKey, quotaResetTiming, quotaWarning, type AntigravityContextSnapshot,
   type AntigravityConversationContext, type ClaudeContextReading, type QuotaPace, type QuotaPercentMode, type QuotaRefreshTarget,
   type QuotaWindow, type UsageResetGrant } from '../shared/quotas.js';
 import type { ContextTitleProvider, DashboardQuota, ExtensionToWebview, QuotaOptIns, SavedQuotasUpdate, SidebarTab } from '../shared/rpc.js';
@@ -396,10 +396,7 @@ function localProfileView(snapshot: QuotaFor<SavedQuotaCard['provider']>) {
   const active = activeQuotaAccount(savedQuotaCards, provider);
   const now = Date.now();
   const available = snapshot.status === 'available';
-  const windows = available ? snapshot.windows.filter(window =>
-    !active?.windows.some(saved => saved.kind === window.kind && saved.pool === window.pool &&
-      saved.durationMinutes === window.durationMinutes &&
-      !(Date.parse(saved.resetsAt ?? '') <= now && Date.parse(window.resetsAt ?? '') > now))) : [];
+  const windows = available ? localQuotaWindows(snapshot.windows, active, now) : [];
   const grants = available && 'resetGrants' in snapshot && !visibleResetGrants(provider, active?.resetGrants, now).length
     ? visibleResetGrants(provider, snapshot.resetGrants, now) : [];
   profile.hidden = !!active && !windows.length && !grants.length && !(available && snapshot.context);

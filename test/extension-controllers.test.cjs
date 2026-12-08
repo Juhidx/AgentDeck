@@ -363,6 +363,8 @@ test('status bar favors live saved readings and excludes expired and cached quot
     { enabledCommands: ['agentDeck.open', 'agentDeck.refresh', 'agentDeck.togglePercentMode', 'agentDeck.snoozeAlerts'] });
   assert.match(item.tooltip.value, /● Codex .*Work/);
   assert.ok(item.tooltip.text.includes('5-hour · Reset due'));
+  assert.ok(item.tooltip.text.includes('Codex local profile'));
+  assert.ok(item.tooltip.text.some(text => text.includes('80% used (20% left)')));
   assert.ok(item.tooltip.text.includes('○ Codex ([Sign in](command:agentDeck.uninstall) # injected heading)'));
   assert.ok(item.tooltip.text.some(text => text.includes('· Cached')));
   assert.ok(item.tooltip.text.some(text => text.includes('100% used (0% left) · Limit reached')));
@@ -481,7 +483,10 @@ test('sidebar copies cached quotas with independent saved accounts and reports c
   const window = { kind: 'primary', durationMinutes: 300, usedPercent: 70, resetsAt: new Date(now + 3_600_000).toISOString() };
   const saved = { provider: 'codex', accountId: 'private-id', accountLabel: 'Work employer@example.test',
     isActive: true, status: 'available', source: 'oauth-api', windows: [window], observedAt };
-  dashboard.update({ provider: 'codex', status: 'available', windows: [window], observedAt });
+  dashboard.update({ provider: 'codex', status: 'available', observedAt, windows: [
+    { ...window, usedPercent: 90 },
+    { ...window, kind: 'secondary', durationMinutes: 10_080, usedPercent: 22 },
+  ] });
   dashboard.update({ provider: 'copilot', status: 'available', windows: [window], observedAt,
     premium: { used: 70, limit: 100, unit: 'requests', resetDate: '2027-01-01' } });
   dashboard.updateSavedAccounts([
@@ -496,11 +501,13 @@ test('sidebar copies cached quotas with independent saved accounts and reports c
   assert.equal(fixture.messages.at(-1).message, 'Quota summary copied.');
   const summary = writeText.mock.calls[0].arguments[0];
   assert.match(summary, /AgentDeck quota summary/);
+  assert.match(summary, /Codex \(local profile\).*\n {2}Weekly.*78% left \(22% used\)/);
+  assert.doesNotMatch(summary, /90% used/);
   assert.match(summary, /Codex — Work \[email\] \(active\).*\n {2}5-hour.*30% left \(70% used\).*Resets/);
   assert.match(summary, /Codex — Personal \(cached\).*\n {2}Weekly · Reset due/);
   assert.match(summary, /Codex — Spare.*\n {2}Quota unavailable/);
   assert.match(summary, /GitHub Copilot.*[\s\S]*Reset date 2027-01-01/);
-  assert.doesNotMatch(summary, /employer@example|private-id|Codex \(local profile\)/);
+  assert.doesNotMatch(summary, /employer@example|private-id/);
   writeText.mock.mockImplementationOnce(async () => { throw Object.assign(new Error('private/path'), { code: 'EACCES' }); });
   fixture.receive({ type: 'ui:copySummary' });
   await eventually(() => fixture.messages.at(-1)?.level === 'error');

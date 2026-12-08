@@ -1,8 +1,8 @@
 import * as vscode from 'vscode';
 import { activeAlertSnooze } from '../shared/alerts';
 import { PROVIDER_CATALOG } from '../shared/providers';
-import { activeQuotaAccount, displayedQuotaPercent, quotaPaceDetails, quotaSeriesKey, summarizeQuotaWindows, type AccountQuotaCardSnapshot,
-  type QuotaPercentMode, type QuotaRefreshResult, type UsageQuotaSnapshot } from '../shared/quotas';
+import { activeQuotaAccount, displayedQuotaPercent, localQuotaWindows, quotaPaceDetails, quotaSeriesKey, summarizeQuotaWindows, type AccountQuotaCardSnapshot,
+  type QuotaPercentMode, type QuotaRefreshResult, type QuotaWindow, type UsageQuotaSnapshot } from '../shared/quotas';
 import type { ActivityStatus } from './activity';
 import { describeQuotaWindow, projectQuotaPace, type QuotaHistories } from './quota-presentation';
 import type { StatusBarSettings } from './settings';
@@ -73,9 +73,10 @@ export class StatusBarController implements vscode.Disposable {
         const percent = summary.usedPercent === null ? 'reset due' : formatStatusPercent(summary.usedPercent, percentMode, format);
         labels.push(`${name} ${percent}`);
       }
-      if (snapshot.status === 'available' && !active) {
+      if (snapshot.status === 'available') {
+        const localWindows = localQuotaWindows(snapshot.windows, active, now);
         const scope = accounts.some(card => card.provider === snapshot.provider) ? ' local profile' : '';
-        this.appendReading(tooltip, `${shortName}${scope}`, snapshot, now);
+        if (!active || localWindows.length) this.appendReading(tooltip, `${shortName}${scope}`, snapshot, now, localWindows);
       }
     }
     for (const card of accounts) {
@@ -106,8 +107,9 @@ export class StatusBarController implements vscode.Disposable {
     this.item.tooltip = tooltip;
   }
 
-  private appendReading(tooltip: vscode.MarkdownString, label: string, reading: QuotaReadingWithWindows, now: number): void {
-    const { observedAt, windows } = reading;
+  private appendReading(tooltip: vscode.MarkdownString, label: string, reading: QuotaReadingWithWindows, now: number,
+    windows: readonly QuotaWindow[] = reading.windows): void {
+    const { observedAt } = reading;
     const received = observedAt ? ` · Last received ${new Date(observedAt).toLocaleString()}` : '';
     const cached = 'accountId' in reading && reading.source === 'cached-inactive';
     const pace = projectQuotaPace(reading, this.histories.get(reading) ?? [], now);
