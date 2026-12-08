@@ -1,11 +1,12 @@
 import { FileHandle, lstat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { eventIdentifier } from '../../shared/events';
-import { QuotaWindow, CodexQuotaSnapshot, CodexConversationContext } from '../../shared/quotas';
+import { QuotaWindow, CodexQuotaSnapshot, CodexConversationContext, type ContextModelDetails } from '../../shared/quotas';
 import { LiveSession } from '../../shared/sessions';
 import { isoTimestamp } from '../../shared/validation';
 import { localDirectory, object, openRegularFile, readFileSlice, statStamp } from '../files';
 import { codexHome } from '../paths';
+import { contextModelDetails } from '../private-text';
 import { workspaceLabel } from '../project-label';
 import { FileReadCache } from '../read-cache';
 import { activityRetentionMs } from '../stored-event';
@@ -15,11 +16,18 @@ const maxRollouts = 16;
 const maxDayFolders = 7;
 const initialTailBytes = 256 * 1024;
 const maxTailBytes = 8 * 1024 * 1024;
+const quotaRecordTypes = /"(?:session_meta|turn_context|task_started|turn_started|task_complete|turn_complete|turn_aborted|thread_rolled_back|token_count)"/;
 
 type QuotaReading = Extract<CodexQuotaSnapshot, { status: 'available' }>;
 interface RolloutReading {
   quota?: QuotaReading;
   context?: CodexConversationContext;
+}
+
+interface RolloutTurnContext {
+  turnId: string | undefined;
+  observedAt: string;
+  details: Partial<Record<keyof ContextModelDetails, unknown>>;
 }
 
 export function rolloutSessionId(path: string): string | undefined {
@@ -239,15 +247,11 @@ export async function readCodexRollout(path: string): Promise<RolloutReading> {
   const { file, info: { size } } = await openRegularFile(path);
   try {
     const sessionId = rolloutSessionId(path);
-    const result: RolloutReading = {};
+    let result: RolloutReading = {};
     // Most rollouts fit the first read. Expand only when recent tool output has pushed the quota record farther back.
     for (const bytes of [initialTailBytes, 1024 * 1024, maxTailBytes]) {
       const tail = await readTail(file, size, bytes);
-      for (const line of tail.split('\n')) {
-        const reading = parseTokenCount(line, sessionId);
-        if (reading?.quota && (!result.quota || reading.quota.observedAt >= result.quota.observedAt)) result.quota = reading.quota;
-        if (reading?.context && (!result.context || reading.context.observedAt >= result.context.observedAt)) result.context = reading.context;
-      }
+      result = readQuotaTail(tail, sessionId);
       if ((result.quota && (!sessionId || result.context)) || size <= bytes) break;
     }
     return result;
@@ -267,22 +271,42 @@ async function readTail(file: FileHandle, size: number, bytes: number): Promise<
   return firstNewline === -1 ? '' : tail.subarray(firstNewline + 1).toString('utf8');
 }
 
-function parseTokenCount(line: string, sessionId: string | undefined): RolloutReading | undefined {
-  if (!line.includes('"token_count"')) return;
-
-  let entry: unknown;
-  try {
-    entry = JSON.parse(line);
-  } catch {
-    // The active Codex process may still be writing its last line.
-    return;
+function readQuotaTail(tail: string, sessionId: string | undefined): RolloutReading {
+  const result: RolloutReading = {};
+  let turn: RolloutTurnContext | undefined;
+  for (const line of tail.split('\n')) {
+    if (!quotaRecordTypes.test(line)) continue;
+    const record = rolloutRecord(line);
+    const payload = object(record?.payload);
+    if (record?.type === 'turn_context') {
+      const observedAt = isoTimestamp(record.timestamp);
+      turn = observedAt && payload ? {
+        turnId: eventIdentifier(payload.turn_id), observedAt, details: { model: payload.model, reasoningEffort: payload.effort },
+      } : undefined;
+    } else if (record?.type === 'session_meta') {
+      turn = undefined;
+    } else if (record?.type === 'event_msg' && payload) {
+      switch (payload.type) {
+        case 'task_started': case 'turn_started':
+          if (!turn?.turnId || turn.turnId !== payload.turn_id) turn = undefined;
+          break;
+        case 'task_complete': case 'turn_complete': case 'turn_aborted': case 'thread_rolled_back':
+          turn = undefined;
+          break;
+        case 'token_count': {
+          const reading = parseTokenCount(payload, record.timestamp, sessionId, turn);
+          if (reading?.quota && (!result.quota || reading.quota.observedAt >= result.quota.observedAt)) result.quota = reading.quota;
+          if (reading?.context && (!result.context || reading.context.observedAt >= result.context.observedAt)) result.context = reading.context;
+          break;
+        }
+      }
+    }
   }
+  return result;
+}
 
-  const message = object(entry);
-  const payload = object(message?.payload);
-  if (message?.type !== 'event_msg' || payload?.type !== 'token_count') return;
-
-  const timestamp = message.timestamp;
+function parseTokenCount(payload: Record<string, unknown>, timestamp: unknown, sessionId: string | undefined,
+  turn: RolloutTurnContext | undefined): RolloutReading | undefined {
   const time = typeof timestamp === 'string' ? Date.parse(timestamp) : NaN;
   if (!Number.isFinite(time)) return;
 
@@ -295,20 +319,26 @@ function parseTokenCount(line: string, sessionId: string | undefined): RolloutRe
 
   const observedAt = new Date(time).toISOString();
   const info = object(payload.info);
+  const details = turn && turn.observedAt <= observedAt &&
+    (payload.turn_id == null || payload.turn_id === turn.turnId) ? turn.details : undefined;
   const context = sessionId ? codexConversationContext(sessionId, observedAt,
-    object(info?.last_token_usage)?.total_tokens, info?.model_context_window) : undefined;
+    object(info?.last_token_usage)?.total_tokens, info?.model_context_window, details) : undefined;
   return {
     ...(windows.length > 0 && { quota: { provider: 'codex', status: 'available', observedAt, windows } }),
     ...(context && { context }),
   };
 }
 
-export function codexConversationContext(id: unknown, observedAt: unknown, usedTokens: unknown, capacityTokens: unknown): CodexConversationContext | undefined {
+export function codexConversationContext(id: unknown, observedAt: unknown, usedTokens: unknown, capacityTokens: unknown,
+  details?: Partial<Record<keyof ContextModelDetails, unknown>>): CodexConversationContext | undefined {
   const sessionId = eventIdentifier(id);
   if (!sessionId || typeof observedAt !== 'string' || !Number.isFinite(Date.parse(observedAt)) ||
       !finiteNumber(usedTokens) || !Number.isSafeInteger(usedTokens) || usedTokens < 0 || !finiteNumber(capacityTokens) ||
       !Number.isSafeInteger(capacityTokens) || capacityTokens <= 0) return;
-  return { sessionId, observedAt, usedTokens, capacityTokens, usedPercent: Math.min(100, usedTokens / capacityTokens * 100) };
+  return {
+    sessionId, observedAt, usedTokens, capacityTokens, usedPercent: Math.min(100, usedTokens / capacityTokens * 100),
+    ...contextModelDetails(details?.model, details?.reasoningEffort),
+  };
 }
 
 function parseWindow(kind: QuotaWindow['kind'], value: unknown, time: number): QuotaWindow | undefined {

@@ -6,7 +6,7 @@ import { json, object, writeAtomically } from './files';
 import { CorruptJsonStateError, readJsonState } from './json-state';
 import { LockBusyError, withFileLock } from './locks';
 import { agentDeckHome, claudeHome } from './paths';
-import { redactCredentials } from './private-text';
+import { contextModelDetails, contextModelLabel } from './private-text';
 import { defaultQuotaAccount, quotaSnapshotPath } from './quota-scope';
 import { QuotaObservations } from './quotas/base';
 
@@ -30,7 +30,7 @@ export function normalizeClaudeStatusline(payload: unknown, now = Date.now()): C
   const context = contextWindow?.used_percentage === null ? null : parseContext({
     usedPercent: contextWindow?.used_percentage, capacityTokens: contextWindow?.context_window_size, sessionId: data?.session_id,
     usedTokens: currentInputTokens(contextWindow?.current_usage),
-    model: contextModel(model?.display_name) ?? contextModel(model?.id), reasoningEffort: object(data?.effort)?.level,
+    model: contextModelLabel(model?.display_name) ?? model?.id, reasoningEffort: object(data?.effort)?.level,
   });
   const replaceWindows = windows.length > 0 || (limits !== undefined && Object.keys(limits).length === 0);
   if (!replaceWindows && context === undefined) return;
@@ -100,12 +100,9 @@ function parseContext(input: unknown): ClaudeContextReading | undefined {
   if (!percentage(usedPercent)) return;
   const sessionId = eventIdentifier(value?.sessionId);
   const usedTokens = capacity(value?.usedTokens);
-  const model = contextModel(value?.model);
-  const reasoningEffort = value?.reasoningEffort;
   return {
     usedPercent, capacityTokens: capacity(value?.capacityTokens), ...(sessionId && { sessionId }),
-    ...(usedTokens !== null && { usedTokens }), ...(model && { model }),
-    ...(typeof reasoningEffort === 'string' && /^(?:low|medium|high|xhigh|max)$/.test(reasoningEffort) && { reasoningEffort }),
+    ...(usedTokens !== null && { usedTokens }), ...contextModelDetails(value?.model, value?.reasoningEffort),
   };
 }
 
@@ -115,12 +112,6 @@ function currentInputTokens(input: unknown): number | undefined {
   if (!components.every((value): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)) return;
   const total = components.reduce((sum, value) => sum + value, 0);
   if (total > 0 && Number.isSafeInteger(total)) return total;
-}
-
-function contextModel(value: unknown): string | undefined {
-  if (typeof value !== 'string') return;
-  const model = value.trim();
-  if (/^[\p{L}\p{N}][\p{L}\p{N} ._()+-]{0,79}$/u.test(model) && redactCredentials(model) === model) return model;
 }
 
 export async function saveClaudeQuotas(reading: ClaudeStatuslineReading, home = agentDeckHome(), profile = claudeHome(), accountId = defaultQuotaAccount): Promise<boolean> {

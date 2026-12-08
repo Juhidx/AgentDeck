@@ -618,8 +618,7 @@ function renderContext(context: AntigravityConversationContext | ClaudeContextRe
   const label = document.createElement('div');
   label.className = 'quota-label';
   const name = document.createElement('span');
-  const model = 'model' in context ? context.model : undefined;
-  const effort = 'reasoningEffort' in context ? context.reasoningEffort : undefined;
+  const { model, reasoningEffort: effort } = context;
   name.textContent = ['Context', model, effort && `${effort} effort`].filter(Boolean).join(' · ');
   const usage = document.createElement('strong');
   const usedTokens = typeof context.usedTokens === 'number' && Number.isSafeInteger(context.usedTokens) ? context.usedTokens : undefined;

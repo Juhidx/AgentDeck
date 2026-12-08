@@ -36,6 +36,8 @@ async function verifyCore(api, messages, root) {
   assert.equal(snapshot.windows[0].usedPercent, 42);
   assert.equal(snapshot.context.active.usedPercent, 25);
   assert.equal(snapshot.context.active.usedTokens, 50_000);
+  assert.equal(snapshot.context.active.model, 'gpt-fixture');
+  assert.equal(snapshot.context.active.reasoningEffort, 'high');
   assert.equal(snapshot.context.conversations.length, 2);
   const profiles = await refreshProfiles();
   assert.deepEqual(profiles.codex, snapshot);

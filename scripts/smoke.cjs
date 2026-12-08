@@ -123,6 +123,7 @@ async function prepareFixtures(profile, env) {
     },
   });
   await writeFile(join(sessions, `rollout-${day}T08-00-00-context-1.jsonl`), [
+    JSON.stringify({ timestamp: iso(now - 1000), type: 'turn_context', payload: { model: 'gpt-fixture', effort: 'high' } }),
     tokenCount(now, 50_000, { primary: { used_percent: 42, window_minutes: 300, resets_at: reset } }),
     JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'Review usage for reader@example.test' } }),
   ].join('\n'));

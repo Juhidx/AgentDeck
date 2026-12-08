@@ -44,7 +44,7 @@ function parseContext(raw: unknown): CodexContextSnapshot | undefined {
   if (!Array.isArray(value?.conversations)) return;
   const conversations = value.conversations.slice(0, 10).flatMap(entry => {
     const row = object(entry);
-    const reading = row && codexConversationContext(row.sessionId, row.observedAt, row.usedTokens, row.capacityTokens);
+    const reading = row && codexConversationContext(row.sessionId, row.observedAt, row.usedTokens, row.capacityTokens, row);
     return reading ? [reading] : [];
   });
   const active = conversations[0];

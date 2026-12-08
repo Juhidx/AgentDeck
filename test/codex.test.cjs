@@ -122,10 +122,14 @@ test('a reset deadline invalidates a freshly cached pre-reset reading', async t 
   await assert.rejects(readdir(ambient), { code: 'ENOENT' });
 });
 
-function contextEvent(timestamp, used, capacity = 200_000) {
-  return JSON.stringify({ timestamp, type: 'event_msg', payload: { type: 'token_count', info: {
+function contextEvent(timestamp, used, capacity = 200_000, turnId) {
+  return JSON.stringify({ timestamp, type: 'event_msg', payload: { type: 'token_count', turn_id: turnId, info: {
     last_token_usage: { total_tokens: used }, total_token_usage: { total_tokens: 9_000_000 }, model_context_window: capacity,
   } } });
+}
+
+function turnContext(timestamp, turnId, model, effort) {
+  return JSON.stringify({ timestamp, type: 'turn_context', payload: { turn_id: turnId, model, effort } });
 }
 
 test('reads Codex context separately from quotas and caps recent conversations at ten', async t => {
@@ -154,8 +158,10 @@ test('standalone quota refresh preserves context-only readings in the shared cac
   const time = '2026-11-30T09:00:00Z';
   const rollout = await writeRollout(home, '2026-11-30T09-00-00-session-context', [
     '{"type":"response_item","payload":{"role":"user","content":"private fixture text"}}',
-    contextEvent(time, 50_000),
+    turnContext('2026-11-30T08:59:59Z', 'reading-turn', 'gpt-fixture', 'xhigh'),
+    contextEvent(time, 50_000, 200_000, 'reading-turn'),
     JSON.stringify({ type: 'response_item', payload: { type: 'function_call_output', output: 'x'.repeat(300 * 1024) } }),
+    turnContext('2026-11-30T09:00:02Z', 'later-turn', 'later-model', 'low'),
   ]);
   const env = fixtureEnvironment(home, { AGENTDECK_HOME: join(home, 'agentdeck'), CODEX_HOME: home });
   const cli = resolve(__dirname, '../dist/runtime/cli.js');
@@ -164,9 +170,33 @@ test('standalone quota refresh preserves context-only readings in the shared cac
   assert.equal(snapshot.status, 'available');
   assert.deepEqual(snapshot.windows, []);
   assert.equal(snapshot.context.active.usedPercent, 25);
-  assert.doesNotMatch(first, /private fixture|rollout-2026/);
+  assert.equal(snapshot.context.active.model, 'gpt-fixture');
+  assert.equal(snapshot.context.active.reasoningEffort, 'xhigh');
+  assert.doesNotMatch(first, /private fixture|rollout-2026|later-model/);
   await rm(rollout);
   assert.deepEqual(JSON.parse(execFileSync(process.execPath, [cli, 'quotas'], { env, encoding: 'utf8' })), snapshot);
+});
+
+test('Codex context metadata stays within its turn and omits unsafe model values', async t => {
+  const home = await temporaryHome(t);
+  const time = '2026-11-30T09:00:00Z';
+  const count = contextEvent(time, 50_000);
+  const previous = turnContext('2026-11-30T08:59:58Z', 'previous', 'previous-model', 'low');
+  const start = JSON.stringify({ type: 'event_msg', payload: { type: 'task_started', turn_id: 'current' } });
+  const rollout = await writeRollout(home, '2026-11-30T09-00-00-turn-fixture', [previous, start, count]);
+  const active = async () => (await readCodexQuotas(home)).context.active;
+  assert.equal((await active()).model, undefined);
+  await writeFile(rollout, [previous, contextEvent(time, 50_000, 200_000, 'current')].join('\n'));
+  assert.equal((await active()).model, undefined);
+  await writeFile(rollout, [
+    previous, start, turnContext('2026-11-30T08:59:59Z', 'current', 'gpt-oss:20b', 'minimal'), count,
+  ].join('\n'));
+  assert.equal((await active()).model, 'gpt-oss:20b');
+  assert.equal((await active()).reasoningEffort, 'minimal');
+  await writeFile(rollout, [turnContext('2026-11-30T08:59:59Z', 'current', 'owner@example.test', 'invalid'), count].join('\n'));
+  const reading = await active();
+  assert.equal(reading.model, undefined);
+  assert.equal(reading.reasoningEffort, undefined);
 });
 
 test('selects the latest valid quota event and normalizes both reset formats', async t => {

@@ -64,7 +64,12 @@ export type CodexQuotaSnapshot =
     context?: CodexContextSnapshot; resetGrants?: UsageResetGrant[] }
   | { provider: 'codex'; status: 'no-data' | 'unreadable' | 'unavailable' | 'auth-required' };
 
-export interface CodexConversationContext {
+export interface ContextModelDetails {
+  model?: string;
+  reasoningEffort?: string;
+}
+
+export interface CodexConversationContext extends ContextModelDetails {
   sessionId: string;
   observedAt: string;
   usedTokens: number;
@@ -77,14 +82,12 @@ export interface CodexContextSnapshot {
   conversations: CodexConversationContext[];
 }
 
-export interface ClaudeContextReading {
+export interface ClaudeContextReading extends ContextModelDetails {
   sessionId?: string;
   observedAt?: string;
   usedPercent: number;
   capacityTokens: number | null;
   usedTokens?: number;
-  model?: string;
-  reasoningEffort?: string;
 }
 
 export type ClaudeQuotaSnapshot =
