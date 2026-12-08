@@ -245,7 +245,7 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
     case 'quotas:update':
       savedQuotaCards = message.cards;
       renderSavedQuotas(savedQuotaCards);
-      if (message.targeted) break;
+      if (message.targeted || !message.updatedAt) break;
       accountPanel.refreshFinished(refresh.disabled);
       refresh.disabled = false;
       refreshFeedback.textContent = '';

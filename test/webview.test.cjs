@@ -126,6 +126,10 @@ test('provider and account refresh feedback is independent of Refresh All', asyn
   assert.deepEqual(requests.slice(-3), [
     { type: 'quotas:refresh' }, { type: 'quotas:refresh', ...provider }, { type: 'quotas:refresh', ...account },
   ]);
+  send({ type: 'quotas:update', cards: [{ ...cards[0], accountLabel: 'Updated Work' }] });
+  assert.match(document.querySelector('[data-focus-id="quota:codex:acct_work"]').textContent, /Updated Work/);
+  assert.equal(document.getElementById('quota-updated').dateTime, observedAt);
+  assert.equal(document.getElementById('refresh').disabled, true);
   send({ ...update, targeted: true });
   assert.equal(document.activeElement, accountButton);
   assert.equal(document.getElementById('refresh').disabled, true);

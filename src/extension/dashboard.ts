@@ -19,6 +19,15 @@ interface CardRefresh {
   reply(error?: string, code?: string): void;
 }
 
+interface SavedQuotaReading {
+  card: AccountQuotaCardSnapshot;
+  history: readonly QuotaSample[];
+}
+
+function projectSavedQuota({ card, history }: SavedQuotaReading, now: number): SavedQuotasUpdate['cards'][number] {
+  return { ...card, pace: projectQuotaPace(card, history, now) };
+}
+
 export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable {
   private readonly refreshRequested = new vscode.EventEmitter<CardRefresh | undefined>();
   readonly onRefresh = this.refreshRequested.event;
@@ -300,15 +309,29 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     }
   }
 
-  updateSavedAccounts(readings: { card: AccountQuotaCardSnapshot; history: readonly QuotaSample[] }[], target?: QuotaRefreshTarget): void {
+  updateProviderSavedAccounts(provider: QuotaRefreshTarget['provider'], readings: SavedQuotaReading[]): void {
+    const previous = this.savedQuotas;
+    if (!readings.length && !previous?.cards.some(card => card.provider === provider)) return;
+    const now = Date.now();
+    const cards = [
+      ...(previous?.cards.filter(card => card.provider !== provider) ?? []),
+      ...readings.map(reading => projectSavedQuota(reading, now)),
+    ];
+    const progress: SavedQuotasUpdate = { type: 'quotas:update', cards };
+    this.savedQuotas = { ...previous, ...progress };
+    this.post(progress);
+  }
+
+  updateSavedAccounts(readings: SavedQuotaReading[], target?: QuotaRefreshTarget): void {
     const now = Date.now();
     const previousCards = new Map(this.savedQuotas?.cards.map(card => [quotaRefreshKey(card), card]));
-    const cards = readings.map(({ card, history }) => {
+    const cards = readings.map(reading => {
+      const { card } = reading;
       if (target && (target.provider !== card.provider || (target.accountId && target.accountId !== card.accountId))) {
         const previous = previousCards.get(quotaRefreshKey(card));
         if (previous) return previous;
       }
-      return { ...card, pace: projectQuotaPace(card, history, now) };
+      return projectSavedQuota(reading, now);
     });
     this.savedQuotas = { type: 'quotas:update', cards,
       updatedAt: (target && this.savedQuotas?.updatedAt) || new Date(now).toISOString() };

@@ -62,6 +62,7 @@ async function verifySavedQuotas(extension, companion, api, messages) {
   const trace = [];
   const accounts = [];
   const latestSavedQuotas = () => messages.findLast(message => message.type === 'quotas:update');
+  let claudeResponse;
   await mkdir(process.env.CLAUDE_CONFIG_DIR, { recursive: true });
   global.fetch = async (url, options) => {
     const fixture = fixtures.get(options?.headers?.Authorization);
@@ -77,6 +78,7 @@ async function verifySavedQuotas(extension, companion, api, messages) {
         secondary_window: { used_percent: weeklyUsed, limit_window_seconds: 604_800, reset_at: reset / 1000 },
       } });
     }
+    await claudeResponse;
     return Response.json({
       five_hour: { utilization: fixture.percent, resets_at: reset },
       seven_day: { utilization: weeklyUsed, resets_at: reset },
@@ -102,8 +104,23 @@ async function verifySavedQuotas(extension, companion, api, messages) {
       assert.equal(findCard(cold, account).source, 'cached-inactive');
       assert.equal(findCard(cold, account).status, 'no-data');
     }
+    const beforeOptIn = messages.length;
+    const previousClaudeCards = latestSavedQuotas().cards.filter(card => card.provider === 'claude');
+    let releaseClaude;
+    claudeResponse = new Promise(resolve => { releaseClaude = resolve; });
     await claude.update('fetchUsageLimits', true, target);
-    const cards = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    const refresh = vscode.commands.executeCommand('agentDeck.refreshAll');
+    let cards;
+    try {
+      await eventually(() => trace.some(([provider]) => provider === 'claude'));
+      const interim = await eventually(() => messages.slice(beforeOptIn).find(message => message.type === 'quotas:update' &&
+        !message.updatedAt && message.cards.filter(card => card.provider === 'codex').length === 2));
+      assert.deepEqual(interim.cards.filter(card => card.provider === 'claude'), previousClaudeCards);
+      assert.ok(!messages.slice(beforeOptIn).some(message => message.type === 'quotas:update' && message.updatedAt));
+    } finally {
+      releaseClaude();
+      cards = await refresh;
+    }
     const update = latestSavedQuotas();
     assert.equal(update?.type, 'quotas:update');
     assert.ok(Number.isFinite(Date.parse(update.updatedAt)));

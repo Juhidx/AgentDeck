@@ -165,7 +165,8 @@ export type AccountPanelMessage =
 export interface SavedQuotasUpdate {
   type: 'quotas:update';
   cards: (AccountQuotaCardSnapshot & { pace?: DashboardQuota['pace'] })[];
-  updatedAt: string;
+  // Provider results streamed during a full refresh omit the completion timestamp.
+  updatedAt?: string;
   targeted?: true;
 }
 

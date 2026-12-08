@@ -141,7 +141,8 @@ async function verifyCore(api, messages, root) {
     await eventually(() => {
       const unreadableProfile = messages.findIndex((message, index) => index >= first &&
         message.type === 'quotas:profile' && message.snapshot.provider === 'codex' && message.snapshot.status === 'unreadable');
-      return unreadableProfile >= 0 && messages.slice(unreadableProfile + 1).some(message => message.type === 'quotas:update');
+      return unreadableProfile >= 0 && messages.slice(unreadableProfile + 1)
+        .some(message => message.type === 'quotas:update' && message.updatedAt && !message.targeted);
     });
   } finally {
     process.env.CODEX_HOME = previous;

@@ -104,14 +104,18 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
   const runtimeSync = syncInstalledRuntime();
   const autoSwitch = new AutoSwitchCoordinator(vaults, mayChangeAccount,
     provider => { if (!disposed) output.appendLine(`${PROVIDER_CATALOG[provider].shortName} automatic account switch could not finish.`); });
+  const savedReadings = (cards: AccountQuotaCardSnapshot[], histories: Map<QuotaReading, readonly QuotaSample[]>) =>
+    Promise.all(cards.map(async card => {
+      const history = histories.get(card) ?? await registry.readAccountHistory(card);
+      histories.set(card, history);
+      return { card, history };
+    }));
   const publishQuotas = async (result: QuotaRefreshResult, histories: Map<QuotaReading, readonly QuotaSample[]>,
     target?: QuotaRefreshTarget, profile?: UsageQuotaSnapshot) => {
-    const readings = await Promise.all(result.accounts.map(async card =>
-      ({ card, history: histories.get(card) ?? await registry.readAccountHistory(card) })));
+    const readings = await savedReadings(result.accounts, histories);
     if (disposed) return;
     lastQuotas = result;
     lastHistories = histories;
-    for (const { card, history } of readings) lastHistories.set(card, history);
     if (profile) dashboard.update(profile, histories.get(profile));
     dashboard.updateSavedAccounts(readings, target);
     dashboard.updateRelayQuotas(result);
@@ -125,6 +129,10 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
       if (disposed) return;
       histories.set(snapshot, history);
       dashboard.update(snapshot, history);
+    }, async (provider, cards) => {
+      if (disposed) return;
+      const readings = await savedReadings(cards, histories);
+      if (!disposed) dashboard.updateProviderSavedAccounts(provider, readings);
     });
     const observed = await collectQuotas(force);
     const switched = await autoSwitch.evaluate(observed.accounts);

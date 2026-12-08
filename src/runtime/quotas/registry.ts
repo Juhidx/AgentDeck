@@ -30,9 +30,19 @@ export class QuotaCollectorRegistry {
     }
   }
 
-  async collectWithSavedAccounts(force: boolean, onProfile: (snapshot: UsageQuotaSnapshot, history: QuotaSample[]) => void): Promise<QuotaRefreshResult> {
+  async collectWithSavedAccounts(force: boolean, onProfile: (snapshot: UsageQuotaSnapshot, history: QuotaSample[]) => void,
+    onAccounts: (provider: QuotaProvider, accounts: AccountQuotaCardSnapshot[]) => Promise<void>): Promise<QuotaRefreshResult> {
     const providers = Object.keys(this.collectors).filter(provider => this.has(provider));
-    const results = await Promise.all(providers.map(provider => this.collectProvider(provider, force, onProfile)));
+    // Let each publisher finish before releasing the refresh queue, even when a sibling fails.
+    const settled = await Promise.allSettled(providers.map(async provider => {
+      const result = await this.collectProvider(provider, force, onProfile);
+      if (result.accounts && this.savedAccounts(provider)) await onAccounts(provider, result.accounts);
+      return result;
+    }));
+    const results = settled.map(result => {
+      if (result.status === 'rejected') throw result.reason;
+      return result.value;
+    });
     return {
       profiles: Object.fromEntries(results.map(({ snapshot }) => [snapshot.provider, snapshot])) as QuotaSnapshots,
       accounts: results.flatMap(result => result.accounts ?? []),
@@ -46,9 +56,14 @@ export class QuotaCollectorRegistry {
       this.onFailure(provider);
       return undefined;
     });
-    const { snapshot, history } = await this.collectProfile(provider, force, saved?.active);
-    onProfile(snapshot, history);
-    return { snapshot, accounts: collector ? await saved?.accounts : [] };
+    const profile = this.collectProfile(provider, force, saved?.active).then(reading => {
+      onProfile(reading.snapshot, reading.history);
+      return reading.snapshot;
+    });
+    const [snapshot, accounts] = await Promise.allSettled([profile, collector ? saved?.accounts : []]);
+    if (snapshot.status === 'rejected') throw snapshot.reason;
+    if (accounts.status === 'rejected') throw accounts.reason;
+    return { snapshot: snapshot.value, accounts: accounts.value };
   }
 
   async collectAll(force: boolean): Promise<QuotaSnapshots> {
