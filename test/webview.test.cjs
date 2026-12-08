@@ -281,6 +281,8 @@ test('quota cards render text safely and survive refresh and switch-button remov
   assert.equal(toggle.getAttribute('aria-expanded'), 'false');
   assert.equal(panel.querySelector('footer.quota-card-footer').parentElement.hidden, true);
   const preview = panel.querySelector('.saved-quota-preview .quota');
+  assert.equal(panel.querySelector('.quota-bar').hasAttribute('data-level'), false);
+  assert.equal(preview.querySelector('.quota-bar').hasAttribute('data-level'), false);
   assert.match(preview.title, /5 hours: 42% used · Resets in .+ · 20% of the window elapsed/);
   assert.doesNotMatch(preview.title, /%\/hr|At this pace/);
   const count = toggle.querySelector('.quota-reset-count');
@@ -312,6 +314,9 @@ test('quota cards render text safely and survive refresh and switch-button remov
   grants.open = true;
   const currentSwitch = panel.querySelector('.saved-quota-switch');
   currentSwitch.focus();
+  update({ windows: [{ ...quotaWindow, usedPercent: 65 }] });
+  assert.equal(panel.querySelector('.quota-bar').dataset.level, 'warning');
+  assert.equal(preview.querySelector('.quota-bar').dataset.level, 'warning');
   update({ planTier: 'Plus', windows: [{ ...quotaWindow, usedPercent: 97 }], pace: undefined });
   assert.match(panel.querySelector('.quota-label').textContent, /97% used · Critically low quota/);
   const quota = panel.querySelector('.quota');
@@ -336,6 +341,8 @@ test('quota cards render text safely and survive refresh and switch-button remov
   assert.equal(percentToggle.hasAttribute('aria-busy'), false);
   assert.match(panel.querySelector('.quota-label').textContent, /3% left · Critically low quota/);
   assert.equal(quota.querySelector('progress').value, 3);
+  assert.equal(quota.querySelector('.quota-bar').dataset.level, 'critical');
+  assert.equal(preview.querySelector('.quota-bar').dataset.level, 'critical');
   assert.equal(quota.querySelector('progress').getAttribute('aria-label'), `Codex ${card.accountLabel} 5 hours remaining`);
   assert.equal(preview.querySelector('progress').value, 3);
   assert.equal(document.activeElement, currentSwitch);

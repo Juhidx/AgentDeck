@@ -267,6 +267,24 @@ progress {
   display: block;
 }
 
+.quota-bar { height: 6px; }
+.saved-quota-preview .quota-bar { height: 4px; }
+
+@media (forced-colors: none) {
+  .quota-bar {
+    --quota-fill: var(--vscode-progressBar-background, #3b82f6);
+    appearance: none;
+    border: 0;
+    border-radius: 999px;
+    overflow: hidden;
+  }
+
+  .quota-bar[data-level="warning"] { --quota-fill: var(--vscode-editorWarning-foreground, #e09f3e); }
+  .quota-bar[data-level="critical"] { --quota-fill: var(--vscode-errorForeground, #f14c4c); }
+  .quota-bar::-webkit-progress-bar { background-color: var(--vscode-scrollbarSlider-background, transparent); }
+  .quota-bar::-webkit-progress-value { background-color: var(--quota-fill); border-radius: 999px; }
+}
+
 .quota-pace-tick {
   position: absolute;
   top: 50%;

@@ -181,6 +181,9 @@ function renderWindow(window: QuotaWindow, scope: string, pace: QuotaPace | unde
     const track = document.createElement('div');
     track.className = 'quota-track';
     const progress = document.createElement('progress');
+    progress.className = 'quota-bar';
+    if (window.usedPercent >= 90) progress.dataset.level = 'critical';
+    else if (window.usedPercent >= 65) progress.dataset.level = 'warning';
     progress.value = displayedQuotaPercent(window.usedPercent, percentMode);
     progress.max = 100;
     progress.setAttribute('aria-label', `${scope} ${name} ${percentMode === 'left' ? 'remaining' : 'usage'}`);
