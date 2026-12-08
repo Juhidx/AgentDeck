@@ -457,7 +457,7 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     if (placeholder) placeholder.textContent = quietLabel || 'Alerts';
     if (toggleOption) toggleOption.textContent = action;
     alertStripToggle.textContent = action;
-    alertStripToggle.disabled = alertQuickControl.disabled;
+    alertStripToggle.disabled = false;
     if (!alertStrip) return;
     const { desktopEnabled, sound, latest } = alertStrip;
     const soundStatus = sound ? 'Sound on' : 'Sound off';
@@ -475,7 +475,9 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
 
   function setAlertQuickPending(pending: boolean) {
     alertQuickControl.disabled = pending;
-    alertStripToggle.disabled = pending || !alertQuiet;
+    alertStripToggle.setAttribute('aria-disabled', String(pending));
+    if (pending) alertStripToggle.setAttribute('aria-busy', 'true');
+    else alertStripToggle.removeAttribute('aria-busy');
   }
 
   function requestAlertQuietChange(selection: string) {
