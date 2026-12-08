@@ -11,6 +11,7 @@ export class AlertSettingsForm {
   private readonly confirmed = new Map<string, FieldValue>();
   private readonly pending = new Map<string, { requestId: string; value: FieldValue }>();
   private readonly errors = new Map<string, string>();
+  private invalidField: string | undefined;
 
   constructor(private readonly post: PostMessage) {
     for (const field of this.fields.values()) field.disabled = true;
@@ -30,7 +31,8 @@ export class AlertSettingsForm {
       if (typeof value !== 'boolean' && typeof value !== 'number') continue;
       this.confirmed.set(name, value);
       field.disabled = false;
-      if (!this.pending.has(name)) this.setValue(field, value);
+      const editingNumber = field.type === 'number' && document.activeElement === field;
+      if (!this.pending.has(name) && !editingNumber) this.setValue(field, value);
     }
   }
 
@@ -44,6 +46,7 @@ export class AlertSettingsForm {
     field.removeAttribute('aria-busy');
     if (result.outcome === 'saved') {
       this.confirmed.set(name, value);
+      this.invalidField = undefined;
     } else {
       this.errors.set(name, feedbackText(result.feedback));
     }
@@ -63,10 +66,11 @@ export class AlertSettingsForm {
     const value = field.type === 'checkbox' ? field.checked : field.valueAsNumber;
     if (!field.validity.valid) {
       this.setValue(field, confirmed);
-      this.errors.set(name, 'Enter a whole number from 0 to 3600 seconds.');
+      this.invalidField = name;
       this.showFeedback();
       return;
     }
+    if (this.invalidField === name) this.invalidField = undefined;
     this.errors.delete(name);
     this.showFeedback();
     if (value === confirmed) return;
@@ -78,7 +82,8 @@ export class AlertSettingsForm {
   }
 
   private showFeedback(saved = false): void {
-    this.feedback.textContent = [...this.errors.values()].join(' ') || (saved ? 'Alert setting saved.' : '');
+    const validation = this.invalidField ? 'Enter a whole number from 0 to 3600 seconds.' : '';
+    this.feedback.textContent = [validation, ...this.errors.values()].filter(Boolean).join(' ') || (saved ? 'Alert setting saved.' : '');
   }
 
   private setValue(field: HTMLInputElement, value: FieldValue): void {

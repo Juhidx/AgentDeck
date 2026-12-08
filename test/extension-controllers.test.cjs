@@ -6,6 +6,8 @@ const { projectQuotaPace } = require('../dist/extension/quota-presentation');
 const { AccountVaultRegistry } = require('../dist/runtime/accounts/registry');
 const { updateAlertSettings } = require('../dist/runtime/alerts/store');
 const { hasFocusedEditor } = require('../dist/runtime/focus');
+const { defaultHookRegistry } = require('../dist/runtime/hooks/registry');
+const { launcherPath } = require('../dist/runtime/install');
 const { eventually, fixtureEnvironment, tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
 const { EventEmitter, loadExtensionModule, webviewFixture } = require('./helpers/vscode.cjs');
 
@@ -28,11 +30,11 @@ test('diagnostics report known extension conflicts and registrations without exp
     getExtension: id => id === 'local.snitch' ? { isActive: true } : undefined,
     all: [
       { isActive: true, packageJSON: { name: 'Claude-Code-Usage', publisher: 'GrowthJack' } },
-      { isActive: false, packageJSON: { name: 'codex-accounts-manager' } },
+      { isActive: false, packageJSON: { name: 'codex-accounts-manager', publisher: 'undefined_publisher' } },
       { isActive: true, packageJSON: { name: 'notifier', publisher: 'unrelated' } },
     ],
   };
-  const { collectDiagnostics } = loadExtensionModule(t, 'diagnostics', { extensions: catalog });
+  const { collectDiagnostics, collectHookCardStatuses } = loadExtensionModule(t, 'diagnostics', { extensions: catalog });
   const report = await collectDiagnostics({ list: () => [] },
     { antigravityEnabled: true, copilotEnabled: false, claudeUsageEnabled: false, fileQuotaEnabled: () => true }, undefined, '0.1.0', true);
   assert.equal(report.codex.accountsManager, 'enabled');
@@ -47,6 +49,23 @@ test('diagnostics report known extension conflicts and registrations without exp
   assert.equal(providers.get('cursor').quota, 'unsupported');
   assert.doesNotMatch(JSON.stringify(report), /launcher\.cjs|owner@|secret-command|private-server|config\.toml/);
   assert.equal(await readFile(claudeConfig, 'utf8'), mcp);
+
+  await Promise.all(['cursor', 'kimi'].map(async provider => {
+    const adapter = defaultHookRegistry.get(provider);
+    const config = adapter.configPath();
+    const { content } = adapter.planConfig({ snapshot: { content: null, mode: 0o600 }, mode: 'plan', replaceLegacy: false,
+      node: join(root, 'different-node', process.platform === 'win32' ? 'node.exe' : 'node'), launcher: launcherPath() });
+    await mkdir(env[provider === 'cursor' ? 'CURSOR_HOME' : 'KIMI_CODE_HOME'], { recursive: true });
+    await writeFile(config, content);
+  }));
+  const unavailable = { cursor: 'runtime-unavailable', kimi: 'runtime-unavailable' };
+  assert.deepEqual(await collectHookCardStatuses(), unavailable);
+  const runtime = join(env.AGENTDECK_HOME, 'runtime');
+  await mkdir(runtime, { recursive: true });
+  const pointer = join(runtime, 'current.json');
+  await writeFile(pointer, '{invalid');
+  assert.deepEqual(await collectHookCardStatuses(), unavailable);
+  assert.equal(await readFile(pointer, 'utf8'), '{invalid');
 });
 
 test('Relay logs open a bounded read-only preview and release its contents', async t => {
@@ -303,6 +322,30 @@ test('Quota Nexus settings import retries incomplete writes and preserves explic
   assert.equal(saved.has('statusBar.show'), false);
 });
 
+test('Quota Nexus history import retries operational failures and records permanently unreadable source once', async t => {
+  const root = await tempDirectory(t, 'AgentDeck import marker ');
+  const { importQuotaNexusHistory } = loadExtensionModule(t, 'quota-nexus-import', { env: { appRoot: root } });
+  const source = require('../dist/runtime/quota-nexus-state');
+  const operationalError = new Error('Fixture temporary failure');
+  const readHistory = t.mock.method(source, 'readQuotaNexusHistory', async () => { throw operationalError; });
+  const marker = new Map([['agentDeck.quotaNexusSettingsImported', true]]);
+  const context = {
+    globalState: { get: key => marker.get(key), update: async (key, value) => marker.set(key, value) },
+    globalStorageUri: { scheme: 'file', with: () => ({ fsPath: join(root, 'AgentDeck scratch') }) },
+  };
+  const messages = [];
+  const report = message => messages.push(message);
+  await assert.rejects(importQuotaNexusHistory(context, report), operationalError);
+  assert.equal(marker.has('agentDeck.quotaNexusImported'), false);
+
+  readHistory.mock.mockImplementation(async () => { throw new source.UnreadableQuotaNexusSource('Quota Nexus state is invalid.'); });
+  await importQuotaNexusHistory(context, report);
+  await importQuotaNexusHistory(context, report);
+  assert.equal(marker.get('agentDeck.quotaNexusImported'), true);
+  assert.equal(readHistory.mock.callCount(), 2);
+  assert.deepEqual(messages, ['Quota Nexus history import skipped. Quota Nexus state is invalid.']);
+});
+
 test('status bar favors live saved readings and excludes expired and cached quota from the active summary', t => {
   class MarkdownString {
     value = '';
@@ -354,9 +397,9 @@ test('status bar favors live saved readings and excludes expired and cached quot
     accounts: [
       { provider: 'codex', accountLabel: 'Work', isActive: true, status: 'available', source: 'oauth-api',
         windows: [window(62, now - 1)], observedAt: iso(now) },
-      { provider: 'codex', accountId: 'personal', accountLabel: '[Sign in](command:agentDeck.uninstall)\n# injected heading',
+      { provider: 'codex', accountId: 'personal', accountLabel: '[Sign in](command:agentDeck.uninstall)\n|\u202E# injected heading',
         isActive: false, status: 'available', source: 'cached-inactive',
-        windows: [window(100, now + 60_000)], observedAt: iso(now) },
+        windows: [window(100, now + 60_000)], observedAt: 'invalid' },
     ],
   }, histories);
   assert.equal(item.text, '$(dashboard) Codex reset due · Copilot 40% used');
@@ -376,7 +419,8 @@ test('status bar favors live saved readings and excludes expired and cached quot
   assert.ok(item.tooltip.value.includes('| 5-hour | — | Reset due |'));
   assert.ok(item.tooltip.text.includes('Codex local profile'));
   assert.ok(item.tooltip.value.includes('| 5-hour | `[########--]` 80% used'));
-  assert.ok(item.tooltip.text.includes('○ Codex ([Sign in](command:agentDeck.uninstall) # injected heading)'));
+  assert.ok(item.tooltip.text.includes('○ Codex ([Sign in](command:agentDeck.uninstall) | # injected heading)'));
+  assert.doesNotMatch(item.tooltip.value, /\u202e|Invalid Date/u);
   assert.ok(item.tooltip.text.some(text => text.includes('· Cached')));
   assert.ok(item.tooltip.text.some(text => text.includes('100% used (0% left) · Limit reached')));
   const resetLabel = `Resets in 1m (${new Date(now + 60_000).toLocaleString()})`;

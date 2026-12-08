@@ -157,6 +157,7 @@ export class RelayPanel {
       if (adapter.state !== 'unavailable') pill.title = adapter.supportsWrite ? 'Read and staged write' : 'Read only';
       return pill;
     }));
+    if (!advisories.length && this.advisory.contains(document.activeElement)) element('tab-relay', HTMLButtonElement).focus();
     patch(this.advisoryList, advisories.map((entry, index) => {
       const row = keyed(document.createElement('li'), String(index));
       row.dataset.level = entry.level;
@@ -280,6 +281,7 @@ function isActive(status: RelayJobStatus): boolean {
 
 function appendDuration(list: HTMLDListElement, label: string, since: string, end: number, live: boolean): void {
   const start = Date.parse(since);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return;
   const time = document.createElement('time');
   if (live) time.dataset.relaySince = String(start);
   updateDuration(time, end - start);
@@ -295,9 +297,11 @@ function updateDuration(time: HTMLTimeElement, milliseconds: number): void {
 }
 
 function appendTime(list: HTMLDListElement, label: string, timestamp: string) {
+  const parsed = Date.parse(timestamp);
+  if (!Number.isFinite(parsed)) return;
   const time = document.createElement('time');
   time.dateTime = timestamp;
-  time.textContent = new Date(timestamp).toLocaleString();
+  time.textContent = new Date(parsed).toLocaleString();
   appendDetail(list, label, time);
 }
 

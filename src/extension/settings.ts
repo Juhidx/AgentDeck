@@ -60,9 +60,10 @@ export class ExtensionSettingsService implements vscode.Disposable {
   get chatTitles(): ChatTitleSettings {
     const live = this.workspace.getConfiguration('agentDeck.live');
     const privacy = this.workspace.getConfiguration('agentDeck.privacy');
+    const maskEmails = privacy.inspect<unknown>('maskEmails')?.globalValue;
     return {
       enabled: live.get('showChatTitles', true),
-      maskEmails: privacy.inspect<boolean>('maskEmails')?.globalValue ?? live.get('maskChatTitleEmails', true),
+      maskEmails: typeof maskEmails === 'boolean' ? maskEmails : live.get('maskChatTitleEmails', true),
     };
   }
 
@@ -108,7 +109,8 @@ export class ExtensionSettingsService implements vscode.Disposable {
   }
 
   get antigravityDataDirectory(): string | undefined {
-    return this.workspace.getConfiguration('agentDeck.antigravity').get('dataDirectory', '').trim() || undefined;
+    const directory = this.workspace.getConfiguration('agentDeck.antigravity').get<unknown>('dataDirectory');
+    return typeof directory === 'string' ? directory.trim() || undefined : undefined;
   }
 
   get codexResetGrantsEnabled(): boolean {

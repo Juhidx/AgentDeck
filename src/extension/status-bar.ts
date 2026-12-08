@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { safeAccountLabel } from '../runtime/private-text';
 import { activeAlertSnooze } from '../shared/alerts';
 import { PROVIDER_CATALOG } from '../shared/providers';
 import { activeQuotaAccount, contextModelLabel, contextTokenDetails, displayedQuotaPercent, localQuotaWindows,
@@ -11,6 +12,7 @@ import type { StatusBarSettings } from './settings';
 type StatusItem = Pick<vscode.StatusBarItem, 'name' | 'text' | 'command' | 'tooltip' | 'show' | 'hide' | 'dispose'>;
 type QuotaReadingWithWindows = Extract<UsageQuotaSnapshot, { status: 'available' }> | AccountQuotaCardSnapshot;
 type StatusQuotaReadings = Omit<QuotaRefreshResult, 'profiles'> & { profiles: Partial<QuotaRefreshResult['profiles']> };
+const markdownTableEntities = new Map([['|', '&#124;'], ['<', '&lt;'], ['>', '&gt;']]);
 
 export class StatusBarController implements vscode.Disposable {
   private result: StatusQuotaReadings = { profiles: {}, accounts: [] };
@@ -96,7 +98,7 @@ export class StatusBarController implements vscode.Disposable {
     for (const card of providers.flatMap(({ id }) => accounts.filter(card => card.provider === id))) {
       const marker = card.isActive ? '●' : '○';
       const plan = card.planTier ? ` · ${card.planTier}` : '';
-      const label = `${marker} ${PROVIDER_CATALOG[card.provider].shortName} (${card.accountLabel})${plan}`;
+      const label = `${marker} ${PROVIDER_CATALOG[card.provider].shortName} (${safeAccountLabel(card.accountLabel) ?? 'Saved account'})${plan}`;
       this.appendReading(tooltip, label, card, now);
     }
     const direction = format === 'minimal' && labels.length ? `${percentMode === 'used' ? '↑' : '↓'} ` : '';
@@ -123,11 +125,11 @@ export class StatusBarController implements vscode.Disposable {
 
   private appendReading(tooltip: vscode.MarkdownString, label: string, reading: QuotaReadingWithWindows, now: number,
     windows: readonly QuotaWindow[] = reading.windows): void {
-    const { observedAt } = reading;
-    const received = observedAt ? ` · Last received ${new Date(observedAt).toLocaleString()}` : '';
+    const observed = Date.parse(reading.observedAt ?? '');
+    const received = Number.isFinite(observed) ? ` · Last received ${new Date(observed).toLocaleString()}` : '';
     const cached = 'accountId' in reading && reading.source === 'cached-inactive';
     tooltip.appendMarkdown('**').appendText(label.replace(/\s+/g, ' ')).appendMarkdown('**');
-    tooltip.appendText(`${cached && observedAt ? ' · Cached' : ''}${received}`).appendMarkdown('\n\n');
+    tooltip.appendText(`${cached ? ' · Cached' : ''}${received}`).appendMarkdown('\n\n');
     if (!windows.length) {
       tooltip.appendMarkdown('Quota unavailable\n\n');
       return;
@@ -139,10 +141,16 @@ export class StatusBarController implements vscode.Disposable {
     tooltip.appendMarkdown('| Window | Quota | Reset |\n| :--- | :--- | :--- |\n');
     for (const window of windows) {
       const { name, bar, usage, reset } = quotaWindowDetails(window, now, this.settings.percentMode);
-      tooltip.appendMarkdown('| ').appendText(name).appendMarkdown(' | ');
-      if (bar) tooltip.appendMarkdown(`\`${bar}\` `).appendText(usage);
-      else tooltip.appendMarkdown('—');
-      tooltip.appendMarkdown(' | ').appendText(reset || (resetDate ? `Reset date ${resetDate}` : '—')).appendMarkdown(' |\n');
+      tooltip.appendMarkdown('| ');
+      appendTableText(tooltip, name);
+      tooltip.appendMarkdown(' | ');
+      if (bar) {
+        tooltip.appendMarkdown(`\`${bar}\` `);
+        appendTableText(tooltip, usage);
+      } else tooltip.appendMarkdown('—');
+      tooltip.appendMarkdown(' | ');
+      appendTableText(tooltip, reset || (resetDate ? `Reset date ${resetDate}` : '—'));
+      tooltip.appendMarkdown(' |\n');
       const forecast = pace[quotaSeriesKey(window)];
       if (forecast?.forecast) forecasts.push(`${name} · ${quotaPaceDetails(forecast)}`);
     }
@@ -173,6 +181,14 @@ export class StatusBarController implements vscode.Disposable {
   dispose(): void {
     this.item.dispose();
     this.contextItem.dispose();
+  }
+}
+
+function appendTableText(tooltip: vscode.MarkdownString, text: string): void {
+  for (const part of text.split(/([|<>])/)) {
+    const entity = markdownTableEntities.get(part);
+    if (entity) tooltip.appendMarkdown(entity);
+    else if (part) tooltip.appendText(part);
   }
 }
 

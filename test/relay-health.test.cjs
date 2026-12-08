@@ -57,4 +57,14 @@ test('Relay advisories use active, fresh weekly windows and expire without a quo
   assert.deepEqual(relayHealthUpdate(adapters, quotas, now + 60_000).advisories, []);
   quotas.accounts[0].observedAt = iso(now - 31 * 60_000);
   assert.deepEqual(relayHealthUpdate(adapters, quotas, now).advisories.map(({ provider }) => provider), ['claude']);
+
+  quotas.profiles.codex = observation;
+  quotas.accounts[0].status = 'unavailable';
+  quotas.accounts.push({ ...observation, provider: 'claude', isActive: true, source: 'cached-inactive',
+    windows: [{ ...weekly, usedPercent: 99 }] });
+  const fallback = relayHealthUpdate(adapters, quotas, now);
+  assert.deepEqual(fallback.adapters.map(({ remainingPercent }) => remainingPercent), [10, 20, undefined]);
+  assert.deepEqual(fallback.advisories.map(({ provider, accountLabel, usedPercent }) => [provider, accountLabel, usedPercent]), [
+    ['codex', 'Local profile', 90], ['claude', 'Local profile', 80],
+  ]);
 });

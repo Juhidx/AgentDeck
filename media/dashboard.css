@@ -578,7 +578,7 @@ progress {
   }
 
   [role="tab"][aria-selected="true"] { border-bottom-color: Highlight; }
-  .filters button[aria-pressed="true"] { border-color: Highlight; }
+  .filters button[aria-pressed="true"], #mask-emails[aria-pressed="true"] { border-color: Highlight; }
   .saved-quota-card, .saved-quota-card[data-active], .worker-rail { border-color: CanvasText; }
   .provider-badge, .provider-badge[data-provider] { background-color: Canvas; color: CanvasText; outline-color: CanvasText; }
   .live-session-card:is([data-status="active"], [data-status="waiting"]) { border-inline-start-color: Highlight; }

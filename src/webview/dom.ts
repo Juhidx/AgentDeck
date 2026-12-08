@@ -25,6 +25,7 @@ export function createProviderBadge(provider: LiveProvider, label: string = PROV
 }
 
 export function durationLabel(milliseconds: number): string {
+  if (!Number.isFinite(milliseconds)) return 'Duration unavailable';
   const seconds = Math.max(0, Math.floor(milliseconds / 1000));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);

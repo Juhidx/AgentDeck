@@ -1,7 +1,8 @@
 import { join } from 'node:path';
 import type { QuotaProvider } from '../shared/providers';
 import { object, percentage } from '../shared/validation';
-import { errorCode, hash, readBoundedFile, writeAtomically } from './files';
+import { errorCode, hash, quarantineCorruptFile, readBoundedFile, writeAtomically } from './files';
+import { CorruptJsonStateError, decodeJsonState } from './json-state';
 import { withFileLock } from './locks';
 import { agentDeckHome } from './paths';
 
@@ -18,7 +19,7 @@ const providers = new Map<string, QuotaProvider>([
 ]);
 
 export async function mergeQuotaNexusHistory(source: unknown, profile: string, home = agentDeckHome()): Promise<void> {
-  if (source === undefined) return;
+  if (source === undefined || source === null) return;
   const history = object(source);
   if (!history) throw new Error('Quota Nexus history has an invalid format.');
   const incoming = Object.entries(history).flatMap(([key, points]): LegacySeries[] => {
@@ -53,14 +54,25 @@ async function readArchive(path: string): Promise<LegacySeries[]> {
     if (errorCode(error) !== 'ENOENT') throw error;
   });
   if (!file) return [];
-  const archive = object(JSON.parse(file.bytes.toString('utf8')));
-  if (archive?.schemaVersion !== 1 || !Array.isArray(archive.series)) throw new Error('The saved Quota Nexus archive is invalid.');
-  return archive.series.flatMap((entry: unknown): LegacySeries[] => {
+  try {
+    return decodeJsonState(file.bytes, parseArchive, 'The saved Quota Nexus archive is invalid.');
+  } catch (error) {
+    if (!(error instanceof CorruptJsonStateError)) throw error;
+    await quarantineCorruptFile(path, error.content);
+    return [];
+  }
+}
+
+function parseArchive(value: unknown): LegacySeries[] | undefined {
+  const archive = object(value);
+  if (archive?.schemaVersion !== 1 || !Array.isArray(archive.series)) return;
+  const series = archive.series.flatMap((entry: unknown): LegacySeries[] => {
     const series = object(entry);
     if (typeof series?.id !== 'string' || !/^[0-9a-f]{64}$/.test(series.id) || !Array.isArray(series.samples)) return [];
     const provider = [...providers.values()].find(value => value === series.provider);
     return provider ? [{ id: series.id, provider, samples: series.samples.flatMap((point: unknown) => parseSample(point, false)) }] : [];
   });
+  return series.length === archive.series.length ? series : undefined;
 }
 
 function parseSample(point: unknown, remaining: boolean): LegacySample[] {

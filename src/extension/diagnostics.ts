@@ -5,7 +5,7 @@ import { inspectCompanion } from '../runtime/install';
 import { isProvider, PROVIDER_CATALOG, type Provider } from '../shared/providers';
 import type { QuotaRefreshResult } from '../shared/quotas';
 import type { HookCardsUpdate, HookCardStatus } from '../shared/rpc';
-import { coexistingExtensions, codexAccountsManagerStatus } from './coexisting-extensions';
+import { codexAccountsManager, coexistingExtensions } from './coexisting-extensions';
 import type { ExtensionSettingsService } from './settings';
 
 type QuotaPreferences = Pick<ExtensionSettingsService, 'antigravityEnabled' | 'copilotEnabled' | 'claudeUsageEnabled' | 'fileQuotaEnabled'>;
@@ -25,8 +25,9 @@ export async function collectHookCardStatuses(): Promise<HookCardsUpdate['provid
 export async function collectDiagnostics(vaults: AccountVaultRegistry, preferences: QuotaPreferences,
   quotas: QuotaRefreshResult | undefined, extensionVersion: string, quotaNexusImported: boolean) {
   const extensions = coexistingExtensions();
+  const accountManagerState = extensions.find(extension => extension.id === codexAccountsManager)?.state ?? 'inactive';
   const [accounts, companion, providers] = await Promise.all([
-    accountDiagnostics({ vaults, codexAccountsManager: codexAccountsManagerStatus() }),
+    accountDiagnostics({ vaults, codexAccountsManager: accountManagerState }),
     inspectCompanion(),
     Promise.all(Object.keys(PROVIDER_CATALOG).filter(isProvider).map(async provider => ({
       provider,

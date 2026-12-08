@@ -92,6 +92,8 @@ test('local profile context and fallback windows stay separate from saved limits
   assert.match(savedToggle.textContent, /Cached/);
   update({ ...saved, source: 'cached-inactive', status: 'no-data', observedAt: undefined, windows: [] });
   assert.doesNotMatch(savedToggle.textContent, /Cached/);
+  assert.equal(document.querySelector('#claude-saved-quotas .saved-quota-preview > p.muted:only-child').textContent,
+    'No quota reading.');
   update({ ...saved, windows: [{ ...quotaWindow, resetsAt: observedAt }, weekly] });
   assert.doesNotMatch(savedToggle.textContent, /Cached/);
   assert.deepEqual(barLabels(profile), ['Claude Code 5 hours usage', 'Claude Code context usage']);
@@ -332,6 +334,10 @@ test('quota cards render text safely and survive refresh and switch-button remov
   assert.equal(toggle.querySelector('.quota-reset-count').hidden, true);
   assert.equal(panel.querySelector('.quota-pace-tick'), tick);
   assert.equal(tick.style.left, '30%');
+  send({ type: 'quotas:display', percentMode: 'left' });
+  assert.equal(tick.style.left, '70%');
+  send({ type: 'quotas:display', percentMode: 'used' });
+  assert.equal(tick.style.left, '30%');
   update({});
   assert.equal(panel.hasAttribute('data-active'), false);
   assert.equal(toggle.getAttribute('aria-expanded'), 'false');
@@ -507,7 +513,14 @@ test('conversation changes and sidebar filters persist through refresh while foc
   change(duration);
   assert.equal(duration.value, '0');
   assert.equal(requests.at(-1), priorRequest);
+  assert.match(alertFeedback.textContent, /Enter a whole number/);
+  sound.click();
+  send({ type: 'alerts:settingsResult', requestId: requests.at(-1).requestId, outcome: 'saved' });
+  assert.equal(alertFeedback.textContent, 'Alert setting saved.');
+  duration.focus();
   duration.value = '30';
+  send({ type: 'alerts:update', snapshot: { settings: { relayJob: false, sound: false, minimumDurationSeconds: 0 }, history: [] } });
+  assert.equal(duration.value, '30');
   change(duration);
   assert.deepEqual(requests.at(-1).patch, { minimumDurationSeconds: 30 });
   send({ type: 'alerts:settingsResult', requestId: requests.at(-1).requestId, outcome: 'saved' });

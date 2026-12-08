@@ -1,9 +1,10 @@
 const assert = require('node:assert/strict');
-const { readFile, readdir } = require('node:fs/promises');
+const { readFile, readdir, truncate, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
-const { readQuotaNexusHistory } = require('../dist/runtime/quota-nexus-state');
+const { readQuotaNexusHistory, UnreadableQuotaNexusSource } = require('../dist/runtime/quota-nexus-state');
 const { mergeQuotaNexusHistory } = require('../dist/runtime/quota-nexus-history');
+const files = require('../dist/runtime/files');
 const { tempDirectory } = require('./helpers/fixture.cjs');
 
 test('legacy history merges timestamps per series and keeps provider identity private', async t => {
@@ -24,6 +25,15 @@ test('legacy history merges timestamps per series and keeps provider identity pr
   ]);
   await mergeQuotaNexusHistory({ [key]: [[now + 60_000, 70], [now, 72]] }, 'fixture', home);
   assert.equal(await readFile(join(history, file), 'utf8'), bytes);
+
+  await mergeQuotaNexusHistory(null, 'fixture', home);
+  assert.equal(await readFile(join(history, file), 'utf8'), bytes);
+  await writeFile(join(history, file), '{invalid');
+  await mergeQuotaNexusHistory({ [key]: [[now, 73]] }, 'fixture', home);
+  const quarantine = (await readdir(history)).find(name => name.startsWith(`${file}.corrupt-`));
+  assert.ok(quarantine);
+  assert.equal(await readFile(join(history, quarantine), 'utf8'), '{invalid');
+  assert.deepEqual(JSON.parse(await readFile(join(history, file), 'utf8')).series[0].samples, [[now, 27]]);
 });
 
 test('history reader includes committed WAL data without changing VS Code storage', async t => {
@@ -45,7 +55,25 @@ test('history reader includes committed WAL data without changing VS Code storag
     assert.deepEqual(await Promise.all(paths.map(file => readFile(file))), original);
     assert.deepEqual(await readdir(scratch), []);
     assert.equal(await readQuotaNexusHistory(join(home, 'missing.vscdb'), home, scratch), undefined);
+
+    const readBoundedFile = files.readBoundedFile;
+    let attempts = 0;
+    const holdSnapshot = t.mock.method(files, 'readBoundedFile', async (file, options) => {
+      if (file === path && ++attempts === 1) throw Object.assign(new Error('Fixture lock'), { code: 'EBUSY' });
+      return readBoundedFile(file, options);
+    });
+    try {
+      assert.deepEqual(await readQuotaNexusHistory(path, home, scratch), history);
+      assert.equal(attempts, 2);
+    } finally {
+      holdSnapshot.mock.restore();
+    }
+    database.prepare('UPDATE ItemTable SET value = ? WHERE key = ?').run('{invalid', 'Quota-Nexus.Quota-Nexus');
+    await assert.rejects(readQuotaNexusHistory(path, home, scratch), UnreadableQuotaNexusSource);
+    assert.deepEqual(await readdir(scratch), []);
   } finally {
     database.close();
   }
+  await truncate(path, 64 * 1024 * 1024 + 1);
+  await assert.rejects(readQuotaNexusHistory(path, home, scratch), UnreadableQuotaNexusSource);
 });

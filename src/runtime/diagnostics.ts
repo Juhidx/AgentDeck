@@ -12,9 +12,9 @@ export async function inspectProviderRegistrations(provider: Provider) {
 export async function inspectProviderHooks(provider: Provider) {
   if (!PROVIDER_CATALOG[provider].hooks || !defaultHookRegistry.has(provider)) return { state: 'unsupported' as const };
   try {
-    const plan = await defaultHookMigrationService.configure(provider, 'plan');
-    const state = plan.changes.length || plan.notice ? 'needs-setup' as const : 'configured' as const;
-    return { state, legacy: [...new Set(plan.legacy.map(change => change.owner))] };
+    const { configured, legacy } = await defaultHookMigrationService.inspect(provider);
+    const state = configured ? 'configured' as const : 'needs-setup' as const;
+    return { state, legacy: [...new Set(legacy.map(change => change.owner))] };
   } catch {
     return { state: 'unreadable' as const };
   }

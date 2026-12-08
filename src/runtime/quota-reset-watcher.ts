@@ -99,7 +99,7 @@ export async function processDueQuotaResets(home = agentDeckHome(), now = Date.n
         ...(entry.accountId !== defaultQuotaAccount && { accountId: entry.accountId }),
         ...(entry.accountLabel && { accountLabel: entry.accountLabel }),
         ...(entry.pool && { pool: entry.pool }),
-      }, home);
+      }, home, now);
       // The alert's claim is atomic. A restarted watcher can resume a queued alert without repeating a sent one.
       if (alert.delivery === 'queued') await queueDesktopAlert(alert.id, home);
     });

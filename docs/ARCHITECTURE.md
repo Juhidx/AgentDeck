@@ -260,7 +260,7 @@ export interface LiveWorkerSummary {
   latestAction?: string;              // Compact preview for collapsed parent card strip
 }
 
-// src/shared/relay.ts — Shipped durable job summary & Milestone F planned extensions
+// src/shared/relay.ts — Durable job summary, adapter health, and quota advisories
 // Canonical shipped definitions live in src/shared/relay.ts (`RelayJobStatus`,
 // `RelayQuiescence`, `RelayStageSummary`, `DurableJobSummary`, `RelayModelOverrides`).
 // Note: `DurableJobSummary` uses `stageId` (not `workspaceJobId`) and intentionally
@@ -373,7 +373,7 @@ export interface AdviceRecommendation {
 | :--- | :--- | :--- |
 | `extension.ts` | `[EXTEND]` | VSIX-first-run standalone Node bootstrap + runtime sync; single window-scoped refresh loop (`pauseWhenUnfocused`); legacy/coexisting extension detection via `vscode.extensions.getExtension(...)` for `kamalpulaparthi.notifier`, `quota-nexus.quota-nexus`, `local.snitch`, `wannanbigpig.codex-accounts-manager`, and `growthjack.claude-code-usage` (flagging duplicate log scanning & Claude OAuth token write-back conflicts); one-shot non-destructive `quotaNexus.*` import (guarded by migration marker in `globalState`); unified Status Bar (`agentDeck.quotas`) with neutral background and scoped `MarkdownString.isTrusted = { enabledCommands: [...] }` (including `agentDeck.openAnalytics`) + optional 2nd `agentDeck.contextWindow` status bar item. `agentDeck.refresh` returns `CodexQuotaSnapshot`. `agentDeck.refreshAll` returns the provider and account cards. |
 | `dashboard.ts`, `activity.ts` | `[EXTEND]` | Adopt `src/shared/rpc.ts`, flush cached/in-memory state immediately (never blocking mount on remote OAuth or deep analytics), watch `events/.seq` token + `~/.fleet`, keep `titles` cache strictly in-memory, and forward `ui:openAnalytics` cleanly to `AnalyticsPanel` in Milestone H. |
-| `quota-nexus-import.ts` | `[DONE]` | Import compatible user settings before the first quota fetch, preserving explicit AgentDeck globals. Delegate read-only history migration to the runtime and set `agentDeck.quotaNexusImported` after both phases succeed. |
+| `quota-nexus-import.ts` | `[DONE]` | Import compatible user settings before the first quota fetch, preserving explicit AgentDeck globals. Delegate read-only history migration to the runtime. Set `agentDeck.quotaNexusImported` after the settings phase succeeds and the history phase completes or skips permanently unreadable source data. |
 | `analytics-panel.ts`, `conversation-viewer.ts` | `[NEW]` | Singleton full-width VS Code Editor `WebviewPanel` (`"AgentDeck: Usage Analytics"`, `retainContextWhenHidden: false`, `WebviewPanelSerializer`, visibility-aware refresh pause, deterministic worker/memory disposal on `onDidDispose`), plus a separate **`enableScripts: false`** `ConversationViewer` panel for opt-in read-only transcript inspection (10-round cap, secret-redacted). |
 | `src/webview/*` → `media/modules/`, `media/analytics/*` | `[EXTEND]` / `[NEW]` | Strict TypeScript ES modules (`tsconfig.webview.json`) compiling into `media/modules/` for the simple Option B sidebar (plus `media/analytics/*` in Milestone H for the Deep Usage Explorer) with CSSOM-only style patching, semantic `--vscode-*` tokens, strict CSP (`default-src 'none'`, zero inline scripts/handlers), and full ARIA/keyboard support. |
 

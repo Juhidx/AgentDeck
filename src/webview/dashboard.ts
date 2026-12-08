@@ -193,7 +193,8 @@ function renderWindow(window: QuotaWindow, scope: string, pace: QuotaPace | unde
     if (pace) {
       const tick = document.createElement('span');
       tick.className = 'quota-pace-tick';
-      tick.style.left = `${pace.elapsedPercent}%`;
+      const tickPercent = percentMode === 'left' ? 100 - pace.elapsedPercent : pace.elapsedPercent;
+      tick.style.left = `${tickPercent}%`;
       tick.setAttribute('aria-hidden', 'true');
       track.append(tick);
     }
@@ -542,7 +543,7 @@ function renderSavedQuota(card: SavedQuotaCard) {
     if (card.status === 'unreadable' || card.status === 'unavailable') {
       details.append(quotaRecoveryButton('Diagnostics', 'ui:showDiagnostics', accountKey));
     }
-    preview.append(message);
+    preview.append(note.cloneNode(true));
   }
 
   const grantDetails = renderResetGrants(`grants:${accountKey}`, grants);

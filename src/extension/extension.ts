@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { AntigravityAccountVault } from '../runtime/accounts/antigravity';
 import { AutoSwitchCoordinator, publishAutoSwitchAlert } from '../runtime/accounts/auto-switch';
 import { createAccountVaultRegistry } from '../runtime/accounts/registry';
-import { RuntimeError } from '../runtime/files';
+import { errorCodeSuffix, RuntimeError } from '../runtime/files';
 import { syncInstalledRuntime } from '../runtime/install';
 import { antigravityHomes, antigravityTranscriptHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
@@ -68,10 +68,15 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
   let diagnosticsOutput: vscode.OutputChannel | undefined;
   let settingsImportFinished = false;
   const importSettings = importQuotaNexusSettings(context.globalState);
-  const settingsImport = importSettings.catch(() => undefined)
+  const reportImport = (message: string) => { if (!disposed) output.appendLine(message); };
+  const settingsImport = importSettings.catch((error: unknown) => {
+    reportImport(`Quota Nexus settings import failed${errorCodeSuffix(error)}. AgentDeck will retry on the next launch.`);
+  })
     .finally(() => { settingsImportFinished = true; });
-  const historyImport = importSettings.then(() => disposed ? undefined : importQuotaNexusHistory(context));
-  void historyImport.catch(() => undefined);
+  const historyImport = settingsImport.then(() => disposed ? undefined : importQuotaNexusHistory(context, reportImport));
+  void historyImport.catch((error: unknown) => {
+    reportImport(`Quota Nexus history import failed${errorCodeSuffix(error)}. AgentDeck will retry on the next launch.`);
+  });
   const accountUi: { manager?: AccountManager } = {};
   const mayChangeAccount = (provider: FileAccountProvider) =>
     !disposed && settings.fileQuotaEnabled(provider) && accountUi.manager?.isBusy() === false && !autoSwitchBlock(provider);

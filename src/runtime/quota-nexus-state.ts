@@ -1,7 +1,9 @@
 import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { fileStamp, readBoundedFile } from './files';
+import { setTimeout as delay } from 'node:timers/promises';
+import { recursiveCleanup } from './artifact-cleanup';
+import { errorCode, FileReplacedError, fileStamp, readBoundedFile, RuntimeError } from './files';
 import { object } from '../shared/validation';
 
 const extensionId = 'quota-nexus.quota-nexus';
@@ -27,15 +29,27 @@ interface EditorSqlite {
   };
 }
 
+export class UnreadableQuotaNexusSource extends RuntimeError {}
+
 export async function readQuotaNexusHistory(database: string, editorRoot: string, scratchRoot: string): Promise<unknown> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await readHistorySnapshot(database, editorRoot, scratchRoot);
+    } catch (error) {
+      const code = errorCode(error);
+      if (attempt === 2 || !(error instanceof FileReplacedError || code === 'EBUSY' || code === 'SQLITE_BUSY')) throw error;
+      await delay(50 * (attempt + 1));
+    }
+  }
+}
+
+async function readHistorySnapshot(database: string, editorRoot: string, scratchRoot: string): Promise<unknown> {
   const wal = `${database}-wal`;
   const [stamp, walStamp] = await Promise.all([fileStamp(database), fileStamp(wal)]);
   if (!stamp) return;
-  const options = { maxBytes: storageLimit, whole: true, stable: true };
-  const [main, journal] = await Promise.all([readBoundedFile(database, options),
-    walStamp ? readBoundedFile(wal, options) : undefined]);
+  const [main, journal] = await Promise.all([readSourceFile(database), walStamp ? readSourceFile(wal) : undefined]);
   const [after, walAfter] = await Promise.all([fileStamp(database), fileStamp(wal)]);
-  if (stamp !== after || walStamp !== walAfter) throw new Error('Editor storage changed during migration.');
+  if (stamp !== after || walStamp !== walAfter) throw new FileReplacedError('Editor storage changed during migration.');
 
   // Open the copy so SQLite can rebuild its shared-memory index without touching the source profile.
   await mkdir(scratchRoot, { recursive: true, mode: 0o700 });
@@ -45,15 +59,46 @@ export async function readQuotaNexusHistory(database: string, editorRoot: string
     const snapshot = join(directory, 'state.vscdb');
     await writeFile(snapshot, main.bytes, { mode: 0o600 });
     if (journal) await writeFile(`${snapshot}-wal`, journal.bytes, { mode: 0o600 });
-    const row = await readMementoRow(snapshot, editorRoot);
+    const row = await readMementoRow(snapshot, editorRoot).catch((error: unknown) => {
+      const code = errorCode(error);
+      const sqliteCode = error instanceof Error && 'errcode' in error ? error.errcode : undefined;
+      if (code === 'SQLITE_CORRUPT' || code === 'SQLITE_NOTADB' || sqliteCode === 11 || sqliteCode === 26) {
+        throw new UnreadableQuotaNexusSource('Editor storage is invalid.');
+      }
+      if (sqliteCode === 5) throw new FileReplacedError('Editor storage is busy.');
+      throw error;
+    });
     if (!row) return;
     const value = object(row)?.value;
-    if (typeof value !== 'string') throw new Error('Quota Nexus state exceeds the size limit or is unreadable.');
-    const memento = object(JSON.parse(value));
-    if (!memento) throw new Error('Quota Nexus state is invalid.');
-    return memento[historyKey];
+    if (typeof value !== 'string') throw new UnreadableQuotaNexusSource('Quota Nexus state exceeds the size limit or is unreadable.');
+    let memento: Record<string, unknown> | undefined;
+    try {
+      memento = object(JSON.parse(value));
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+    const history = memento?.[historyKey];
+    if (!memento || (history !== null && history !== undefined && !object(history))) {
+      throw new UnreadableQuotaNexusSource('Quota Nexus state is invalid.');
+    }
+    return history;
   } finally {
-    await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+    await rm(directory, recursiveCleanup).catch(() => undefined);
+  }
+}
+
+async function readSourceFile(path: string) {
+  try {
+    return await readBoundedFile(path, { maxBytes: storageLimit, stable: true, validate: info => {
+      if (info.size > storageLimit) throw new UnreadableQuotaNexusSource('Editor storage exceeds the migration size limit.');
+    } });
+  } catch (error) {
+    const code = errorCode(error);
+    if (code === 'ENOENT') throw new FileReplacedError('Editor storage changed during migration.');
+    if (code === 'EACCES' || code === 'EISDIR' || (error instanceof RuntimeError && error.message === 'Expected a regular file.')) {
+      throw new UnreadableQuotaNexusSource('Editor storage is unreadable.');
+    }
+    throw error;
   }
 }
 

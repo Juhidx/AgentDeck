@@ -277,7 +277,7 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
       const end = terminalStatuses.has(row.status) ? Date.parse(row.last.occurredAt) : Date.now();
       const started = Date.parse(row.startedAt);
       const elapsed = textElement('time', durationLabel(end - started), 'worker-elapsed');
-      if (isWorking(row)) elapsed.dataset.runningSince = String(started);
+      if (isWorking(row) && Number.isFinite(started)) elapsed.dataset.runningSince = String(started);
       summary.append(elapsed, textElement('span', eventName(row.last), 'worker-action'));
     } else summary.append(sessionHeading(row, label, shortId));
     const badges = document.createElement('span');

@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { object } from '../shared/validation';
 
-const codexAccountsManager = 'wannanbigpig.codex-accounts-manager';
+export const codexAccountsManager = 'wannanbigpig.codex-accounts-manager';
 const knownExtensions = [
   { id: 'kamalpulaparthi.notifier', name: 'Notifier', warning: 'Agent completion and input alerts can arrive twice.' },
   { id: 'quota-nexus.quota-nexus', name: 'Quota Nexus', warning: 'Quota reads and low-quota alerts can run twice.' },
@@ -19,7 +19,8 @@ function extensionState(catalog: ExtensionCatalog, id: string): ExtensionState {
   const extension = exact ?? catalog.all.find(entry => {
     const manifest = object(entry.packageJSON);
     if (typeof manifest?.name !== 'string' || manifest.name.toLowerCase() !== name) return false;
-    return typeof manifest.publisher !== 'string' || manifest.publisher.toLowerCase() === publisher;
+    const installedPublisher = typeof manifest.publisher === 'string' ? manifest.publisher.trim().toLowerCase() : '';
+    return !installedPublisher || installedPublisher === 'undefined_publisher' || installedPublisher === publisher;
   });
   return extension?.isActive ? 'active' : extension ? 'enabled' : 'inactive';
 }

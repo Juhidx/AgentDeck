@@ -63,8 +63,8 @@ flowchart TD
 
 ### 3.1 Shipped Sidebar RPC Contract (`src/shared/rpc.ts`)
 The canonical shipped sidebar protocol lives in [`src/shared/rpc.ts`](../src/shared/rpc.ts). It uses a discriminated union with readiness gating, scoped inline feedback (`ui:feedback`), and incremental hydration:
-- **Extension → Webview:** `quotas:profile`, `quotas:update`, `quotas:contextTitles`, `live:update`, `live:titleSettings`, `alerts:update`, `alerts:settingsResult`, `accounts:busy`, `accounts:details` (including `{ status: 'unavailable', message, code? }`), `accounts:changed`, `accounts:readRejected`, `accounts:policySaved`, `relay:update` (`{ status: 'available', jobs: RelaySidebarJob[] } | { status: 'unavailable' }`), `relay:cancelResult`, `relay:recoverResult`, `relay:reviewResult`, `relay:applyResult`, `relay:abandonResult`, `relay:logsResult`, `ui:feedback`.
-- **Webview → Extension:** `ready`, `tab:select`, `quotas:refresh` (optionally scoped by `provider` and `accountId`), `quotas:selectConversation`, `copilot:signIn`, `live:dismissSession`, `live:clearTitles`, `alerts:patchSettings`, `accounts:read`, `accounts:action`, `accounts:patchPolicy`, `relay:cancel`, `relay:recover`, `relay:review`, `relay:apply`, `relay:abandon`, `relay:logs`.
+- **Extension → Webview:** `quotas:profile`, `quotas:update`, `quotas:contextTitles`, `live:update`, `live:clearTitles`, `alerts:update`, `alerts:settingsResult`, `accounts:busy`, `accounts:details` (including `{ status: 'unavailable', message, code? }`), `accounts:changed`, `accounts:readRejected`, `accounts:policySaved`, `relay:update` (`{ status: 'available', jobs: RelaySidebarJob[] } | { status: 'unavailable' }`), `relay:cancelResult`, `relay:recoverResult`, `relay:reviewResult`, `relay:applyResult`, `relay:abandonResult`, `relay:logsResult`, `ui:feedback`.
+- **Webview → Extension:** `ready`, `tab:select`, `quotas:refresh` (optionally scoped by `provider` and `accountId`), `copilot:signIn`, `live:dismissSession`, `live:titleSettings`, `alerts:patchSettings`, `accounts:read`, `accounts:action`, `accounts:patchPolicy`, `relay:cancel`, `relay:recover`, `relay:review`, `relay:apply`, `relay:abandon`, `relay:logs`.
 
 - **Alert controls** use `alerts:toggleSnooze` with either `minutes` for a timed snooze or `indefinite: true` to snooze until resumed. Both modes persist in `~/.agentdeck/alerts.json` and preserve the mute setting. With neither field, the action clears an active snooze or toggles mute. The host publishes the effective mute and snooze state via `alerts:quiet` and acknowledges the request via `alerts:snoozeSaved`. Active snooze records suppressed alerts with `delivery: 'muted'`.
 
@@ -73,22 +73,16 @@ The canonical shipped sidebar protocol lives in [`src/shared/rpc.ts`](../src/sha
 - **Quota display** uses `ui:togglePercentMode` from the Quotas header to invoke the same command as the status bar. The host publishes the effective `agentDeck.display.percentMode` as `quotas:display` and acknowledges the sidebar request with `ui:percentModeSaved`.
   The selected mode controls the quota bar fill and percentage in the sidebar, status bar hover, and copied summary.
 - **Card refresh** sends `quotas:refresh` with a provider and, for an individual saved card, its account ID. The host updates the requested readings and acknowledges the matching scope with `quotas:refreshResult`. These requests preserve the full refresh cadence and the footer's last full refresh time. Automatic switching runs during full refreshes.
-- **Saved cards** update as each provider finishes during a full refresh. Interim `quotas:update` messages preserve other providers' cards and omit `updatedAt`. The final update supplies the timestamp and completes Refresh All.
+- **Saved cards** update as each provider finishes during a full refresh. Interim `quotas:update` messages preserve other providers' cards and omit `updatedAt`. The final update supplies the timestamp and completes Refresh All. The webview persists card disclosure and conversation selection locally. The Accounts drawer refreshes its details when it receives `accounts:changed`.
 - **Hook cards** receive `quotas:hookStatus` after opening Quotas, returning to the sidebar, or choosing Refresh All. The status includes user registrations and companion availability. `ui:openHookSetup` opens the bundled hook migration guide.
 - **Provider collection** uses `agentDeck.codex.enable` and `agentDeck.claudeCode.enable`. Turning either off skips its profile and saved-account collection and hides its quota section, status bar readings, and copied summary lines after refresh. Accounts management and Live hook activity remain available.
 - **Relay health** uses `relay:healthUpdate` with `adapters: McpAdapterStatus[]` and `advisories: QuotaAdvisory[]`. Job updates stream independently of readiness probes. The runtime shares one probe across callers and caches adapter status for 60 seconds when the companion is installed. Fresh active-account weekly usage warns at 80% and becomes critical at 90%.
 - **Instant alert settings** send one field in each `alerts:patchSettings` request. The host replies with a matching `requestId` in `alerts:settingsResult`. If a write fails, the webview restores the affected field's last confirmed value and shows inline feedback.
 
-### 3.2 Milestone F & H Planned RPC Extensions
-The tables below specify the **target additions/deltas** for Milestone F (Option B UI parity) and Milestone H (`ui:openAnalytics`). Shipped message shapes above remain authoritative until Milestone F updates `src/shared/rpc.ts`:
+### 3.2 Milestone H Planned RPC Extension
 
-#### Target Extension → Webview Extensions
-| `type` | Planned Payload | Purpose |
-| :--- | :--- | :--- |
-| `init` *(Milestone F)* | `{ cards: AccountQuotaCardSnapshot[], sessions: LiveSession[], alerts: AlertSnapshot, accounts: Record<MultiAccountProvider, ProviderAccountsState>, relay: { adapters: McpAdapterStatus[], jobs: RelaySidebarJob[], advisories: QuotaAdvisory[] }, uiPrefs: { percentMode: 'used' \| 'left', maskEmails: boolean, collapsedCards: Record<string, boolean>, analyticsEnabled: boolean }, lastUpdatedAt: string }` | Optional atomic cached hydration right after `ready` (or keep incremental cached flushes — must never block webview mount on remote OAuth/API fetches). |
-| `accounts:update` *(Milestone F)* | `{ providers: Record<'codex' \| 'claude' \| 'antigravity', ProviderAccountsState> }` | Keep sidebar cards and drawer synchronized on account state changes. |
+After `ready`, cached sidebar state hydrates incrementally while provider reads run asynchronously.
 
-#### Target Webview → Extension Extensions
 | `type` | Planned Payload | Purpose |
 | :--- | :--- | :--- |
 | `ui:toggleCard` *(Milestone F)* | `{ provider: Provider, accountId?: string, expanded: boolean }` | Persist collapse/expand preference independently per saved account card (`accountId` defaults to `'default'`). |

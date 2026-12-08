@@ -2,7 +2,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import * as vscode from 'vscode';
 import { sweepStaleArtifacts } from '../runtime/artifact-cleanup';
 import { mergeQuotaNexusHistory } from '../runtime/quota-nexus-history';
-import { quotaNexusSnapshotName, readQuotaNexusHistory } from '../runtime/quota-nexus-state';
+import { quotaNexusSnapshotName, readQuotaNexusHistory, UnreadableQuotaNexusSource } from '../runtime/quota-nexus-state';
 
 const settingsImported = 'agentDeck.quotaNexusSettingsImported';
 const migrationCompleted = 'agentDeck.quotaNexusImported';
@@ -53,7 +53,8 @@ export async function importQuotaNexusSettings(state: MigrationState, workspace:
   await state.update(settingsImported, true);
 }
 
-export async function importQuotaNexusHistory(context: Pick<vscode.ExtensionContext, 'globalState' | 'globalStorageUri'>): Promise<void> {
+export async function importQuotaNexusHistory(context: Pick<vscode.ExtensionContext, 'globalState' | 'globalStorageUri'>,
+  report: (message: string) => void): Promise<void> {
   const { globalState, globalStorageUri } = context;
   if ((globalStorageUri.scheme !== 'file' && globalStorageUri.scheme !== 'vscode-userdata') || globalStorageUri.authority) return;
   const scratchRoot = globalStorageUri.with({ scheme: 'file' }).fsPath;
@@ -62,7 +63,10 @@ export async function importQuotaNexusHistory(context: Pick<vscode.ExtensionCont
   if (globalState.get<boolean>(migrationCompleted) || !globalState.get<boolean>(settingsImported)) return;
 
   const profile = dirname(scratchRoot);
-  const history = await readQuotaNexusHistory(join(profile, 'state.vscdb'), vscode.env.appRoot, scratchRoot);
+  const history = await readQuotaNexusHistory(join(profile, 'state.vscdb'), vscode.env.appRoot, scratchRoot).catch((error: unknown) => {
+    if (!(error instanceof UnreadableQuotaNexusSource)) throw error;
+    report(`Quota Nexus history import skipped. ${error.message}`);
+  });
   await mergeQuotaNexusHistory(history, profile);
   await globalState.update(migrationCompleted, true);
 }
