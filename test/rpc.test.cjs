@@ -23,6 +23,14 @@ test('sidebar requests use a discriminator and validate payloads before dispatch
   }
   const settings = { ...patch, patch: { minimumDurationSeconds: 5 } };
   assert.deepEqual(parseWebviewMessage(settings), settings);
+  const refresh = { type: 'quotas:refresh' };
+  for (const scope of [{}, { provider: 'copilot' }, { provider: 'codex', accountId: 'acct_fixture' }]) {
+    assert.deepEqual(parseWebviewMessage({ ...refresh, ...scope }), { ...refresh, ...scope });
+  }
+  for (const scope of [{ provider: 'cursor' }, { accountId: 'acct_fixture' },
+    { provider: 'copilot', accountId: 'acct_fixture' }, { provider: 'codex', accountId: '../private' }]) {
+    assert.equal(parseWebviewMessage({ ...refresh, ...scope }), undefined);
+  }
   const snooze = { type: 'alerts:toggleSnooze' };
   assert.deepEqual(parseWebviewMessage(snooze), snooze);
   assert.deepEqual(parseWebviewMessage({ ...snooze, minutes: 30 }), { ...snooze, minutes: 30 });

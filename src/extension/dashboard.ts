@@ -2,7 +2,8 @@ import * as vscode from 'vscode';
 import { titleKey } from '../runtime/session-titles';
 import { multiAccountProviders } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
-import type { AccountQuotaCardSnapshot, QuotaPercentMode, QuotaRefreshResult, QuotaSample, UsageQuotaSnapshot } from '../shared/quotas';
+import { quotaRefreshKey, type AccountQuotaCardSnapshot, type QuotaPercentMode, type QuotaRefreshResult,
+  type QuotaRefreshTarget, type QuotaSample, type UsageQuotaSnapshot } from '../shared/quotas';
 import { AccountPanelMessage, AccountPanelRequest, ContextTitleProvider, DashboardQuota, ExtensionToWebview,
   isSidebarRequestId, parseWebviewMessage, SavedQuotasUpdate, type HookCardsUpdate, type SidebarTab, type WebviewToExtension } from '../shared/rpc';
 import { object } from '../shared/validation';
@@ -13,8 +14,13 @@ import { RelayReview } from './relay-review';
 import type { ChatTitleSettings, ExtensionSettingsService } from './settings';
 import { errorFeedback } from './ui-feedback';
 
+interface CardRefresh {
+  target: QuotaRefreshTarget;
+  reply(error?: string): void;
+}
+
 export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable {
-  private readonly refreshRequested = new vscode.EventEmitter<void>();
+  private readonly refreshRequested = new vscode.EventEmitter<CardRefresh | undefined>();
   readonly onRefresh = this.refreshRequested.event;
   private readonly accountActionRequested = new vscode.EventEmitter<AccountPanelRequest>();
   readonly onAccountAction = this.accountActionRequested.event;
@@ -111,8 +117,11 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     }
     switch (request.type) {
       case 'quotas:refresh':
-        this.refreshRequested.fire();
-        void this.publishHookCards(view);
+        if (request.provider) this.refreshCard(view, request);
+        else {
+          this.refreshRequested.fire(undefined);
+          void this.publishHookCards(view);
+        }
         break;
       case 'accounts:action':
       case 'accounts:read':
@@ -202,6 +211,18 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     }
   }
 
+  private refreshCard(view: vscode.WebviewView, request: QuotaRefreshTarget): void {
+    const target: QuotaRefreshTarget = request.accountId === undefined ? { provider: request.provider } :
+      { provider: request.provider, accountId: request.accountId };
+    const reply = (error?: string) => this.post({
+      type: 'quotas:refreshResult', target, ...(error && { error }),
+    }, view);
+    const known = target.accountId === undefined ? this.quotas.has(target.provider) :
+      this.savedQuotas?.cards.some(card => card.provider === target.provider && card.accountId === target.accountId);
+    if (known) this.refreshRequested.fire({ target, reply });
+    else reply('This quota card is no longer available.');
+  }
+
   private selectTab(view: vscode.WebviewView, tab: SidebarTab): void {
     this.tab = tab;
     this.activity.selectTab(tab);
@@ -278,11 +299,19 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     }
   }
 
-  updateSavedAccounts(readings: { card: AccountQuotaCardSnapshot; history: QuotaSample[] }[]): void {
+  updateSavedAccounts(readings: { card: AccountQuotaCardSnapshot; history: readonly QuotaSample[] }[], target?: QuotaRefreshTarget): void {
     const now = Date.now();
-    const cards = readings.map(({ card, history }) => ({ ...card, pace: projectQuotaPace(card, history, now) }));
-    this.savedQuotas = { type: 'quotas:update', cards, updatedAt: new Date().toISOString() };
-    this.post(this.savedQuotas);
+    const previousCards = new Map(this.savedQuotas?.cards.map(card => [quotaRefreshKey(card), card]));
+    const cards = readings.map(({ card, history }) => {
+      if (target && (target.provider !== card.provider || (target.accountId && target.accountId !== card.accountId))) {
+        const previous = previousCards.get(quotaRefreshKey(card));
+        if (previous) return previous;
+      }
+      return { ...card, pace: projectQuotaPace(card, history, now) };
+    });
+    this.savedQuotas = { type: 'quotas:update', cards,
+      updatedAt: (target && this.savedQuotas?.updatedAt) || new Date(now).toISOString() };
+    this.post(target ? { ...this.savedQuotas, targeted: true } : this.savedQuotas);
   }
 
   updatePercentMode(percentMode: QuotaPercentMode): void {
@@ -357,6 +386,11 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
 }
 
 function dashboardHtml(source: string, script: string, style: string): string {
+  const quotaHeading = (provider: UsageQuotaSnapshot['provider']) => `<header>
+    <h3 id="${provider}-heading">${PROVIDER_CATALOG[provider].name}</h3>
+    <button id="refresh-${provider}-quota" type="button" class="dashboard-button"
+      aria-label="Refresh ${PROVIDER_CATALOG[provider].name} quotas" disabled>Refresh</button>
+  </header>`;
   const accountButtons = multiAccountProviders.map((provider, index) =>
     `<button type="button" data-provider="${provider}" aria-pressed="${index === 0}">${PROVIDER_CATALOG[provider].name}</button>`).join('\n');
   const liveButtons = Object.values(PROVIDER_CATALOG).map(({ id, name, shortName }) =>
@@ -406,20 +440,21 @@ function dashboardHtml(source: string, script: string, style: string): string {
           <button id="open-accounts" class="account-control" type="button" aria-controls="accounts-panel" aria-expanded="false">Accounts</button>
         </div></header>
         <p id="quota-display-feedback" class="muted feedback" role="status"></p>
-        <h3>${PROVIDER_CATALOG.codex.name}</h3>
+        <p id="quota-card-refresh-feedback" class="muted feedback" role="status"></p>
+        ${quotaHeading('codex')}
         <div id="codex-saved-quotas" class="saved-quotas"></div>
         <h4 id="codex-profile-heading" hidden>Local profile</h4>
         <div id="quota-reading">Reading local session logs…</div>
-        <h3>${PROVIDER_CATALOG.claude.name}</h3>
+        ${quotaHeading('claude')}
         <div id="claude-saved-quotas" class="saved-quotas"></div>
         <h4 id="claude-profile-heading" hidden>Local profile</h4>
         <div id="claude-quota-reading">Reading local status line data…</div>
         <section id="copilot-quota" aria-labelledby="copilot-heading" hidden>
-          <h3 id="copilot-heading">${PROVIDER_CATALOG.copilot.name}</h3>
+          ${quotaHeading('copilot')}
           <div id="copilot-quota-reading"></div>
         </section>
         <section id="antigravity-quota" aria-labelledby="antigravity-heading" hidden>
-          <h3 id="antigravity-heading">${PROVIDER_CATALOG.antigravity.name}</h3>
+          ${quotaHeading('antigravity')}
           <div id="antigravity-saved-quotas" class="saved-quotas"></div>
           <h4 id="antigravity-profile-heading" hidden>Local profile</h4>
           <div id="antigravity-quota-reading"></div>

@@ -32,19 +32,23 @@ export class QuotaCollectorRegistry {
 
   async collectWithSavedAccounts(force: boolean, onProfile: (snapshot: UsageQuotaSnapshot, history: QuotaSample[]) => void): Promise<QuotaRefreshResult> {
     const providers = Object.keys(this.collectors).filter(provider => this.has(provider));
-    const results = await Promise.all(providers.map(async provider => {
-      const saved = await this.savedAccounts(provider)?.refreshSet(force).catch(() => {
-        this.onFailure(provider);
-        return undefined;
-      });
-      const { snapshot, history } = await this.collectProfile(provider, force, saved?.active);
-      onProfile(snapshot, history);
-      return { snapshot, accounts: await saved?.accounts ?? [] };
-    }));
+    const results = await Promise.all(providers.map(provider => this.collectProvider(provider, force, onProfile)));
     return {
       profiles: Object.fromEntries(results.map(({ snapshot }) => [snapshot.provider, snapshot])) as QuotaSnapshots,
-      accounts: results.flatMap(result => result.accounts),
+      accounts: results.flatMap(result => result.accounts ?? []),
     };
+  }
+
+  async collectProvider(provider: QuotaProvider, force: boolean,
+    onProfile: (snapshot: UsageQuotaSnapshot, history: QuotaSample[]) => void) {
+    const collector = this.savedAccounts(provider);
+    const saved = await collector?.refreshSet(force).catch(() => {
+      this.onFailure(provider);
+      return undefined;
+    });
+    const { snapshot, history } = await this.collectProfile(provider, force, saved?.active);
+    onProfile(snapshot, history);
+    return { snapshot, accounts: collector ? await saved?.accounts : [] };
   }
 
   async collectAll(force: boolean): Promise<QuotaSnapshots> {

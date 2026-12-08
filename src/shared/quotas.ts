@@ -156,6 +156,14 @@ export interface QuotaRefreshResult {
   accounts: AccountQuotaCardSnapshot[];
 }
 
+export type QuotaRefreshTarget =
+  | { provider: QuotaProvider; accountId?: never }
+  | { provider: AccountQuotaCardSnapshot['provider']; accountId: string };
+
+export function quotaRefreshKey({ provider, accountId }: QuotaRefreshTarget): string {
+  return accountId === undefined ? provider : `${provider}:${accountId}`;
+}
+
 export interface QuotaSample {
   kind: QuotaWindow['kind'];
   durationMinutes: number;

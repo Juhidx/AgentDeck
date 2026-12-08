@@ -4,6 +4,7 @@ const { mkdir, readFile, rm, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { promisify } = require('node:util');
 const vscode = require('vscode');
+const { eventually } = require('../helpers/fixture.cjs');
 const { moduleAt } = require('./support.cjs');
 const { verifyAccountPanel } = require('./account-drawer.cjs');
 
@@ -48,7 +49,7 @@ async function verifyAccountImport(node, launcher) {
   }
 }
 
-async function verifySavedQuotas(extension, companion, messages) {
+async function verifySavedQuotas(extension, companion, api, messages) {
   const claude = vscode.workspace.getConfiguration('agentDeck.claudeCode');
   const target = vscode.ConfigurationTarget.Global;
   assert.equal(claude.get('fetchUsageLimits'), false);
@@ -165,6 +166,24 @@ async function verifySavedQuotas(extension, companion, messages) {
     }
     assert.equal(trace.filter(([provider]) => provider === 'claude').length, 2);
     console.log('AgentDeck switched saved Codex and Claude accounts through VS Code, kept backups, and refreshed the active cards.');
+    const saved = accounts.find(account => account.provider === 'codex' && account.label === 'Second');
+    const before = latestSavedQuotas();
+    for (const [scope, profileUpdates] of [[{ provider: 'codex', accountId: saved.accountId }, []],
+      [{ provider: 'codex' }, ['codex']]]) {
+      const start = messages.length;
+      api.sendRequest({ type: 'quotas:refresh', ...scope });
+      const response = await eventually(() => messages.slice(start).find(message => message.type === 'quotas:refreshResult'));
+      assert.deepEqual(response, { type: 'quotas:refreshResult', target: scope });
+      const published = messages.slice(start);
+      assert.deepEqual(published.filter(message => message.type === 'quotas:profile')
+        .map(message => message.snapshot.provider), profileUpdates);
+      const updated = published.find(message => message.type === 'quotas:update');
+      assert.equal(updated.targeted, true);
+      assert.equal(updated.updatedAt, before.updatedAt);
+      assert.deepEqual(updated.cards.filter(card => card.provider === 'claude'),
+        before.cards.filter(card => card.provider === 'claude'));
+      assert.equal(findCard(updated.cards, saved).isActive, false);
+    }
     await verifyAccountPanel(extension, 'codex', codexAuth);
     await verifyAccountPanel(extension, 'claude', claudeAuth);
   } finally {

@@ -1,6 +1,7 @@
 import { PROVIDER_CATALOG, type LiveProvider } from '../shared/providers.js';
-import { availableResetGrants, displayedQuotaPercent, quotaPaceDetails, quotaResetTiming, quotaWarning, type AntigravityContextSnapshot, type AntigravityConversationContext,
-  type ClaudeContextReading, type QuotaPace, type QuotaPercentMode, type QuotaWindow, type UsageResetGrant } from '../shared/quotas.js';
+import { availableResetGrants, displayedQuotaPercent, quotaPaceDetails, quotaRefreshKey, quotaResetTiming, quotaWarning, type AntigravityContextSnapshot,
+  type AntigravityConversationContext, type ClaudeContextReading, type QuotaPace, type QuotaPercentMode, type QuotaRefreshTarget,
+  type QuotaWindow, type UsageResetGrant } from '../shared/quotas.js';
 import type { ContextTitleProvider, DashboardQuota, ExtensionToWebview, SavedQuotasUpdate, SidebarTab } from '../shared/rpc.js';
 import { AccountPanel } from './accounts.js';
 import { createActivityPanel } from './activity.js';
@@ -36,6 +37,13 @@ const refresh = element('refresh', HTMLButtonElement);
 const relayTab = element('tab-relay', HTMLButtonElement);
 const relayCount = element('relay-count', HTMLElement);
 const refreshFeedback = element('refresh-feedback', HTMLElement);
+const cardRefreshFeedback = element('quota-card-refresh-feedback', HTMLElement);
+const pendingCardRefreshes = new Set<string>();
+const providerRefreshButtons = new Map((['codex', 'claude', 'copilot', 'antigravity'] as const).map(provider => {
+  const control = element(`refresh-${provider}-quota`, HTMLButtonElement);
+  wireCardRefresh(control, { provider });
+  return [provider, control];
+}));
 const togglePercentMode = element('toggle-percent-mode', HTMLButtonElement);
 const quotaDisplayFeedback = element('quota-display-feedback', HTMLElement);
 togglePercentMode.addEventListener('click', () => {
@@ -200,10 +208,13 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
     case 'accounts:policySaved':
       accountPanel.handle(message);
       break;
-    case 'quotas:profile':
+    case 'quotas:profile': {
       profileSnapshots.set(message.snapshot.provider, message.snapshot);
+      const button = providerRefreshButtons.get(message.snapshot.provider);
+      if (button) button.disabled = false;
       renderProfile(message.snapshot);
       break;
+    }
     case 'quotas:display':
       togglePercentMode.textContent = message.percentMode === 'used' ? 'Show left instead' : 'Show used instead';
       togglePercentMode.disabled = false;
@@ -218,6 +229,7 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
     case 'quotas:update':
       savedQuotaCards = message.cards;
       renderSavedQuotas(savedQuotaCards);
+      if (message.targeted) break;
       accountPanel.refreshFinished(refresh.disabled);
       refresh.disabled = false;
       refreshFeedback.textContent = '';
@@ -225,6 +237,14 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
       quotaUpdated.textContent = `Updated ${new Date(message.updatedAt).toLocaleString()}`;
       quotaUpdated.hidden = false;
       break;
+    case 'quotas:refreshResult': {
+      const key = quotaRefreshKey(message.target);
+      if (!pendingCardRefreshes.delete(key)) break;
+      const button = document.querySelector<HTMLButtonElement>(`[data-quota-refresh="${key}"]`);
+      button?.removeAttribute('aria-busy');
+      if (message.error) cardRefreshFeedback.textContent = message.error;
+      break;
+    }
     case 'quotas:contextTitles':
       updateContextTitles(message.provider, message.titles);
       break;
@@ -457,7 +477,29 @@ function renderSavedQuota(card: SavedQuotaCard) {
     accountPanel.wireAction(button, () => ({ type: 'accounts:action', action: 'switch', provider: card.provider, accountId: card.accountId }));
     header.append(button);
   }
+  const refreshCard = document.createElement('button');
+  refreshCard.type = 'button';
+  refreshCard.className = 'dashboard-button';
+  refreshCard.textContent = 'Refresh';
+  refreshCard.setAttribute('aria-label', `Refresh ${scope} quota`);
+  wireCardRefresh(refreshCard, { provider: card.provider, accountId: card.accountId });
+  header.append(keyed(refreshCard, 'refresh'));
   return group;
+}
+
+function wireCardRefresh(button: HTMLButtonElement, target: QuotaRefreshTarget): void {
+  const key = quotaRefreshKey(target);
+  button.dataset.quotaRefresh = key;
+  button.dataset.focusId = `refresh:${key}`;
+  if (pendingCardRefreshes.has(key)) button.setAttribute('aria-busy', 'true');
+  button.onclick = event => {
+    const control = event.currentTarget;
+    if (!(control instanceof HTMLButtonElement) || pendingCardRefreshes.has(key)) return;
+    pendingCardRefreshes.add(key);
+    control.setAttribute('aria-busy', 'true');
+    cardRefreshFeedback.textContent = '';
+    postMessage({ type: 'quotas:refresh', ...target });
+  };
 }
 
 function renderCopilotQuota(snapshot: QuotaFor<'copilot'>) {

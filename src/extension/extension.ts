@@ -14,7 +14,8 @@ import { createQuotaCollectorRegistry } from '../runtime/quotas/registry';
 import { AntigravityHubSource } from '../runtime/sources/antigravity-hub';
 import type { FileAccountProvider } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
-import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult, type QuotaSample } from '../shared/quotas';
+import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult, type QuotaRefreshTarget,
+  type QuotaSample, type UsageQuotaSnapshot } from '../shared/quotas';
 import type { ExtensionToWebview, WebviewToExtension } from '../shared/rpc';
 import { AccountManager } from './account-manager';
 import { autoSwitchBlock } from './account-ui-adapters';
@@ -56,6 +57,7 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
 
   let disposed = false;
   let lastQuotas: QuotaRefreshResult | undefined;
+  let lastHistories = new Map<QuotaReading, readonly QuotaSample[]>();
   let diagnosticsOutput: vscode.OutputChannel | undefined;
   let settingsImportFinished = false;
   const importSettings = importQuotaNexusSettings(context.globalState);
@@ -96,10 +98,23 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
   const runtimeSync = syncInstalledRuntime();
   const autoSwitch = new AutoSwitchCoordinator(vaults, mayChangeAccount,
     provider => { if (!disposed) output.appendLine(`${PROVIDER_CATALOG[provider].shortName} automatic account switch could not finish.`); });
+  const publishQuotas = async (result: QuotaRefreshResult, histories: Map<QuotaReading, readonly QuotaSample[]>,
+    target?: QuotaRefreshTarget, profile?: UsageQuotaSnapshot) => {
+    const readings = await Promise.all(result.accounts.map(async card =>
+      ({ card, history: histories.get(card) ?? await registry.readAccountHistory(card) })));
+    if (disposed) return;
+    lastQuotas = result;
+    lastHistories = histories;
+    for (const { card, history } of readings) lastHistories.set(card, history);
+    if (profile) dashboard.update(profile, histories.get(profile));
+    dashboard.updateSavedAccounts(readings, target);
+    dashboard.updateRelayQuotas(result);
+    status.update(result, lastHistories);
+  };
   const scheduler = new QuotaRefreshScheduler(async force => {
     await settingsImport;
     if (disposed) throw new Error('AgentDeck was disposed before quota collection.');
-    const histories = new Map<QuotaReading, QuotaSample[]>();
+    const histories = new Map<QuotaReading, readonly QuotaSample[]>();
     const collectQuotas = (forced: boolean) => registry.collectWithSavedAccounts(forced, (snapshot, history) => {
       if (disposed) return;
       histories.set(snapshot, history);
@@ -118,16 +133,36 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
       }
     }));
     const result = switched.length && !disposed ? await collectQuotas(false) : observed;
-    const readings = await Promise.all(result.accounts.map(async card => ({ card, history: await registry.readAccountHistory(card) })));
-    if (!disposed) {
-      lastQuotas = result;
-      dashboard.updateSavedAccounts(readings);
-      dashboard.updateRelayQuotas(result);
-      for (const { card, history } of readings) histories.set(card, history);
-      status.update(result, histories);
-    }
+    await publishQuotas(result, histories);
     return result;
   }, settings.refresh, vscode.window.state.focused);
+  const collectTarget = async (target: QuotaRefreshTarget): Promise<QuotaRefreshResult> => {
+    const previous = lastQuotas;
+    if (!previous) throw new Error('Quota collection has not initialized.');
+    const histories = new Map(lastHistories);
+    let result: QuotaRefreshResult;
+    let updatedProfile: UsageQuotaSnapshot | undefined;
+    if (target.accountId !== undefined) {
+      const card = await registry.savedAccounts(target.provider)?.collect(target.accountId, true);
+      if (!card || !previous.accounts.some(row => row.provider === card.provider && row.accountId === card.accountId)) {
+        throw new Error('The saved account is no longer available.');
+      }
+      result = { ...previous, accounts: previous.accounts.map(row =>
+        row.provider === card.provider && row.accountId === card.accountId ? { ...card, isActive: row.isActive } : row) };
+    } else {
+      const { snapshot, accounts } = await registry.collectProvider(target.provider, true, (profile, history) => {
+        histories.set(profile, history);
+      });
+      if (!accounts) throw new Error('The provider account list could not be refreshed.');
+      updatedProfile = snapshot;
+      result = { profiles: { ...previous.profiles, [snapshot.provider]: snapshot },
+        accounts: [...previous.accounts.filter(row => row.provider !== target.provider), ...accounts] };
+    }
+    const current = new Set<QuotaReading>([...Object.values(result.profiles), ...result.accounts]);
+    for (const reading of histories.keys()) if (!current.has(reading)) histories.delete(reading);
+    await publishQuotas(result, histories, target, updatedProfile);
+    return result;
+  };
   const onRefreshFailure = (error: unknown) => {
     if (!disposed) dashboard.refreshFailed(error);
   };
@@ -159,7 +194,14 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     }),
     status,
     vscode.window.registerWebviewViewProvider('agentDeck.dashboard', dashboard),
-    dashboard.onRefresh(() => void scheduler.refresh().catch(onRefreshFailure)),
+    dashboard.onRefresh(request => {
+      if (!request) {
+        void scheduler.refresh().catch(onRefreshFailure);
+        return;
+      }
+      void scheduler.refreshTarget(request.target, () => collectTarget(request.target))
+        .then(() => request.reply(), () => request.reply('Could not refresh this quota card. Try again.'));
+    }),
     dashboard.onAccountAction(request => void accounts.handle(request)),
     dashboard,
     vscode.commands.registerCommand('agentDeck.open', () => vscode.commands.executeCommand('agentDeck.dashboard.focus')),

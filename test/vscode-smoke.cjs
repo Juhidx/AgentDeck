@@ -47,7 +47,7 @@ exports.run = async function () {
       await verifyActivity(extension, api, messages);
       await verifyLiveSources(extension, snapshot.context.active, api, messages);
     }
-    if (scenarios.has('accounts')) await verifySavedQuotas(extension, companion, messages);
+    if (scenarios.has('accounts')) await verifySavedQuotas(extension, companion, api, messages);
     if (scenarios.has('runtime')) await verifyRelayRuntime(extension, companion.node, root, api, messages);
     console.log('AgentDeck extension host smoke passed.');
   } finally {

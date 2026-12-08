@@ -4,8 +4,8 @@ import { AccountBackupSummary, AccountSummary, AccountSwitchRequest, AutoSwitchP
 import { AlertQuietSettings, AlertSettings, AlertSnapshot, isSnoozeMinutes, parseAlertSettingsPatch } from './alerts';
 import { eventIdentifier, relayJobIdentifier } from './events';
 import { LiveTreeNode } from './live-tree';
-import { isLiveProvider, LiveProvider } from './providers';
-import { AccountQuotaCardSnapshot, QuotaPace, type QuotaPercentMode, UsageQuotaSnapshot } from './quotas';
+import { isLiveProvider, isQuotaProvider, LiveProvider } from './providers';
+import { AccountQuotaCardSnapshot, QuotaPace, type QuotaPercentMode, type QuotaRefreshTarget, UsageQuotaSnapshot } from './quotas';
 import type { DurableJobSummary, McpAdapterStatus, QuotaAdvisory, RelayLogStream } from './relay';
 import { LiveSession } from './sessions';
 import { object } from './validation';
@@ -40,7 +40,7 @@ export type AccountPanelRequest =
 
 export type WebviewToExtension =
   | { type: 'ready'; tab?: SidebarTab }
-  | { type: 'quotas:refresh' }
+  | ({ type: 'quotas:refresh' } & ({ provider?: never; accountId?: never } | QuotaRefreshTarget))
   | { type: 'copilot:signIn' }
   | { type: 'live:titleSettings' }
   | { type: 'ui:toggleMaskEmails' }
@@ -162,6 +162,7 @@ export interface SavedQuotasUpdate {
   type: 'quotas:update';
   cards: (AccountQuotaCardSnapshot & { pace?: DashboardQuota['pace'] })[];
   updatedAt: string;
+  targeted?: true;
 }
 
 export type ExtensionToWebview =
@@ -169,6 +170,7 @@ export type ExtensionToWebview =
   | { type: 'quotas:display'; percentMode: QuotaPercentMode }
   | { type: 'quotas:contextTitles'; provider: ContextTitleProvider; titles: Record<string, string> }
   | SavedQuotasUpdate
+  | { type: 'quotas:refreshResult'; target: QuotaRefreshTarget; error?: string }
   | HookCardsUpdate
   | ActivityMessage
   | RelayJobsUpdate
@@ -194,7 +196,14 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
       if (value.tab === undefined) return { type: value.type };
       if (isSidebarTab(value.tab)) return { type: value.type, tab: value.tab };
       return;
-    case 'quotas:refresh':
+    case 'quotas:refresh': {
+      const { provider, accountId } = value;
+      if (provider === undefined && accountId === undefined) return { type: value.type };
+      if (!isQuotaProvider(provider)) return;
+      if (accountId === undefined) return { type: value.type, provider };
+      if (provider !== 'copilot' && isSavedAccountId(accountId)) return { type: value.type, provider, accountId };
+      return;
+    }
     case 'copilot:signIn':
     case 'live:titleSettings':
     case 'ui:toggleMaskEmails':

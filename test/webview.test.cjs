@@ -63,6 +63,39 @@ const observedAt = now.toISOString();
 const resetsAt = new Date(now.getTime() + 60 * 60_000).toISOString();
 const quotaWindow = { kind: 'primary', usedPercent: 42, durationMinutes: 300, resetsAt };
 
+test('provider and account refresh feedback is independent of Refresh All', async t => {
+  const { click, document, requests, send } = await sidebar(t);
+  const provider = { provider: 'codex' };
+  const account = { ...provider, accountId: 'acct_work' };
+  const cards = [{ ...account, accountLabel: 'Work', isActive: true, status: 'available', windows: [quotaWindow] }];
+  const update = { type: 'quotas:update', updatedAt: observedAt, cards };
+  const providerButton = document.getElementById('refresh-codex-quota');
+  assert.equal(providerButton.disabled, true);
+  send({ type: 'quotas:profile', snapshot: { ...provider, status: 'no-data' } });
+  send(update);
+  const accountButton = document.querySelector('[data-quota-refresh="codex:acct_work"]');
+  click('refresh');
+  click('refresh-codex-quota');
+  accountButton.focus();
+  accountButton.click();
+  accountButton.click();
+  assert.deepEqual(requests.slice(-3), [
+    { type: 'quotas:refresh' }, { type: 'quotas:refresh', ...provider }, { type: 'quotas:refresh', ...account },
+  ]);
+  send({ ...update, targeted: true });
+  assert.equal(document.activeElement, accountButton);
+  assert.equal(document.getElementById('refresh').disabled, true);
+  assert.equal(accountButton.getAttribute('aria-busy'), 'true');
+  send({ type: 'quotas:refreshResult', target: account });
+  assert.equal(accountButton.hasAttribute('aria-busy'), false);
+  assert.equal(providerButton.getAttribute('aria-busy'), 'true');
+  send({ type: 'quotas:refreshResult', target: provider, error: 'Could not refresh this quota card.' });
+  assert.equal(providerButton.hasAttribute('aria-busy'), false);
+  assert.equal(document.getElementById('quota-card-refresh-feedback').textContent, 'Could not refresh this quota card.');
+  send(update);
+  assert.equal(document.getElementById('refresh').disabled, false);
+});
+
 test('hook cards distinguish registration health from observed sessions and open setup', async t => {
   const { click, document, requests, send } = await sidebar(t);
   const cursor = document.getElementById('cursor-activity');
