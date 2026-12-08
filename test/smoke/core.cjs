@@ -6,7 +6,13 @@ const { eventually } = require('../helpers/fixture.cjs');
 const { moduleAt, refreshProfiles } = require('./support.cjs');
 
 async function verifyCore(api, messages, root, upgrading) {
+  const diagnostics = join(process.env.AGENTDECK_HOME, 'diagnostics');
+  const failure = { component: 'hook', provider: 'claude', occurredAt: '2026-07-01T10:00:00.000Z', code: 'EACCES' };
+  await mkdir(diagnostics, { recursive: true });
+  await writeFile(join(diagnostics, 'hook.json'), JSON.stringify({ ...failure, message: 'fixture-private-payload' }));
+  await writeFile(join(diagnostics, 'quota-reset-watcher.json'), '{"phase":');
   const report = await vscode.commands.executeCommand('agentDeck.showDiagnostics');
+  assert.deepEqual(report.backgroundFailures, [failure]);
   assert.deepEqual(report.codex, { credentialStore: 'file', accountsManager: 'inactive' });
   assert.equal(report.antigravity.credentialStore, 'hub-managed');
   assert.equal(report.extensions.length, 5);

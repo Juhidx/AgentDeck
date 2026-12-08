@@ -1,5 +1,6 @@
 import { accountDiagnostics } from '../runtime/accounts/diagnostics';
 import type { AccountVaultRegistry } from '../runtime/accounts/registry';
+import { readBackgroundFailures } from '../runtime/background-diagnostics';
 import { inspectProviderHooks, inspectProviderRegistrations } from '../runtime/diagnostics';
 import { inspectCompanion } from '../runtime/install';
 import { isProvider, PROVIDER_CATALOG, type Provider } from '../shared/providers';
@@ -26,7 +27,7 @@ export async function collectDiagnostics(vaults: AccountVaultRegistry, preferenc
   quotas: QuotaRefreshResult | undefined, extensionVersion: string, quotaNexusImported: boolean) {
   const extensions = coexistingExtensions();
   const accountManagerState = extensions.find(extension => extension.id === codexAccountsManager)?.state ?? 'inactive';
-  const [accounts, companion, providers] = await Promise.all([
+  const [accounts, companion, providers, backgroundFailures] = await Promise.all([
     accountDiagnostics({ vaults, codexAccountsManager: accountManagerState }),
     inspectCompanion(),
     Promise.all(Object.keys(PROVIDER_CATALOG).filter(isProvider).map(async provider => ({
@@ -34,6 +35,7 @@ export async function collectDiagnostics(vaults: AccountVaultRegistry, preferenc
       quota: quotaHealth(provider, preferences, quotas),
       ...await inspectProviderRegistrations(provider),
     }))),
+    readBackgroundFailures(),
   ]);
   const warnings: string[] = extensions.filter(extension => extension.state !== 'inactive').map(extension => extension.warning);
   if (accounts.vaultLocation === 'outside-profile') {
@@ -49,6 +51,7 @@ export async function collectDiagnostics(vaults: AccountVaultRegistry, preferenc
     quotaNexusImported,
     claudeRemoteUsage: preferences.claudeUsageEnabled ? 'enabled' : 'off',
     providers,
+    backgroundFailures,
     extensions: extensions.map(({ id, name, state }) => ({ id, name, state })),
     warnings,
   };
