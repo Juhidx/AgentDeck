@@ -44,8 +44,9 @@ export class QuotaRefreshScheduler {
       this.updateDeadlines(result, true);
       return result;
     }).catch(error => {
-      // Avoid rescheduling a past deadline in a tight loop if collection fails.
-      if (this.nextReset !== undefined && this.nextReset <= this.timers.now()) this.nextReset = undefined;
+      const resetDue = this.nextReset !== undefined && this.nextReset <= this.timers.now();
+      if (resetDue) this.nextReset = undefined;
+      if (resetDue || this.retryDelay !== undefined) this.backOffResetRetry();
       throw error;
     }).finally(() => {
       this.pending = undefined;
@@ -122,7 +123,11 @@ export class QuotaRefreshScheduler {
     if (expired && !full && this.retryDelay === undefined) next = now;
     this.nextReset = Number.isFinite(next) ? next : undefined;
     if (!expired) this.retryDelay = undefined;
-    else if (full) this.retryDelay = this.retryDelay === undefined ? resetRetryMs :
+    else if (full) this.backOffResetRetry();
+  }
+
+  private backOffResetRetry(): void {
+    this.retryDelay = this.retryDelay === undefined ? resetRetryMs :
       Math.min(this.retryDelay * 2, this.settings.activeIntervalMs);
   }
 
