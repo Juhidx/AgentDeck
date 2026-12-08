@@ -5,19 +5,22 @@ import { eventIdentifier } from '../../shared/events';
 import { AntigravityContextSnapshot, AntigravityConversationContext } from '../../shared/quotas';
 import { LiveSession, LiveWorkerOrigin } from '../../shared/sessions';
 import { numericField, timestampMillis } from '../../shared/validation';
-import { hash, object, readBoundedFile } from '../files';
+import { hash, object, readBoundedFile, statStamp } from '../files';
 import { antigravityTranscriptHomes } from '../paths';
+import { FileReadCache } from '../read-cache';
 import { activityRetentionMs } from '../stored-event';
 
 const maxTranscriptDirectories = 4096;
 const maxTitleBytes = 128 * 1024;
 const maxContextBytes = 1024 * 1024;
+const maxActivityTranscripts = 64;
 
 interface TranscriptFile {
   sessionId: string;
   path: string;
   modifiedAt: number;
   size: number;
+  stamp: string;
 }
 
 type NativeWorkerOrigin = Extract<LiveWorkerOrigin, 'subagent' | 'swarm'>;
@@ -27,31 +30,27 @@ interface TranscriptActivity {
   spawned: Map<string, NativeWorkerOrigin>;
 }
 
-type CachedTranscriptActivity = Pick<TranscriptFile, 'modifiedAt' | 'size'> & { activity: TranscriptActivity };
 const spawnResultWindowMs = 120_000;
 
 export class AntigravitySubagentReader {
-  private cache = new Map<string, CachedTranscriptActivity>();
+  private readonly cache = new FileReadCache<TranscriptActivity>(maxActivityTranscripts);
 
   constructor(private readonly roots = antigravityTranscriptHomes, private readonly clock = Date.now) {}
 
   async read(): Promise<LiveSession[]> {
     const cutoff = this.clock() - activityRetentionMs;
-    const files = (await listAntigravityTranscripts(this.roots())).filter(file => file.modifiedAt >= cutoff).slice(0, 64);
-    const nextCache = new Map<string, CachedTranscriptActivity>();
+    const files = (await listAntigravityTranscripts(this.roots()))
+      .filter(file => file.modifiedAt >= cutoff).slice(0, maxActivityTranscripts);
     const children = new Map<string, LiveSession>();
     const coordinators = new Map<string, LiveSession>();
     const parents = new Map<string, { parentSessionId: string; origin: NativeWorkerOrigin } | undefined>();
     for (let index = 0; index < files.length; index += 8) {
-      const batch = await Promise.all(files.slice(index, index + 8).map(async file => {
-        const cached = this.cache.get(file.path);
-        const activity = cached?.modifiedAt === file.modifiedAt && cached.size === file.size
-          ? cached.activity : await readTranscriptActivity(file).catch(() => undefined);
-        return { file, activity };
-      }));
+      const batch = await Promise.all(files.slice(index, index + 8).map(async file => ({
+        file,
+        activity: await this.cache.read(file.path, () => readTranscriptActivity(file), file.stamp).catch(() => undefined),
+      })));
       for (const { file, activity } of batch) {
         if (!activity) continue;
-        nextCache.set(file.path, { modifiedAt: file.modifiedAt, size: file.size, activity });
         if (activity.row?.isSubagent) children.set(file.sessionId.toLowerCase(), activity.row);
         else if (activity.row && activity.spawned.size) coordinators.set(file.sessionId, activity.row);
         for (const [child, origin] of activity.spawned) {
@@ -62,7 +61,6 @@ export class AntigravitySubagentReader {
         }
       }
     }
-    this.cache = nextCache;
     const visibleParents = new Set<LiveSession>();
     const workers = [...children].map(([id, row]) => {
       const lineage = parents.get(id);
@@ -124,7 +122,9 @@ async function transcriptFile(
     const resolved = await realpath(path);
     if (relative(path, resolved) !== '') return;
     const info = await lstat(path);
-    if (info.isFile() && info.size > 0) return { sessionId, path, modifiedAt: info.mtimeMs, size: info.size };
+    if (info.isFile() && info.size > 0) {
+      return { sessionId, path, modifiedAt: info.mtimeMs, size: info.size, stamp: statStamp(info) };
+    }
   } catch {
     // The conversation may lack a transcript or be removed during discovery.
   }

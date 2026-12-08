@@ -153,6 +153,12 @@ resource tools could neither reach the global server nor read a file URI.
 The native worker fixture uses synthetic Gemini authentication. A separate
 Windows CLI `/usage` run found four quota windows from a fresh private home
 using the existing sign-in, without sending a model prompt.
+Antigravity Relay availability and new consultations are enabled on Windows.
+Existing-account sign-in from an isolated `HOME` and `XDG_*` environment
+remains unverified on macOS and Linux, so the Relay adapter reports the route
+as unavailable and refuses new jobs there before probing the CLI. This gate
+applies to Relay consultations. Quota collection and hooks have their own
+provider checks.
 [Antigravity CLI MCP configuration](https://antigravity.google/docs/mcp/#global-and-workspace-server-configs)
 [Antigravity SDK policies](https://antigravity.google/docs/sdk/policies/)
 [Antigravity SDK authentication](https://antigravity.google/docs/sdk/authentication/)

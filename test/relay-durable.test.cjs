@@ -586,6 +586,12 @@ test('Relay binary resolution rejects UNC paths, sanitizes probe environments, a
   const adapter = new AgyRelayAdapter();
   await assert.rejects(adapter.cleanupRun('/unused', '..'), /Invalid Antigravity Relay job identifier\./);
   await assert.rejects(adapter.cleanupRun('/unused', 'not-hex'), /Invalid Antigravity Relay job identifier\./);
+
+  for (const platform of ['darwin', 'linux']) {
+    const isolated = new AgyRelayAdapter(async () => assert.fail('Unsupported platform must skip binary discovery'), platform);
+    assert.equal(await isolated.readyForRead(), false);
+    await assert.rejects(isolated.prepare({}), /private-home sign-in is verified on this platform/);
+  }
 });
 
 test('processStartedAt and recordedRunnerExited detect PID reuse across platforms without false positives', async () => {
