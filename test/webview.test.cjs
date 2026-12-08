@@ -705,6 +705,45 @@ test('Accounts drawer follows saved quota readings without moving focus or fetch
   assert.equal(requests.length, requestCount);
 });
 
+test('Accounts drawer shows saved sign-in state and controls the active account lock', async t => {
+  const { click, document, requests, send } = await sidebar(t);
+  const active = { provider: 'codex', accountId: 'acct_active', label: 'Active account', planTier: 'Plus',
+    isActive: true, storageMode: 'vault-file', authState: 'ok', resetGrantCount: 0 };
+  const expired = { ...active, accountId: 'acct_expired', label: 'Work account', isActive: false, authState: 'expired' };
+  const policy = { enabled: true, weeklyRemainingThreshold: 10, lockDurationMinutes: 45 };
+  const publishDetails = (accounts, lockUntil) => send({
+    type: 'accounts:details', provider: 'codex', status: 'available', requestId: requests.at(-1).requestId,
+    accounts, backups: [], policy, lockUntil,
+  });
+
+  click('open-accounts');
+  publishDetails([active, expired]);
+  const [activeRow, expiredRow] = document.querySelectorAll('#managed-accounts > li');
+  const lock = activeRow.querySelector('button');
+  assert.equal(lock.textContent, 'Lock 45m');
+  assert.equal(lock.getAttribute('aria-describedby'), 'account-lock-status');
+  assert.equal(document.getElementById('account-lock').hidden, true);
+  assert.deepEqual([...activeRow.querySelectorAll('.badge')].map(badge => badge.textContent), ['Plus', 'Active']);
+  assert.equal(activeRow.querySelector('.account-sign-in-status').textContent, 'Sign-in saved');
+  assert.equal(expiredRow.querySelector('.account-sign-in-status').textContent, 'Sign-in expired');
+  assert.equal(expiredRow.querySelector('button').textContent, 'Switch');
+
+  lock.focus();
+  lock.click();
+  assert.deepEqual(requests.at(-1), { type: 'accounts:action', action: 'lock', provider: 'codex' });
+  send({ type: 'accounts:busy', busy: false });
+  publishDetails([active, expired], resetsAt);
+  assert.equal(document.activeElement, lock);
+  assert.equal(lock.textContent, 'Unlock Auto-Switch');
+  assert.match(document.getElementById('account-lock-status').textContent, /Locked until/);
+  lock.click();
+  assert.deepEqual(requests.at(-1), { type: 'accounts:action', action: 'unlock', provider: 'codex' });
+  send({ type: 'accounts:busy', busy: false });
+  publishDetails([expired]);
+  assert.equal(document.getElementById('account-lock').hidden, false);
+  assert.equal(document.activeElement, document.querySelector('#account-providers [data-provider="codex"]'));
+});
+
 test('Live session headings update age without replacing keyboard focus', async t => {
   const { click, document, send } = await sidebar(t);
   const started = Date.parse(observedAt);

@@ -157,6 +157,30 @@ h2 {
 
 .managed-accounts button { margin-inline-start: auto; }
 
+.account-sign-in-status {
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.9em;
+}
+
+.account-sign-in-status::before {
+  content: '';
+  display: inline-block;
+  width: 0.5em;
+  height: 0.5em;
+  margin-inline-end: 0.35em;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+
+.account-sign-in-status[data-sign-in="ok"]::before {
+  background: var(--vscode-testing-iconPassed, var(--vscode-foreground));
+}
+
+.account-sign-in-status[data-sign-in="expired"]::before,
+.account-sign-in-status[data-sign-in="missing"]::before {
+  background: var(--vscode-editorWarning-foreground, var(--vscode-foreground));
+}
+
 .account-quota-preview {
   flex-basis: 100%;
   min-width: 0;

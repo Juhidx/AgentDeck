@@ -7,6 +7,12 @@ import { keyed, patch, patchSelect } from './patch.js';
 
 type AccountAction = Extract<AccountPanelRequest, { type: 'accounts:action' }>;
 type SavedQuotaCard = SavedQuotasUpdate['cards'][number];
+const signInStatus: Record<AccountSummary['authState'], string> = {
+  ok: 'Sign-in saved',
+  expired: 'Sign-in expired',
+  missing: 'Sign-in missing',
+  unsupported: 'Sign-in unsupported',
+};
 
 export class AccountPanel {
   #panel = element('accounts-panel', HTMLElement);
@@ -73,10 +79,7 @@ export class AccountPanel {
       type: 'accounts:action',
       action: 'restore', provider: this.#provider, backupId: this.#backups.value,
     });
-    this.wireAction(this.#lockButton, () => this.#provider !== 'antigravity' && ({
-      type: 'accounts:action',
-      action: this.#lockUntil > Date.now() ? 'unlock' : 'lock', provider: this.#provider,
-    }));
+    this.#wireLock(this.#lockButton);
     this.#autoSwitch.addEventListener('input', () => { this.#policyDirty = true; });
     this.#autoSwitch.addEventListener('submit', event => {
       event.preventDefault();
@@ -233,9 +236,23 @@ export class AccountPanel {
 
   #showLock() {
     const locked = this.#lockUntil > Date.now();
-    this.#lockButton.textContent = locked ? 'Unlock Auto-Switch' : 'Lock Auto-Switch';
-    this.#lockButton.disabled = !locked && !this.#policy?.lockDurationMinutes;
+    const activeLock = this.#accountList.querySelector<HTMLButtonElement>('[data-account-lock]');
+    const moveFocus = activeLock && document.activeElement === this.#lockButton;
+    this.#lockButton.hidden = !!activeLock;
+    const button = activeLock ?? this.#lockButton;
+    const duration = this.#policy?.lockDurationMinutes;
+    button.textContent = locked ? 'Unlock Auto-Switch' : duration ? `Lock ${duration}m` : 'Lock Auto-Switch';
+    button.disabled = !locked && !duration;
+    if (moveFocus && !button.disabled) button.focus({ preventScroll: true });
     this.#lockStatus.textContent = locked ? `Locked until ${new Date(this.#lockUntil).toLocaleString()}` : '';
+  }
+
+  #wireLock(button: HTMLButtonElement): void {
+    button.setAttribute('aria-describedby', this.#lockStatus.id);
+    this.wireAction(button, () => this.#provider !== 'antigravity' && ({
+      type: 'accounts:action',
+      action: this.#lockUntil > Date.now() ? 'unlock' : 'lock', provider: this.#provider,
+    }));
   }
 
   #showAccounts(accounts: AccountSummary[]) {
@@ -249,13 +266,32 @@ export class AccountPanel {
       const row = keyed(document.createElement('li'), key);
       const label = document.createElement('strong');
       label.textContent = account.label;
+      const status = document.createElement('span');
+      status.className = 'account-sign-in-status';
+      status.dataset.signIn = account.authState;
+      status.textContent = signInStatus[account.authState];
       row.append(label);
-      if (account.planTier) row.append(` · ${account.planTier}`);
+      if (account.planTier) {
+        const plan = document.createElement('span');
+        plan.className = 'badge';
+        plan.textContent = account.planTier;
+        row.append(plan);
+      }
+      row.append(status);
       if (account.isActive) {
         const badge = document.createElement('span');
         badge.className = 'badge';
         badge.textContent = 'Active';
         row.append(badge);
+        if (account.provider !== 'antigravity') {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'account-control';
+          button.dataset.accountLock = '';
+          button.dataset.focusId = `account-lock:${key}`;
+          this.#wireLock(button);
+          row.append(button);
+        }
       } else {
         const button = document.createElement('button');
         button.type = 'button';
@@ -272,6 +308,7 @@ export class AccountPanel {
       return row;
     });
     patch(this.#accountList, rows, () => this.#providerButtons.find(button => button.dataset.provider === this.#provider));
+    this.#showLock();
   }
 
   #showBackups(backups: AccountBackupSummary[]) {
