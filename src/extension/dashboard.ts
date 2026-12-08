@@ -527,6 +527,7 @@ function dashboardHtml(source: string, script: string, style: string): string {
       </div>
       <div id="live-sessions">Reading local events…</div>
       <p id="live-feedback" class="muted feedback" role="status"></p>
+      <p id="live-relay-feedback" class="muted feedback" role="status"></p>
     </section>
     <section id="alerts" role="tabpanel" aria-labelledby="tab-alerts" hidden>
       <h2>Notifications</h2>

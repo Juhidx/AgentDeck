@@ -128,8 +128,11 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     console.log('AgentDeck removed a dismissed Fleet row from the Live webview payload.');
 
     const latestRelay = () => messages.findLast(message => message.type === 'relay:update');
+    const liveRelay = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.cancelId));
+    assert.equal(liveRelay.logSizes, undefined);
+    assert.match(liveRelay.logsId, /^[a-f0-9]{16}$/);
     api.sendRequest({ type: 'tab:select', tab: 'relay' });
-    const relay = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId));
+    const relay = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.logSizes));
     assert.deepEqual(latestRelay().jobs.map(job => job.jobId), [relayId]);
     assert.equal(relay.parentProvider, 'codex');
     assert.equal(relay.provider, 'antigravity');
@@ -141,7 +144,9 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     assert.equal(relay.canCancel, true);
     assert.deepEqual(relay.logSizes, [{ stream: 'stdout', bytes: Buffer.byteLength(log) },
       { stream: 'stderr', bytes: Buffer.byteLength('Worker fixture stderr\n') }]);
-    api.sendRequest({ type: 'relay:logs', jobId: relayId, logsId: relay.logsId });
+    api.sendRequest({ type: 'tab:select', tab: 'live' });
+    const liveActions = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && !job.logSizes && job.cancelId));
+    api.sendRequest({ type: 'relay:logs', jobId: relayId, logsId: liveActions.logsId });
     const logs = await eventually(() => messages.findLast(message =>
       message.type === 'relay:logsResult' && message.jobId === relayId));
     assert.equal(logs.outcome, 'opened');
@@ -158,7 +163,7 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     assert.doesNotMatch(JSON.stringify(messages.filter(message => message.type.startsWith('relay:'))),
       /Worker fixture|stdout\.log|durableRunDir/);
     await vscode.window.tabGroups.close(vscode.window.tabGroups.activeTabGroup.activeTab);
-    api.sendRequest({ type: 'relay:cancel', jobId: relayId, cancelId: relay.cancelId });
+    api.sendRequest({ type: 'relay:cancel', jobId: relayId, cancelId: liveActions.cancelId });
     const cancellation = await eventually(() => messages.findLast(message =>
       message.type === 'relay:cancelResult' && message.jobId === relayId));
     assert.equal(cancellation.outcome, 'requested');
@@ -221,7 +226,7 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     } finally {
       diff.dispose();
     }
-    console.log('AgentDeck discovered a Relay job, requested cancellation, and tracked its published outcome.');
+    console.log('AgentDeck opened logs and requested cancellation from Live and tracked the outcome in Relay.');
   } finally {
     if (createdIndex) await rm(codexIndex);
   }

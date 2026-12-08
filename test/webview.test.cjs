@@ -543,6 +543,56 @@ test('RPC error replies unblock refresh, alert and account actions without losin
   assert.match(details.textContent, /Could not read saved accounts/);
 });
 
+test('Live offers verified Relay worker actions and keeps feedback on the originating tab', async t => {
+  const { click, document, requests, send } = await sidebar(t);
+  click('tab-live');
+  const list = document.getElementById('live-sessions');
+  assert.match(list.textContent, /Reading local events/);
+  send({ type: 'live:update', rows: [], tree: [], activeCount: 0 });
+  assert.match(list.textContent, /No recent agent or job activity/);
+  const jobId = 'c'.repeat(16);
+  const parent = { provider: 'codex', sessionId: 'parent', status: 'active', startedAt: observedAt, dismissibleAt: Infinity,
+    last: { provider: 'codex', kind: 'agent.active', occurredAt: observedAt } };
+  const worker = { ...parent, provider: 'claude', sessionId: 'child', relayJobId: jobId, origin: 'relay',
+    last: { ...parent.last, provider: 'claude' } };
+  send({ type: 'live:update', rows: [parent, worker], activeCount: 2,
+    tree: [{ key: 'codex:parent', children: [{ key: 'claude:child', children: [] }] }] });
+  const parentCard = list.querySelector('[data-session="codex:parent"]');
+  assert.match(parentCard.querySelector('.worker-preview').textContent, /1 running/);
+  assert.equal(parentCard.open, false);
+  parentCard.open = true;
+  parentCard.dispatchEvent(new document.defaultView.Event('toggle'));
+  assert.match(parentCard.querySelector('.worker-group summary').textContent, /Workers · 1 running/);
+  assert.equal(list.querySelector('.relay-actions'), null);
+  const job = { jobId, provider: 'claude', status: 'running', startedAt: observedAt, logsId: 'a'.repeat(16), cancelId: 'b'.repeat(16) };
+  const publishJobs = (...jobs) => send({ type: 'relay:update', status: 'available', jobs });
+  publishJobs({ ...job, provider: 'codex' });
+  assert.equal(list.querySelector('.relay-actions'), null);
+  publishJobs(job);
+  const logs = list.querySelector('.relay-logs');
+  logs.click();
+  assert.deepEqual(requests.at(-1), { type: 'relay:logs', jobId, logsId: job.logsId });
+  send({ type: 'relay:logsResult', jobId, outcome: 'empty' });
+  assert.match(document.getElementById('live-relay-feedback').textContent, /no log output/);
+  const cancel = list.querySelector('.relay-cancel');
+  cancel.focus();
+  cancel.click();
+  assert.equal(cancel.getAttribute('aria-disabled'), 'true');
+  assert.deepEqual(requests.at(-1), { type: 'relay:cancel', jobId, cancelId: job.cancelId });
+  click('tab-relay');
+  assert.equal(document.querySelector('#relay-jobs .relay-cancel').getAttribute('aria-disabled'), 'true');
+  send({ type: 'relay:cancelResult', jobId, outcome: 'requested' });
+  assert.equal(document.getElementById('relay-feedback').textContent, '');
+  assert.equal(document.getElementById('live-relay-feedback').textContent, 'Cancellation requested.');
+  click('tab-live');
+  cancel.focus();
+  assert.equal(document.activeElement, cancel);
+  publishJobs({ ...job, cancelId: undefined, status: 'cancelling' });
+  assert.equal(list.querySelector('.relay-cancel'), null);
+  assert.equal(document.activeElement.dataset.focusId, 'summary:claude:child');
+  assert.equal(list.querySelector('.relay-logs').getAttribute('aria-disabled'), 'false');
+});
+
 test('Relay renders empty and unavailable states and updates a job card in place', async t => {
   const { document, requests, send, click } = await sidebar(t);
   const runningBadge = document.getElementById('relay-count');

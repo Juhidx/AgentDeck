@@ -93,11 +93,12 @@ let savedQuotaCards: SavedQuotasUpdate['cards'] = [];
 let percentMode: QuotaPercentMode = 'used';
 const contextTitles = new Map<ContextTitleProvider, Record<string, string>>();
 const accountPanel = new AccountPanel(postMessage);
-const dashboardActivity = createActivityPanel(postMessage, state);
 const relayPanel = new RelayPanel(postMessage, () => {
   selectTab('quotas');
   accountPanel.open();
-});
+}, () => dashboardActivity.refreshRelayActions());
+const dashboardActivity = createActivityPanel(postMessage, state,
+  (jobId, provider, sessionKey) => relayPanel.liveActions(jobId, provider, sessionKey));
 
 function providerDisplayName(provider: LiveProvider) {
   return PROVIDER_CATALOG[provider].name;

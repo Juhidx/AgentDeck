@@ -30,7 +30,8 @@ function providerDisplayName(provider: LiveProvider) {
   return PROVIDER_CATALOG[provider].name;
 }
 
-export function createActivityPanel(postMessage: PostMessage, state: DashboardState) {
+export function createActivityPanel(postMessage: PostMessage, state: DashboardState,
+  relayActions: (jobId: string, provider: LiveProvider, sessionKey: string) => HTMLElement | undefined) {
   const liveList = element('live-sessions', HTMLElement);
   const liveFeedback = element('live-feedback', HTMLElement);
   const liveFilter = element('live-filter', HTMLElement);
@@ -120,7 +121,7 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     const empty = selectedProvider === 'all' ? 'No recent agent or job activity.' : 'No recent activity for this provider.';
     patch(liveList, roots.length ? [sessionList(roots)] : [empty], id => {
       const summaries = [...liveList.querySelectorAll<HTMLElement>('summary[data-focus-id]')];
-      const key = id.replace(/^(?:summary:(?:workers:|completed:)?|remove:)/, '');
+      const key = id.replace(/^(?:summary:(?:workers:|completed:)?|remove:|relay-(?:logs|cancel):)/, '');
       const workers = id.startsWith('summary:completed:') &&
         summaries.find(control => control.dataset.focusId === 'summary:workers:' + key);
       const summary = workers || summaries.find(control => control.dataset.focusId === 'summary:' + key);
@@ -160,6 +161,11 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     for (const branch of branches) {
       const entry = keyed(document.createElement('li'), branch.key);
       entry.append(sessionCard(branch, nested));
+      const { relayJobId, provider } = branch.row;
+      if (relayJobId) {
+        const actions = relayActions(relayJobId, provider, branch.key);
+        if (actions) entry.append(actions);
+      }
       list.append(entry);
     }
     return list;
@@ -488,6 +494,9 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
   }
 
   return {
+    refreshRelayActions() {
+      if (state.tab === 'live') renderLive();
+    },
     handle(message: ActivityMessage | HookCardsUpdate | UiFeedback<'hookSetup'>) {
       switch (message.type) {
         case 'quotas:hookStatus':
