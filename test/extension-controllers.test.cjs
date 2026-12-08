@@ -415,6 +415,20 @@ test('status bar favors live saved readings and excludes expired and cached quot
   assert.match(item.tooltip.value, /Snoozed until resumed/);
   assert.match(item.tooltip.value, /End snooze/);
   assert.equal(item.backgroundColor, undefined);
+
+  const nextCodex = { provider: 'codex', status: 'no-data' };
+  const nextAccount = { provider: 'codex', accountId: 'new', accountLabel: 'New active account', isActive: true,
+    status: 'available', source: 'oauth-api', windows: [window(21, now + 60_000)], observedAt: iso(now) };
+  status.updateProvider(nextCodex, [nextAccount], new Map());
+  assert.match(item.text, /Codex 21% used · Copilot 40% used/);
+  assert.match(item.tooltip.value, /New active account/);
+  assert.doesNotMatch(item.tooltip.value, /Work|injected heading/);
+  assert.ok(item.tooltip.text.some(text => text.includes('24%/hr · At this pace it lasts until the reset')));
+  status.updateProvider(nextCodex, undefined, new Map());
+  assert.match(item.tooltip.value, /New active account/);
+  status.updateProvider({ provider: 'codex', status: 'unavailable', disabled: true }, [], new Map());
+  assert.doesNotMatch(item.tooltip.value, /New active account/);
+  assert.match(item.text, /Copilot 40% used/);
   status.dispose();
   assert.equal(item.dispose.mock.callCount(), 1);
   assert.equal(context.dispose.mock.callCount(), 1);

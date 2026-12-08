@@ -10,9 +10,10 @@ import type { StatusBarSettings } from './settings';
 
 type StatusItem = Pick<vscode.StatusBarItem, 'name' | 'text' | 'command' | 'tooltip' | 'show' | 'hide' | 'dispose'>;
 type QuotaReadingWithWindows = Extract<UsageQuotaSnapshot, { status: 'available' }> | AccountQuotaCardSnapshot;
+type StatusQuotaReadings = Omit<QuotaRefreshResult, 'profiles'> & { profiles: Partial<QuotaRefreshResult['profiles']> };
 
 export class StatusBarController implements vscode.Disposable {
-  private result: QuotaRefreshResult | undefined;
+  private result: StatusQuotaReadings = { profiles: {}, accounts: [] };
   private histories: QuotaHistories = new Map();
   private activity: ActivityStatus = { activeCount: 0, muted: false };
   private settings: StatusBarSettings = { show: true, format: 'descriptive', percentMode: 'used', contextDisplay: 'auto' };
@@ -40,6 +41,16 @@ export class StatusBarController implements vscode.Disposable {
     this.render();
   }
 
+  updateProvider(snapshot: UsageQuotaSnapshot, accounts: AccountQuotaCardSnapshot[] | undefined, histories: QuotaHistories): void {
+    const { provider } = snapshot;
+    const nextAccounts = accounts === undefined ? this.result.accounts :
+      [...this.result.accounts.filter(card => card.provider !== provider), ...accounts];
+    this.result = { profiles: { ...this.result.profiles, [provider]: snapshot }, accounts: nextAccounts };
+    const readings = [...Object.values(this.result.profiles), ...nextAccounts];
+    this.histories = new Map(readings.map(reading => [reading, histories.get(reading) ?? this.histories.get(reading) ?? []]));
+    this.render();
+  }
+
   updateActivity(activity: ActivityStatus): void {
     if (activity.activeCount === this.activity.activeCount && activity.muted === this.activity.muted &&
         activity.snoozedUntil === this.activity.snoozedUntil) return;
@@ -63,9 +74,11 @@ export class StatusBarController implements vscode.Disposable {
     const labels: string[] = [];
     const tooltip = new vscode.MarkdownString();
     tooltip.isTrusted = { enabledCommands: ['agentDeck.open', 'agentDeck.refresh', 'agentDeck.togglePercentMode', 'agentDeck.snoozeAlerts'] };
-    const accounts = this.result?.accounts ?? [];
-    for (const snapshot of Object.values(this.result?.profiles ?? {})) {
-      const { shortName, monogram } = PROVIDER_CATALOG[snapshot.provider];
+    const { profiles, accounts } = this.result;
+    const providers = Object.values(PROVIDER_CATALOG).filter(provider => provider.quotas);
+    for (const { id, shortName, monogram } of providers) {
+      const snapshot = profiles[id];
+      if (!snapshot) continue;
       const active = activeQuotaAccount(accounts, snapshot.provider);
       const windows = active?.windows ?? (snapshot.status === 'available' ? snapshot.windows : []);
       if (windows.length) {
@@ -80,7 +93,7 @@ export class StatusBarController implements vscode.Disposable {
         if (!active || localWindows.length) this.appendReading(tooltip, `${shortName}${scope}`, snapshot, now, localWindows);
       }
     }
-    for (const card of accounts) {
+    for (const card of providers.flatMap(({ id }) => accounts.filter(card => card.provider === id))) {
       const marker = card.isActive ? '●' : '○';
       const plan = card.planTier ? ` · ${card.planTier}` : '';
       const label = `${marker} ${PROVIDER_CATALOG[card.provider].shortName} (${card.accountLabel})${plan}`;
@@ -177,9 +190,9 @@ interface ContextReading {
   tokens: string | undefined;
 }
 
-function selectContextReadings(result: QuotaRefreshResult | undefined, display: StatusBarSettings['contextDisplay'],
+function selectContextReadings(result: StatusQuotaReadings, display: StatusBarSettings['contextDisplay'],
   now: number): ContextReading[] {
-  if (!result || display === 'off') return [];
+  if (display === 'off') return [];
   const readings = Object.values(result.profiles).flatMap(contextReadings)
     .sort((first, second) => second.observedAt - first.observedAt);
   if (display === 'all') return readings;

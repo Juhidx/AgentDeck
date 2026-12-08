@@ -136,10 +136,14 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
       if (disposed) return;
       histories.set(snapshot, history);
       dashboard.update(snapshot, history);
-    }, async (provider, cards) => {
-      if (disposed || !settings.fileQuotaEnabled(provider)) return;
-      const readings = await savedReadings(cards, histories);
-      if (!disposed && settings.fileQuotaEnabled(provider)) dashboard.updateProviderSavedAccounts(provider, readings);
+    }, async (snapshot, cards) => {
+      const { provider } = snapshot;
+      if (disposed) return;
+      const readings = cards && await savedReadings(cards, histories);
+      const collectedDisabled = snapshot.status !== 'available' && snapshot.disabled;
+      if (disposed || (!settings.fileQuotaEnabled(provider) && !collectedDisabled)) return;
+      status.updateProvider(snapshot, cards, histories);
+      if (readings) dashboard.updateProviderSavedAccounts(provider, readings);
     });
     const observed = await collectQuotas(force);
     const switched = await autoSwitch.evaluate(observed.accounts);

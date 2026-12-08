@@ -43,12 +43,12 @@ export class QuotaCollectorRegistry {
   }
 
   async collectWithSavedAccounts(force: boolean, onProfile: (snapshot: UsageQuotaSnapshot, history: QuotaSample[]) => void,
-    onAccounts: (provider: QuotaProvider, accounts: AccountQuotaCardSnapshot[]) => Promise<void>): Promise<QuotaRefreshResult> {
+    onProvider?: (snapshot: UsageQuotaSnapshot, accounts: AccountQuotaCardSnapshot[] | undefined) => Promise<void>): Promise<QuotaRefreshResult> {
     const providers = Object.keys(this.collectors).filter(provider => this.has(provider));
     // Let each publisher finish before releasing the refresh queue, even when a sibling fails.
     const settled = await Promise.allSettled(providers.map(async provider => {
       const result = await this.collectProvider(provider, force, onProfile);
-      if (result.accounts && this.savedCollectors[provider]) await onAccounts(provider, result.accounts);
+      await onProvider?.(result.snapshot, result.accounts);
       return result;
     }));
     const results = settled.map(result => {

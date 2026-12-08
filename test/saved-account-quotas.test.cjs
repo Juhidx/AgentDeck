@@ -23,7 +23,7 @@ test('disabling a quota provider skips local and saved-account collection and di
   const disabled = { provider: 'codex', status: 'unavailable', disabled: true };
   const available = { provider: 'codex', status: 'available', windows: [] };
   const profile = t.mock.fn(async () => ({ snapshot: available, history: [] }));
-  const onAccounts = t.mock.fn(async () => {});
+  const onProvider = t.mock.fn(async () => {});
   const onProfile = t.mock.fn();
   let resolveAccounts;
   const accounts = new Promise(resolve => { resolveAccounts = resolve; });
@@ -31,7 +31,7 @@ test('disabling a quota provider skips local and saved-account collection and di
   const registry = new QuotaCollectorRegistry({ codex: { collectWithHistory: profile } }, undefined, { codex: { refreshSet } },
     () => enabled);
 
-  const first = await registry.collectWithSavedAccounts(true, onProfile, onAccounts);
+  const first = await registry.collectWithSavedAccounts(true, onProfile, onProvider);
   assert.deepEqual(first, { profiles: { codex: disabled }, accounts: [] });
   assert.equal(profile.mock.callCount(), 0);
   assert.equal(refreshSet.mock.callCount(), 0);
@@ -42,9 +42,9 @@ test('disabling a quota provider skips local and saved-account collection and di
     if (snapshot !== available) return;
     enabled = false;
     resolveAccounts([{ provider: 'codex', accountId: 'fixture' }]);
-  }, onAccounts);
+  }, onProvider);
   assert.deepEqual(afterDisable, first);
-  assert.deepEqual(onAccounts.mock.calls.map(call => call.arguments), [['codex', []], ['codex', []]]);
+  assert.deepEqual(onProvider.mock.calls.map(call => call.arguments), [[disabled, []], [disabled, []]]);
 });
 
 test('saved quota history follows the configured profile, runtime home, and clock', async t => {

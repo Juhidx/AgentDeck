@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { fixtureEnvironment, tempDirectory } = require('./helpers/fixture.cjs');
+const { eventually, fixtureEnvironment, tempDirectory } = require('./helpers/fixture.cjs');
 const { execFile, spawnSync } = require('node:child_process');
 const { access, mkdir, readdir, readFile, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
@@ -192,6 +192,8 @@ test('Copilot bounds stored credential slots and replaces a corrupt cache', asyn
 test('the registry isolates provider failures and refreshes the available providers together', async () => {
   const failures = [];
   const calls = [];
+  let releaseClaude;
+  const slowClaude = new Promise(resolve => { releaseClaude = resolve; });
   const adapter = (collect, history = []) => ({
     collect,
     collectWithHistory: async force => ({ snapshot: await collect(force), history }),
@@ -199,14 +201,27 @@ test('the registry isolates provider failures and refreshes the available provid
   const sample = { kind: 'primary', usedPercent: 42, durationMinutes: 300, resetsAt: 600_000, observedAt: 0 };
   const registry = new QuotaCollectorRegistry({
     codex: adapter(async () => { throw Object.assign(new Error('Cannot read private/workspace'), { code: 'EACCES' }); }),
-    claude: adapter(async force => { calls.push(force); return { provider: 'claude', status: 'no-data' }; }, [sample]),
+    claude: adapter(async force => {
+      calls.push(force);
+      await slowClaude;
+      return { provider: 'claude', status: 'no-data' };
+    }, [sample]),
     copilot: adapter(async () => authRequired),
     antigravity: adapter(async () => ({ provider: 'antigravity', status: 'unavailable' })),
   }, provider => failures.push(provider));
   assert.equal(registry.has('toString'), false);
   const observed = new Map();
-  const { profiles, accounts } = await registry.collectWithSavedAccounts(true,
-    (snapshot, history) => observed.set(snapshot.provider, history));
+  const completed = new Map();
+  const refresh = registry.collectWithSavedAccounts(true,
+    (snapshot, history) => observed.set(snapshot.provider, history),
+    async (snapshot, cards) => { completed.set(snapshot.provider, { snapshot, cards }); });
+  try {
+    assert.deepEqual(await eventually(() => completed.get('copilot')), { snapshot: authRequired, cards: [] });
+    assert.equal(completed.has('claude'), false);
+  } finally {
+    releaseClaude();
+  }
+  const { profiles, accounts } = await refresh;
   assert.deepEqual(profiles, {
     codex: { provider: 'codex', status: 'unreadable', code: 'EACCES' },
     claude: { provider: 'claude', status: 'no-data' }, copilot: authRequired,
