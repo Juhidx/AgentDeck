@@ -134,6 +134,7 @@ export class StatusBarController implements vscode.Disposable {
     }
 
     const pace = projectQuotaPace(reading, this.histories.get(reading) ?? [], now);
+    const resetDate = reading.provider === 'copilot' ? reading.premium.resetDate : undefined;
     const forecasts: string[] = [];
     tooltip.appendMarkdown('| Window | Quota | Reset |\n| :--- | :--- | :--- |\n');
     for (const window of windows) {
@@ -141,7 +142,7 @@ export class StatusBarController implements vscode.Disposable {
       tooltip.appendMarkdown('| ').appendText(name).appendMarkdown(' | ');
       if (bar) tooltip.appendMarkdown(`\`${bar}\` `).appendText(usage);
       else tooltip.appendMarkdown('—');
-      tooltip.appendMarkdown(' | ').appendText(reset || '—').appendMarkdown(' |\n');
+      tooltip.appendMarkdown(' | ').appendText(reset || (resetDate ? `Reset date ${resetDate}` : '—')).appendMarkdown(' |\n');
       const forecast = pace[quotaSeriesKey(window)];
       if (forecast?.forecast) forecasts.push(`${name} · ${quotaPaceDetails(forecast)}`);
     }

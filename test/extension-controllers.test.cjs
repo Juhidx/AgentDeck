@@ -336,7 +336,8 @@ test('status bar favors live saved readings and excludes expired and cached quot
   status.configure(display);
   assert.equal(item.visible, true);
   assert.equal(context.visible, false);
-  const copilot = { provider: 'copilot', status: 'available', observedAt: iso(now), windows: [window(40, now + 60_000)] };
+  const copilot = { provider: 'copilot', status: 'available', observedAt: iso(now), windows: [window(40, now + 60_000)],
+    premium: { used: 40, limit: 100, unit: 'requests' } };
   const histories = new Map([[copilot, [{ ...copilot.windows[0], observedAt: now - 5 * 60_000,
     resetsAt: now + 60_000, usedPercent: 38 }]]]);
   status.update({
@@ -429,6 +430,11 @@ test('status bar favors live saved readings and excludes expired and cached quot
   status.updateProvider({ provider: 'codex', status: 'unavailable', disabled: true }, [], new Map());
   assert.doesNotMatch(item.tooltip.value, /New active account/);
   assert.match(item.text, /Copilot 40% used/);
+  status.updateProvider({ ...copilot, windows: [{ ...copilot.windows[0], resetsAt: null }],
+    premium: { ...copilot.premium, resetDate: '2027-01-01' } }, [], new Map());
+  assert.match(item.text, /Copilot 40% used/);
+  assert.match(item.tooltip.value, /\| Reset date 2027-01-01 \|/);
+  assert.doesNotMatch(item.tooltip.value, /Resets in|Reset due/);
   status.dispose();
   assert.equal(item.dispose.mock.callCount(), 1);
   assert.equal(context.dispose.mock.callCount(), 1);
