@@ -39,7 +39,7 @@ export type WebviewToExtension =
   | { type: 'live:titleSettings' }
   | { type: 'ui:showDiagnostics' }
   | { type: 'tab:select'; tab: SidebarTab }
-  | { type: 'alerts:saveSettings'; settings: Partial<AlertSettings> }
+  | { type: 'alerts:patchSettings'; requestId: string; patch: Partial<AlertSettings> }
   | { type: 'alerts:toggleSnooze'; minutes?: number; indefinite?: never }
   | { type: 'alerts:toggleSnooze'; indefinite: true; minutes?: never }
   | { type: 'relay:cancel'; jobId: string; cancelId: string }
@@ -57,13 +57,17 @@ export interface UiFeedback<Scope extends FeedbackScope = FeedbackScope> {
   code?: string;
 }
 
-export type ActivityFeedbackScope = 'live' | 'live:dismissSession' | 'alerts' | 'alerts:settings' | 'alerts:snooze';
-export type FeedbackScope = ActivityFeedbackScope | 'quotas' | 'accounts' | 'copilot' | 'diagnostics';
+export type ActivityFeedbackScope = 'live' | 'live:dismissSession' | 'alerts' | 'alerts:snooze';
+export type FeedbackScope = ActivityFeedbackScope | 'alerts:settings' | 'quotas' | 'accounts' | 'copilot' | 'diagnostics';
+
+export type AlertSettingsResult =
+  | { type: 'alerts:settingsResult'; requestId: string; outcome: 'saved' }
+  | { type: 'alerts:settingsResult'; requestId: string; outcome: 'failed'; feedback: UiFeedback<'alerts:settings'> };
 
 export type ActivityMessage =
   | { type: 'live:update'; rows: LiveRow[]; tree: LiveTreeNode[]; activeCount: number }
   | { type: 'alerts:update'; snapshot: AlertSnapshot }
-  | { type: 'alerts:settingsSaved'; settings: AlertSettings }
+  | AlertSettingsResult
   | { type: 'alerts:quiet'; settings: AlertQuietSettings }
   | { type: 'alerts:snoozeSaved' }
   | { type: 'live:clearTitles' }
@@ -201,9 +205,11 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
       if (jobId && reviewId && Object.keys(value).length === 3) return { type: value.type, jobId, reviewId };
       return;
     }
-    case 'alerts:saveSettings': {
-      const { patch, issue } = parseAlertSettingsPatch(value.settings);
-      if (!issue) return { type: value.type, settings: patch };
+    case 'alerts:patchSettings': {
+      const { patch, issue } = parseAlertSettingsPatch(value.patch);
+      if (!issue && Object.keys(patch).length === 1 && isSidebarRequestId(value.requestId)) {
+        return { type: value.type, requestId: value.requestId, patch };
+      }
       return;
     }
     case 'alerts:toggleSnooze':
@@ -232,12 +238,15 @@ function isSidebarTab(value: unknown): value is SidebarTab {
   return value === 'quotas' || value === 'live' || value === 'alerts' || value === 'relay';
 }
 
+export function isSidebarRequestId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
+}
+
 export function parseAccountPanelRequest(input: unknown): AccountPanelRequest | undefined {
   const value = object(input);
   const provider = multiAccountProviders.find(candidate => candidate === value?.provider);
   if (!value || !provider) return;
-  if (value.type === 'accounts:read' && typeof value.requestId === 'string' &&
-      /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value.requestId)) {
+  if (value.type === 'accounts:read' && isSidebarRequestId(value.requestId)) {
     return { type: value.type, provider, requestId: value.requestId };
   }
   if (value.type === 'accounts:patchPolicy' && provider !== 'antigravity') {

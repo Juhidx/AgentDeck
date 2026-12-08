@@ -76,6 +76,20 @@ async function verifyCore(api, messages, root) {
   }
   assert.equal(JSON.parse(await readFile(alertFile, 'utf8')).settings.muted, false);
 
+  for (const [index, relayJob] of [false, true].entries()) {
+    const requestId = `00000000-0000-4000-8000-00000000000${index}`;
+    api.sendRequest({ type: 'alerts:patchSettings', requestId, patch: { relayJob } });
+    const result = await eventually(() => messages.find(message => message.type === 'alerts:settingsResult' && message.requestId === requestId));
+    assert.equal(result.outcome, 'saved');
+    assert.equal(JSON.parse(await readFile(alertFile, 'utf8')).settings.relayJob, relayJob);
+  }
+  const invalidPatchId = '00000000-0000-4000-8000-000000000002';
+  api.sendRequest({ type: 'alerts:patchSettings', requestId: invalidPatchId, patch: { relayJob: 'invalid' } });
+  const rejectedPatch = await eventually(() => messages.find(message =>
+    message.type === 'alerts:settingsResult' && message.requestId === invalidPatchId));
+  assert.equal(rejectedPatch.outcome, 'failed');
+  assert.equal(JSON.parse(await readFile(alertFile, 'utf8')).settings.relayJob, true);
+
   const codex = messages.findLast(message => message.type === 'quotas:profile' && message.snapshot.provider === 'codex');
   assert.equal(codex.snapshot.pace.primary.burnRatePerHour, 24);
   assert.deepEqual(codex.snapshot.pace.primary.forecast, { kind: 'lasts' });

@@ -16,6 +16,7 @@ import type { RelayProvider } from '../shared/relay';
 import { ActivityMessage, LiveDismissRequest, LiveRow, RelayCancelResult, RelayJobsUpdate, RelayHealthUpdate, RelayRecoverResult,
   SidebarTab } from '../shared/rpc';
 import { dismissibleAt, LiveSession } from '../shared/sessions';
+import { object } from '../shared/validation';
 import { relayHealthUpdate } from './relay-quota';
 import { errorFeedback } from './ui-feedback';
 
@@ -188,18 +189,18 @@ export class ActivityPanel {
     if (this.watching && this.showingLive) void this.poll();
   }
 
-  async saveSettings(update: unknown, reply = this.send): Promise<void> {
+  async patchAlertSettings(update: unknown) {
     if (this.disposed) return;
-    try {
-      const settings = await updateAlertSettings(update, this.home);
-      if (this.disposed) return;
+    const settings = await updateAlertSettings(update, this.home);
+    if (!this.disposed) {
       this.alertSettingsChanged(settings);
-      void startQuotaResetWatcher(this.home).catch(() => undefined);
-      reply({ type: 'alerts:settingsSaved', settings });
-      await this.poll();
-    } catch (error) {
-      if (!this.disposed) reply(errorFeedback('alerts:settings', 'Could not save alert settings.', error));
+      const patch = object(update);
+      if (patch?.desktopEnabled === true || patch?.quotaReset === true) {
+        void startQuotaResetWatcher(this.home).catch(() => undefined);
+      }
+      void this.poll().catch(() => undefined);
     }
+    return settings;
   }
 
   async toggleSnooze(duration?: unknown): Promise<boolean | undefined> {

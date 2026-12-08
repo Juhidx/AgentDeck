@@ -1,9 +1,10 @@
 import { isLiveProvider, PROVIDER_CATALOG, type LiveProvider } from '../shared/providers.js';
-import type { AlertEvent, AlertQuietSettings, AlertRecord, AlertSettings } from '../shared/alerts.js';
+import type { AlertEvent, AlertQuietSettings, AlertRecord } from '../shared/alerts.js';
 import { relayJobLabel } from '../shared/relay.js';
 import type { LiveTreeNode } from '../shared/live-tree.js';
 import type { ActivityFeedbackScope, ActivityMessage, LiveRow, UiFeedback } from '../shared/rpc.js';
 import type { SessionStatus } from '../shared/sessions.js';
+import { AlertSettingsForm } from './alert-settings.js';
 import { durationLabel, element, feedbackText, type PostMessage } from './dom.js';
 
 import { keyed, patch } from './patch.js';
@@ -39,9 +40,7 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
   const historyList = element('alert-history', HTMLElement);
   const historyFeedback = element('alert-history-feedback', HTMLElement);
   const historyFilter = element('alert-filter', HTMLSelectElement);
-  const settingsForm = element('alert-settings', HTMLFormElement);
-  const saveButton = element('save-alerts', HTMLButtonElement);
-  const feedback = element('alert-feedback', HTMLElement);
+  const alertSettings = new AlertSettingsForm(postMessage);
   const alertQuickControl = element('alert-quick-control', HTMLSelectElement);
   const alertQuickFeedback = element('alert-quick-feedback', HTMLElement);
   const titleSettings = element('title-settings', HTMLElement);
@@ -66,15 +65,12 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     disabled: 'Desktop alerts off', muted: 'Muted', focused: 'VS Code was focused', filtered: 'Category turned off', 'short-turn': 'Below minimum duration',
     queued: 'Queued', sending: 'Sending', sent: 'Sent to desktop', failed: 'Desktop delivery failed',
   };
-  const changedSettings = new Set<string>();
   const terminalStatuses = new Set<SessionStatus>(['finished', 'failed', 'interrupted', 'ended']);
   let sessions: LiveRow[] = [];
   let liveTree: LiveTreeNode[] = [];
   let activeCount = 0;
   let history: AlertRecord[] = [];
   let nextDismissibleAt = Infinity;
-  let saving = false;
-  let settingsLoaded = false;
 
   function textElement<K extends keyof HTMLElementTagNameMap>(tag: K, text: string, className?: string) {
     const element = document.createElement(tag);
@@ -362,17 +358,6 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     patch(historyList, [list]);
   }
 
-  function showSettings(settings: AlertSettings) {
-    settingsLoaded = true;
-    for (const [name, value] of Object.entries(settings)) {
-      const field = settingsForm.elements.namedItem(name);
-      if (!(field instanceof HTMLInputElement) || changedSettings.has(name)) continue;
-      if (typeof value === 'boolean') field.checked = value;
-      else field.value = String(value);
-    }
-    saveButton.disabled = saving || changedSettings.size === 0;
-  }
-
   function showAlertQuiet({ muted, snoozedUntil }: AlertQuietSettings) {
     const until = snoozedUntil === 'indefinite' ? 'resumed' :
       snoozedUntil ? new Date(snoozedUntil).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
@@ -414,49 +399,6 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     if (isAlertFilter(historyFilter.value)) state.selectAlertFilter(historyFilter.value);
     renderHistory();
   });
-  settingsForm.addEventListener('input', event => {
-    if (!settingsLoaded || saving || !(event.target instanceof HTMLInputElement)) return;
-    changedSettings.add(event.target.name);
-    feedback.textContent = '';
-    saveButton.disabled = false;
-  });
-  settingsForm.addEventListener('submit', event => {
-    event.preventDefault();
-    if (!settingsLoaded || saving || changedSettings.size === 0 || !settingsForm.reportValidity()) return;
-    const settings: Partial<AlertSettings> = {};
-    for (const name of changedSettings) {
-      const input = settingsForm.elements.namedItem(name);
-      if (!(input instanceof HTMLInputElement)) continue;
-      switch (name) {
-        case 'minimumDurationSeconds':
-          settings[name] = input.valueAsNumber;
-          break;
-        case 'desktopEnabled':
-        case 'muted':
-        case 'sound':
-        case 'suppressWhenEditorFocused':
-        case 'completion':
-        case 'input':
-        case 'failure':
-        case 'quotaReset':
-        case 'lowQuota':
-        case 'autoSwitch':
-        case 'relayJob':
-          settings[name] = input.checked;
-          break;
-      }
-    }
-    saving = true;
-    saveButton.disabled = true;
-    for (const field of settingsForm.querySelectorAll('input')) field.disabled = true;
-    postMessage({ type: 'alerts:saveSettings', settings });
-  });
-
-  function finishSaving() {
-    saving = false;
-    for (const field of settingsForm.querySelectorAll('input')) field.disabled = false;
-  }
-
   function handleFeedback(message: UiFeedback<ActivityFeedbackScope>) {
     switch (message.scope) {
       case 'live':
@@ -465,11 +407,6 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
         break;
       case 'alerts':
         historyFeedback.textContent = feedbackText(message);
-        break;
-      case 'alerts:settings':
-        finishSaving();
-        saveButton.disabled = false;
-        feedback.textContent = feedbackText(message);
         break;
       case 'alerts:snooze':
         alertQuickControl.disabled = false;
@@ -497,14 +434,11 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
         case 'alerts:update':
           historyFeedback.textContent = '';
           history = message.snapshot.history;
-          showSettings(message.snapshot.settings);
+          alertSettings.update(message.snapshot.settings);
           renderHistory();
           break;
-        case 'alerts:settingsSaved':
-          finishSaving();
-          changedSettings.clear();
-          showSettings(message.settings);
-          feedback.textContent = 'Saved.';
+        case 'alerts:settingsResult':
+          alertSettings.handle(message);
           break;
         case 'alerts:quiet':
           showAlertQuiet(message.settings);

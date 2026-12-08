@@ -161,7 +161,7 @@ test('conversation changes and sidebar filters persist through refresh while foc
   assert.deepEqual(requests[0], { type: 'ready', tab: 'alerts' });
   assert.equal(document.getElementById('alert-filter').value, 'relayJob');
   send({ type: 'alerts:update', snapshot: {
-    settings: { relayJob: true, minimumDurationSeconds: 0 },
+    settings: { relayJob: true, sound: false, minimumDurationSeconds: 0 },
     history: [
       { id: 'relay', category: 'relayJob', delivery: 'sent',
         event: { provider: 'codex', kind: 'relay.job', status: 'completed', occurredAt: observedAt } },
@@ -172,10 +172,42 @@ test('conversation changes and sidebar filters persist through refresh while foc
   assert.match(document.getElementById('alert-history').textContent, /Relay job completed/);
   assert.doesNotMatch(document.getElementById('alert-history').textContent, /Turn finished/);
   const relayToggle = document.querySelector('input[name="relayJob"]');
+  const sound = document.querySelector('input[name="sound"]');
+  const alertFeedback = document.getElementById('alert-feedback');
   assert.equal(relayToggle.checked, true);
   relayToggle.click();
-  click('save-alerts');
-  assert.deepEqual(requests.at(-1), { type: 'alerts:saveSettings', settings: { relayJob: false } });
+  const relayRequest = requests.at(-1);
+  assert.deepEqual(relayRequest, { type: 'alerts:patchSettings', requestId: relayRequest.requestId, patch: { relayJob: false } });
+  assert.equal(relayToggle.getAttribute('aria-busy'), 'true');
+  sound.click();
+  const soundRequest = requests.at(-1);
+  assert.deepEqual(soundRequest.patch, { sound: true });
+  send({ type: 'alerts:update', snapshot: { settings: { relayJob: true, sound: false, minimumDurationSeconds: 0 }, history: [] } });
+  assert.equal(relayToggle.checked, false);
+  assert.equal(sound.checked, true);
+  send({ type: 'alerts:settingsResult', requestId: relayRequest.requestId, outcome: 'failed',
+    feedback: { type: 'ui:feedback', scope: 'alerts:settings', level: 'error', message: 'Fixture write failure', code: 'EACCES' } });
+  assert.equal(relayToggle.checked, true);
+  assert.equal(relayToggle.getAttribute('aria-busy'), null);
+  send({ type: 'alerts:settingsResult', requestId: soundRequest.requestId, outcome: 'saved' });
+  assert.equal(sound.checked, true);
+  assert.equal(alertFeedback.textContent, 'Fixture write failure (EACCES)');
+  relayToggle.click();
+  send({ type: 'alerts:settingsResult', requestId: requests.at(-1).requestId, outcome: 'saved' });
+  assert.equal(relayToggle.checked, false);
+  assert.equal(alertFeedback.textContent, 'Alert setting saved.');
+
+  const duration = document.querySelector('input[name="minimumDurationSeconds"]');
+  const priorRequest = requests.at(-1);
+  duration.value = '3601';
+  change(duration);
+  assert.equal(duration.value, '0');
+  assert.equal(requests.at(-1), priorRequest);
+  duration.value = '30';
+  change(duration);
+  assert.deepEqual(requests.at(-1).patch, { minimumDurationSeconds: 30 });
+  send({ type: 'alerts:settingsResult', requestId: requests.at(-1).requestId, outcome: 'saved' });
+  assert.equal(duration.value, '30');
   assert.equal(document.querySelector('#live-filter [data-provider="codex"]').getAttribute('aria-pressed'), 'true');
   click('tab-quotas');
   const latest = { sessionId: 'latest', observedAt, usedPercent: 10, capacityTokens: 100, usedTokens: 10 };

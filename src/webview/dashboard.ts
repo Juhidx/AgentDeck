@@ -187,7 +187,7 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
       break;
     case 'live:update':
     case 'alerts:update':
-    case 'alerts:settingsSaved':
+    case 'alerts:settingsResult':
     case 'alerts:quiet':
     case 'alerts:snoozeSaved':
       dashboardActivity.handle(message);
@@ -223,7 +223,6 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
         case 'live':
         case 'live:dismissSession':
         case 'alerts':
-        case 'alerts:settings':
         case 'alerts:snooze':
           dashboardActivity.handle({ ...message, scope: message.scope });
           break;

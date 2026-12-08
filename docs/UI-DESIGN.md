@@ -63,13 +63,14 @@ flowchart TD
 
 ### 3.1 Shipped Sidebar RPC Contract (`src/shared/rpc.ts`)
 The canonical shipped sidebar protocol lives in [`src/shared/rpc.ts`](../src/shared/rpc.ts). It uses a discriminated union with readiness gating, scoped inline feedback (`ui:feedback`), and incremental hydration:
-- **Extension → Webview:** `quotas:profile`, `quotas:update`, `quotas:contextTitles`, `live:update`, `live:titleSettings`, `alerts:update`, `alerts:settingsSaved`, `accounts:busy`, `accounts:details` (including `{ status: 'unavailable', message, code? }`), `accounts:changed`, `accounts:readRejected`, `accounts:policySaved`, `relay:update` (`{ status: 'available', jobs: RelaySidebarJob[] } | { status: 'unavailable' }`), `relay:cancelResult`, `relay:recoverResult`, `relay:reviewResult`, `relay:applyResult`, `relay:abandonResult`, `relay:logsResult`, `ui:feedback`.
-- **Webview → Extension:** `ready`, `tab:select`, `quotas:refresh` (no payload), `quotas:selectConversation`, `copilot:signIn`, `live:dismissSession`, `live:clearTitles`, `alerts:saveSettings`, `accounts:read`, `accounts:action`, `accounts:patchPolicy`, `relay:cancel`, `relay:recover`, `relay:review`, `relay:apply`, `relay:abandon`, `relay:logs`.
+- **Extension → Webview:** `quotas:profile`, `quotas:update`, `quotas:contextTitles`, `live:update`, `live:titleSettings`, `alerts:update`, `alerts:settingsResult`, `accounts:busy`, `accounts:details` (including `{ status: 'unavailable', message, code? }`), `accounts:changed`, `accounts:readRejected`, `accounts:policySaved`, `relay:update` (`{ status: 'available', jobs: RelaySidebarJob[] } | { status: 'unavailable' }`), `relay:cancelResult`, `relay:recoverResult`, `relay:reviewResult`, `relay:applyResult`, `relay:abandonResult`, `relay:logsResult`, `ui:feedback`.
+- **Webview → Extension:** `ready`, `tab:select`, `quotas:refresh` (no payload), `quotas:selectConversation`, `copilot:signIn`, `live:dismissSession`, `live:clearTitles`, `alerts:patchSettings`, `accounts:read`, `accounts:action`, `accounts:patchPolicy`, `relay:cancel`, `relay:recover`, `relay:review`, `relay:apply`, `relay:abandon`, `relay:logs`.
 
 - **Alert controls** use `alerts:toggleSnooze` with either `minutes` for a timed snooze or `indefinite: true` to snooze until resumed. Both modes persist in `~/.agentdeck/alerts.json` and preserve the mute setting. With neither field, the action clears an active snooze or toggles mute. The host publishes the effective mute and snooze state via `alerts:quiet` and acknowledges the request via `alerts:snoozeSaved`. Active snooze records suppressed alerts with `delivery: 'muted'`.
 
 - **Diagnostics** uses `ui:showDiagnostics` from the sidebar footer to open the same report as the Command Palette.
 - **Relay health** uses `relay:healthUpdate` with `adapters: McpAdapterStatus[]` and `advisories: QuotaAdvisory[]`. Job updates stream independently of readiness probes. The runtime shares one probe across callers and caches adapter status for 60 seconds when the companion is installed. Fresh active-account weekly usage warns at 80% and becomes critical at 90%.
+- **Instant alert settings** send one field in each `alerts:patchSettings` request. The host replies with a matching `requestId` in `alerts:settingsResult`. If a write fails, the webview restores the affected field's last confirmed value and shows inline feedback.
 
 ### 3.2 Milestone F & H Planned RPC Extensions
 The tables below specify the **target additions/deltas** for Milestone F (Option B UI parity) and Milestone H (`ui:openAnalytics`). Shipped message shapes above remain authoritative until Milestone F updates `src/shared/rpc.ts`:
@@ -90,7 +91,6 @@ The tables below specify the **target additions/deltas** for Milestone F (Option
 | `ui:openSettings` *(Milestone F)* | `{ query?: string }` | Open VS Code settings filtered to `agentDeck`. |
 | `ui:openAnalytics` *(Milestone H)* | `{ provider?: Provider, accountId?: string, tab?: AnalyticsViewTab }` | Open or reveal the singleton Main Editor `"AgentDeck: Usage Analytics"` `WebviewPanel` pre-selected to the requested provider, account, and view. |
 | `ui:copySummary` *(Milestone F)* | `{}` | Copy formatted plain-text quota summary to clipboard. |
-| `alerts:patchSettings` *(Milestone F)* | `{ patch: Partial<AlertSettings> }` | Instant auto-save of a single toggled setting (optimistic UI with revert on error — replacing manual "Save" submit). |
 
 ---
 

@@ -6,16 +6,18 @@ const { errorFeedback } = require('../dist/extension/ui-feedback');
 
 test('sidebar requests use a discriminator and validate payloads before dispatch', () => {
   const ready = { type: 'ready' };
+  const patch = { type: 'alerts:patchSettings', requestId: '00000000-0000-4000-8000-000000000001' };
   assert.deepEqual(parseWebviewMessage(ready), ready);
   assert.deepEqual(parseWebviewMessage({ ...ready, tab: 'live' }), { ...ready, tab: 'live' });
   for (const message of ['ready', 'copilot-sign-in', null, [], { provider: 'codex' },
     { type: 'ready', tab: 'unknown' },
-    { type: 'tab:select', tab: 'analytics' }, { type: 'alerts:saveSettings', settings: { sound: 1 } },
-    { type: 'alerts:saveSettings', settings: { minimumDurationSeconds: 3601 } },
-    { type: 'alerts:saveSettings', settings: { relayJob: 'true' } }]) {
+    { type: 'tab:select', tab: 'analytics' }, { ...patch, patch: { sound: 1 } },
+    { ...patch, patch: { minimumDurationSeconds: 3601 } },
+    { ...patch, patch: { relayJob: 'true' } }, { ...patch, patch: { sound: true, relayJob: false } },
+    { ...patch, patch: {} }, { ...patch, requestId: 'stale', patch: { sound: false } }]) {
     assert.equal(parseWebviewMessage(message), undefined);
   }
-  const settings = { type: 'alerts:saveSettings', settings: { sound: true, minimumDurationSeconds: 5, relayJob: false } };
+  const settings = { ...patch, patch: { minimumDurationSeconds: 5 } };
   assert.deepEqual(parseWebviewMessage(settings), settings);
   const snooze = { type: 'alerts:toggleSnooze' };
   assert.deepEqual(parseWebviewMessage(snooze), snooze);

@@ -10,7 +10,7 @@ const { eventChangePath, storeEvent } = require('../dist/runtime/event-store');
 const { eventually } = require('./helpers/fixture.cjs');
 const { cli, tempHome, runCli, activityPanel, hook, manualClock } = require('./helpers/activity.cjs');
 
-test('activity replies after hiding, reruns a busy poll, and releases its timers on disposal', async t => {
+test('activity saves after hiding, reruns a busy poll, and releases its timers on disposal', async t => {
   const { home, env } = await tempHome(t);
   const messages = [];
   const clock = manualClock();
@@ -30,12 +30,10 @@ test('activity replies after hiding, reruns a busy poll, and releases its timers
   // send a fresh snapshot without waiting for the manual clock to advance.
   await eventually(() => messages.find(message => message.type === 'live:update'));
   await eventually(() => clock.scheduled());
-  const saved = panel.saveSettings({ muted: true });
+  const saved = panel.patchAlertSettings({ muted: true });
   panel.setVisible(false);
-  await saved;
-  await panel.saveSettings({ muted: 'invalid' });
-  assert.ok(messages.some(message => message.type === 'alerts:settingsSaved' && message.settings.muted));
-  assert.ok(messages.some(message => message.type === 'ui:feedback' && message.scope === 'alerts:settings'));
+  assert.equal((await saved).muted, true);
+  await assert.rejects(panel.patchAlertSettings({ muted: 'invalid' }), /boolean/);
   assert.equal((await readAlerts(home)).settings.muted, true);
   panel.setVisible(true);
   await eventually(() => clock.scheduled());
@@ -126,9 +124,12 @@ test('dashboard activity refreshes on new events and persists only changed alert
   panel.setVisible(true);
   panel.selectTab('alerts');
   await eventually(() => messages.find(message => message.type === 'alerts:update'));
-  await panel.saveSettings({ muted: true });
-  assert.equal((await readAlerts(home)).settings.muted, true);
-  assert.ok(messages.some(message => message.type === 'alerts:settingsSaved'));
+  assert.equal((await panel.patchAlertSettings({ muted: true })).muted, true);
+  await Promise.all([panel.patchAlertSettings({ sound: true }), panel.patchAlertSettings({ relayJob: false })]);
+  const { settings } = await readAlerts(home);
+  assert.equal(settings.muted, true);
+  assert.equal(settings.sound, true);
+  assert.equal(settings.relayJob, false);
   await hook(cli, env, 'codex', { hook_event_name: 'UserPromptSubmit', session_id: 'seen-live', turn_id: 'active-turn' });
   const activity = await eventually(() => messages.find(message => message.type === 'live:update' && message.rows.length > 0));
   assert.equal(activity.rows[0].sessionId, 'seen-live');

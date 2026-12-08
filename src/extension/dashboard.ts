@@ -4,7 +4,7 @@ import { multiAccountProviders } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
 import type { AccountQuotaCardSnapshot, QuotaPercentMode, QuotaRefreshResult, QuotaSample, UsageQuotaSnapshot } from '../shared/quotas';
 import { AccountPanelMessage, AccountPanelRequest, ContextTitleProvider, DashboardQuota, ExtensionToWebview,
-  parseWebviewMessage, SavedQuotasUpdate, type WebviewToExtension } from '../shared/rpc';
+  isSidebarRequestId, parseWebviewMessage, SavedQuotasUpdate, type WebviewToExtension } from '../shared/rpc';
 import { object } from '../shared/validation';
 import { ActivityPanel, type ActivityStatus } from './activity';
 import { projectQuotaPace } from './quota-presentation';
@@ -92,7 +92,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     }
     if (!this.viewReady) return;
     if (!request) {
-      this.rejectRequest(object(input)?.type);
+      this.rejectRequest(object(input));
       return;
     }
     switch (request.type) {
@@ -107,8 +107,13 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       case 'tab:select':
         this.activity.selectTab(request.tab);
         break;
-      case 'alerts:saveSettings':
-        void this.activity.saveSettings(request.settings, reply => this.post(reply, view));
+      case 'alerts:patchSettings':
+        void this.activity.patchAlertSettings(request.patch)
+          .then(() => this.post({ type: 'alerts:settingsResult', requestId: request.requestId, outcome: 'saved' }, view))
+          .catch(error => this.post({
+            type: 'alerts:settingsResult', requestId: request.requestId, outcome: 'failed',
+            feedback: errorFeedback('alerts:settings', 'Could not save the alert setting.', error),
+          }, view));
         break;
       case 'alerts:toggleSnooze':
         void this.toggleAlertSnooze(request.indefinite ? 'indefinite' : request.minutes)
@@ -162,9 +167,13 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     }
   }
 
-  private rejectRequest(type: unknown): void {
-    if (type === 'alerts:saveSettings') {
-      this.post(errorFeedback('alerts:settings', 'Could not save invalid alert settings.'));
+  private rejectRequest(input: Record<string, unknown> | undefined): void {
+    const type = input?.type;
+    if (type === 'alerts:patchSettings' && isSidebarRequestId(input?.requestId)) {
+      this.post({
+        type: 'alerts:settingsResult', requestId: input.requestId, outcome: 'failed',
+        feedback: errorFeedback('alerts:settings', 'Could not save an invalid alert setting.'),
+      });
     } else if (type === 'alerts:toggleSnooze') {
       this.post(errorFeedback('alerts:snooze', 'Choose a positive whole number of minutes or snooze until resumed.'));
     } else if (type === 'accounts:read') {
@@ -405,7 +414,6 @@ function dashboardHtml(source: string, script: string, style: string): string {
           <label><input type="checkbox" name="autoSwitch"> Automatic account switches</label>
           <label><input type="checkbox" name="relayJob"> Relay job outcomes</label>
         </fieldset>
-        <button id="save-alerts" class="dashboard-button" type="submit" disabled>Save alert settings</button>
         <p id="alert-feedback" class="muted feedback" role="status"></p>
       </form>
       <header class="history-heading"><h2>History</h2>

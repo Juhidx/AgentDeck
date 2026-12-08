@@ -20,7 +20,7 @@ const runtimeFiles = [bin.agentdeck.slice(2), 'dist/runtime/launcher.js', 'dist/
     .map(name => `dist/runtime/vendor/jsonc-parser/impl/${name}.js`), jsonParserLicense, supervisorSource, supervisorLicense];
 const mediaFiles = ['media/agentdeck.svg', 'media/dashboard.css', 'media/modules/shared/providers.js',
   'media/modules/shared/quotas.js', 'media/modules/shared/relay.js',
-  ...['dashboard', 'accounts', 'activity', 'dom', 'patch', 'relay', 'state'].map(name => `media/modules/webview/${name}.js`)];
+  ...['dashboard', 'accounts', 'activity', 'alert-settings', 'dom', 'patch', 'relay', 'state'].map(name => `media/modules/webview/${name}.js`)];
 
 function isRuntimeScript(path) {
   return /^dist\/(?:runtime|shared)\/(?:[\w-]+\/)*[\w-]+\.js$/.test(path);
