@@ -225,6 +225,27 @@ test('Codex short-budget hooks exit neutrally when the input pipe stays open', a
   assert.deepEqual({ code, signal, stdout }, { code: 0, signal: null, stdout: '' });
 });
 
+test('a failed hook keeps neutral stdout and records only bounded operational diagnostics', async t => {
+  const { env, launcher } = await temporaryHomes(t);
+  success(run(env, 'runtime', 'install'));
+  await fs.writeFile(join(env.AGENTDECK_HOME, 'events'), '');
+  const stop = spawnSync(process.execPath, [launcher, 'hook', 'codex', 'Stop'], {
+    env, encoding: 'utf8', windowsHide: true, timeout: 8000, input: JSON.stringify({
+      hook_event_name: 'Stop', session_id: 'private-session', transcript_path: '/private/transcript',
+    }),
+  });
+  assert.ifError(stop.error);
+  assert.equal(stop.status, 0, stop.stderr);
+  assert.equal(stop.stdout.trim(), '{}');
+  assert.equal(stop.stderr, '');
+  const directory = join(env.AGENTDECK_HOME, 'diagnostics');
+  assert.deepEqual(await fs.readdir(directory), ['hook.json']);
+  const { occurredAt, code, ...diagnostic } = await readJson(join(directory, 'hook.json'));
+  assert.ok(Number.isFinite(Date.parse(occurredAt)));
+  assert.match(code, /^(?:EEXIST|ENOTDIR)$/);
+  assert.deepEqual(diagnostic, { component: 'hook', provider: 'codex' });
+});
+
 test('launcher records sanitized events concurrently and replies with neutral hook output', async t => {
   const { env, launcher } = await temporaryHomes(t);
   success(run(env, 'runtime', 'install'));

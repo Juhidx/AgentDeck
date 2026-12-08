@@ -1,5 +1,6 @@
 import { alertCategory } from '../../shared/alerts';
 import { AgentEvent, relayJobIdentifier } from '../../shared/events';
+import { recordBackgroundFailure } from '../background-diagnostics';
 import { storeEvent } from '../event-store';
 import { readStdinJson } from '../input';
 import { HookProvider } from './adapter';
@@ -52,8 +53,8 @@ export class HookDispatcher {
       if (!alertCategory(event.kind)) return;
       const { projectLabel: _projectLabel, accountLabel: _accountLabel, relayJobId: _relayJobId, ...activity } = event;
       await this.notify(activity);
-    } catch {
-      // Observation failures must leave the normal provider flow usable.
+    } catch (error) {
+      await recordBackgroundFailure({ component: 'hook', provider }, error);
     }
   }
 

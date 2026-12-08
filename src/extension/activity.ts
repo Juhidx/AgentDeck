@@ -198,7 +198,7 @@ export class ActivityPanel {
       this.alertSettingsChanged(settings);
       const patch = object(update);
       if (patch?.desktopEnabled === true || patch?.quotaReset === true) {
-        void startQuotaResetWatcher(this.home).catch(() => undefined);
+        void startQuotaResetWatcher(this.home);
       }
       void this.poll().catch(() => undefined);
     }

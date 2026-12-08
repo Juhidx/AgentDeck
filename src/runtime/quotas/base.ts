@@ -75,6 +75,6 @@ export class QuotaObservations {
   }
 
   async wakeWatcher(): Promise<void> {
-    await startQuotaResetWatcher(this.home).catch(() => undefined);
+    await startQuotaResetWatcher(this.home);
   }
 }

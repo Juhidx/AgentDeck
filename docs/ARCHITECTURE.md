@@ -416,6 +416,9 @@ export interface AdviceRecommendation {
 ├── sessions/
 │   └── {sha256(provider:sessionId)}.json        # Per-session LiveSession projection (no global lock contention; NO transcript paths)
 ├── alerts.json                                  # { settings (AlertSettings), history (AlertRecord[<=200]) }
+├── diagnostics/                                 # One latest redacted failure per monitored background component
+│   ├── hook.json                                # Provider, timestamp, optional OS error code
+│   └── quota-reset-watcher.json                  # Start/watch phase, timestamp, optional OS error code
 ├── editor-focus/
 │   └── {pid}-{uuid}.focus                       # Per-window heartbeat (utimes every 3s, 10s TTL, -2s skew tolerance)
 ├── hook-backups/                                 # Newest 25 across providers

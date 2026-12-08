@@ -98,7 +98,7 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
       }));
       const settings = await updateAlertSettings(update);
       const { startQuotaResetWatcher } = require('../quota-reset-watcher') as typeof import('../quota-reset-watcher');
-      await startQuotaResetWatcher().catch(() => undefined);
+      await startQuotaResetWatcher();
       return print(settings);
     }
     return false;
@@ -124,7 +124,7 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
     if (options[0] === 'install') {
       const installation = await installRuntime(process.execPath);
       const { startQuotaResetWatcher } = require('../quota-reset-watcher') as typeof import('../quota-reset-watcher');
-      await startQuotaResetWatcher().catch(() => undefined);
+      await startQuotaResetWatcher();
       return print(installation);
     }
     return false;
