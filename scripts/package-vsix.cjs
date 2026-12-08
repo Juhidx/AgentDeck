@@ -7,7 +7,11 @@ const { cleanupOptions } = require('../test/helpers/fixture.cjs');
 const manifest = require('../package.json');
 
 const root = resolve(__dirname, '..');
-const entryPoints = [manifest.main, manifest.bin.agentdeck];
+const entryPoints = [
+  { input: manifest.main, output: manifest.main },
+  { input: manifest.bin.agentdeck, output: manifest.bin.agentdeck },
+  { input: 'dist/runtime/hooks/dispatch.js', output: 'dist/runtime/hook-dispatch.js' },
+];
 const assets = [
   '.vscodeignore', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md',
   'docs/HOOK-MIGRATION.md', 'docs/SOURCE-BASELINE.md',
@@ -24,12 +28,12 @@ async function main() {
       await cp(join(root, relativePath), target, { recursive: true });
     }
 
-    // Both bundles retain their normal dist paths for packaged entry points,
-    // native supervisor assets and the per-user runtime installer.
-    await Promise.all(entryPoints.map(entry => build({
+    // Keep every entry bundle one level below dist so runtime paths resolve
+    // consistently in the extension and after the companion is installed.
+    await Promise.all(entryPoints.map(({ input, output }) => build({
       absWorkingDir: root,
-      entryPoints: [entry],
-      outfile: join(stage, entry),
+      entryPoints: [input],
+      outfile: join(stage, output),
       bundle: true,
       platform: 'node',
       format: 'cjs',

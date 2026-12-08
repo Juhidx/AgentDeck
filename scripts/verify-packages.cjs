@@ -35,7 +35,7 @@ async function verifyVsix(expected) {
     [`extension/${supervisorLicense}`, expected.supervisorLicense],
   ]);
   const seen = new Set();
-  const allowed = new Set(['package.json', 'readme.md', 'LICENSE.txt', extensionMain.slice(2),
+  const allowed = new Set(['package.json', 'readme.md', 'LICENSE.txt', extensionMain.slice(2), 'dist/runtime/hook-dispatch.js',
     ...packageDocs, ...runtimeFiles, ...mediaFiles]);
   try {
     for await (const entry of zip.eachEntry()) {
