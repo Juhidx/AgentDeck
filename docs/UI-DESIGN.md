@@ -69,7 +69,7 @@ The canonical shipped sidebar protocol lives in [`src/shared/rpc.ts`](../src/sha
 - **Alert controls** use `alerts:toggleSnooze` with either `minutes` for a timed snooze or `indefinite: true` to snooze until resumed. Both modes persist in `~/.agentdeck/alerts.json` and preserve the mute setting. With neither field, the action clears an active snooze or toggles mute. The host publishes the effective mute and snooze state via `alerts:quiet` and acknowledges the request via `alerts:snoozeSaved`. Active snooze records suppressed alerts with `delivery: 'muted'`.
 
 - **Diagnostics** uses `ui:showDiagnostics` from the sidebar footer to open the same report as the Command Palette.
-- **Sidebar actions** send `quotas:refresh` from the shared header and report refresh failures there. `ui:openSettings` opens VS Code settings filtered to AgentDeck and accepts an optional text search.
+- **Sidebar actions** send `quotas:refresh` from the shared header and report refresh failures there. `ui:openSettings` opens VS Code settings filtered to AgentDeck and accepts an optional text search. `ui:toggleMaskEmails` saves `agentDeck.privacy.maskEmails`. The host publishes the effective setting as `ui:maskEmails` and acknowledges a successful write with `ui:maskEmailsSaved`.
 - **Relay health** uses `relay:healthUpdate` with `adapters: McpAdapterStatus[]` and `advisories: QuotaAdvisory[]`. Job updates stream independently of readiness probes. The runtime shares one probe across callers and caches adapter status for 60 seconds when the companion is installed. Fresh active-account weekly usage warns at 80% and becomes critical at 90%.
 - **Instant alert settings** send one field in each `alerts:patchSettings` request. The host replies with a matching `requestId` in `alerts:settingsResult`. If a write fails, the webview restores the affected field's last confirmed value and shows inline feedback.
 
@@ -88,7 +88,6 @@ The tables below specify the **target additions/deltas** for Milestone F (Option
 | `quotas:refresh` *(Milestone F extension)* | `{ provider?: Provider, accountId?: string }` | Allow refreshing one provider or account card in addition to refreshing all. |
 | `ui:toggleCard` *(Milestone F)* | `{ provider: Provider, accountId?: string, expanded: boolean }` | Persist collapse/expand preference independently per saved account card (`accountId` defaults to `'default'`). |
 | `ui:togglePercentMode` *(Milestone F)* | `{}` | Toggle `agentDeck.display.percentMode` (`used` ↔ `left`). |
-| `ui:toggleMaskEmails` *(Milestone F)* | `{}` | Toggle `agentDeck.privacy.maskEmails`. |
 | `ui:openAnalytics` *(Milestone H)* | `{ provider?: Provider, accountId?: string, tab?: AnalyticsViewTab }` | Open or reveal the singleton Main Editor `"AgentDeck: Usage Analytics"` `WebviewPanel` pre-selected to the requested provider, account, and view. |
 | `ui:copySummary` *(Milestone F)* | `{}` | Copy formatted plain-text quota summary to clipboard. |
 
@@ -188,7 +187,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 ### 5.4 Tab 2: `Live` (see [tab-live-and-alerts.jpg](./mockups/tab-live-and-alerts.jpg), [live-multi-agent-collapsed.jpg](./mockups/live-multi-agent-collapsed.jpg), and [live-multi-agent-expanded.jpg](./mockups/live-multi-agent-expanded.jpg))
 - **Provider Filter Chips**: `All`, `Codex`, `Claude`, `AG`, `Copilot`, `Cursor`, `Kimi`, and `Shell` for shell jobs. Filtering by a provider matches both top-level cards AND parent cards that currently host a matching nested child worker.
 - **Session Card (Collapsed & Expanded)**:
-  - Provider monogram badge, bold **real chat title** (`showChatTitles` default `true`, masked per `maskChatTitleEmails`, falls back cleanly to `projectLabel` or short session ID if disabled/unavailable), compact correlation pills (`Ctx 14%`, masked account label), right-aligned live status/age (`4s ago` green, `Needs input` amber, `Finished` muted green, `Failed` red).
+  - Provider monogram badge, bold **real chat title** (`showChatTitles` default `true`, email masking follows `agentDeck.privacy.maskEmails`, falls back to `projectLabel` or short session ID if disabled or unavailable), compact correlation pills (`Ctx 14%`, masked account label), right-aligned live status/age (`4s ago` green, `Needs input` amber, `Finished` muted green, `Failed` red).
   - Active/waiting cards use the subtle amber border highlight.
   - **Collapsed Parent Worker Preview Strip** (shown only when the card has `>=1` nested child workers; simple standalone cards omit it completely): Compact 1-line footer strip inside the collapsed card with branch glyph `↳`, live worker counts (`2 running · 3 done` or `3 subagents running`), mini child provider pills (`[AG]`, `[CC]`, `[AG ×3]`), and truncated latest active child action so delegated/swarm progress is visible at a glance without expanding.
   - **Expandable Detail Drawer**: `LAST ACTION` (`last`), `BEFORE THAT` (`trail` — up to 5 prior timestamped actions = 6 total including `last`), `STARTED`, `PROJECT` (`projectLabel` basename), nested **`WORKERS`** box (when `children.length > 0`), and `Remove this row` dismissal button.

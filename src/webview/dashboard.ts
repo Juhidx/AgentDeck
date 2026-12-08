@@ -34,6 +34,14 @@ const antigravityReading = element('antigravity-quota-reading', HTMLElement);
 const antigravityProfileHeading = element('antigravity-profile-heading', HTMLElement);
 const refresh = element('refresh', HTMLButtonElement);
 const refreshFeedback = element('refresh-feedback', HTMLElement);
+const maskEmails = element('mask-emails', HTMLButtonElement);
+const privacyFeedback = element('privacy-feedback', HTMLElement);
+maskEmails.addEventListener('click', () => {
+  if (maskEmails.disabled || maskEmails.hasAttribute('aria-busy')) return;
+  privacyFeedback.textContent = '';
+  maskEmails.setAttribute('aria-busy', 'true');
+  postMessage({ type: 'ui:toggleMaskEmails' });
+});
 const settingsFeedback = element('settings-feedback', HTMLElement);
 element('open-settings', HTMLButtonElement).addEventListener('click', () => {
   settingsFeedback.textContent = '';
@@ -187,6 +195,13 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
     case 'quotas:contextTitles':
       updateContextTitles(message.provider, message.titles);
       break;
+    case 'ui:maskEmails':
+      maskEmails.setAttribute('aria-pressed', String(message.enabled));
+      maskEmails.disabled = false;
+      break;
+    case 'ui:maskEmailsSaved':
+      maskEmails.removeAttribute('aria-busy');
+      break;
     case 'live:clearTitles':
       for (const provider of contextTitles.keys()) updateContextTitles(provider);
       dashboardActivity.handle(message);
@@ -211,6 +226,10 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
       break;
     case 'ui:feedback':
       switch (message.scope) {
+        case 'privacy':
+          maskEmails.removeAttribute('aria-busy');
+          privacyFeedback.textContent = feedbackText(message);
+          break;
         case 'settings':
           settingsFeedback.textContent = feedbackText(message);
           break;

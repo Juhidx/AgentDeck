@@ -95,6 +95,16 @@ async function verifyCore(api, messages, root) {
   assert.deepEqual(codex.snapshot.pace.primary.forecast, { kind: 'lasts' });
   await eventually(() => messages.some(message => message.type === 'quotas:contextTitles' &&
     message.provider === 'codex' && message.titles[snapshot.context.active.sessionId] === 'Review usage for [email]'));
+  const verifyMasking = async (enabled, title) => {
+    const first = messages.length;
+    api.sendRequest({ type: 'ui:toggleMaskEmails' });
+    await eventually(() => messages.slice(first).some(message => message.type === 'ui:maskEmailsSaved'));
+    assert.equal(vscode.workspace.getConfiguration('agentDeck.privacy').get('maskEmails'), enabled);
+    await eventually(() => messages.slice(first).some(message => message.type === 'quotas:contextTitles' &&
+      message.provider === 'codex' && message.titles[snapshot.context.active.sessionId] === title));
+  };
+  await verifyMasking(false, 'Review usage for reader@example.test');
+  await verifyMasking(true, 'Review usage for [email]');
 
   const previous = process.env.CODEX_HOME;
   const unreadable = join(root, 'unreadable-codex');

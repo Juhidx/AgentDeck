@@ -41,7 +41,7 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
   const antigravityContextRoots = () => antigravityTranscriptHomes(settings.antigravityDataDirectory);
   const isTestHost = context.extensionMode === vscode.ExtensionMode.Test;
   const smokeMessages = isTestHost ? new vscode.EventEmitter<ExtensionToWebview>() : undefined;
-  const dashboard = new Dashboard(context.extensionUri, antigravityContextRoots, settings.chatTitles,
+  const dashboard = new Dashboard(context.extensionUri, antigravityContextRoots, settings,
     smokeMessages && (message => smokeMessages.fire(message)));
   const output = vscode.window.createOutputChannel('AgentDeck');
   const status = new StatusBarController();

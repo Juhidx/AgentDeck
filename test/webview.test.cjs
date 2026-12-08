@@ -10,7 +10,9 @@ const { loadExtensionModule, webviewFixture } = require('./helpers/vscode.cjs');
 
 async function sidebar(t, initialState) {
   const { Dashboard } = loadExtensionModule(t, 'dashboard');
-  const dashboard = new Dashboard('https://fixture.invalid/extension', () => [], { enabled: true, maskEmails: true });
+  const dashboard = new Dashboard('https://fixture.invalid/extension', () => [], {
+    chatTitles: { enabled: true, maskEmails: true },
+  });
   const { view } = webviewFixture();
   dashboard.resolveWebviewView(view);
   const { window } = new JSDOM(view.webview.html, { pretendToBeVisual: true });
@@ -252,6 +254,23 @@ test('RPC error replies unblock refresh, alert and account actions without losin
   const refresh = document.getElementById('refresh');
   const feedback = document.getElementById('refresh-feedback');
   click('tab-live');
+  const maskEmails = document.getElementById('mask-emails');
+  assert.equal(maskEmails.disabled, true);
+  send({ type: 'ui:maskEmails', enabled: true });
+  assert.equal(maskEmails.getAttribute('aria-pressed'), 'true');
+  click('mask-emails');
+  assert.deepEqual(requests.at(-1), { type: 'ui:toggleMaskEmails' });
+  const requestCount = requests.length;
+  click('mask-emails');
+  assert.equal(requests.length, requestCount);
+  send({ type: 'ui:feedback', scope: 'privacy', level: 'error', message: 'Fixture privacy failure' });
+  assert.equal(maskEmails.getAttribute('aria-pressed'), 'true');
+  assert.equal(document.getElementById('privacy-feedback').textContent, 'Fixture privacy failure');
+  click('mask-emails');
+  send({ type: 'ui:maskEmails', enabled: false });
+  send({ type: 'ui:maskEmailsSaved' });
+  assert.equal(maskEmails.getAttribute('aria-pressed'), 'false');
+  assert.equal(maskEmails.hasAttribute('aria-busy'), false);
   assert.ok(refresh.closest('.dashboard-toolbar'));
   assert.equal(refresh.closest('[hidden]'), null);
   click('open-settings');

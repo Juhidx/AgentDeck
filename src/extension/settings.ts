@@ -38,7 +38,7 @@ export class ExtensionSettingsService implements vscode.Disposable {
         refreshSchedule: event.affectsConfiguration('agentDeck.refresh'),
         quotas: claudeUsage || event.affectsConfiguration('agentDeck.copilot.enable') ||
           event.affectsConfiguration('agentDeck.antigravity') || event.affectsConfiguration('agentDeck.codex.fetchResetGrants'),
-        chatTitles: event.affectsConfiguration('agentDeck.live'),
+        chatTitles: event.affectsConfiguration('agentDeck.live') || event.affectsConfiguration('agentDeck.privacy.maskEmails'),
         antigravityData: event.affectsConfiguration('agentDeck.antigravity.dataDirectory'),
         quotaDisplay: event.affectsConfiguration('agentDeck.display.percentMode') ||
           event.affectsConfiguration('agentDeck.statusBar') || event.affectsConfiguration('agentDeck.contextWindow.display'),
@@ -57,8 +57,18 @@ export class ExtensionSettingsService implements vscode.Disposable {
   }
 
   get chatTitles(): ChatTitleSettings {
-    const config = this.workspace.getConfiguration('agentDeck.live');
-    return { enabled: config.get('showChatTitles', true), maskEmails: config.get('maskChatTitleEmails', true) };
+    const live = this.workspace.getConfiguration('agentDeck.live');
+    const privacy = this.workspace.getConfiguration('agentDeck.privacy');
+    return {
+      enabled: live.get('showChatTitles', true),
+      maskEmails: privacy.inspect<boolean>('maskEmails')?.globalValue ?? live.get('maskChatTitleEmails', true),
+    };
+  }
+
+  async toggleMaskEmails(): Promise<ChatTitleSettings> {
+    const privacy = this.workspace.getConfiguration('agentDeck.privacy');
+    await privacy.update('maskEmails', !this.chatTitles.maskEmails, vscode.ConfigurationTarget.Global);
+    return this.chatTitles;
   }
 
   get percentMode(): QuotaPercentMode {

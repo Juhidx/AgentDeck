@@ -106,6 +106,12 @@ header, .quota-label {
   overflow-wrap: anywhere;
 }
 
+#mask-emails[aria-pressed="true"] {
+  background: var(--vscode-inputOption-activeBackground, var(--vscode-button-secondaryBackground));
+  color: var(--vscode-inputOption-activeForeground, var(--vscode-button-secondaryForeground));
+  border-color: var(--vscode-inputOption-activeBorder, var(--vscode-focusBorder));
+}
+
 h2 {
   font-size: 1.15em;
   margin: 0 0 0.7rem;

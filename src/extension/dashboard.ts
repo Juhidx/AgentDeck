@@ -10,7 +10,7 @@ import { ActivityPanel, type ActivityStatus } from './activity';
 import { projectQuotaPace } from './quota-presentation';
 import { RelayLogs } from './relay-logs';
 import { RelayReview } from './relay-review';
-import type { ChatTitleSettings } from './settings';
+import type { ChatTitleSettings, ExtensionSettingsService } from './settings';
 import { errorFeedback } from './ui-feedback';
 
 export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable {
@@ -25,18 +25,26 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private savedQuotas: SavedQuotasUpdate | undefined;
   private percentMode: QuotaPercentMode = 'used';
   private accountActionBusy = false;
+  private titlePreferences: ChatTitleSettings;
+  private maskChange: Promise<ChatTitleSettings> | undefined;
   private readonly activity: ActivityPanel;
   private readonly relayReview = new RelayReview();
   private readonly relayLogs = new RelayLogs();
 
-  constructor(private readonly extensionUri: vscode.Uri, antigravityRoots: () => string[], titleSettings: ChatTitleSettings,
+  constructor(private readonly extensionUri: vscode.Uri, antigravityRoots: () => string[],
+    private readonly titleSettings: Pick<ExtensionSettingsService, 'chatTitles' | 'toggleMaskEmails'>,
     private readonly observeMessage?: (message: ExtensionToWebview) => void) {
     this.activity = new ActivityPanel(message => this.post(message), antigravityRoots);
-    this.updateChatTitleSettings(titleSettings);
+    this.titlePreferences = titleSettings.chatTitles;
+    this.activity.setTitleOptions(this.titlePreferences.enabled, this.titlePreferences.maskEmails);
   }
 
   updateChatTitleSettings(settings: ChatTitleSettings): void {
+    const previous = this.titlePreferences;
+    if (previous.enabled === settings.enabled && previous.maskEmails === settings.maskEmails) return;
+    this.titlePreferences = settings;
     this.activity.setTitleOptions(settings.enabled, settings.maskEmails);
+    if (previous.maskEmails !== settings.maskEmails) this.post({ type: 'ui:maskEmails', enabled: settings.maskEmails });
     this.publishContextTitles();
   }
 
@@ -160,6 +168,9 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         void Promise.resolve(vscode.commands.executeCommand('workbench.action.openSettings', 'agentDeck.live')).catch(error =>
           this.post(errorFeedback('live', 'Could not open chat title settings.', error), view));
         break;
+      case 'ui:toggleMaskEmails':
+        void this.changeMaskEmails(view);
+        break;
       case 'ui:openSettings': {
         const search = ['@ext:juhidx.agentdeck', request.query].filter(Boolean).join(' ');
         void Promise.resolve(vscode.commands.executeCommand('workbench.action.openSettings', search)).catch(error =>
@@ -170,6 +181,18 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         void Promise.resolve(vscode.commands.executeCommand('agentDeck.showDiagnostics')).catch(error =>
           this.post(errorFeedback('diagnostics', 'Could not open AgentDeck diagnostics.', error), view));
         break;
+    }
+  }
+
+  private async changeMaskEmails(view: vscode.WebviewView): Promise<void> {
+    const change = this.maskChange ??= Promise.resolve().then(() => this.titleSettings.toggleMaskEmails());
+    try {
+      this.updateChatTitleSettings(await change);
+      this.post({ type: 'ui:maskEmailsSaved' }, view);
+    } catch (error) {
+      this.post(errorFeedback('privacy', 'Could not change email masking.', error), view);
+    } finally {
+      if (this.maskChange === change) this.maskChange = undefined;
     }
   }
 
@@ -250,6 +273,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     this.post({ type: 'quotas:display', percentMode: this.percentMode });
     for (const snapshot of this.quotas.values()) this.post({ type: 'quotas:profile', snapshot });
     if (this.savedQuotas) this.post(this.savedQuotas);
+    this.post({ type: 'ui:maskEmails', enabled: this.titlePreferences.maskEmails });
     this.publishAccountMessage({ type: 'accounts:busy', busy: this.accountActionBusy });
     this.publishContextTitles();
   }
@@ -306,9 +330,12 @@ function dashboardHtml(source: string, script: string, style: string): string {
       <option value="60">Snooze for 1 hour</option>
       <option value="indefinite">Snooze until resumed</option>
     </select>
+    <button id="mask-emails" class="dashboard-button" type="button" aria-pressed="false"
+      title="Mask email addresses in conversation titles" disabled>Mask Emails</button>
     <button id="open-settings" class="dashboard-button" type="button" aria-label="Open AgentDeck settings">Settings</button>
     <p id="refresh-feedback" class="muted feedback" role="status"></p>
     <p id="settings-feedback" class="muted feedback" role="status"></p>
+    <p id="privacy-feedback" class="muted feedback" role="status"></p>
   </header>
   <nav role="tablist" aria-label="AgentDeck sections">
     <button id="tab-quotas" type="button" role="tab" aria-controls="quotas" aria-selected="true">Quotas</button>

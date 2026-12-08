@@ -74,7 +74,14 @@
           "type": "boolean",
           "default": true,
           "scope": "application",
-          "description": "Mask email addresses in Live chat titles."
+          "description": "Legacy preference for masking email addresses in conversation titles.",
+          "deprecationMessage": "Use agentDeck.privacy.maskEmails. This value applies until the new setting is explicitly set."
+        },
+        "agentDeck.privacy.maskEmails": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Mask email addresses in conversation titles in Live and Quotas. Saved account labels and diagnostics always redact email addresses."
         },
         "agentDeck.refresh.activeIntervalMs": {
           "type": "number",

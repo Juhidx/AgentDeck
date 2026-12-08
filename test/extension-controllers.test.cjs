@@ -200,7 +200,7 @@ test('Relay abandon confirms the bound stage and preserves it when selection bec
   assert.deepEqual(calls.at(-1), ['abandon', target.workspace, target.stageId, target.jobId]);
 });
 
-test('one workspace listener classifies related settings changes and disposes with the service', t => {
+test('one workspace listener classifies settings changes and preserves the legacy email preference', async t => {
   const changes = new EventEmitter();
   const values = new Map([
     ['agentDeck.refresh.activeIntervalMs', 10],
@@ -209,10 +209,17 @@ test('one workspace listener classifies related settings changes and disposes wi
     ['agentDeck.claudeCode.fetchUsageLimits', true],
   ]);
   const workspace = {
-    getConfiguration: section => ({ get: (name, fallback) => values.get(`${section}.${name}`) ?? fallback }),
+    getConfiguration: section => ({
+      get: (name, fallback) => values.get(`${section}.${name}`) ?? fallback,
+      inspect: name => ({ globalValue: values.get(`${section}.${name}`) }),
+      async update(name, value, target) {
+        assert.equal(target, 1);
+        values.set(`${section}.${name}`, value);
+      },
+    }),
     onDidChangeConfiguration: changes.event,
   };
-  const { ExtensionSettingsService } = loadExtensionModule(t, 'settings', { workspace });
+  const { ExtensionSettingsService } = loadExtensionModule(t, 'settings', { workspace, ConfigurationTarget: { Global: 1 } });
   const settings = new ExtensionSettingsService();
   const received = [];
   settings.onChange(change => received.push(change));
@@ -220,6 +227,9 @@ test('one workspace listener classifies related settings changes and disposes wi
   assert.equal(changes.listeners.size, 1);
   assert.deepEqual(settings.refresh, { activeIntervalMs: 30_000, pauseWhenUnfocused: true });
   assert.deepEqual(settings.chatTitles, { enabled: true, maskEmails: false });
+  assert.deepEqual(await settings.toggleMaskEmails(), { enabled: true, maskEmails: true });
+  assert.equal(values.get('agentDeck.privacy.maskEmails'), true);
+  assert.equal(values.get('agentDeck.live.maskChatTitleEmails'), false);
   assert.equal(settings.antigravityDataDirectory, 'test data');
   assert.equal(settings.claudeUsageEnabled, true);
   assert.equal(settings.codexResetGrantsEnabled, false);
@@ -231,6 +241,8 @@ test('one workspace listener classifies related settings changes and disposes wi
   assert.deepEqual(received, [{
     refreshSchedule: true, quotas: true, claudeUsage: true, chatTitles: true, antigravityData: false, quotaDisplay: true,
   }]);
+  changes.fire({ affectsConfiguration: section => section === 'agentDeck.privacy.maskEmails' });
+  assert.equal(received[1].chatTitles, true);
   settings.dispose();
   assert.equal(changes.listeners.size, 0);
 
@@ -388,7 +400,10 @@ test('status bar favors live saved readings and excludes expired and cached quot
 test('dashboard publishes cached quota after ready, routes settings, and releases a stale view', async t => {
   const executeCommand = t.mock.fn(async () => { throw Object.assign(new Error('private/path'), { code: 'EACCES' }); });
   const { Dashboard } = loadExtensionModule(t, 'dashboard', { commands: { executeCommand } });
-  const dashboard = new Dashboard('https://fixture.invalid/extension', () => [], { enabled: true, maskEmails: true });
+  const toggleMaskEmails = t.mock.fn(async () => ({ enabled: true, maskEmails: false }));
+  const dashboard = new Dashboard('https://fixture.invalid/extension', () => [], {
+    chatTitles: { enabled: true, maskEmails: true }, toggleMaskEmails,
+  });
   t.after(() => dashboard.dispose());
   const first = webviewFixture();
   dashboard.resolveWebviewView(first.view);
@@ -417,6 +432,13 @@ test('dashboard publishes cached quota after ready, routes settings, and release
   await eventually(() => first.messages.at(-1)?.scope === 'settings');
   assert.deepEqual(first.messages.at(-1), { type: 'ui:feedback', scope: 'settings', level: 'error',
     message: 'Could not open AgentDeck settings.', code: 'EACCES' });
+  assert.deepEqual(first.messages.find(message => message.type === 'ui:maskEmails'), { type: 'ui:maskEmails', enabled: true });
+  first.receive({ type: 'ui:toggleMaskEmails' });
+  await eventually(() => first.messages.at(-1)?.type === 'ui:maskEmailsSaved');
+  assert.equal(toggleMaskEmails.mock.callCount(), 1);
+  assert.deepEqual(first.messages.slice(-3), [
+    { type: 'live:clearTitles' }, { type: 'ui:maskEmails', enabled: false }, { type: 'ui:maskEmailsSaved' },
+  ]);
 
   const next = webviewFixture();
   dashboard.resolveWebviewView(next.view);

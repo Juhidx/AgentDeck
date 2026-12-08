@@ -257,15 +257,23 @@ async function verifyActivity(extension, api, messages) {
   console.log('AgentDeck published Claude, Cursor, and Kimi activity and alerts.');
 
   const config = vscode.workspace.getConfiguration('agentDeck.live');
+  const privacy = vscode.workspace.getConfiguration('agentDeck.privacy');
+  const previousMask = privacy.inspect('maskEmails').globalValue;
   const target = vscode.ConfigurationTarget.Global;
+  const liveTitle = () => messages.findLast(message => message.type === 'live:update')?.rows
+    .find(row => row.sessionId === 'view-smoke')?.displayTitle;
   await config.update('showChatTitles', false, target);
   try {
     api.sendRequest({ type: 'tab:select', tab: 'live' });
     await eventually(() => messages.some(message => message.type === 'live:clearTitles'));
     await config.update('showChatTitles', undefined, target);
-    await eventually(() => messages.findLast(message => message.type === 'live:update')?.rows
-      .some(row => row.sessionId === 'view-smoke' && row.displayTitle === 'Summarize the build for [email]'));
+    await eventually(() => liveTitle() === 'Summarize the build for [email]');
+    await privacy.update('maskEmails', false, target);
+    await eventually(() => liveTitle() === 'Summarize the build for reader@example.test');
+    await privacy.update('maskEmails', true, target);
+    await eventually(() => liveTitle() === 'Summarize the build for [email]');
   } finally {
+    await privacy.update('maskEmails', previousMask, target);
     await config.update('showChatTitles', undefined, target);
   }
   console.log('AgentDeck applied chat-title settings and masked the fixture email.');

@@ -37,6 +37,7 @@ export type WebviewToExtension =
   | { type: 'quotas:refresh' }
   | { type: 'copilot:signIn' }
   | { type: 'live:titleSettings' }
+  | { type: 'ui:toggleMaskEmails' }
   | { type: 'ui:openSettings'; query?: string }
   | { type: 'ui:showDiagnostics' }
   | { type: 'tab:select'; tab: SidebarTab }
@@ -59,7 +60,7 @@ export interface UiFeedback<Scope extends FeedbackScope = FeedbackScope> {
 }
 
 export type ActivityFeedbackScope = 'live' | 'live:dismissSession' | 'alerts' | 'alerts:snooze';
-export type FeedbackScope = ActivityFeedbackScope | 'alerts:settings' | 'quotas' | 'accounts' | 'copilot' | 'diagnostics' | 'settings';
+export type FeedbackScope = ActivityFeedbackScope | 'alerts:settings' | 'quotas' | 'accounts' | 'copilot' | 'diagnostics' | 'settings' | 'privacy';
 
 export type AlertSettingsResult =
   | { type: 'alerts:settingsResult'; requestId: string; outcome: 'saved' }
@@ -163,7 +164,9 @@ export type ExtensionToWebview =
   | RelayAbandonResult
   | RelayLogsResult
   | AccountPanelMessage
-  | UiFeedback<'quotas' | 'copilot' | 'diagnostics' | 'settings'>;
+  | { type: 'ui:maskEmails'; enabled: boolean }
+  | { type: 'ui:maskEmailsSaved' }
+  | UiFeedback<'quotas' | 'copilot' | 'diagnostics' | 'settings' | 'privacy'>;
 
 export function parseWebviewMessage(input: unknown): WebviewToExtension | undefined {
   const value = object(input);
@@ -176,6 +179,7 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
     case 'quotas:refresh':
     case 'copilot:signIn':
     case 'live:titleSettings':
+    case 'ui:toggleMaskEmails':
     case 'ui:showDiagnostics':
       return { type: value.type };
     case 'ui:openSettings': {

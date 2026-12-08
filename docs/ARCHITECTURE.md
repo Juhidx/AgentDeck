@@ -522,9 +522,9 @@ account change intact.
 | Setting Key | Status | Type | Default | Scope | Purpose |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `agentDeck.display.percentMode` | `[DONE]` | `'used' \| 'left'` | `'used'` | application | Display quota as % used or % left. |
-| `agentDeck.privacy.maskEmails` | Milestone F | `boolean` | `true` | application | Mask emails in headers, tooltips, accounts, and diagnostics. |
+| `agentDeck.privacy.maskEmails` | `[DONE]` | `boolean` | `true` | application | Mask email addresses in Live and Quotas conversation titles. Saved account labels and diagnostics keep their built-in redaction. |
 | `agentDeck.live.showChatTitles` | `[DONE]` | `boolean` | **`true`** | application | Show sanitized first-prompt titles in Live (opt-out; default `true` shipped in Milestone A). |
-| `agentDeck.live.maskChatTitleEmails` | `[DONE]` | `boolean` | `true` | application | Mask emails inside Live chat titles. |
+| `agentDeck.live.maskChatTitleEmails` | `[DONE]` | `boolean` | `true` | application | Legacy fallback until `agentDeck.privacy.maskEmails` has an explicit global value. |
 | `agentDeck.refresh.activeIntervalMs` | `[DONE]` | `number` | `60000` | application | Background refresh cadence (`30000`–`300000`). |
 | `agentDeck.refresh.pauseWhenUnfocused` | `[DONE]` | `boolean` | `true` | application | Pause periodic polling while VS Code is unfocused. |
 | `agentDeck.statusBar.show` | `[DONE]` | `boolean` | `true` | application | Show the primary quota status bar item with a neutral background. |
@@ -552,7 +552,7 @@ account change intact.
   - `sessions/*.json`: stores sanitized status, `projectLabel` (**basename only**, never full directory path), normalized action labels / optional allowlisted `toolName`, `contextPercent`, and masked `accountLabel`. Full workspace paths (if shown in VS Code Live drawer) are resolved locally in memory only, never persisted in `events/` or `alerts.json`.
   - `analytics/*.index.json`: stores strictly rebuildable numeric UTC-hour aggregates, HMAC-SHA256 file/project handles (`salt.key`), sanitized `projectLabel` basenames, model/effort/role counts, and allowlisted quality flag enums — **never** raw prompts, responses, full paths, repo URLs, titles, emails, or credentials. Any opt-in Conversation Viewer opens in a dedicated **`enableScripts: false`** WebviewPanel (capped at 10 recent turns, secret-redacted); opt-in BYOK AI Advice seals the exact previewed UTF-8 payload in a host `WeakMap` and stores its key strictly in `SecretStorage`.
   - **Claude OAuth Read-Only Boundary**: AgentDeck **never** refreshes or writes back `~/.claude/.credentials.json` or macOS Keychain during quota or analytics reads (adopting only `claude-code-usage`'s read-only `curl` JA3/JA4 `403` fallback and default-profile-only macOS Keychain lookup).
-  - In-memory title cache: `session-titles.ts` caches `sessionId → { transcriptPath, mtimeMs, title }` **only in memory** and clears immediately when `showChatTitles` or `maskChatTitleEmails` changes.
+  - In-memory title cache: `session-titles.ts` caches `sessionId → { transcriptPath, mtimeMs, title }` **only in memory** and clears immediately when title visibility or effective masking changes.
 - **Windows Vault & Backup Hygiene**: POSIX `0700`/`0600` modes are no-ops on Windows NTFS. Diagnostics must warn if `AGENTDECK_HOME` resolves outside the current user's profile (`USERPROFILE`/`HOME`). Backups use Windows-safe names (`YYYYMMDDTHHMMSSZ-{shortId}.json`) capped at the newest 10 per provider.
 - **Clean Build & Legal Packaging**:
   - `npm run build` cleans compiled `dist/` subtrees before `tsc` so deleted files never linger in archives.
