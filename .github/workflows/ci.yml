@@ -33,7 +33,15 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
+      - run: npm run check:arch
+      - run: npm run check:docs
       - run: npm test
+      - run: npm run test:native
       - run: npm run package:vsix
       - run: npm run package:runtime
       - run: npm run verify:packages
+      - name: Measure packaged hook startup on Node 22
+        if: matrix.node == 22
+        # Shared runner timing is informational. Release thresholds use idle-host measurements.
+        continue-on-error: true
+        run: npm run benchmark:hooks -- --vsix
