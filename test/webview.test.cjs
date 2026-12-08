@@ -314,6 +314,9 @@ test('quota cards render text safely and survive refresh and switch-button remov
   assert.equal(percentToggle.textContent, 'Show used instead');
   assert.equal(percentToggle.hasAttribute('aria-busy'), false);
   assert.match(panel.querySelector('.quota-label').textContent, /3% left · Critically low quota/);
+  assert.equal(quota.querySelector('progress').value, 3);
+  assert.equal(quota.querySelector('progress').getAttribute('aria-label'), `Codex ${card.accountLabel} 5 hours remaining`);
+  assert.equal(preview.querySelector('progress').value, 3);
   assert.equal(document.activeElement, currentSwitch);
   assert.equal(grants.isConnected && grants.open, true);
   assert.equal(new Map(persisted().disclosures).get('quota:codex:codex-work'), true);

@@ -180,9 +180,9 @@ function renderWindow(window: QuotaWindow, scope: string, pace: QuotaPace | unde
     const track = document.createElement('div');
     track.className = 'quota-track';
     const progress = document.createElement('progress');
-    progress.value = window.usedPercent;
+    progress.value = displayedQuotaPercent(window.usedPercent, percentMode);
     progress.max = 100;
-    progress.setAttribute('aria-label', `${scope} ${name} usage`);
+    progress.setAttribute('aria-label', `${scope} ${name} ${percentMode === 'left' ? 'remaining' : 'usage'}`);
     if (timingDetails) progress.setAttribute('aria-description', timingDetails);
     track.append(progress);
     if (pace) {

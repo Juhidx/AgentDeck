@@ -53,13 +53,13 @@ export function describeQuotaWindow(window: QuotaWindow, now: number, mode: Quot
   const name = window.pool ? `${quotaPoolName(window.pool)} · ${limit}` : limit;
   const reset = quotaResetTiming(window.resetsAt, now);
   if (reset?.due) return `${name} · Reset due`;
-  const used = Math.round(window.usedPercent);
-  const filled = Math.min(10, Math.max(0, Math.round(used / 10)));
+  const percent = displayedQuotaPercent(window.usedPercent, mode);
+  const filled = Math.min(10, Math.max(0, Math.round(percent / 10)));
   const bar = '#'.repeat(filled) + '-'.repeat(10 - filled);
   const warning = quotaWarning(window.usedPercent);
   const resetLabel = reset ? ` · ${reset.summary} (${reset.localTime})` : '';
   const alternate = mode === 'used' ? 'left' : 'used';
-  const usage = `${displayedQuotaPercent(window.usedPercent, mode)}% ${mode} (${displayedQuotaPercent(window.usedPercent, alternate)}% ${alternate})`;
+  const usage = `${percent}% ${mode} (${displayedQuotaPercent(window.usedPercent, alternate)}% ${alternate})`;
   return `${name} · [${bar}] ${usage}${warning ? ` · ${warning}` : ''}${resetLabel}`;
 }
 

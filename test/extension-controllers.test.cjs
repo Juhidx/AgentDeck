@@ -384,6 +384,8 @@ test('status bar favors live saved readings and excludes expired and cached quot
   status.configure({ ...display, percentMode: 'left', format: 'compact', contextDisplay: 'all' });
   assert.equal(item.text, '$(dashboard) CX reset due · CP 60%↓');
   assert.match(item.tooltip.value, /Show used instead/);
+  assert.ok(item.tooltip.text.some(text => text.includes('[######----] 60% left (40% used)')));
+  assert.ok(item.tooltip.text.some(text => text.includes('[----------] 0% left (100% used) · Limit reached')));
   assert.equal(context.text, '$(symbol-numeric) Claude 24% · Codex 51%');
   status.configure({ ...display, format: 'minimal', contextDisplay: 'codex' });
   assert.equal(item.text, '$(dashboard) ↑ CX reset due · CP 40%');
@@ -517,7 +519,7 @@ test('sidebar copies cached quotas with independent saved accounts and reports c
   assert.match(summary, /AgentDeck quota summary/);
   assert.match(summary, /Codex \(local profile\).*\n {2}Weekly.*78% left \(22% used\)/);
   assert.doesNotMatch(summary, /90% used/);
-  assert.match(summary, /Codex — Work \[email\] \(active\).*\n {2}5-hour.*30% left \(70% used\).*Resets/);
+  assert.match(summary, /Codex — Work \[email\] \(active\).*\n {2}5-hour · \[###-------\] 30% left \(70% used\).*Resets/);
   assert.match(summary, /Codex — Personal \(cached\).*\n {2}Weekly · Reset due/);
   assert.match(summary, /Codex — Spare.*\n {2}Quota unavailable/);
   assert.match(summary, /GitHub Copilot.*[\s\S]*Reset date 2027-01-01/);
