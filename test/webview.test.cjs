@@ -636,6 +636,57 @@ test('Live session headings update age without replacing keyboard focus', async 
   assert.equal(document.activeElement, filter);
 });
 
+test('Live keeps focus visible when an older worker moves into completed rows', async t => {
+  const { click, document, send } = await sidebar(t);
+  click('tab-live');
+  const parent = { provider: 'codex', sessionId: 'parent', status: 'active', startedAt: observedAt, dismissibleAt: Infinity,
+    last: { provider: 'codex', kind: 'agent.active', occurredAt: observedAt } };
+  const worker = { ...parent, provider: 'claude', sessionId: 'worker', parentSessionId: 'parent', parentProvider: 'codex',
+    last: { provider: 'claude', kind: 'agent.active', occurredAt: observedAt } };
+  const completed = Array.from({ length: 4 }, (_, index) => ({
+    ...worker, sessionId: `done-${index}`, status: 'finished',
+    last: { ...worker.last, kind: 'agent.finished', occurredAt: new Date(now.getTime() + (index + 1) * 1000).toISOString() },
+  }));
+  const publish = (...children) => send({ type: 'live:update', rows: [parent, ...children],
+    activeCount: 1 + children.filter(child => child.status === 'active').length,
+    tree: [{ key: 'codex:parent', children: children.map(child => ({ key: `claude:${child.sessionId}`, children: [] })) }],
+  });
+  publish(...completed, worker);
+  const parentCard = document.querySelector('[data-session="codex:parent"]');
+  const toggle = card => {
+    card.open = !card.open;
+    card.dispatchEvent(new document.defaultView.Event('toggle'));
+  };
+  toggle(parentCard);
+
+  const workerGroup = parentCard.querySelector('.worker-group');
+  const directWorkers = () => [...workerGroup.querySelectorAll('.worker-rail > .session-list > li > .worker-card')]
+    .map(card => card.dataset.session);
+  assert.deepEqual(directWorkers(), ['claude:worker', 'claude:done-3', 'claude:done-2', 'claude:done-1']);
+  const completedGroup = workerGroup.querySelector('.completed-workers');
+  const completedSummary = completedGroup.querySelector('summary');
+  assert.equal(completedGroup.open, false);
+  assert.equal(completedSummary.textContent, 'Show 1 more completed');
+  const workerSummary = () => workerGroup.querySelector('[data-session="claude:worker"] > summary');
+  workerSummary().focus();
+  assert.equal(document.activeElement, workerSummary());
+
+  const finishedWorker = { ...worker, status: 'finished', last: { ...worker.last, kind: 'agent.finished' } };
+  publish(...completed, finishedWorker);
+  assert.equal(completedSummary.textContent, 'Show 2 more completed');
+  assert.ok(completedGroup.contains(workerSummary()));
+  assert.equal(document.activeElement, completedSummary);
+  toggle(completedGroup);
+  workerSummary().focus();
+  publish(...completed, finishedWorker);
+  assert.equal(completedGroup.open, true);
+  assert.equal(document.activeElement, workerSummary());
+  completedSummary.focus();
+  publish(...completed.slice(0, 2), finishedWorker);
+  assert.equal(workerGroup.querySelector('.completed-workers'), null);
+  assert.equal(document.activeElement, workerGroup.querySelector('summary'));
+});
+
 test('Live offers verified Relay worker actions and keeps feedback on the originating tab', async t => {
   const { click, document, requests, send } = await sidebar(t);
   click('tab-live');
