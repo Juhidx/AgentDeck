@@ -402,8 +402,10 @@ function dashboardHtml(source: string, script: string, style: string): string {
   </header>`;
   const accountButtons = multiAccountProviders.map((provider, index) =>
     `<button type="button" data-provider="${provider}" aria-pressed="${index === 0}">${PROVIDER_CATALOG[provider].name}</button>`).join('\n');
-  const liveButtons = Object.values(PROVIDER_CATALOG).map(({ id, name, shortName }) =>
-    `<button type="button" data-provider="${id}" aria-pressed="false">${id === 'copilot' ? shortName : name}</button>`).join('\n');
+  const liveButtons = Object.values(PROVIDER_CATALOG).map(({ id, name, shortName, monogram }) =>
+    id === 'antigravity'
+      ? `<button type="button" data-provider="${id}" aria-label="${monogram} (${name})" aria-pressed="false">${monogram}</button>`
+      : `<button type="button" data-provider="${id}" aria-label="${name}" aria-pressed="false">${shortName}</button>`).join('\n');
   const alertProviders = Object.values(PROVIDER_CATALOG).map(({ id, name }) =>
     `<option value="${id}">${name}</option>`).join('\n');
   return `<!DOCTYPE html>

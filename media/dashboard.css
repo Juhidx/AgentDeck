@@ -314,15 +314,45 @@ progress {
 }
 
 .session-card summary { cursor: pointer; }
-.session-title {
-  display: block;
-  overflow-wrap: anywhere;
-  padding: 0.25rem 0;
+.live-session-card {
+  border-inline-start: 2px solid transparent;
+  padding-inline-start: 0.45rem;
 }
-.session-card summary .session-title + .session-status { margin-left: 0; }
-.session-id { color: var(--vscode-descriptionForeground); }
-.session-status, .session-id { margin-left: 0.4rem; }
-.session-status[data-status="active"], .session-status[data-status="waiting"] { color: var(--vscode-editorWarning-foreground); }
+.live-session-card:is([data-status="active"], [data-status="waiting"]) {
+  border-inline-start-color: var(--vscode-editorWarning-foreground, var(--vscode-focusBorder));
+}
+.session-heading {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  vertical-align: top;
+  gap: 0.25rem 0.45rem;
+  width: calc(100% - 1.25em);
+}
+.session-title {
+  overflow-wrap: anywhere;
+}
+.session-heading .session-title { flex: 1 1 6rem; min-width: 0; }
+.session-heading .session-status { margin-inline-start: auto; }
+.session-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem;
+  margin-block-start: 0.35rem;
+}
+.session-badge {
+  border-radius: 0.45rem;
+  padding: 0.05rem 0.35rem;
+  overflow-wrap: anywhere;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+}
+.session-id { color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
+.session-status[data-status="waiting"] { color: var(--vscode-editorWarning-foreground); }
+.session-status:is([data-status="active"], [data-status="finished"]) {
+  color: var(--vscode-testing-iconPassed, var(--vscode-foreground));
+}
 .session-status[data-status="failed"] { color: var(--vscode-errorForeground); }
 .session-card dt { color: var(--vscode-descriptionForeground); }
 .session-card dd { margin: 0.15rem 0 0.55rem; }
@@ -386,7 +416,7 @@ progress {
   white-space: nowrap;
 }
 .session-card[open] > summary .worker-preview { display: none; }
-.worker-provider, .worker-tag {
+.provider-pill, .worker-tag {
   display: inline-block;
   border-radius: 0.25rem;
   background: var(--vscode-badge-background);
@@ -403,11 +433,10 @@ progress {
 }
 .worker-card { padding: 0.3rem 0; }
 .worker-rail > .session-list > li:first-child > .worker-card { border-top: 0; }
-.worker-card > summary > .worker-provider { margin-inline-end: 0.3rem; }
+.worker-card > summary > .provider-pill { margin-inline-end: 0.3rem; }
 .worker-card > summary > :is(.worker-tag, .worker-elapsed, .worker-action) { margin-inline-start: 0.35rem; }
-.worker-card > summary > .session-id { display: none; }
-.worker-card > summary > .session-title { display: inline; padding: 0; margin-inline-start: 0.35rem; }
-.worker-card > summary > .session-status[data-status="active"] { color: var(--vscode-testing-iconPassed, var(--vscode-foreground)); }
+.worker-card > summary > :is(.session-title, .session-status, .session-badges) { margin-inline-start: 0.35rem; }
+.worker-card > summary > .session-badges { display: inline-flex; margin-block-start: 0; }
 .worker-card > summary > .session-status:is([data-status="active"], [data-status="waiting"])::before {
   content: "● ";
   font-size: 0.8em;
@@ -427,7 +456,7 @@ progress {
 }
 .worker-card > summary strong { color: var(--vscode-foreground); }
 .worker-preview > .worker-action { overflow: hidden; text-overflow: ellipsis; }
-.worker-preview > :is(strong, .worker-provider) { flex-shrink: 0; }
+.worker-preview > :is(strong, .provider-pill) { flex-shrink: 0; }
 .completed-workers > summary { margin: 0.35rem 0; color: var(--vscode-textLink-foreground); }
 
 .alert-settings {
@@ -464,5 +493,6 @@ progress {
   [role="tab"][aria-selected="true"] { border-bottom-color: Highlight; }
   .filters button[aria-pressed="true"] { border-color: Highlight; }
   .saved-quota-card, .worker-rail { border-color: CanvasText; }
+  .live-session-card:is([data-status="active"], [data-status="waiting"]) { border-inline-start-color: Highlight; }
   .quota-pace-tick { background-color: CanvasText; forced-color-adjust: none; }
 }

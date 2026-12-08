@@ -589,6 +589,53 @@ test('RPC error replies unblock refresh, alert and account actions without losin
   assert.match(details.textContent, /Could not read saved accounts/);
 });
 
+test('Live session headings update age without replacing keyboard focus', async t => {
+  const { click, document, send } = await sidebar(t);
+  const started = Date.parse(observedAt);
+  let time = started + 4000;
+  t.mock.method(Date, 'now', () => time);
+  click('tab-live');
+  const sessionId = 'claude-live-session';
+  const key = `claude:${sessionId}`;
+  const session = { provider: 'claude', sessionId, status: 'active', startedAt: observedAt, dismissibleAt: Infinity,
+    displayTitle: '<b>Build dashboard</b>', projectLabel: 'AgentDeck', contextPercent: 14.2, accountLabel: 'Work',
+    last: { provider: 'claude', kind: 'agent.active', occurredAt: observedAt } };
+  const publish = row => send({ type: 'live:update', rows: [row], tree: [{ key, children: [] }], activeCount: 1 });
+  publish(session);
+  const card = document.querySelector(`[data-session="${key}"]`);
+  const summary = card.querySelector('summary');
+  const pill = summary.querySelector('.provider-pill');
+  assert.equal(pill.textContent, 'CC');
+  assert.equal(pill.getAttribute('aria-label'), 'Claude Code');
+  const title = summary.querySelector('strong.session-title');
+  assert.equal(title.textContent, session.displayTitle);
+  assert.equal(title.querySelector('b'), null);
+  assert.deepEqual([...summary.querySelectorAll('.session-badge')].map(badge => badge.textContent), ['Ctx 14%', 'Work']);
+  const age = summary.querySelector('time');
+  assert.equal(age.dateTime, observedAt);
+  assert.equal(age.textContent, '4s ago');
+  assert.equal(card.querySelector('dl code').textContent, sessionId.slice(0, 12));
+  summary.focus();
+  time += 2000;
+  await eventually(() => age.textContent === '6s ago');
+  assert.equal(document.activeElement, summary);
+
+  send({ type: 'live:clearTitles' });
+  assert.equal(title.textContent, 'AgentDeck');
+  publish({ ...session, status: 'waiting', displayTitle: undefined, projectLabel: undefined });
+  assert.equal(card.dataset.status, 'waiting');
+  assert.equal(title.textContent, sessionId.slice(0, 12));
+  assert.equal(summary.querySelector('.session-status').textContent, 'Needs input');
+  assert.equal(summary.querySelector('time'), null);
+  assert.equal(document.activeElement, summary);
+
+  const filter = document.querySelector('#live-filter [data-provider="antigravity"]');
+  assert.equal(filter.textContent, 'AG');
+  filter.click();
+  assert.equal(filter.getAttribute('aria-pressed'), 'true');
+  assert.equal(document.activeElement, filter);
+});
+
 test('Live offers verified Relay worker actions and keeps feedback on the originating tab', async t => {
   const { click, document, requests, send } = await sidebar(t);
   click('tab-live');

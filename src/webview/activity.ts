@@ -181,7 +181,7 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
 
   function providerPill(provider: LiveProvider, count = 1) {
     const monogram = PROVIDER_CATALOG[provider].monogram;
-    const pill = textElement('span', count > 1 ? `${monogram} ×${count}` : monogram, 'worker-provider');
+    const pill = textElement('span', count > 1 ? `${monogram} ×${count}` : monogram, 'provider-pill');
     pill.title = providerDisplayName(provider);
     return pill;
   }
@@ -219,30 +219,61 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     return group;
   }
 
+  function sessionHeading(row: LiveRow, label: string, shortId: string): HTMLElement {
+    const heading = document.createElement('span');
+    heading.className = 'session-heading';
+    const pill = providerPill(row.provider);
+    pill.title = label;
+    pill.setAttribute('role', 'img');
+    pill.setAttribute('aria-label', label);
+    const name = row.displayTitle || row.projectLabel || shortId;
+    const title = textElement('strong', name, 'session-title');
+    title.title = name;
+    const status = textElement('span', statusNames[row.status], 'session-status');
+    status.dataset.status = row.status;
+    if (row.status === 'active') {
+      const occurredAt = row.last.occurredAt;
+      const activityAt = row.heartbeatAt && Date.parse(row.heartbeatAt) > Date.parse(occurredAt) ? row.heartbeatAt : occurredAt;
+      const timestamp = Date.parse(activityAt);
+      if (Number.isFinite(timestamp)) {
+        const age = textElement('time', activityAge(timestamp, Date.now()));
+        age.dateTime = activityAt;
+        age.title = `Last activity ${new Date(timestamp).toLocaleString()}`;
+        age.dataset.activityAt = String(timestamp);
+        status.append(' · ', age);
+      }
+    }
+    heading.append(pill, title, status);
+    return heading;
+  }
+
+  function activityAge(timestamp: number, now: number): string {
+    return `${durationLabel(now - timestamp)} ago`;
+  }
+
   function sessionCard(branch: LiveBranch, nested: boolean) {
     const { row, key, workers, summary: workerCounts, viaProvider } = branch;
-    const details = disclosure(`session:${key}`, false, nested ? 'session-card worker-card' : 'session-card');
+    const details = disclosure(`session:${key}`, false, nested ? 'session-card worker-card' : 'session-card live-session-card');
     details.dataset.session = key;
     details.dataset.status = row.status;
     const summary = document.createElement('summary');
     summary.dataset.focusId = 'summary:' + key;
     const provider = providerDisplayName(row.provider);
     const isJob = row.source === 'fleet' || row.source === 'shell';
+    const shortId = (isJob && row.sessionId.startsWith('fleet:') ? row.sessionId.slice(6) : row.sessionId).slice(0, 12);
     const label = row.relayJobId || isJob ? `${provider} job` : row.origin === 'swarm' ? `${provider} worker` :
       row.parentSessionId || row.isSubagent ? `${provider} subagent` : provider;
-    if (nested) summary.append(providerPill(row.provider));
-    summary.append(textElement('strong', label));
-    const name = row.displayTitle || row.projectLabel;
-    if (name) {
-      const title = textElement('span', name, 'session-title');
-      title.title = name;
-      summary.append(title);
-    }
-    const statusText = nested && row.status === 'active' ? 'Running' : statusNames[row.status] ?? row.status;
-    const status = textElement('span', statusText, 'session-status');
-    status.dataset.status = row.status;
-    summary.append(status);
     if (nested) {
+      summary.append(providerPill(row.provider), textElement('strong', label));
+      const name = row.displayTitle || row.projectLabel;
+      if (name) {
+        const title = textElement('span', name, 'session-title');
+        title.title = name;
+        summary.append(title);
+      }
+      const status = textElement('span', row.status === 'active' ? 'Running' : statusNames[row.status], 'session-status');
+      status.dataset.status = row.status;
+      summary.append(status);
       const origin = (row.origin && workerOrigins[row.origin]) ?? (row.relayJobId ? workerOrigins.relay :
         row.parentSessionId || row.isSubagent ? workerOrigins.subagent : undefined);
       if (origin) summary.append(textElement('span', origin, 'worker-tag'));
@@ -252,24 +283,24 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
       const elapsed = textElement('time', durationLabel(end - started), 'worker-elapsed');
       if (isWorking(row)) elapsed.dataset.runningSince = String(started);
       summary.append(elapsed, textElement('span', eventName(row.last), 'worker-action'));
-    }
+    } else summary.append(sessionHeading(row, label, shortId));
+    const badges = document.createElement('span');
+    badges.className = 'session-badges';
     if (row.detachedFromParent) {
       const parent = row.parentProvider ?? row.provider;
-      summary.append(textElement('span', `Detached from ${providerDisplayName(parent)}`, 'session-status'));
+      badges.append(textElement('span', `Detached from ${providerDisplayName(parent)}`, 'session-badge'));
     }
     if (row.contextPercent !== undefined) {
-      const context = textElement('span', `Ctx ${Math.round(row.contextPercent)}%`, 'session-status');
+      const context = textElement('span', `Ctx ${Math.round(row.contextPercent)}%`, 'session-badge');
       context.title = 'Context window used';
-      summary.append(context);
+      badges.append(context);
     }
     if (row.accountLabel) {
-      const account = textElement('span', row.accountLabel, 'badge');
+      const account = textElement('span', row.accountLabel, 'session-badge');
       account.title = `Account ${row.accountLabel}`;
-      summary.append(account);
+      badges.append(account);
     }
-    const shortId = textElement('code', (isJob ? row.sessionId.slice(6) : row.sessionId).slice(0, 12), 'session-id');
-    shortId.title = row.sessionId;
-    summary.append(shortId);
+    if (badges.childElementCount) summary.append(badges);
     if (workers.length) summary.append(workerPreview(workerCounts));
     details.append(summary);
 
@@ -290,6 +321,11 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     started.append(timeElement(row.startedAt));
     timeline.append(textElement('dt', 'Started'), started);
     if (row.projectLabel) timeline.append(textElement('dt', 'Project'), textElement('dd', row.projectLabel));
+    const id = textElement('code', shortId, 'session-id');
+    id.title = row.sessionId;
+    const identity = document.createElement('dd');
+    identity.append(id);
+    timeline.append(textElement('dt', isJob ? 'Job ID' : 'Session ID'), identity);
     details.append(timeline);
     if (workers.length) details.append(workerPanel(branch));
     if (row.dismissibleAt <= Date.now()) {
@@ -308,9 +344,14 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
 
   window.setInterval(() => {
     if (document.hidden || liveList.closest('[hidden]')) return;
-    if (Date.now() >= nextDismissibleAt) renderLive();
+    const now = Date.now();
+    if (now >= nextDismissibleAt) renderLive();
+    for (const age of liveList.querySelectorAll<HTMLTimeElement>('time[data-activity-at]')) {
+      const label = activityAge(Number(age.dataset.activityAt), now);
+      if (age.textContent !== label) age.textContent = label;
+    }
     for (const elapsed of liveList.querySelectorAll<HTMLTimeElement>('time[data-running-since]')) {
-      elapsed.textContent = durationLabel(Date.now() - Number(elapsed.dataset.runningSince));
+      elapsed.textContent = durationLabel(now - Number(elapsed.dataset.runningSince));
     }
   }, 1000);
 
