@@ -144,6 +144,11 @@ export interface AccountQuotaCardSnapshot {
   hint?: string;
 }
 
+export function activeQuotaAccount(accounts: readonly AccountQuotaCardSnapshot[], provider: QuotaProvider) {
+  return accounts.find(card => card.provider === provider && card.isActive && card.status === 'available' &&
+    card.source !== 'cached-inactive' && card.windows.length > 0);
+}
+
 export type ProfileQuotaCardSnapshot = UsageQuotaSnapshot & {
   schemaVersion: 1;
   accountId: 'default';

@@ -1,10 +1,10 @@
 import * as vscode from 'vscode';
 import { activeAlertSnooze } from '../shared/alerts';
 import { PROVIDER_CATALOG } from '../shared/providers';
-import { displayedQuotaPercent, quotaPaceDetails, quotaSeriesKey, summarizeQuotaWindows, type AccountQuotaCardSnapshot,
+import { activeQuotaAccount, displayedQuotaPercent, quotaPaceDetails, quotaSeriesKey, summarizeQuotaWindows, type AccountQuotaCardSnapshot,
   type QuotaPercentMode, type QuotaRefreshResult, type UsageQuotaSnapshot } from '../shared/quotas';
 import type { ActivityStatus } from './activity';
-import { activeQuotaAccount, describeQuotaWindow, projectQuotaPace, type QuotaHistories } from './quota-presentation';
+import { describeQuotaWindow, projectQuotaPace, type QuotaHistories } from './quota-presentation';
 import type { StatusBarSettings } from './settings';
 
 type StatusItem = Pick<vscode.StatusBarItem, 'name' | 'text' | 'command' | 'tooltip' | 'show' | 'hide' | 'dispose'>;

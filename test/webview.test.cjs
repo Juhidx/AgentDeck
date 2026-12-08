@@ -63,6 +63,46 @@ const observedAt = now.toISOString();
 const resetsAt = new Date(now.getTime() + 60 * 60_000).toISOString();
 const quotaWindow = { kind: 'primary', usedPercent: 42, durationMinutes: 300, resetsAt };
 
+test('local profile context and fallback windows stay separate from saved limits', async t => {
+  const { document, send } = await sidebar(t);
+  const account = { accountId: 'acct_active', accountLabel: 'Work', isActive: true, status: 'available', observedAt };
+  const weekly = { ...quotaWindow, kind: 'secondary', durationMinutes: 10_080, usedPercent: 22 };
+  const localContext = { sessionId: 'local', observedAt, usedPercent: 38, usedTokens: 38, capacityTokens: 100 };
+  send({ type: 'quotas:profile', snapshot: { provider: 'claude', status: 'available', observedAt,
+    windows: [quotaWindow, weekly], context: localContext } });
+  const profile = document.getElementById('claude-quota-reading');
+  const heading = document.getElementById('claude-profile-heading');
+  const barLabels = container => [...container.querySelectorAll('progress')].map(bar => bar.getAttribute('aria-label'));
+  const saved = { ...account, provider: 'claude', source: 'oauth-api', windows: [quotaWindow] };
+  const update = (...cards) => send({ type: 'quotas:update', updatedAt: observedAt, cards });
+  update(saved);
+  assert.equal(heading.hidden, false);
+  assert.deepEqual(barLabels(profile), ['Claude Code 1 week usage', 'Claude Code context usage']);
+  assert.ok(barLabels(document.getElementById('claude-saved-quotas')).every(label => label === 'Claude Code Work 5 hours usage'));
+  update({ ...saved, source: 'cached-inactive' });
+  assert.deepEqual(barLabels(profile), ['Claude Code 5 hours usage', 'Claude Code 1 week usage', 'Claude Code context usage']);
+  update({ ...saved, windows: [{ ...quotaWindow, resetsAt: observedAt }, weekly] });
+  assert.deepEqual(barLabels(profile), ['Claude Code 5 hours usage', 'Claude Code context usage']);
+
+  send({ type: 'quotas:profile', snapshot: { provider: 'codex', status: 'available', observedAt, windows: [quotaWindow] } });
+  update({ ...saved, provider: 'codex' });
+  assert.equal(document.getElementById('quota-reading').hidden, true);
+  assert.equal(document.getElementById('codex-profile-heading').hidden, true);
+  update({ ...saved, provider: 'codex', status: 'unavailable', windows: [] });
+  assert.equal(document.getElementById('quota-reading').hidden, false);
+  assert.equal(document.getElementById('codex-profile-heading').hidden, false);
+
+  const gemini = { ...quotaWindow, pool: 'gemini' };
+  const claudeGpt = { ...quotaWindow, pool: 'claude-gpt' };
+  const antigravity = { ...saved, provider: 'antigravity', source: 'local-hub', windows: [gemini] };
+  send({ type: 'quotas:profile', snapshot: { provider: 'antigravity', status: 'available', observedAt, windows: [gemini, claudeGpt] } });
+  update(antigravity);
+  const pools = document.getElementById('antigravity-quota-reading');
+  assert.deepEqual(barLabels(pools), ['Antigravity Claude and GPT 5 hours usage']);
+  update({ ...antigravity, windows: [] });
+  assert.deepEqual(barLabels(pools), ['Antigravity Gemini 5 hours usage', 'Antigravity Claude and GPT 5 hours usage']);
+});
+
 test('provider and account refresh feedback is independent of Refresh All', async t => {
   const { click, document, requests, send } = await sidebar(t);
   const provider = { provider: 'codex' };

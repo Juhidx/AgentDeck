@@ -1,16 +1,11 @@
 import { safeAccountLabel } from '../runtime/private-text';
 import { PROVIDER_CATALOG } from '../shared/providers';
-import { calculateQuotaPace, displayedQuotaPercent, quotaPoolName, quotaResetTiming, quotaSeriesKey, quotaWarning, quotaWindowName, resetWindow,
-  type AccountQuotaCardSnapshot, type QuotaPace, type QuotaPercentMode, type QuotaProvider, type QuotaSample, type QuotaWindow,
+import { activeQuotaAccount, calculateQuotaPace, displayedQuotaPercent, quotaPoolName, quotaResetTiming, quotaSeriesKey, quotaWarning, quotaWindowName,
+  resetWindow, type AccountQuotaCardSnapshot, type QuotaPace, type QuotaPercentMode, type QuotaProvider, type QuotaSample, type QuotaWindow,
   type UsageQuotaSnapshot } from '../shared/quotas';
 
 export type QuotaReading = UsageQuotaSnapshot | AccountQuotaCardSnapshot;
 export type QuotaHistories = ReadonlyMap<QuotaReading, readonly QuotaSample[]>;
-
-export function activeQuotaAccount(accounts: readonly AccountQuotaCardSnapshot[], provider: QuotaProvider) {
-  return accounts.find(card => card.provider === provider && card.isActive && card.status === 'available' &&
-    card.source !== 'cached-inactive' && card.windows.length > 0);
-}
 
 export function quotaSummaryText(
   profiles: ReadonlyMap<QuotaProvider, UsageQuotaSnapshot>,
