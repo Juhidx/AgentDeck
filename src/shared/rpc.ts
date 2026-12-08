@@ -14,6 +14,10 @@ export type SidebarTab = 'quotas' | 'live' | 'alerts' | 'relay';
 export type LiveRow = LiveSession & { dismissibleAt: number };
 export type ContextTitleProvider = 'codex' | 'antigravity';
 export type DashboardQuota = UsageQuotaSnapshot & { pace?: Partial<Record<string, QuotaPace>> };
+export interface QuotaOptIns {
+  codexResetGrants: boolean;
+  claudeUsageLimits: boolean;
+}
 export type HookCardProvider = 'cursor' | 'kimi';
 export type HookCardStatus = 'configured' | 'needs-setup' | 'unreadable' | 'runtime-unavailable';
 export interface HookCardsUpdate {
@@ -167,10 +171,11 @@ export interface SavedQuotasUpdate {
 
 export type ExtensionToWebview =
   | { type: 'quotas:profile'; snapshot: DashboardQuota }
+  | ({ type: 'quotas:optIns' } & QuotaOptIns)
   | { type: 'quotas:display'; percentMode: QuotaPercentMode }
   | { type: 'quotas:contextTitles'; provider: ContextTitleProvider; titles: Record<string, string> }
   | SavedQuotasUpdate
-  | { type: 'quotas:refreshResult'; target: QuotaRefreshTarget; error?: string }
+  | { type: 'quotas:refreshResult'; target: QuotaRefreshTarget; error?: string; code?: string }
   | HookCardsUpdate
   | ActivityMessage
   | RelayJobsUpdate

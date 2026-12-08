@@ -5,7 +5,7 @@ import { PROVIDER_CATALOG } from '../shared/providers';
 import { quotaRefreshKey, type AccountQuotaCardSnapshot, type QuotaPercentMode, type QuotaRefreshResult,
   type QuotaRefreshTarget, type QuotaSample, type UsageQuotaSnapshot } from '../shared/quotas';
 import { AccountPanelMessage, AccountPanelRequest, ContextTitleProvider, DashboardQuota, ExtensionToWebview,
-  isSidebarRequestId, parseWebviewMessage, SavedQuotasUpdate, type HookCardsUpdate, type SidebarTab, type WebviewToExtension } from '../shared/rpc';
+  isSidebarRequestId, parseWebviewMessage, SavedQuotasUpdate, type HookCardsUpdate, type QuotaOptIns, type SidebarTab, type WebviewToExtension } from '../shared/rpc';
 import { object } from '../shared/validation';
 import { ActivityPanel, type ActivityStatus } from './activity';
 import { projectQuotaPace, quotaSummaryText } from './quota-presentation';
@@ -16,7 +16,7 @@ import { errorFeedback } from './ui-feedback';
 
 interface CardRefresh {
   target: QuotaRefreshTarget;
-  reply(error?: string): void;
+  reply(error?: string, code?: string): void;
 }
 
 export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable {
@@ -32,6 +32,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private readonly quotas = new Map<UsageQuotaSnapshot['provider'], DashboardQuota>();
   private savedQuotas: SavedQuotasUpdate | undefined;
   private percentMode: QuotaPercentMode = 'used';
+  private quotaOptIns: QuotaOptIns | undefined;
   private accountActionBusy = false;
   private titlePreferences: ChatTitleSettings;
   private maskChange: Promise<ChatTitleSettings> | undefined;
@@ -214,8 +215,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private refreshCard(view: vscode.WebviewView, request: QuotaRefreshTarget): void {
     const target: QuotaRefreshTarget = request.accountId === undefined ? { provider: request.provider } :
       { provider: request.provider, accountId: request.accountId };
-    const reply = (error?: string) => this.post({
-      type: 'quotas:refreshResult', target, ...(error && { error }),
+    const reply = (error?: string, code?: string) => this.post({
+      type: 'quotas:refreshResult', target, ...(error && { error, ...(code && { code }) }),
     }, view);
     const known = target.accountId === undefined ? this.quotas.has(target.provider) :
       this.savedQuotas?.cards.some(card => card.provider === target.provider && card.accountId === target.accountId);
@@ -320,6 +321,13 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     this.post({ type: 'quotas:display', percentMode });
   }
 
+  updateQuotaOptIns(optIns: QuotaOptIns): void {
+    if (this.quotaOptIns?.codexResetGrants === optIns.codexResetGrants &&
+        this.quotaOptIns.claudeUsageLimits === optIns.claudeUsageLimits) return;
+    this.quotaOptIns = optIns;
+    this.post({ type: 'quotas:optIns', ...optIns });
+  }
+
   update(snapshot: UsageQuotaSnapshot, history: readonly QuotaSample[] = []): void {
     const message = { ...snapshot, pace: projectQuotaPace(snapshot, history) };
     this.quotas.set(snapshot.provider, message);
@@ -355,6 +363,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
 
   private sendSnapshot(): void {
     this.post({ type: 'quotas:display', percentMode: this.percentMode });
+    if (this.quotaOptIns) this.post({ type: 'quotas:optIns', ...this.quotaOptIns });
     for (const snapshot of this.quotas.values()) this.post({ type: 'quotas:profile', snapshot });
     if (this.savedQuotas) this.post(this.savedQuotas);
     this.post({ type: 'ui:maskEmails', enabled: this.titlePreferences.maskEmails });
@@ -442,10 +451,18 @@ function dashboardHtml(source: string, script: string, style: string): string {
         <p id="quota-display-feedback" class="muted feedback" role="status"></p>
         <p id="quota-card-refresh-feedback" class="muted feedback" role="status"></p>
         ${quotaHeading('codex')}
+        <p id="codex-opt-in" class="muted" hidden>
+          ChatGPT reset grants are off. AgentDeck still reads local Codex session logs.
+          <button id="codex-grant-settings" type="button" class="dashboard-button">Codex grant settings</button>
+        </p>
         <div id="codex-saved-quotas" class="saved-quotas"></div>
         <h4 id="codex-profile-heading" hidden>Local profile</h4>
         <div id="quota-reading">Reading local session logs…</div>
         ${quotaHeading('claude')}
+        <p id="claude-opt-in" class="muted" hidden>
+          OAuth usage-limit requests are off. AgentDeck can still read the local Claude Code status line.
+          <button id="claude-usage-settings" type="button" class="dashboard-button">Claude usage settings</button>
+        </p>
         <div id="claude-saved-quotas" class="saved-quotas"></div>
         <h4 id="claude-profile-heading" hidden>Local profile</h4>
         <div id="claude-quota-reading">Reading local status line data…</div>

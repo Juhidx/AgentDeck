@@ -106,12 +106,14 @@ async function verifyAntigravity(extension, initial, messages) {
   }
 }
 
-async function verifyUsageGrants(initial) {
+async function verifyUsageGrants(initial, messages) {
   const codex = vscode.workspace.getConfiguration('agentDeck.codex');
   const claude = vscode.workspace.getConfiguration('agentDeck.claudeCode');
   const target = vscode.ConfigurationTarget.Global;
   assert.equal(codex.get('fetchResetGrants'), false);
   assert.equal(claude.get('fetchUsageLimits'), false);
+  const optIns = () => messages.findLast(message => message.type === 'quotas:optIns');
+  assert.deepEqual(optIns(), { type: 'quotas:optIns', codexResetGrants: false, claudeUsageLimits: false });
   assert.equal(initial.codex.resetGrants, undefined);
   assert.equal(initial.claude.resetGrants, undefined);
   assert.ok(process.env.CODEX_HOME && process.env.CLAUDE_CONFIG_DIR, 'Use dedicated provider fixtures');
@@ -136,6 +138,7 @@ async function verifyUsageGrants(initial) {
   try {
     await codex.update('fetchResetGrants', true, target);
     await claude.update('fetchUsageLimits', true, target);
+    await eventually(() => optIns()?.codexResetGrants && optIns()?.claudeUsageLimits);
     const { codex: codexReading, claude: claudeReading } = await eventually(async () => {
       const profiles = await refreshProfiles();
       return profiles.codex.resetGrants?.length && profiles.claude.resetGrants?.length && profiles;
@@ -149,6 +152,7 @@ async function verifyUsageGrants(initial) {
   } finally {
     await codex.update('fetchResetGrants', undefined, target);
     await claude.update('fetchUsageLimits', undefined, target);
+    await eventually(() => optIns()?.codexResetGrants === false && optIns()?.claudeUsageLimits === false);
     await Promise.all([rm(codexAuth, { force: true }), rm(claudeAuth, { force: true })]);
     global.fetch = originalFetch;
   }

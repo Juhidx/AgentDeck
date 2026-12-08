@@ -40,7 +40,7 @@ exports.run = async function () {
     if (scenarios.has('runtime')) await verifyAccountImport(companion.node, companion.launcher);
     if (scenarios.has('providers')) {
       await verifyAntigravity(extension, profiles.antigravity, messages);
-      await verifyUsageGrants(profiles);
+      await verifyUsageGrants(profiles, messages);
       await verifyCopilot(extension, messages);
     }
     if (scenarios.has('live')) {

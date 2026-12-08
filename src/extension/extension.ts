@@ -29,6 +29,7 @@ import type { QuotaReading } from './quota-presentation';
 import { QuotaRefreshScheduler } from './quota-refresh';
 import { ExtensionSettingsService } from './settings';
 import { StatusBarController } from './status-bar';
+import { errorFeedback } from './ui-feedback';
 
 interface SmokeApi {
   onMessage: vscode.Event<ExtensionToWebview>;
@@ -54,6 +55,11 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     dashboard.trackActivityStatus(display.show ? updateActivityStatus : undefined);
   };
   configureQuotaDisplay();
+  const publishQuotaOptIns = () => dashboard.updateQuotaOptIns({
+    codexResetGrants: settings.codexResetGrantsEnabled,
+    claudeUsageLimits: settings.claudeUsageEnabled,
+  });
+  publishQuotaOptIns();
 
   let disposed = false;
   let lastQuotas: QuotaRefreshResult | undefined;
@@ -187,7 +193,10 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
       if (change.antigravityData) dashboard.resetTitles();
       if (change.claudeUsage) dashboard.publishAccountMessage({ type: 'accounts:changed', provider: 'claude' });
       if (change.quotaDisplay) configureQuotaDisplay();
-      if (change.quotas && settingsImportFinished) void scheduler.refreshAfterCurrent().catch(onRefreshFailure);
+      if (change.quotas) {
+        publishQuotaOptIns();
+        if (settingsImportFinished) void scheduler.refreshAfterCurrent().catch(onRefreshFailure);
+      }
     }),
     vscode.authentication.onDidChangeSessions(event => {
       if (event.provider.id === 'github' && settings.copilotEnabled) void scheduler.refreshAfterCurrent().catch(onRefreshFailure);
@@ -200,7 +209,10 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
         return;
       }
       void scheduler.refreshTarget(request.target, () => collectTarget(request.target))
-        .then(() => request.reply(), () => request.reply('Could not refresh this quota card. Try again.'));
+        .then(() => request.reply(), error => {
+          const feedback = errorFeedback('quotas', 'Could not refresh this quota card. Try again.', error);
+          request.reply(feedback.message, feedback.code);
+        });
     }),
     dashboard.onAccountAction(request => void accounts.handle(request)),
     dashboard,

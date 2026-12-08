@@ -133,11 +133,57 @@ test('provider and account refresh feedback is independent of Refresh All', asyn
   send({ type: 'quotas:refreshResult', target: account });
   assert.equal(accountButton.hasAttribute('aria-busy'), false);
   assert.equal(providerButton.getAttribute('aria-busy'), 'true');
-  send({ type: 'quotas:refreshResult', target: provider, error: 'Could not refresh this quota card.' });
+  send({ type: 'quotas:refreshResult', target: provider, error: 'Could not refresh this quota card.', code: 'EACCES' });
   assert.equal(providerButton.hasAttribute('aria-busy'), false);
-  assert.equal(document.getElementById('quota-card-refresh-feedback').textContent, 'Could not refresh this quota card.');
+  const feedback = document.getElementById('quota-card-refresh-feedback');
+  assert.match(feedback.textContent, /Could not refresh this quota card\. \(EACCES\)/);
+  feedback.querySelector('button').click();
+  assert.deepEqual(requests.at(-1), { type: 'ui:showDiagnostics' });
   send(update);
   assert.equal(document.getElementById('refresh').disabled, false);
+});
+
+test('quota opt-ins hide cached grants immediately and unreadable cards offer recovery', async t => {
+  const { click, document, requests, send } = await sidebar(t);
+  const optIns = (codexResetGrants, claudeUsageLimits) => send({ type: 'quotas:optIns', codexResetGrants, claudeUsageLimits });
+  const codex = document.getElementById('quota-reading');
+  const claude = document.getElementById('claude-quota-reading');
+  const grant = { kind: 'weekly', count: 1, expiresAt: resetsAt };
+  const available = { status: 'available', observedAt, windows: [quotaWindow], resetGrants: [grant] };
+  const saved = document.getElementById('claude-saved-quotas');
+  const savedAccount = { ...available, provider: 'claude', accountId: 'claude-work', accountLabel: 'Work', isActive: false };
+  optIns(true, true);
+  send({ type: 'quotas:profile', snapshot: { ...available, provider: 'codex' } });
+  send({ type: 'quotas:update', updatedAt: observedAt, cards: [savedAccount] });
+  assert.ok(codex.querySelector('details'));
+  assert.equal(saved.querySelector('.quota-reset-count').textContent, '1 reset');
+
+  const codexHint = document.getElementById('codex-opt-in');
+  const claudeHint = document.getElementById('claude-opt-in');
+  optIns(false, true);
+  assert.equal(codexHint.hidden, false);
+  assert.equal(claudeHint.hidden, true);
+  assert.equal(codex.querySelector('details'), null);
+  assert.ok(codex.querySelector('progress'));
+  assert.ok(saved.querySelector('.quota-reset-count'));
+  optIns(false, false);
+  assert.equal(claudeHint.hidden, false);
+  assert.equal(saved.querySelector('.quota-reset-count'), null);
+  click('codex-grant-settings');
+  click('claude-usage-settings');
+  assert.deepEqual(requests.slice(-2), [
+    { type: 'ui:openSettings', query: 'agentDeck.codex.fetchResetGrants' },
+    { type: 'ui:openSettings', query: 'agentDeck.claudeCode.fetchUsageLimits' },
+  ]);
+  send({ type: 'quotas:profile', snapshot: { provider: 'claude', status: 'no-data' } });
+  assert.equal(claude.querySelector('button').textContent, 'Status line setup');
+  claude.querySelector('button').click();
+  assert.deepEqual(requests.at(-1), { type: 'ui:openHookSetup' });
+  send({ type: 'quotas:profile', snapshot: { provider: 'claude', status: 'unreadable' } });
+  assert.match(claude.textContent, /Could not read Claude Code usage data/);
+  claude.querySelector('button').click();
+  assert.deepEqual(requests.at(-1), { type: 'ui:showDiagnostics' });
+  assert.equal(document.getElementById('refresh-claude-quota').disabled, false);
 });
 
 test('hook cards distinguish registration health from observed sessions and open setup', async t => {

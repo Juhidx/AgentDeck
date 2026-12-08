@@ -249,6 +249,8 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 | **Reset Due** | Window with `resetsAt <= now` shows `Reset due` / `0%` effective usage in status bar and schedules a backoff re-read. |
 | **Accessibility** | Preserve `role="tablist"`, `role="tab"`, `aria-selected`, `aria-controls`, `role="tabpanel"`, `aria-pressed` on filter chips, `role="status"` on live updates, `:focus-visible` outlines, WCAG AA contrast, and keyboard-operable dropdowns & drawers. |
 
+The host sends `quotas:optIns` before cached readings and whenever the quota settings change. Quotas links directly to the disabled Codex and Claude settings, hides their reset grants immediately when turned off, and shows Diagnostics beside unreadable readings. Claude's empty state links to status line setup.
+
 ---
 
 ## 7. Deep Usage Explorer (`agentDeck.usageAnalytics` — Dedicated Main Editor `WebviewPanel`)
