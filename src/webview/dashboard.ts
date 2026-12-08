@@ -384,12 +384,17 @@ function renderSavedQuotas(cards: SavedQuotasUpdate['cards']) {
     const accounts = cards.filter(card => card.provider === provider);
     patch(container, accounts.map(renderSavedQuota), id => {
       const accountId = id.slice(id.lastIndexOf(':') + 1);
-      return [...container.querySelectorAll<HTMLButtonElement>('.saved-quota-toggle')]
-        .find(button => button.dataset.focusId === `quota:${provider}:${accountId}`) ?? refresh;
+      return savedQuotaToggle(provider, accountId) ?? refresh;
     });
     const profile = profileSnapshots.get(provider);
     if (profile) renderProfile(profile);
   }
+}
+
+function savedQuotaToggle(provider: SavedQuotaCard['provider'], accountId: string) {
+  const { container } = savedQuotaProviders[provider];
+  return [...container.querySelectorAll<HTMLButtonElement>('.saved-quota-toggle')]
+    .find(button => button.dataset.focusId === `quota:${provider}:${accountId}`);
 }
 
 function localProfileView(snapshot: QuotaFor<SavedQuotaCard['provider']>) {
@@ -401,7 +406,11 @@ function localProfileView(snapshot: QuotaFor<SavedQuotaCard['provider']>) {
   const windows = available ? localQuotaWindows(snapshot.windows, active, now) : [];
   const grants = available && 'resetGrants' in snapshot && !visibleResetGrants(provider, active?.resetGrants, now).length
     ? visibleResetGrants(provider, snapshot.resetGrants, now) : [];
-  profile.hidden = !!active && !windows.length && !grants.length && !(available && snapshot.context);
+  const hasLocalDetails = windows.length > 0 || grants.length > 0 || (available && !!snapshot.context);
+  if (active && !hasLocalDetails && profile.contains(document.activeElement)) {
+    savedQuotaToggle(provider, active.accountId)?.focus();
+  }
+  profile.hidden = !!active && !hasLocalDetails;
   heading.hidden = profile.hidden || !savedQuotaCards.some(card => card.provider === provider);
   return { profile, windows, grants, showUnavailableLimits: !active && !windows.length };
 }

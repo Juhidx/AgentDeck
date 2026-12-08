@@ -96,6 +96,14 @@ test('local profile context and fallback windows stay separate from saved limits
   assert.equal(document.getElementById('quota-reading').hidden, false);
   assert.equal(document.getElementById('codex-profile-heading').hidden, false);
 
+  send({ type: 'quotas:profile', snapshot: { provider: 'codex', status: 'unreadable' } });
+  const recovery = document.querySelector('#quota-reading button');
+  recovery.focus();
+  assert.equal(document.activeElement, recovery);
+  update({ ...saved, provider: 'codex' });
+  assert.equal(document.getElementById('quota-reading').hidden, true);
+  assert.equal(document.activeElement, document.querySelector('#codex-saved-quotas .saved-quota-toggle'));
+
   const gemini = { ...quotaWindow, pool: 'gemini' };
   const claudeGpt = { ...quotaWindow, pool: 'claude-gpt' };
   const antigravity = { ...saved, provider: 'antigravity', source: 'local-hub', windows: [gemini] };
