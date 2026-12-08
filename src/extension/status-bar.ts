@@ -5,7 +5,7 @@ import { activeQuotaAccount, contextModelLabel, contextTokenDetails, displayedQu
   quotaPaceDetails, quotaSeriesKey, summarizeQuotaWindows, type AccountQuotaCardSnapshot,
   type QuotaPercentMode, type QuotaRefreshResult, type QuotaWindow, type UsageQuotaSnapshot } from '../shared/quotas';
 import type { ActivityStatus } from './activity';
-import { describeQuotaWindow, projectQuotaPace, type QuotaHistories } from './quota-presentation';
+import { projectQuotaPace, quotaWindowDetails, type QuotaHistories } from './quota-presentation';
 import type { StatusBarSettings } from './settings';
 
 type StatusItem = Pick<vscode.StatusBarItem, 'name' | 'text' | 'command' | 'tooltip' | 'show' | 'hide' | 'dispose'>;
@@ -113,16 +113,30 @@ export class StatusBarController implements vscode.Disposable {
     const { observedAt } = reading;
     const received = observedAt ? ` · Last received ${new Date(observedAt).toLocaleString()}` : '';
     const cached = 'accountId' in reading && reading.source === 'cached-inactive';
-    const pace = projectQuotaPace(reading, this.histories.get(reading) ?? [], now);
     tooltip.appendMarkdown('**').appendText(label.replace(/\s+/g, ' ')).appendMarkdown('**');
     tooltip.appendText(`${cached && observedAt ? ' · Cached' : ''}${received}`).appendMarkdown('\n\n');
-    for (const window of windows) {
-      tooltip.appendMarkdown('- ').appendText(describeQuotaWindow(window, now, this.settings.percentMode)).appendMarkdown('\n');
-      const forecast = pace[quotaSeriesKey(window)];
-      if (forecast?.forecast) tooltip.appendMarkdown('  - ').appendText(quotaPaceDetails(forecast)).appendMarkdown('\n');
+    if (!windows.length) {
+      tooltip.appendMarkdown('Quota unavailable\n\n');
+      return;
     }
-    if (!windows.length) tooltip.appendMarkdown('- Quota unavailable\n');
+
+    const pace = projectQuotaPace(reading, this.histories.get(reading) ?? [], now);
+    const forecasts: string[] = [];
+    tooltip.appendMarkdown('| Window | Quota | Reset |\n| :--- | :--- | :--- |\n');
+    for (const window of windows) {
+      const { name, bar, usage, reset } = quotaWindowDetails(window, now, this.settings.percentMode);
+      tooltip.appendMarkdown('| ').appendText(name).appendMarkdown(' | ');
+      if (bar) tooltip.appendMarkdown(`\`${bar}\` `).appendText(usage);
+      else tooltip.appendMarkdown('—');
+      tooltip.appendMarkdown(' | ').appendText(reset || '—').appendMarkdown(' |\n');
+      const forecast = pace[quotaSeriesKey(window)];
+      if (forecast?.forecast) forecasts.push(`${name} · ${quotaPaceDetails(forecast)}`);
+    }
     tooltip.appendMarkdown('\n');
+    for (const forecast of forecasts) {
+      tooltip.appendMarkdown('- ').appendText(forecast).appendMarkdown('\n');
+    }
+    if (forecasts.length) tooltip.appendMarkdown('\n');
   }
 
   private renderContext(): void {

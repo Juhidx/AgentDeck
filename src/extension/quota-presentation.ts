@@ -47,20 +47,25 @@ function describeReading(label: string, windows: readonly QuotaWindow[], observe
   return [heading, ...lines.map(line => `  ${line}`)];
 }
 
-export function describeQuotaWindow(window: QuotaWindow, now: number, mode: QuotaPercentMode): string {
+function describeQuotaWindow(window: QuotaWindow, now: number, mode: QuotaPercentMode): string {
+  const { name, bar, usage, reset } = quotaWindowDetails(window, now, mode);
+  return [name, bar && `${bar} ${usage}`, reset].filter(Boolean).join(' · ');
+}
+
+export function quotaWindowDetails(window: QuotaWindow, now: number, mode: QuotaPercentMode) {
   const period = resetWindow(window.durationMinutes);
   const limit = period ? quotaWindowName(period) : window.kind === 'primary' ? 'Primary limit' : 'Secondary limit';
   const name = window.pool ? `${quotaPoolName(window.pool)} · ${limit}` : limit;
   const reset = quotaResetTiming(window.resetsAt, now);
-  if (reset?.due) return `${name} · Reset due`;
+  if (reset?.due) return { name, bar: undefined, usage: '', reset: 'Reset due' };
   const percent = displayedQuotaPercent(window.usedPercent, mode);
   const filled = Math.min(10, Math.max(0, Math.round(percent / 10)));
-  const bar = '#'.repeat(filled) + '-'.repeat(10 - filled);
+  const bar = `[${'#'.repeat(filled)}${'-'.repeat(10 - filled)}]`;
   const warning = quotaWarning(window.usedPercent);
-  const resetLabel = reset ? ` · ${reset.summary} (${reset.localTime})` : '';
+  const resetLabel = reset ? `${reset.summary} (${reset.localTime})` : '';
   const alternate = mode === 'used' ? 'left' : 'used';
   const usage = `${percent}% ${mode} (${displayedQuotaPercent(window.usedPercent, alternate)}% ${alternate})`;
-  return `${name} · [${bar}] ${usage}${warning ? ` · ${warning}` : ''}${resetLabel}`;
+  return { name, bar, usage: warning ? `${usage} · ${warning}` : usage, reset: resetLabel };
 }
 
 export function projectQuotaPace(
