@@ -301,10 +301,20 @@ select {
 .provider-badge[data-provider="cursor"] { background-color: #0891b2; color: #000; }
 .provider-badge[data-provider="kimi"] { background-color: #7c3aed; color: #fff; }
 
+.saved-quota-card, .account-quota-preview {
+  container-type: inline-size;
+}
+
 .saved-quota-preview:not([hidden]) {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.5rem;
+}
+
+.saved-quota-preview > :only-child { grid-column: 1 / -1; }
+
+@container (width < 11.5rem) {
+  .saved-quota-preview:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
 }
 
 .saved-quota-preview .quota {
