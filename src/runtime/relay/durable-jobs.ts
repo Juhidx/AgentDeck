@@ -15,7 +15,7 @@ import { relayLaunchTokenEnv, runtimeChildEnv } from '../child-environment';
 import { errorCode, hash, json, object, readBoundedFile, RuntimeError, writeAtomically } from '../files';
 import { installedRuntime, launcherPath } from '../install';
 import { LockBusyError, withFileLock } from '../locks';
-import { agentDeckHome, fleetDir } from '../paths';
+import { agentDeckHome, fleetDir, runtimeDistributionDirectory } from '../paths';
 import { processStartedAt } from '../processes';
 import { readRelayOverrides, recoverableFailureFinishedAt, relayJobOwner, relayRunParts } from '../relay-metadata';
 import { formatWorkerOutput } from './job-output';
@@ -319,7 +319,7 @@ export class DurableRelayJobs {
       return { node: runtime.node, script };
     }
     if (process.versions.electron) throw new RuntimeError('Install the companion runtime before starting Relay jobs from VS Code.');
-    return { node: process.execPath, script: join(__dirname, '..', 'cli.js') };
+    return { node: process.execPath, script: join(runtimeDistributionDirectory, 'cli.js') };
   }
 
   async run(workspacePath: string, jobId: string, token: string): Promise<void> {

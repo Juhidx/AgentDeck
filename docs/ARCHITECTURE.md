@@ -556,6 +556,7 @@ account change intact.
 - **Windows Vault & Backup Hygiene**: POSIX `0700`/`0600` modes are no-ops on Windows NTFS. Diagnostics must warn if `AGENTDECK_HOME` resolves outside the current user's profile (`USERPROFILE`/`HOME`). Backups use Windows-safe names (`YYYYMMDDTHHMMSSZ-{shortId}.json`) capped at the newest 10 per provider.
 - **Clean Build & Legal Packaging**:
   - `npm run build` cleans compiled `dist/` subtrees before `tsc` so deleted files never linger in archives.
+  - `npm run package:vsix` stages separate extension-host and companion CLI bundles, the sidebar bundle, and the launcher and native assets for distribution. `npm run package:runtime` keeps the standalone module layout. Both layouts install behind the same launcher and release pointer.
   - Maintain a root `THIRD-PARTY-NOTICES.md` covering **Quota Nexus** (MIT), **Frenemy/Snitch** (MIT, Zakariya Syed + carried third-party notices), **Notifier** (MIT, Kamal Pulaparthi), **Codex Accounts Manager** (MIT, wannanbigpig), **Claude Code Usage** (`2.5.2`, MIT, GrowthJack — code/semantics attribution only; zero raster PNG assets reused), vendored **`smol-toml`** (`1.9.1`, **BSD-3-Clause**), and vendored **`jsonc-parser`** (`3.3.1`, **MIT**).
   - Keep `THIRD-PARTY-NOTICES.md` in the VSIX allowlist and the runtime packaging script. Both archives and each staged `~/.agentdeck/runtime/releases/{sha256}/` include the project license, third-party notices, the licenses for vendored `smol-toml` and `jsonc-parser`, and `dist/runtime/relay/native/windows-job-supervisor.cs` with its license.
 

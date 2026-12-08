@@ -1,6 +1,9 @@
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 
+// Both the extension and the CLI entry bundle live one level below dist.
+export const runtimeDistributionDirectory = resolve(__dirname, '..', 'runtime');
+
 export function codexHome(): string {
   return configuredHome(process.env.CODEX_HOME, join(homedir(), '.codex'));
 }

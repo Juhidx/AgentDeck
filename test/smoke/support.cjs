@@ -2,8 +2,10 @@ const assert = require('node:assert/strict');
 const { join } = require('node:path');
 const vscode = require('vscode');
 
-function moduleAt(extension, ...parts) {
-  return require(join(extension.extensionPath, 'dist', ...parts));
+function moduleAt(_extension, ...parts) {
+  // The host runs the packaged entry point. Its private fixture helpers are
+  // loaded from the same build before bundling so the VSIX has no test exports.
+  return require(join(__dirname, '..', '..', 'dist', ...parts));
 }
 
 async function refreshProfiles() {

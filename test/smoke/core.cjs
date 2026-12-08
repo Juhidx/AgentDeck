@@ -5,7 +5,7 @@ const vscode = require('vscode');
 const { eventually } = require('../helpers/fixture.cjs');
 const { moduleAt, refreshProfiles } = require('./support.cjs');
 
-async function verifyCore(api, messages, root) {
+async function verifyCore(api, messages, root, upgrading) {
   const report = await vscode.commands.executeCommand('agentDeck.showDiagnostics');
   assert.deepEqual(report.codex, { credentialStore: 'file', accountsManager: 'inactive' });
   assert.equal(report.antigravity.credentialStore, 'hub-managed');
@@ -15,20 +15,23 @@ async function verifyCore(api, messages, root) {
   assert.doesNotMatch(JSON.stringify(report), /auth\.json|fixture-|agentdeck home/i);
 
   const hookStatus = () => messages.findLast(message => message.type === 'quotas:hookStatus')?.providers;
-  assert.deepEqual(await eventually(hookStatus), { cursor: 'needs-setup', kimi: 'needs-setup' });
+  const expectedHookStatus = upgrading ? 'configured' : 'needs-setup';
+  assert.deepEqual(await eventually(hookStatus), { cursor: expectedHookStatus, kimi: expectedHookStatus });
   api.sendRequest({ type: 'ui:openHookSetup' });
   const hookGuide = await eventually(() => vscode.window.tabGroups.all.flatMap(group => group.tabs)
     .find(tab => tab.input instanceof vscode.TabInputWebview && tab.label.includes('HOOK-MIGRATION')));
   await vscode.window.tabGroups.close(hookGuide);
   const cursorConfig = join(process.env.CURSOR_HOME, 'hooks.json');
+  const savedCursorConfig = upgrading ? await readFile(cursorConfig) : undefined;
   await writeFile(cursorConfig, '{"hooks":');
   try {
     api.sendRequest({ type: 'quotas:refresh' });
     await eventually(() => hookStatus()?.cursor === 'unreadable');
-    assert.equal(hookStatus().kimi, 'needs-setup');
+    assert.equal(hookStatus().kimi, expectedHookStatus);
     assert.equal(await readFile(cursorConfig, 'utf8'), '{"hooks":');
   } finally {
-    await rm(cursorConfig);
+    if (savedCursorConfig) await writeFile(cursorConfig, savedCursorConfig);
+    else await rm(cursorConfig);
   }
 
   const snapshot = await vscode.commands.executeCommand('agentDeck.refresh');

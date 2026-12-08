@@ -9,8 +9,8 @@ export type CliCommand = (options: string[]) => Promise<void | false>;
 export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliCommand>([
   ['--version', async options => {
     if (options.length !== 0) return false;
-    const { version } = require('../../../package.json') as { version: string };
-    process.stdout.write(`${version}\n`);
+    const { runtimeVersion } = require('../install') as typeof import('../install');
+    process.stdout.write(`${await runtimeVersion()}\n`);
   }],
   ['quotas', async options => {
     const { createQuotaCollectorRegistry } = require('../quotas/registry') as typeof import('../quotas/registry');

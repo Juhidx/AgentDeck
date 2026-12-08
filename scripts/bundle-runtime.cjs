@@ -44,5 +44,7 @@ buildSync({
   platform: 'node',
   target: 'node20',
   format: 'cjs',
+  minify: true,
+  keepNames: true,
   external: ['../alerts/router', '../alerts/desktop', '../sources/antigravity-transcripts.js', '../vendor/smol-toml'],
 });

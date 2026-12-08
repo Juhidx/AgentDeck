@@ -14,7 +14,7 @@ const supervisorSource = 'dist/runtime/relay/native/windows-job-supervisor.cs';
 const supervisorLicense = 'dist/runtime/relay/native/LICENSE';
 const notices = 'THIRD-PARTY-NOTICES.md';
 const packageDocs = ['docs/HOOK-MIGRATION.md', 'docs/SOURCE-BASELINE.md', notices];
-const runtimeFiles = [bin.agentdeck.slice(2), 'dist/runtime/launcher.js', 'dist/shared/providers.js',
+const runtimeFiles = [bin.agentdeck.slice(2), 'dist/runtime/launcher.js',
   'dist/runtime/vendor/smol-toml/index.js', vendorLicense,
   'dist/runtime/vendor/jsonc-parser/main.js', ...['edit', 'format', 'parser', 'scanner', 'string-intern']
     .map(name => `dist/runtime/vendor/jsonc-parser/impl/${name}.js`), jsonParserLicense, supervisorSource, supervisorLicense];
@@ -35,15 +35,15 @@ async function verifyVsix(expected) {
     [`extension/${supervisorLicense}`, expected.supervisorLicense],
   ]);
   const seen = new Set();
+  const allowed = new Set(['package.json', 'readme.md', 'LICENSE.txt', extensionMain.slice(2),
+    ...packageDocs, ...runtimeFiles, ...mediaFiles]);
   try {
     for await (const entry of zip.eachEntry()) {
       assert(!seen.has(entry.fileName), `Duplicate VSIX entry ${entry.fileName}`);
       seen.add(entry.fileName);
       if (entry.fileName.startsWith('extension/')) {
         const path = entry.fileName.slice('extension/'.length);
-        assert(pending.has(entry.fileName) || packageDocs.includes(path) || ['package.json', 'readme.md'].includes(path) ||
-          isRuntimeScript(path) || /^dist\/extension\/[\w-]+\.js$/.test(path) || mediaFiles.includes(path),
-        `Unexpected VSIX file ${entry.fileName}`);
+        assert(allowed.has(path), `Unexpected VSIX file ${entry.fileName}`);
       } else {
         assert(['[Content_Types].xml', 'extension.vsixmanifest'].includes(entry.fileName),
           `Unexpected VSIX entry ${entry.fileName}`);
@@ -54,8 +54,7 @@ async function verifyVsix(expected) {
       const actual = await buffer(await zip.openReadStreamPromise(entry));
       assert(actual.equals(expectedBytes), `Incorrect VSIX contents for ${entry.fileName}`);
     }
-    const required = ['package.json', 'readme.md', 'LICENSE.txt', extensionMain.slice(2), ...packageDocs, ...runtimeFiles, ...mediaFiles];
-    for (const path of required) {
+    for (const path of allowed) {
       assert(seen.has(`extension/${path}`), `Missing VSIX file ${path}`);
     }
   } finally {
@@ -68,7 +67,7 @@ function verifyRuntime(expected) {
   const entries = execFileSync('tar', ['-tf', archive], { encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/);
   const seen = new Set(entries);
   assert.equal(seen.size, entries.length, 'Duplicate runtime package entry');
-  const packageFiles = ['package.json', 'README.md', 'LICENSE', ...packageDocs, ...runtimeFiles];
+  const packageFiles = ['package.json', 'README.md', 'LICENSE', 'dist/shared/providers.js', ...packageDocs, ...runtimeFiles];
   for (const file of packageFiles) assert(seen.has(`package/${file}`), `Missing runtime package file ${file}`);
   for (const entry of seen) {
     const path = entry.slice('package/'.length);

@@ -1,0 +1,53 @@
+const { cp, mkdir, mkdtemp, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { dirname, join, resolve } = require('node:path');
+const { createVSIX } = require('@vscode/vsce');
+const { build } = require('esbuild');
+const { cleanupOptions } = require('../test/helpers/fixture.cjs');
+const manifest = require('../package.json');
+
+const root = resolve(__dirname, '..');
+const entryPoints = [manifest.main, manifest.bin.agentdeck];
+const assets = [
+  '.vscodeignore', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md',
+  'docs/HOOK-MIGRATION.md', 'docs/SOURCE-BASELINE.md',
+  'media/agentdeck.svg', 'media/dashboard.css', 'media/modules/dashboard.js',
+  'dist/runtime/launcher.js', 'dist/runtime/relay/native', 'dist/runtime/vendor',
+];
+
+async function main() {
+  const stage = await mkdtemp(join(tmpdir(), 'AgentDeck VSIX package '));
+  try {
+    for (const relativePath of assets) {
+      const target = join(stage, relativePath);
+      await mkdir(dirname(target), { recursive: true });
+      await cp(join(root, relativePath), target, { recursive: true });
+    }
+
+    // Both bundles retain their normal dist paths for packaged entry points,
+    // native supervisor assets and the per-user runtime installer.
+    await Promise.all(entryPoints.map(entry => build({
+      absWorkingDir: root,
+      entryPoints: [entry],
+      outfile: join(stage, entry),
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      target: 'node20',
+      minify: true,
+      keepNames: true,
+      external: ['vscode'],
+    })));
+
+    const { scripts: _scripts, devDependencies: _devDependencies, overrides: _overrides, ...extensionManifest } = manifest;
+    await writeFile(join(stage, 'package.json'), JSON.stringify(extensionManifest, null, 2) + '\n', { flag: 'wx' });
+    await createVSIX({ cwd: stage, packagePath: join(root, 'dist', 'agentdeck.vsix'), dependencies: false });
+  } finally {
+    await rm(stage, cleanupOptions);
+  }
+}
+
+main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

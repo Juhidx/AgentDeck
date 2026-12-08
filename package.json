@@ -217,8 +217,7 @@
     "benchmark:hooks": "node scripts/benchmark-hooks.cjs",
     "presmoke": "npm run package:vsix",
     "smoke": "node scripts/smoke.cjs",
-    "vscode:prepublish": "npm run build",
-    "package:vsix": "vsce package --no-dependencies --out dist/agentdeck.vsix",
+    "package:vsix": "npm run build && node scripts/package-vsix.cjs",
     "package:runtime": "npm run build && node scripts/package-runtime.cjs",
     "verify:packages": "node scripts/verify-packages.cjs"
   },

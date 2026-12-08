@@ -1,6 +1,7 @@
 import { TextDecoder } from 'node:util';
 import { isRelayRoute, maxRelayPromptBytes, providerForRoute } from '../../shared/relay';
 import { object, RuntimeError } from '../files';
+import { runtimeVersion } from '../install';
 import { activeAgyWorkspace, AgyWorkspaceReader } from './agy-read';
 import { RelayConsultSlots, RelayConsultTool } from './consult';
 import { activeCopilotNotifyJob, CopilotNotifyTool } from './copilot-notify';
@@ -178,8 +179,7 @@ export async function runCopilotNotifyStdio(workspace: string): Promise<void | f
 }
 
 async function serveRelayTools(tools: RelayMcpTool[]): Promise<void> {
-  const { version } = require('../../../package.json') as { version: string };
-  const session = new RelayStdioSession(tools, version);
+  const session = new RelayStdioSession(tools, await runtimeVersion());
   const pending = new Set<Promise<void>>();
   let writeError: Error | undefined;
   const stopTransport = (error: unknown) => {

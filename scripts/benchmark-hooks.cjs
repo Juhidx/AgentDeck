@@ -4,8 +4,9 @@ const { mkdtemp, readdir, readFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { performance } = require('node:perf_hooks');
+const { parseArgs } = require('node:util');
 const { cleanupOptions, fixtureEnvironment, runCli } = require('../test/helpers/fixture.cjs');
-const { installRuntime, launcherPath } = require('../dist/runtime/install');
+const { extractVsix } = require('./extract-vsix.cjs');
 
 const warmInvocations = 20;
 const targetMs = 150;
@@ -48,12 +49,13 @@ async function codexWrapper(launcher, env) {
   return [shell, ['-NoProfile', '-NonInteractive', '-Command', commandWindows]];
 }
 
-async function benchmark(root, beat, wrapper = false) {
+async function benchmark(root, cli, beat, wrapper = false) {
   const { provider, event, input, stdout = '' } = beat;
   const transport = wrapper ? 'powershell' : 'node';
   const env = fixtureEnvironment(join(root, `${provider}-${transport}`));
-  await installRuntime(process.execPath, env.AGENTDECK_HOME);
-  const launcher = launcherPath(env.AGENTDECK_HOME);
+  const installation = runCli(cli, env, ['runtime', 'install']);
+  assert.equal(installation.status, 0, installation.stderr);
+  const launcher = join(env.AGENTDECK_HOME, 'launcher.cjs');
   const [command, args] = wrapper
     ? await codexWrapper(launcher, env)
     : [process.execPath, [launcher, 'hook', provider, event]];
@@ -78,12 +80,21 @@ async function benchmark(root, beat, wrapper = false) {
 }
 
 async function main() {
+  const { values } = parseArgs({ options: { vsix: { type: 'boolean' } } });
   const root = await mkdtemp(join(tmpdir(), 'AgentDeck hook benchmark '));
   try {
+    const dist = join(__dirname, '..', 'dist');
+    let cli = join(dist, 'runtime', 'cli.js');
+    if (values.vsix) {
+      const extension = join(root, 'extension');
+      await extractVsix(join(dist, 'agentdeck.vsix'), extension);
+      cli = join(extension, 'dist', 'runtime', 'cli.js');
+    }
     const results = [];
-    for (const beat of beats) results.push(await benchmark(root, beat));
-    if (process.platform === 'win32') results.push(await benchmark(root, beats[0], true));
-    console.log(`${process.platform} ${process.arch}, Node ${process.versions.node}, ${warmInvocations} warm runs per row`);
+    for (const beat of beats) results.push(await benchmark(root, cli, beat));
+    if (process.platform === 'win32') results.push(await benchmark(root, cli, beats[0], true));
+    const distribution = values.vsix ? 'VSIX' : 'standalone';
+    console.log(`${process.platform} ${process.arch}, Node ${process.versions.node}, ${distribution}, ${warmInvocations} warm runs per row`);
     console.table(results.map(({ provider, transport, cold, median }) => ({
       provider, transport, 'first run (ms)': cold.toFixed(1), 'warm median (ms)': median.toFixed(1),
     })));
