@@ -185,6 +185,20 @@ export function quotaPaceDetails(pace: QuotaPace): string {
 const minuteMs = 60_000;
 export const resetJitterMs = 3000;
 
+export function quotaResetTiming(resetsAt: string | null, now: number) {
+  const timestamp = Date.parse(resetsAt ?? '');
+  if (!Number.isFinite(timestamp)) return;
+  const localTime = new Date(timestamp).toLocaleString();
+  const remaining = timestamp - now;
+  if (remaining <= 0) return { due: true, summary: 'Scheduled reset was', localTime };
+  const minutes = Math.floor(remaining / minuteMs);
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const timeLeft = days ? `${days}d ${hours}h` :
+    hours ? `${hours}h ${minutes % 60}m` : minutes ? `${minutes}m` : '<1m';
+  return { due: false, summary: `Resets in ${timeLeft}`, localTime };
+}
+
 export function quotaResetBucket(resetsAt: number): number {
   return Math.floor(resetsAt / minuteMs);
 }

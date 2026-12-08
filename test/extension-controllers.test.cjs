@@ -366,6 +366,8 @@ test('status bar favors live saved readings and excludes expired and cached quot
   assert.ok(item.tooltip.text.includes('○ Codex ([Sign in](command:agentDeck.uninstall) # injected heading)'));
   assert.ok(item.tooltip.text.some(text => text.includes('· Cached')));
   assert.ok(item.tooltip.text.some(text => text.includes('100% used (0% left) · Limit reached')));
+  const resetLabel = `Resets in 1m (${new Date(now + 60_000).toLocaleString()})`;
+  assert.ok(item.tooltip.text.some(text => text.endsWith(resetLabel)));
   assert.ok(item.tooltip.text.some(text => text.includes('24%/hr · At this pace it lasts until the reset')));
   assert.doesNotMatch(item.tooltip.value, /\]\(command:agentDeck\.uninstall\)/);
   status.configure({ ...display, percentMode: 'left', format: 'compact', contextDisplay: 'all' });

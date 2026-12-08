@@ -1,6 +1,6 @@
 import { safeAccountLabel } from '../runtime/private-text';
 import { PROVIDER_CATALOG } from '../shared/providers';
-import { calculateQuotaPace, displayedQuotaPercent, quotaPoolName, quotaSeriesKey, quotaWarning, quotaWindowName, resetWindow,
+import { calculateQuotaPace, displayedQuotaPercent, quotaPoolName, quotaResetTiming, quotaSeriesKey, quotaWarning, quotaWindowName, resetWindow,
   type AccountQuotaCardSnapshot, type QuotaPace, type QuotaPercentMode, type QuotaProvider, type QuotaSample, type QuotaWindow,
   type UsageQuotaSnapshot } from '../shared/quotas';
 
@@ -52,13 +52,13 @@ export function describeQuotaWindow(window: QuotaWindow, now: number, mode: Quot
   const period = resetWindow(window.durationMinutes);
   const limit = period ? quotaWindowName(period) : window.kind === 'primary' ? 'Primary limit' : 'Secondary limit';
   const name = window.pool ? `${quotaPoolName(window.pool)} · ${limit}` : limit;
-  const reset = Date.parse(window.resetsAt ?? '');
-  if (reset <= now) return `${name} · Reset due`;
+  const reset = quotaResetTiming(window.resetsAt, now);
+  if (reset?.due) return `${name} · Reset due`;
   const used = Math.round(window.usedPercent);
   const filled = Math.min(10, Math.max(0, Math.round(used / 10)));
   const bar = '#'.repeat(filled) + '-'.repeat(10 - filled);
   const warning = quotaWarning(window.usedPercent);
-  const resetLabel = Number.isFinite(reset) ? ` · Resets ${new Date(reset).toLocaleString()}` : '';
+  const resetLabel = reset ? ` · ${reset.summary} (${reset.localTime})` : '';
   const alternate = mode === 'used' ? 'left' : 'used';
   const usage = `${displayedQuotaPercent(window.usedPercent, mode)}% ${mode} (${displayedQuotaPercent(window.usedPercent, alternate)}% ${alternate})`;
   return `${name} · [${bar}] ${usage}${warning ? ` · ${warning}` : ''}${resetLabel}`;

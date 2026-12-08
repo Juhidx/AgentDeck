@@ -170,6 +170,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
     - If `burnRate > 0`: `{Label}: {used}% used · Resets in {rel} ({localTime}) · Tick: {elapsed}% of the window gone · ↓ {burnRate}%/hr · At this pace it {lasts until the reset | runs out in X}`
     - If `burnRate <= 0`: `{Label}: {used}% used · Resets in {rel} ({localTime}) · Tick: {elapsed}% of the window gone · Stable at current pace`
   - Before 2 samples / 5m elapsed: omit burn-rate/forecast cleanly (never show `NaN`, `Infinity`, or noisy spikes).
+  - Known reset times show a countdown and local timestamp even when pace is unavailable. Expanded bars include the reset time as text. Collapsed bars expose it through the tooltip and accessible progress description.
 - **Cursor & Kimi rows**: Compact cards showing hook and session status, such as `1 active session · Hooks OK`, `Ready · Hooks OK`, or `User hooks not configured` with a Setup button. Workspace-only Cursor registrations can still contribute session activity. The cards use session and registration data only.
 
 ### 5.3 Multi-Account Manager Drawer (see [tab-relay-and-accounts.jpg](./mockups/tab-relay-and-accounts.jpg), right)

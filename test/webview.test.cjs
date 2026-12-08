@@ -115,6 +115,9 @@ test('quota cards render text safely and survive refresh and switch-button remov
   assert.equal(toggle.nextElementSibling, switchButton);
   assert.equal(panel.querySelector('progress').getAttribute('aria-label'), `Codex ${card.accountLabel} 5 hours usage`);
   assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  const preview = panel.querySelector('.saved-quota-preview .quota');
+  assert.match(preview.title, /5 hours: 42% used · Resets in .+ · 20% of the window elapsed/);
+  assert.doesNotMatch(preview.title, /%\/hr|At this pace/);
   const count = toggle.querySelector('.quota-reset-count');
   assert.equal(count.textContent, '6 resets');
   assert.equal(count.hidden, false);
@@ -144,8 +147,13 @@ test('quota cards render text safely and survive refresh and switch-button remov
   grants.open = true;
   const currentSwitch = panel.querySelector('.saved-quota-switch');
   currentSwitch.focus();
-  update({ planTier: 'Plus', windows: [{ ...quotaWindow, usedPercent: 97 }] });
+  update({ planTier: 'Plus', windows: [{ ...quotaWindow, usedPercent: 97 }], pace: undefined });
   assert.match(panel.querySelector('.quota-label').textContent, /97% used · Critically low quota/);
+  const quota = panel.querySelector('.quota');
+  assert.equal(quota.querySelector('time').dateTime, resetsAt);
+  assert.match(quota.title, /Resets in .+/);
+  assert.doesNotMatch(quota.title, /window elapsed/);
+  assert.match(quota.querySelector('progress').getAttribute('aria-description'), /^Resets in /);
   percentToggle.click();
   assert.deepEqual(requests.at(-1), { type: 'ui:togglePercentMode' });
   const attempts = requests.length;
@@ -174,6 +182,13 @@ test('quota cards render text safely and survive refresh and switch-button remov
   assert.equal(grants.isConnected, false);
   update({ resetGrants: undefined });
   assert.equal(panel.querySelector('details'), null);
+  update({ windows: [{ ...quotaWindow, resetsAt: expiredGrant.expiresAt }] });
+  assert.match(quota.title, /Reset due · Scheduled reset was/);
+  assert.doesNotMatch(quota.title, /window elapsed|42%/);
+  assert.equal(quota.querySelector('progress'), null);
+  update({ windows: [{ ...quotaWindow, resetsAt: null }], pace: undefined });
+  assert.equal(quota.title, '5 hours: 58% left');
+  assert.equal(quota.querySelector('time'), null);
 });
 
 test('conversation changes that revert to the starting option take precedence over a deferred default', async t => {

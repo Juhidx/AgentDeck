@@ -1,5 +1,5 @@
 import { PROVIDER_CATALOG, type LiveProvider } from '../shared/providers.js';
-import { availableResetGrants, displayedQuotaPercent, quotaPaceDetails, quotaWarning, type AntigravityContextSnapshot, type AntigravityConversationContext,
+import { availableResetGrants, displayedQuotaPercent, quotaPaceDetails, quotaResetTiming, quotaWarning, type AntigravityContextSnapshot, type AntigravityConversationContext,
   type ClaudeContextReading, type QuotaPace, type QuotaPercentMode, type QuotaWindow, type UsageResetGrant } from '../shared/quotas.js';
 import type { ContextTitleProvider, DashboardQuota, ExtensionToWebview, SavedQuotasUpdate, SidebarTab } from '../shared/rpc.js';
 import { AccountPanel } from './accounts.js';
@@ -140,9 +140,8 @@ function describeDuration(window: QuotaWindow) {
 
 function renderWindow(window: QuotaWindow, scope: string, pace: QuotaPace | undefined, name = describeDuration(window),
   usageText = `${displayedQuotaPercent(window.usedPercent, percentMode)}% ${percentMode}`, showReset = true) {
-  const resetTime = Date.parse(window.resetsAt ?? '');
-  const reset = Number.isFinite(resetTime) ? new Date(resetTime) : undefined;
-  const resetDue = reset !== undefined && resetTime <= Date.now();
+  const reset = quotaResetTiming(window.resetsAt, Date.now());
+  const resetDue = reset?.due;
   const group = keyed(document.createElement('div'), window.pool ? `${window.pool}:${window.kind}` : window.kind);
   group.className = 'quota';
 
@@ -154,6 +153,9 @@ function renderWindow(window: QuotaWindow, scope: string, pace: QuotaPace | unde
   const warning = resetDue ? undefined : quotaWarning(window.usedPercent);
   usage.textContent = resetDue ? 'Reset due' : warning ? `${usageText} · ${warning}` : usageText;
   label.append(period, usage);
+  const resetText = reset && (resetDue ? `${reset.summary} ${reset.localTime}` : `${reset.summary} (${reset.localTime})`);
+  const timingDetails = [resetText, pace && !resetDue && quotaPaceDetails(pace)].filter(Boolean).join(' · ');
+  group.title = [`${name}: ${usage.textContent}`, timingDetails].filter(Boolean).join(' · ');
 
   group.append(label);
   if (!resetDue) {
@@ -163,6 +165,7 @@ function renderWindow(window: QuotaWindow, scope: string, pace: QuotaPace | unde
     progress.value = window.usedPercent;
     progress.max = 100;
     progress.setAttribute('aria-label', `${scope} ${name} usage`);
+    if (timingDetails) progress.setAttribute('aria-description', timingDetails);
     track.append(progress);
     if (pace) {
       const tick = document.createElement('span');
@@ -170,18 +173,18 @@ function renderWindow(window: QuotaWindow, scope: string, pace: QuotaPace | unde
       tick.style.left = `${pace.elapsedPercent}%`;
       tick.setAttribute('aria-hidden', 'true');
       track.append(tick);
-      const details = quotaPaceDetails(pace);
-      const resetLabel = reset ? ` · Resets ${reset.toLocaleString()}` : '';
-      group.title = `${period.textContent}: ${usage.textContent}${resetLabel} · ${details}`;
-      progress.setAttribute('aria-description', details);
     }
     group.append(track);
   }
 
-  if (reset && showReset) {
+  if (reset && window.resetsAt && showReset) {
     const description = document.createElement('p');
     description.className = 'muted';
-    description.textContent = `${resetDue ? 'Scheduled reset was' : 'Resets'} ${reset.toLocaleString()}`;
+    const time = document.createElement('time');
+    time.dateTime = window.resetsAt;
+    time.textContent = reset.localTime;
+    if (resetDue) description.append(`${reset.summary} `, time);
+    else description.append(`${reset.summary} (`, time, ')');
     group.append(description);
   }
 
