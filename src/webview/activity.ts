@@ -40,9 +40,14 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
   const historyList = element('alert-history', HTMLElement);
   const historyFeedback = element('alert-history-feedback', HTMLElement);
   const historyFilter = element('alert-filter', HTMLSelectElement);
+  const historyProviderFilter = element('alert-provider-filter', HTMLSelectElement);
   const alertSettings = new AlertSettingsForm(postMessage);
   const alertQuickControl = element('alert-quick-control', HTMLSelectElement);
   const alertQuickFeedback = element('alert-quick-feedback', HTMLElement);
+  const alertStripSummary = element('alert-strip-summary', HTMLButtonElement);
+  const alertStripToggle = element('alert-strip-toggle', HTMLButtonElement);
+  let alertQuiet: AlertQuietSettings | undefined;
+  let alertStrip: Extract<ActivityMessage, { type: 'alerts:strip' }> | undefined;
   const titleSettings = element('title-settings', HTMLElement);
   const workerOrigins = { relay: 'MCP Relay', subagent: 'Subagent', swarm: 'Swarm' };
   const statusNames = {
@@ -335,10 +340,12 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
   }
 
   function renderHistory() {
-    const selected = historyFilter.value;
-    const records = history.filter(record => selected === 'all' || selected === record.category);
+    const category = state.alertFilter;
+    const provider = state.alertProviderFilter;
+    const records = history.filter(record => (category === 'all' || category === record.category) &&
+      (provider === 'all' || provider === record.event.provider));
     if (!records.length) {
-      patch(historyList, [selected === 'all' ? 'No alerts recorded.' : 'No alerts in this category.']);
+      patch(historyList, [category === 'all' && provider === 'all' ? 'No alerts recorded.' : 'No alerts match these filters.']);
       return;
     }
     const list = document.createElement('ul');
@@ -346,7 +353,7 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     for (const record of records) {
       const { event } = record;
       const item = keyed(document.createElement('li'), record.id);
-      const action = event.kind === 'agent.idle' ? 'Possible idle session' : eventName(event);
+      const action = alertAction(event);
       const name = providerDisplayName(event.provider);
       const account = (event.kind === 'quota.reset' || event.kind === 'quota.low') && event.accountLabel ? ` (${event.accountLabel})` : '';
       item.append(textElement('strong', `${name}${account} · ${action}`));
@@ -358,13 +365,61 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     patch(historyList, [list]);
   }
 
-  function showAlertQuiet({ muted, snoozedUntil }: AlertQuietSettings) {
-    const until = snoozedUntil === 'indefinite' ? 'resumed' :
-      snoozedUntil ? new Date(snoozedUntil).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
+  function alertAction(event: AlertEvent) {
+    if (event.kind === 'agent.idle') return 'Possible idle session (inferred)';
+    if (event.kind === 'agent.needsInput' && !event.sourceEvent) return 'Waiting for input';
+    return eventName(event);
+  }
+
+  function shortTime(value: string) {
+    return new Date(value).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  }
+
+  function showAlertQuiet(settings: AlertQuietSettings) {
+    alertQuiet = settings;
+    renderAlertStrip();
+  }
+
+  function renderAlertStrip() {
+    if (!alertQuiet) return;
+    const { muted, snoozedUntil } = alertQuiet;
+    const until = snoozedUntil === 'indefinite' ? 'resumed' : snoozedUntil ? shortTime(snoozedUntil) : '';
     const placeholder = alertQuickControl.options[0];
     const toggleOption = alertQuickControl.options[1];
-    if (placeholder) placeholder.textContent = until ? `Snoozed until ${until}` : muted ? 'Alerts muted' : 'Alerts';
-    if (toggleOption) toggleOption.textContent = until ? 'End snooze' : muted ? 'Unmute alerts' : 'Mute alerts';
+    const quietLabel = until ? `Snoozed until ${until}` : muted ? 'Alerts muted' : '';
+    const action = until ? 'End snooze' : muted ? 'Unmute alerts' : 'Mute alerts';
+    if (placeholder) placeholder.textContent = quietLabel || 'Alerts';
+    if (toggleOption) toggleOption.textContent = action;
+    alertStripToggle.textContent = action;
+    alertStripToggle.disabled = alertQuickControl.disabled;
+    if (!alertStrip) return;
+    const { desktopEnabled, sound, latest } = alertStrip;
+    const soundStatus = sound ? 'Sound on' : 'Sound off';
+    const status = quietLabel || (desktopEnabled ? soundStatus : 'Desktop alerts off');
+    let text = status;
+    if (latest) {
+      const provider = providerDisplayName(latest.provider);
+      const latestAction = latest.kind === 'account.switched' ? 'Account switched' : alertAction(latest);
+      text += ` · Last: ${provider} · ${latestAction} (${shortTime(latest.occurredAt)})`;
+    }
+    alertStripSummary.textContent = text;
+    alertStripSummary.setAttribute('aria-label', `Open Alerts. ${text}`);
+    alertStripSummary.title = text;
+  }
+
+  function setAlertQuickPending(pending: boolean) {
+    alertQuickControl.disabled = pending;
+    alertStripToggle.disabled = pending || !alertQuiet;
+  }
+
+  function requestAlertQuietChange(selection: string) {
+    if (!selection || alertQuickControl.disabled) return;
+    alertQuickControl.value = '';
+    setAlertQuickPending(true);
+    alertQuickFeedback.textContent = '';
+    if (selection === 'toggle') postMessage({ type: 'alerts:toggleSnooze' });
+    else if (selection === 'indefinite') postMessage({ type: 'alerts:toggleSnooze', indefinite: true });
+    else postMessage({ type: 'alerts:toggleSnooze', minutes: Number(selection) });
   }
 
   function updateLiveFilterButtons() {
@@ -375,6 +430,7 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
 
   updateLiveFilterButtons();
   historyFilter.value = state.alertFilter;
+  historyProviderFilter.value = state.alertProviderFilter;
   liveFilter.addEventListener('click', event => {
     const selected = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-provider]') : null;
     const provider = selected?.dataset.provider;
@@ -385,18 +441,15 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     renderLive();
   });
   titleSettings.addEventListener('click', () => postMessage({ type: 'live:titleSettings' }));
-  alertQuickControl.addEventListener('change', () => {
-    const selection = alertQuickControl.value;
-    if (!selection || alertQuickControl.disabled) return;
-    alertQuickControl.value = '';
-    alertQuickControl.disabled = true;
-    alertQuickFeedback.textContent = '';
-    if (selection === 'toggle') postMessage({ type: 'alerts:toggleSnooze' });
-    else if (selection === 'indefinite') postMessage({ type: 'alerts:toggleSnooze', indefinite: true });
-    else postMessage({ type: 'alerts:toggleSnooze', minutes: Number(selection) });
-  });
+  alertQuickControl.addEventListener('change', () => requestAlertQuietChange(alertQuickControl.value));
+  alertStripToggle.addEventListener('click', () => requestAlertQuietChange('toggle'));
   historyFilter.addEventListener('change', () => {
     if (isAlertFilter(historyFilter.value)) state.selectAlertFilter(historyFilter.value);
+    renderHistory();
+  });
+  historyProviderFilter.addEventListener('change', () => {
+    const provider = historyProviderFilter.value;
+    if (provider === 'all' || isLiveProvider(provider)) state.selectAlertProviderFilter(provider);
     renderHistory();
   });
   function handleFeedback(message: UiFeedback<ActivityFeedbackScope>) {
@@ -409,7 +462,7 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
         historyFeedback.textContent = feedbackText(message);
         break;
       case 'alerts:snooze':
-        alertQuickControl.disabled = false;
+        setAlertQuickPending(false);
         alertQuickFeedback.textContent = feedbackText(message);
         break;
     }
@@ -440,11 +493,15 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
         case 'alerts:settingsResult':
           alertSettings.handle(message);
           break;
+        case 'alerts:strip':
+          alertStrip = message;
+          renderAlertStrip();
+          break;
         case 'alerts:quiet':
           showAlertQuiet(message.settings);
           break;
         case 'alerts:snoozeSaved':
-          alertQuickControl.disabled = false;
+          setAlertQuickPending(false);
           break;
         case 'ui:feedback':
           handleFeedback(message);

@@ -276,6 +276,8 @@ function dashboardHtml(source: string, script: string, style: string): string {
     `<button type="button" data-provider="${provider}" aria-pressed="${index === 0}">${PROVIDER_CATALOG[provider].name}</button>`).join('\n');
   const liveButtons = Object.values(PROVIDER_CATALOG).map(({ id, name, shortName }) =>
     `<button type="button" data-provider="${id}" aria-pressed="false">${id === 'copilot' ? shortName : name}</button>`).join('\n');
+  const alertProviders = Object.values(PROVIDER_CATALOG).map(({ id, name }) =>
+    `<option value="${id}">${name}</option>`).join('\n');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -287,6 +289,7 @@ function dashboardHtml(source: string, script: string, style: string): string {
   <title>AgentDeck</title>
 </head>
 <body>
+  <div class="dashboard-content">
   <header class="dashboard-actions">
     <select id="alert-quick-control" aria-label="Mute or snooze alerts">
       <option value="" selected disabled>Alerts</option>
@@ -296,7 +299,6 @@ function dashboardHtml(source: string, script: string, style: string): string {
       <option value="60">Snooze for 1 hour</option>
       <option value="indefinite">Snooze until resumed</option>
     </select>
-    <span id="alert-quick-feedback" class="muted feedback" role="status"></span>
   </header>
   <nav role="tablist" aria-label="AgentDeck sections">
     <button id="tab-quotas" type="button" role="tab" aria-controls="quotas" aria-selected="true">Quotas</button>
@@ -417,7 +419,8 @@ function dashboardHtml(source: string, script: string, style: string): string {
         <p id="alert-feedback" class="muted feedback" role="status"></p>
       </form>
       <header class="history-heading"><h2>History</h2>
-        <select id="alert-filter" aria-label="Filter alert history"><option value="all">All categories</option><option value="input">Input</option><option value="completion">Completion</option><option value="failure">Failure</option><option value="quotaReset">Quota resets</option><option value="lowQuota">Low quota</option><option value="autoSwitch">Automatic account switches</option><option value="relayJob">Relay job outcomes</option></select>
+        <select id="alert-filter" aria-label="Filter alert history by category"><option value="all">All categories</option><option value="input">Input</option><option value="completion">Completion</option><option value="failure">Failure</option><option value="quotaReset">Quota resets</option><option value="lowQuota">Low quota</option><option value="autoSwitch">Automatic account switches</option><option value="relayJob">Relay job outcomes</option></select>
+        <select id="alert-provider-filter" aria-label="Filter alert history by provider"><option value="all">All providers</option>${alertProviders}</select>
       </header>
       <div id="alert-history">Reading alert history…</div>
       <p id="alert-history-feedback" class="muted feedback" role="status"></p>
@@ -441,6 +444,12 @@ function dashboardHtml(source: string, script: string, style: string): string {
     <button id="open-diagnostics" class="dashboard-button" type="button">Diagnostics</button>
     <span id="diagnostics-feedback" class="muted feedback" role="status"></span>
   </footer>
+  </div>
+  <section class="alert-strip" aria-label="Alert status">
+    <button id="alert-strip-summary" type="button" aria-label="Open Alerts" aria-controls="alerts">Reading alert status…</button>
+    <button id="alert-strip-toggle" class="dashboard-button" type="button" disabled>Mute alerts</button>
+    <p id="alert-quick-feedback" class="muted feedback" role="status"></p>
+  </section>
 </body>
 </html>`;
 }

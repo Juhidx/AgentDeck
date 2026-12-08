@@ -89,6 +89,7 @@ for (const [index, { tab, button }] of tabs.entries()) {
     selectTab(next.tab, { focus: true });
   });
 }
+element('alert-strip-summary', HTMLButtonElement).addEventListener('click', () => selectTab('alerts', { focus: true }));
 
 function describeDuration(window: QuotaWindow) {
   if (window.durationMinutes === null) return window.kind === 'primary' ? 'Primary limit' : 'Secondary limit';
@@ -187,6 +188,7 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
       break;
     case 'live:update':
     case 'alerts:update':
+    case 'alerts:strip':
     case 'alerts:settingsResult':
     case 'alerts:quiet':
     case 'alerts:snoozeSaved':

@@ -119,7 +119,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 ### 5.1 Global Chrome (Always Visible)
 - **Header (compact webview action bar as the single source — no duplicate `view/title` toolbar buttons):** Refresh (`$(refresh)`), Deep Usage Analytics (`$(graph)` — opens Main Editor Explorer; hidden when `agentDeck.analytics.enable === false`), Mute/Snooze (`$(bell)` / `$(bell-slash)`), Mask Emails (`$(eye)` / `$(eye-closed)`), Settings (`$(settings-gear)`).
 - **Underline Tab Bar (`role="tablist"`)**: `Quotas`, `Live` (pill badge showing `active + waiting` count; hidden when `0`), `Alerts`, `Relay` (pill badge when durable jobs are running). Full `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation preserved.
-- **Pinned Bottom Alert Strip**: Compact single-line status (`Sound On · Last: Codex finished (09:11)` or `Muted until 10:30`) with one-click Mute toggle; clicking the text switches to `Alerts`.
+- **Pinned Bottom Alert Strip**: Shows sound, mute or snooze status and the latest alert across tabs. The one-click control mutes, unmutes or ends the active snooze. The summary opens `Alerts`. The host sends `alerts:strip` with notification settings and at most one event, and sends full history only on the Alerts tab.
 - **Footer**: `Updated just now · Copy summary · Diagnostics`.
 
 ### 5.2 Tab 1: `Quotas` (see [tab-quotas.jpg](./mockups/tab-quotas.jpg))
@@ -202,7 +202,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 - **Quick Controls Card**: Instant-save switches (optimistic update to `~/.agentdeck/alerts.json`, reverting with inline feedback on error — no manual "Save" submit button):
   - `Desktop alerts`, `Mute all`, `Sound`, `Suppress while VS Code focused`, `Min turn duration (s)`.
   - **7 Category toggle chips**: `Completion`, `Input`, `Failure`, `Quota Resets` (`quotaReset`), `Low Quota` (`lowQuota`), `Auto-Switch` (`autoSwitch`), `Relay Jobs` (`relayJob`).
-- **Alert History**: Category filter + Provider filter dropdowns; each item shows provider + human action (explicitly labeling inferred idle as `(inferred)` and scheduled window resets as `5-hour/Weekly scheduled reset`), delivery outcome, and timestamp.
+- **Alert History**: The category and provider dropdowns combine and persist independently. Each item shows the provider, action, delivery outcome and timestamp. Inferred idle and scheduled reset entries use explicit labels.
 
 ### 5.6 Tab 4: `Relay` (see [tab-relay-and-accounts.jpg](./mockups/tab-relay-and-accounts.jpg), left)
 - **MCP Adapters Health Strip**: 5 status pills (`Codex`, `Claude`, `AG`, `Copilot`, `Kimi`) showing green/amber/red status dot and active account remaining quota % where known.

@@ -1,9 +1,40 @@
 body {
   margin: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  height: 100vh;
   color: var(--vscode-sideBar-foreground, var(--vscode-foreground));
   font-family: var(--vscode-font-family);
   font-size: var(--vscode-font-size);
 }
+
+.dashboard-content { overflow: auto; }
+
+.alert-strip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.25rem 0.4rem;
+  padding: 0.3rem 0.5rem;
+  border-top: 1px solid var(--vscode-sideBarSectionHeader-border, var(--vscode-panel-border, transparent));
+  background: var(--vscode-sideBar-background);
+}
+
+#alert-strip-summary {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  overflow: hidden;
+  padding: 0.2rem;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#alert-strip-summary:hover { text-decoration: underline; }
+#alert-strip-toggle { white-space: nowrap; }
+.alert-strip .feedback { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; }
+.alert-strip .feedback:empty { display: none; }
 
 nav {
   display: flex;

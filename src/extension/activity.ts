@@ -481,7 +481,12 @@ export class ActivityPanel {
       if (!this.shouldPoll || revision !== this.alertRevision) return;
       this.alertStamp = next;
       this.publishAlertQuiet(snapshot.settings);
-      if (this.watching && this.showingAlerts) this.send({ type: 'alerts:update', snapshot });
+      if (this.watching) {
+        const { desktopEnabled, sound } = snapshot.settings;
+        const latest = snapshot.history[0]?.event;
+        this.send({ type: 'alerts:strip', desktopEnabled, sound, ...(latest && { latest }) });
+        if (this.showingAlerts) this.send({ type: 'alerts:update', snapshot });
+      }
     } catch (error) {
       if (this.watching && this.showingAlerts) this.send(errorFeedback('alerts', 'Could not read alert history.', error));
     }

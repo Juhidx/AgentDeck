@@ -156,21 +156,35 @@ test('an unfocused select patch cancels an earlier deferred options update when 
 
 test('conversation changes and sidebar filters persist through refresh while focused selects keep their nodes', async t => {
   const { document, requests, send, click, change, persisted } = await sidebar(t, {
-    selectedTab: 'tab-alerts', alertFilter: 'relayJob', liveFilter: 'codex', conversations: { codex: 'selected' },
+    selectedTab: 'tab-alerts', alertFilter: 'relayJob', alertProviderFilter: 'codex',
+    liveFilter: 'codex', conversations: { codex: 'selected' },
   });
   assert.deepEqual(requests[0], { type: 'ready', tab: 'alerts' });
   assert.equal(document.getElementById('alert-filter').value, 'relayJob');
+  const providerFilter = document.getElementById('alert-provider-filter');
+  assert.equal(providerFilter.value, 'codex');
   send({ type: 'alerts:update', snapshot: {
     settings: { relayJob: true, sound: false, minimumDurationSeconds: 0 },
     history: [
       { id: 'relay', category: 'relayJob', delivery: 'sent',
         event: { provider: 'codex', kind: 'relay.job', status: 'completed', occurredAt: observedAt } },
+      { id: 'claude-relay', category: 'relayJob', delivery: 'failed',
+        event: { provider: 'claude', kind: 'relay.job', status: 'failed', occurredAt: observedAt } },
       { id: 'turn', category: 'completion', delivery: 'sent',
         event: { provider: 'codex', kind: 'agent.finished', occurredAt: observedAt } },
     ],
   } });
-  assert.match(document.getElementById('alert-history').textContent, /Relay job completed/);
-  assert.doesNotMatch(document.getElementById('alert-history').textContent, /Turn finished/);
+  const history = document.getElementById('alert-history');
+  assert.match(history.textContent, /Relay job completed/);
+  assert.doesNotMatch(history.textContent, /Turn finished|Claude/);
+  providerFilter.value = 'claude';
+  change(providerFilter);
+  assert.match(history.textContent, /Claude Code.*Relay job failed/);
+  assert.doesNotMatch(history.textContent, /Codex/);
+  assert.equal(persisted().alertProviderFilter, 'claude');
+  providerFilter.value = 'cursor';
+  change(providerFilter);
+  assert.equal(history.textContent, 'No alerts match these filters.');
   const relayToggle = document.querySelector('input[name="relayJob"]');
   const sound = document.querySelector('input[name="sound"]');
   const alertFeedback = document.getElementById('alert-feedback');
@@ -250,12 +264,20 @@ test('RPC error replies unblock refresh, alert and account actions without losin
   assert.equal(document.getElementById('diagnostics-feedback').textContent, 'Fixture diagnostics failure');
 
   const alertControl = document.getElementById('alert-quick-control');
+  const strip = document.getElementById('alert-strip-summary');
+  const quickMute = document.getElementById('alert-strip-toggle');
+  send({ type: 'alerts:quiet', settings: { muted: false } });
+  send({ type: 'alerts:strip', desktopEnabled: true, sound: true,
+    latest: { provider: 'codex', kind: 'agent.finished', occurredAt: observedAt } });
+  assert.match(strip.textContent, /Sound on.*Last: Codex.*Turn finished/);
   alertControl.value = '15';
   change(alertControl);
   assert.deepEqual(requests.at(-1), { type: 'alerts:toggleSnooze', minutes: 15 });
   assert.equal(alertControl.disabled, true);
+  assert.equal(quickMute.disabled, true);
   send({ type: 'ui:feedback', scope: 'alerts:snooze', level: 'error', message: 'Fixture snooze failure' });
   assert.equal(alertControl.disabled, false);
+  assert.equal(quickMute.disabled, false);
   assert.equal(document.getElementById('alert-quick-feedback').textContent, 'Fixture snooze failure');
   alertControl.value = 'indefinite';
   change(alertControl);
@@ -264,13 +286,24 @@ test('RPC error replies unblock refresh, alert and account actions without losin
   send({ type: 'alerts:snoozeSaved' });
   assert.equal(alertControl.options[0].textContent, 'Snoozed until resumed');
   assert.equal(alertControl.options[1].textContent, 'End snooze');
-  alertControl.value = 'toggle';
-  change(alertControl);
+  assert.match(strip.textContent, /Snoozed until resumed/);
+  assert.equal(quickMute.textContent, 'End snooze');
+  click('alert-strip-toggle');
   assert.deepEqual(requests.at(-1), { type: 'alerts:toggleSnooze' });
   send({ type: 'alerts:quiet', settings: { muted: false } });
   send({ type: 'alerts:snoozeSaved' });
   assert.equal(alertControl.disabled, false);
   assert.equal(alertControl.options[1].textContent, 'Mute alerts');
+  click('alert-strip-toggle');
+  assert.deepEqual(requests.at(-1), { type: 'alerts:toggleSnooze' });
+  send({ type: 'alerts:quiet', settings: { muted: true } });
+  send({ type: 'alerts:snoozeSaved' });
+  assert.equal(quickMute.textContent, 'Unmute alerts');
+  assert.match(strip.textContent, /Alerts muted/);
+  click('alert-strip-summary');
+  assert.deepEqual(requests.at(-1), { type: 'tab:select', tab: 'alerts' });
+  assert.equal(document.activeElement.id, 'tab-alerts');
+  click('tab-quotas');
 
   click('open-accounts');
   const details = document.getElementById('account-details-feedback');

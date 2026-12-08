@@ -67,6 +67,7 @@ export type AlertSettingsResult =
 export type ActivityMessage =
   | { type: 'live:update'; rows: LiveRow[]; tree: LiveTreeNode[]; activeCount: number }
   | { type: 'alerts:update'; snapshot: AlertSnapshot }
+  | { type: 'alerts:strip'; desktopEnabled: boolean; sound: boolean; latest?: AlertSnapshot['history'][number]['event'] }
   | AlertSettingsResult
   | { type: 'alerts:quiet'; settings: AlertQuietSettings }
   | { type: 'alerts:snoozeSaved' }

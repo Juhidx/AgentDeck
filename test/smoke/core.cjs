@@ -167,6 +167,9 @@ async function verifyRelayRuntime(extension, node, root, api, messages) {
   assert.ok(!payload.includes(workerOutput));
   assert.ok(!payload.includes(JSON.stringify(root).slice(1, -1)));
 
+  const latestAlert = await eventually(() => messages.findLast(message =>
+    message.type === 'alerts:strip' && message.latest?.jobId === jobId)?.latest,
+  { message: 'Relay outcome did not reach the pinned alert strip from the Relay tab.' });
   api.sendRequest({ type: 'tab:select', tab: 'alerts' });
   const outcomes = await eventually(() => {
     const snapshot = messages.findLast(message => message.type === 'alerts:update')?.snapshot;
@@ -177,6 +180,7 @@ async function verifyRelayRuntime(extension, node, root, api, messages) {
   const [{ category, delivery, event }] = outcomes;
   assert.equal(category, 'relayJob');
   assert.equal(delivery, 'disabled');
+  assert.deepEqual(latestAlert, event);
   assert.deepEqual(event, {
     kind: 'relay.job', occurredAt: finished.finishedAt, provider: 'codex', jobId, route: 'codex', status: 'completed',
   });

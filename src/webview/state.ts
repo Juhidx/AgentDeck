@@ -14,6 +14,7 @@ interface PersistedState {
   disclosures: [string, boolean][];
   liveFilter: LiveFilter;
   alertFilter: AlertFilter;
+  alertProviderFilter: LiveFilter;
 }
 
 export function isAlertFilter(value: unknown): value is AlertFilter {
@@ -26,6 +27,7 @@ export class DashboardState {
   #disclosures = new Map<string, boolean>();
   #liveFilter: LiveFilter = 'all';
   #alertFilter: AlertFilter = 'all';
+  #alertProviderFilter: LiveFilter = 'all';
 
   constructor(value: unknown, private readonly save: (state: PersistedState) => void) {
     const stored = value && typeof value === 'object' ? value : {};
@@ -47,11 +49,15 @@ export class DashboardState {
     }
     if ('liveFilter' in stored && isLiveProvider(stored.liveFilter)) this.#liveFilter = stored.liveFilter;
     if ('alertFilter' in stored && isAlertFilter(stored.alertFilter)) this.#alertFilter = stored.alertFilter;
+    if ('alertProviderFilter' in stored && isLiveProvider(stored.alertProviderFilter)) {
+      this.#alertProviderFilter = stored.alertProviderFilter;
+    }
   }
 
   get tab() { return this.#tab; }
   get liveFilter() { return this.#liveFilter; }
   get alertFilter() { return this.#alertFilter; }
+  get alertProviderFilter() { return this.#alertProviderFilter; }
 
   selectTab(tab: SidebarTab) {
     this.#tab = tab;
@@ -65,6 +71,11 @@ export class DashboardState {
 
   selectAlertFilter(filter: AlertFilter) {
     this.#alertFilter = filter;
+    this.#persist();
+  }
+
+  selectAlertProviderFilter(filter: LiveFilter) {
+    this.#alertProviderFilter = filter;
     this.#persist();
   }
 
@@ -97,6 +108,7 @@ export class DashboardState {
       disclosures: [...this.#disclosures],
       liveFilter: this.#liveFilter,
       alertFilter: this.#alertFilter,
+      alertProviderFilter: this.#alertProviderFilter,
     });
   }
 }
