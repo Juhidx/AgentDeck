@@ -105,7 +105,9 @@ async function verifySavedQuotas(extension, companion, api, messages) {
       assert.equal(findCard(cold, account).status, 'no-data');
     }
     const beforeOptIn = messages.length;
-    const previousClaudeCards = latestSavedQuotas().cards.filter(card => card.provider === 'claude');
+    const previousCards = latestSavedQuotas().cards;
+    const codexAccounts = accounts.filter(account => account.provider === 'codex');
+    const previousClaudeCards = previousCards.filter(card => card.provider === 'claude');
     let releaseClaude;
     claudeResponse = new Promise(resolve => { releaseClaude = resolve; });
     await claude.update('fetchUsageLimits', true, target);
@@ -114,7 +116,10 @@ async function verifySavedQuotas(extension, companion, api, messages) {
     try {
       await eventually(() => trace.some(([provider]) => provider === 'claude'));
       const interim = await eventually(() => messages.slice(beforeOptIn).find(message => message.type === 'quotas:update' &&
-        !message.updatedAt && message.cards.filter(card => card.provider === 'codex').length === 2));
+        !message.updatedAt && codexAccounts.every(account => {
+          const card = findCard(message.cards, account);
+          return card?.windows[0]?.usedPercent === account.percent && card !== findCard(previousCards, account);
+        })), { message: 'Codex cards did not update while the Claude quota response was held.' });
       assert.deepEqual(interim.cards.filter(card => card.provider === 'claude'), previousClaudeCards);
       assert.ok(!messages.slice(beforeOptIn).some(message => message.type === 'quotas:update' && message.updatedAt));
     } finally {
