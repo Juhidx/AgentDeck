@@ -18,7 +18,7 @@ const bundledRuntimeFiles = [bin.agentdeck.slice(2), 'dist/runtime/launcher.js',
   vendorLicense, jsonParserLicense, supervisorSource, supervisorLicense];
 const standaloneParsers = ['dist/runtime/vendor/smol-toml/index.js', 'dist/runtime/vendor/jsonc-parser/main.js',
   ...['edit', 'format', 'parser', 'scanner', 'string-intern'].map(name => `dist/runtime/vendor/jsonc-parser/impl/${name}.js`)];
-const mediaFiles = ['media/agentdeck.svg', 'media/dashboard.css', 'media/modules/dashboard.js'];
+const mediaFiles = ['media/agentdeck.svg', 'media/agentdeck-icon.png', 'media/dashboard.css', 'media/modules/dashboard.js'];
 
 function isRuntimeScript(path) {
   return /^dist\/(?:runtime|shared)\/(?:[\w-]+\/)*[\w-]+\.js$/.test(path);

@@ -15,7 +15,7 @@ const entryPoints = [
 const assets = [
   '.vscodeignore', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md',
   'docs/HOOK-MIGRATION.md', 'docs/SOURCE-BASELINE.md',
-  'media/agentdeck.svg', 'media/dashboard.css', 'media/modules/dashboard.js',
+  'media/agentdeck.svg', 'media/agentdeck-icon.png', 'media/dashboard.css', 'media/modules/dashboard.js',
   'dist/runtime/launcher.js', 'dist/runtime/relay/native',
   'dist/runtime/vendor/smol-toml/LICENSE', 'dist/runtime/vendor/jsonc-parser/LICENSE',
 ];
