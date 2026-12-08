@@ -11,8 +11,5 @@
 !dist/runtime/relay/native/LICENSE
 !dist/shared/**/*.js
 !media/*.css
-!media/modules/webview/*.js
-!media/modules/shared/providers.js
-!media/modules/shared/quotas.js
-!media/modules/shared/relay.js
+!media/modules/dashboard.js
 !media/*.svg

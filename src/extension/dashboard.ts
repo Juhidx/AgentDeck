@@ -105,7 +105,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     const disposal = view.onDidDispose(() => { if (this.view === view) this.releaseView(); });
     this.viewDisposables = [messages, visibility, disposal];
 
-    const script = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'modules', 'webview', 'dashboard.js'));
+    const script = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'modules', 'dashboard.js'));
     const style = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'dashboard.css'));
     view.webview.html = dashboardHtml(view.webview.cspSource, script.toString(), style.toString());
   }

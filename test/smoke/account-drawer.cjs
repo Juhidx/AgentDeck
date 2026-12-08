@@ -86,7 +86,7 @@ async function verifyAccountPanel(extension, provider, authPath) {
   };
   const actions = dashboard.onAccountAction(request => { pending = manager.handle(request); });
   dashboard.resolveWebviewView(view);
-  assert.match(view.webview.html, /<script type="module" src="[^"]*\/modules\/webview\/dashboard\.js">/);
+  assert.match(view.webview.html, /<script type="module" src="[^"]*\/modules\/dashboard\.js">/);
   assert.match(view.webview.html, /id="import-legacy"/);
   assert.match(view.webview.html, /id="sign-in-codex"/);
   assert.match(view.webview.html, /name="codexDesktopRestart"/);

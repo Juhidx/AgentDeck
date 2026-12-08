@@ -48,7 +48,7 @@ async function sidebar(t, initialState) {
   if (document.readyState === 'loading') {
     await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
   }
-  await import(pathToFileURL(join(directory, 'webview/dashboard.js')).href);
+  await import(pathToFileURL(join(directory, 'dashboard.js')).href);
   const { patchSelect } = await import(pathToFileURL(join(directory, 'webview/patch.js')).href);
   return {
     document, requests, patchSelect, persisted: () => state,

@@ -132,12 +132,9 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
   ['hook', async options => {
     if (options.length !== 2) return false;
     const [provider, event] = options;
-    const { isHookProvider } = require('../hooks/events') as typeof import('../hooks/events');
-    // Hooks from a newer runtime can reach this CLI during an upgrade. Unknown providers and empty events exit quietly.
-    if (isHookProvider(provider) && event) {
-      const { dispatchHook } = require('../hooks/dispatch') as typeof import('../hooks/dispatch');
-      await dispatchHook(provider, event);
-    }
+    if (provider === undefined || event === undefined) return false;
+    const { dispatchHook } = require('../hooks/dispatch') as typeof import('../hooks/dispatch');
+    await dispatchHook(provider, event);
   }],
   ['uninstall', async options => {
     const [flag, workspace] = options;

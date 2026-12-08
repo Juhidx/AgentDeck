@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { copyFileSync, cpSync, existsSync, mkdirSync } = require('node:fs');
 const { dirname, join, resolve } = require('node:path');
+const { buildSync } = require('esbuild');
 
 const parser = require.resolve('smol-toml');
 // The package exports its parser, but does not export its package.json subpath.
@@ -31,3 +32,17 @@ mkdirSync(relayNative, { recursive: true });
 for (const name of ['windows-job-supervisor.cs', 'LICENSE']) {
   copyFileSync(resolve(__dirname, '..', 'src', 'runtime', 'relay', 'native', name), join(relayNative, name));
 }
+
+// Keep optional parsing and alert delivery on demand. The rest of the hook
+// dispatcher loads from one file instead of opening a module per subprocess.
+buildSync({
+  absWorkingDir: resolve(__dirname, '..', 'dist', 'runtime', 'hooks'),
+  entryPoints: ['dispatch.js'],
+  outfile: 'dispatch.js',
+  allowOverwrite: true,
+  bundle: true,
+  platform: 'node',
+  target: 'node20',
+  format: 'cjs',
+  external: ['../alerts/router', '../alerts/desktop', '../sources/antigravity-transcripts.js', '../vendor/smol-toml'],
+});

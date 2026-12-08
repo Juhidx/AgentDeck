@@ -3,6 +3,7 @@ import { AgentEvent, relayJobIdentifier } from '../../shared/events';
 import { storeEvent } from '../event-store';
 import { readStdinJson } from '../input';
 import { HookProvider } from './adapter';
+import { isHookProvider } from './events';
 import { defaultHookRegistry, HookProviderRegistry } from './registry';
 
 export interface HookDispatcherDependencies {
@@ -69,6 +70,9 @@ export class HookDispatcher {
 
 export const defaultHookDispatcher = new HookDispatcher();
 
-export async function dispatchHook(provider: HookProvider, eventName: string): Promise<void> {
-  return defaultHookDispatcher.dispatch(provider, eventName);
+export async function dispatchHook(provider: string, eventName: string): Promise<void> {
+  // An older runtime can receive hooks installed by a newer version.
+  if (eventName && isHookProvider(provider)) {
+    await defaultHookDispatcher.dispatch(provider, eventName);
+  }
 }

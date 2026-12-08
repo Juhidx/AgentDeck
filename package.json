@@ -205,7 +205,7 @@
     ]
   },
   "scripts": {
-    "build": "node scripts/clean-build.cjs && tsc -p tsconfig.json && tsc -p tsconfig.webview.json && node scripts/bundle-runtime.cjs",
+    "build": "node scripts/clean-build.cjs && tsc -p tsconfig.json && tsc -p tsconfig.webview.json && node scripts/bundle-webviews.cjs && node scripts/bundle-runtime.cjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.webview.json --noEmit",
     "lint": "eslint --max-warnings 0 src scripts test",
     "check:arch": "node scripts/check-architecture.cjs",
@@ -214,6 +214,7 @@
     "test": "node scripts/test.cjs",
     "test:fast": "node scripts/test.cjs",
     "test:native": "node scripts/test-native.cjs",
+    "benchmark:hooks": "node scripts/benchmark-hooks.cjs",
     "presmoke": "npm run package:vsix",
     "smoke": "node scripts/smoke.cjs",
     "vscode:prepublish": "npm run build",
@@ -226,6 +227,7 @@
     "@types/node": "20.19.43",
     "@types/vscode": "1.96.0",
     "@vscode/vsce": "3.9.2",
+    "esbuild": "0.28.2",
     "eslint": "10.16.0",
     "globals": "17.15.0",
     "jsdom": "29.1.1",
