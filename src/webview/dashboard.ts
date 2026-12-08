@@ -1,5 +1,5 @@
 import { PROVIDER_CATALOG, type LiveProvider } from '../shared/providers.js';
-import { displayedQuotaPercent, quotaPaceDetails, quotaWarning, type AntigravityContextSnapshot, type AntigravityConversationContext,
+import { availableResetGrants, displayedQuotaPercent, quotaPaceDetails, quotaWarning, type AntigravityContextSnapshot, type AntigravityConversationContext,
   type ClaudeContextReading, type QuotaPace, type QuotaPercentMode, type QuotaWindow, type UsageResetGrant } from '../shared/quotas.js';
 import type { ContextTitleProvider, DashboardQuota, ExtensionToWebview, SavedQuotasUpdate, SidebarTab } from '../shared/rpc.js';
 import { AccountPanel } from './accounts.js';
@@ -77,6 +77,9 @@ const savedQuotaProviders = [
   { provider: 'antigravity', container: element('antigravity-saved-quotas', HTMLElement), heading: antigravityProfileHeading },
 ] as const;
 const antigravityPools = PROVIDER_CATALOG.antigravity.pools;
+const grantExpirationFormat = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+});
 let antigravityAccountCount = 0;
 let antigravityHasActiveAccount = false;
 const profileSnapshots = new Map<DashboardQuota['provider'], DashboardQuota>();
@@ -349,6 +352,8 @@ function renderSavedQuota(card: SavedQuotaCard) {
   const disclosure = `quota:${accountKey}`;
   const scope = `${providerDisplayName(card.provider)} ${card.accountLabel}`;
   const open = state.isOpen(disclosure, card.isActive);
+  const grants = availableResetGrants(card.resetGrants ?? [], Date.now());
+  const resetCount = grants.reduce((count, grant) => count + grant.count, 0);
   const group = keyed(document.createElement('div'), accountKey);
   group.className = 'saved-quota-card';
   group.dataset.accountId = card.accountId;
@@ -373,6 +378,13 @@ function renderSavedQuota(card: SavedQuotaCard) {
     summary.append(active);
   }
   if (card.planTier) summary.append(` · ${card.planTier}`);
+  if (resetCount) {
+    const badge = document.createElement('span');
+    badge.className = 'badge quota-reset-count';
+    badge.textContent = `${resetCount} ${resetCount === 1 ? 'reset' : 'resets'}`;
+    badge.hidden = open;
+    summary.append(badge);
+  }
   header.append(summary);
 
   const preview = document.createElement('div');
@@ -390,6 +402,8 @@ function renderSavedQuota(card: SavedQuotaCard) {
     button.setAttribute('aria-expanded', String(expanded));
     body.hidden = !expanded;
     collapsed.hidden = expanded;
+    const resetBadge = button.querySelector<HTMLElement>('.quota-reset-count');
+    if (resetBadge) resetBadge.hidden = expanded;
   };
   const noData = { 'auth-required': 'Sign-in required.', unreadable: 'Could not read quota data.', unavailable: 'Quota service unavailable.',
     available: 'No quota reading.', 'no-data': 'No quota reading.' };
@@ -410,8 +424,8 @@ function renderSavedQuota(card: SavedQuotaCard) {
     preview.append(message);
   }
 
-  const grants = renderResetGrants(`grants:${accountKey}`, card.resetGrants);
-  if (grants) details.append(grants);
+  const grantDetails = renderResetGrants(`grants:${accountKey}`, grants);
+  if (grantDetails) details.append(grantDetails);
   if (card.observedAt) {
     const observed = document.createElement('p');
     observed.className = 'muted';
@@ -521,7 +535,7 @@ function renderQuotaSnapshot(snapshot: QuotaFor<'codex' | 'claude'>) {
   observed.className = 'muted';
   observed.textContent = `Last received ${new Date(snapshot.observedAt).toLocaleString()}`;
   const sections: HTMLElement[] = snapshot.windows.map(window => renderWindow(window, providerDisplayName(snapshot.provider), snapshot.pace?.[window.kind]));
-  const grants = renderResetGrants(`grants:${snapshot.provider}`, snapshot.resetGrants);
+  const grants = renderResetGrants(`grants:${snapshot.provider}`, availableResetGrants(snapshot.resetGrants ?? [], Date.now()));
   if (grants) sections.push(grants);
   if (snapshot.context) {
     if (!snapshot.windows.length) {
@@ -536,28 +550,31 @@ function renderQuotaSnapshot(snapshot: QuotaFor<'codex' | 'claude'>) {
   patch(container, [...sections, observed], () => refresh);
 }
 
-function renderResetGrants(disclosure: string, grants: UsageResetGrant[] = []) {
-  const now = Date.now();
-  const available = grants.filter(grant => grant.expiresAt === null || Date.parse(grant.expiresAt) > now);
-  const first = available[0];
+function renderResetGrants(disclosure: string, grants: UsageResetGrant[]) {
+  const first = grants[0];
   if (!first) return;
   const names = { full: 'Full reset (Weekly + 5 hr)', 'five-hour': '5-hour reset', weekly: 'Weekly reset',
     fable: 'Fable reset', other: 'Usage limit reset' };
-  function describe(grant: UsageResetGrant) {
-    const expires = grant.expiresAt ? ` · Expires ${new Date(grant.expiresAt).toLocaleString()}` : '';
+  function appendDescription(target: HTMLElement, grant: UsageResetGrant) {
     const name = Object.hasOwn(names, grant.kind) ? names[grant.kind] : names.other;
-    return `${name}${grant.count > 1 ? ` ×${grant.count}` : ''}${expires}`;
+    target.append(`${name}${grant.count > 1 ? ` ×${grant.count}` : ''}`);
+    if (!grant.expiresAt) return;
+    const expires = document.createElement('time');
+    expires.dateTime = grant.expiresAt;
+    expires.textContent = grantExpirationFormat.format(new Date(grant.expiresAt));
+    target.append(' · Expires ', expires);
   }
   const group = keyed(document.createElement('details'), disclosure);
   group.dataset.disclosure = disclosure;
   group.open = state.isOpen(disclosure);
   const summary = document.createElement('summary');
   summary.dataset.focusId = disclosure;
-  summary.textContent = `Usage limit resets · ${describe(first)}`;
+  summary.append('Usage limit resets · ');
+  appendDescription(summary, first);
   const items = document.createElement('ul');
-  for (const grant of available) {
+  for (const grant of grants) {
     const row = document.createElement('li');
-    row.textContent = describe(grant);
+    appendDescription(row, grant);
     items.append(row);
   }
   group.append(summary, items);

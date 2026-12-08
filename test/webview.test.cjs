@@ -71,10 +71,14 @@ test('quota cards render text safely and survive refresh and switch-button remov
   assert.equal(percentToggle.disabled, true);
   send({ type: 'quotas:display', percentMode: 'used' });
   assert.equal(percentToggle.disabled, false);
+  const expiredGrant = { kind: 'fable', expiresAt: new Date(now.getTime() - 60_000).toISOString(), count: 100 };
+  const laterGrant = { kind: 'full', expiresAt: new Date(now.getTime() + 2 * 60 * 60_000).toISOString(), count: 2 };
+  const nextGrant = { kind: 'weekly', expiresAt: resetsAt, count: 1 };
+  const timelessGrant = { kind: 'five-hour', expiresAt: null, count: 3 };
   const card = { schemaVersion: 1, provider: 'codex', accountId: 'codex-work', accountLabel: '<img src=x onerror=alert(1)>',
     profileHash: 'fixture', isActive: false, status: 'available', source: 'oauth-api',
     observedAt, windows: [quotaWindow], pace: { primary: { elapsedPercent: 20 } },
-    resetGrants: [{ kind: 'weekly', expiresAt: resetsAt, count: 1 }] };
+    resetGrants: [timelessGrant, expiredGrant, laterGrant, nextGrant] };
   const update = fields => send({ type: 'quotas:update', updatedAt: observedAt, cards: [{ ...card, ...fields }] });
   update({});
   const panel = document.querySelector('.saved-quota-card');
@@ -85,6 +89,9 @@ test('quota cards render text safely and survive refresh and switch-button remov
   assert.equal(toggle.nextElementSibling, switchButton);
   assert.equal(panel.querySelector('progress').getAttribute('aria-label'), `Codex ${card.accountLabel} 5 hours usage`);
   assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  const count = toggle.querySelector('.quota-reset-count');
+  assert.equal(count.textContent, '6 resets');
+  assert.equal(count.hidden, false);
   assert.deepEqual(persisted().disclosures, []);
   const { Element: WebviewElement } = document.defaultView;
   const setAttribute = WebviewElement.prototype.setAttribute;
@@ -94,12 +101,20 @@ test('quota cards render text safely and survive refresh and switch-button remov
   });
   update({ isActive: true, pace: { primary: { elapsedPercent: 30 } } });
   assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(toggle.querySelector('.quota-reset-count').hidden, true);
   assert.equal(panel.querySelector('.quota-pace-tick'), tick);
   assert.equal(tick.style.left, '30%');
   update({});
   assert.equal(toggle.getAttribute('aria-expanded'), 'false');
   toggle.click();
+  assert.equal(toggle.querySelector('.quota-reset-count').hidden, true);
   const grants = panel.querySelector('details');
+  const grantSummary = grants.querySelector('summary');
+  assert.match(grantSummary.textContent, /Weekly reset/);
+  assert.equal(grantSummary.querySelector('time').dateTime, resetsAt);
+  assert.deepEqual([...grants.querySelectorAll('li')].map(row => row.querySelector('time')?.dateTime),
+    [nextGrant.expiresAt, laterGrant.expiresAt, undefined]);
+  assert.doesNotMatch(grants.textContent, /Fable/);
   grants.open = true;
   const currentSwitch = panel.querySelector('.saved-quota-switch');
   currentSwitch.focus();
@@ -128,6 +143,11 @@ test('quota cards render text safely and survive refresh and switch-button remov
   update({ isActive: true });
   assert.equal(document.activeElement, toggle);
   assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  update({ isActive: true, resetGrants: [expiredGrant] });
+  assert.equal(toggle.querySelector('.quota-reset-count'), null);
+  assert.equal(grants.isConnected, false);
+  update({ resetGrants: undefined });
+  assert.equal(panel.querySelector('details'), null);
 });
 
 test('conversation changes that revert to the starting option take precedence over a deferred default', async t => {
@@ -410,9 +430,20 @@ test('Relay renders empty and unavailable states and updates a job card in place
   const start = Date.parse(observedAt);
   let clock = start + 5000;
   t.mock.method(Date, 'now', () => clock);
-  click('tab-relay');
+  const quotasTab = document.getElementById('tab-quotas');
+  const key = value => new document.defaultView.KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true });
+  quotasTab.focus();
+  quotasTab.dispatchEvent(key('End'));
+  assert.equal(document.activeElement, tab);
+  assert.equal(tab.getAttribute('aria-selected'), 'true');
+  assert.equal(quotasTab.tabIndex, -1);
   assert.deepEqual(requests.at(-1), { type: 'tab:select', tab: 'relay' });
   assert.equal(document.getElementById('relay').hidden, false);
+  tab.dispatchEvent(key('ArrowRight'));
+  assert.equal(document.activeElement, quotasTab);
+  assert.equal(tab.getAttribute('aria-selected'), 'false');
+  assert.equal(document.getElementById('relay').hidden, true);
+  click('tab-relay');
   const status = document.getElementById('relay-status');
   const list = document.getElementById('relay-jobs');
   const health = document.getElementById('relay-health');

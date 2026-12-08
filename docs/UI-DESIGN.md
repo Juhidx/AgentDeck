@@ -151,7 +151,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
 *(Never hide saved accounts behind a dropdown — **every saved account renders as its own independent card** on the sidebar, e.g., 2x Codex cards, 2x Antigravity cards, 2x Claude Code cards. Each card can be independently expanded or collapsed, so accounts used in another browser or window stay continuously visible with their own bars, resets, and `Deep Usage ↗` link. Appending `Deep Usage ↗` on the existing footer row adds **0px** vertical height and keeps the sidebar completely free of charts or tables.)*
 
 - **Usage limit resets section** (Codex opt-in & Claude Code):
-  - Placed directly between **Usage limits** and **Context** when the account card is expanded (and shown as a compact `{N} reset` pill in the card header when collapsed).
+  - Placed directly between **Usage limits** and **Context** when expanded. The collapsed header shows the total number of available reset uses.
   - Displays the **soonest-expiring** `UsageResetGrant` by default (label + local expiration date/time + timezone).
   - Dropdown reveals all remaining available grants sorted by soonest expiration.
   - **Hides completely** when `resetGrants.length === 0` or the provider opt-in is off (never renders an empty box).

@@ -1,4 +1,4 @@
-import { UsageResetGrant, UsageResetGrantKind } from '../../shared/quotas';
+import { availableResetGrants, UsageResetGrant, UsageResetGrantKind } from '../../shared/quotas';
 import { providerUsageTimestamp as usageTimestamp } from '../../shared/validation';
 import { object } from '../files';
 import { providerRequestTimeoutMs, readHttpText, retryAfterDelay } from '../http';
@@ -49,8 +49,7 @@ export function usageGrant(kind: UsageResetGrantKind, expiration: unknown, count
 }
 
 export function availableGrants(grants: UsageResetGrant[], now: number): UsageResetGrant[] {
-  return grants.filter(grant => grant.expiresAt === null || Date.parse(grant.expiresAt) > now)
-    .sort((a, b) => (a.expiresAt ?? '\uffff').localeCompare(b.expiresAt ?? '\uffff')).slice(0, maxGrants);
+  return availableResetGrants(grants, now).slice(0, maxGrants);
 }
 
 export function cachedGrants(input: unknown): UsageResetGrant[] {

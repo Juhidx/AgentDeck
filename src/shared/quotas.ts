@@ -53,6 +53,12 @@ export interface UsageResetGrant {
   count: number;
 }
 
+export function availableResetGrants(grants: readonly UsageResetGrant[], now: number): UsageResetGrant[] {
+  const expiration = (grant: UsageResetGrant) => grant.expiresAt === null ? Infinity : Date.parse(grant.expiresAt);
+  return grants.filter(grant => expiration(grant) > now)
+    .sort((first, second) => expiration(first) - expiration(second) || 0);
+}
+
 export type CodexQuotaSnapshot =
   | { provider: 'codex'; status: 'available'; observedAt: string; windows: QuotaWindow[];
     context?: CodexContextSnapshot; resetGrants?: UsageResetGrant[] }
