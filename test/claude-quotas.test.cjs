@@ -82,6 +82,12 @@ test('normalizes documented Claude status line fields and keeps unavailable wind
   assert.deepEqual(normalizeClaudeStatusline({ context_window: { used_percentage: 0 } }, now).windows, []);
   assert.equal(normalizeClaudeStatusline({ context_window: { used_percentage: null } }, now).context, null);
   assert.equal(normalizeClaudeStatusline({ rate_limits: { spend_limit: { used_percentage: 23 } } }, now), undefined);
+  const invalid = normalizeClaudeStatusline({
+    model: { display_name: 'owner@example.test' }, effort: { level: 'not-an-effort' },
+    context_window: { used_percentage: 37, context_window_size: 200_000, total_input_tokens: 74_000,
+      current_usage: { input_tokens: 40_000, cache_read_input_tokens: 10_000 } },
+  }, now);
+  assert.deepEqual(invalid.context, { usedPercent: 37, capacityTokens: 200_000 });
 });
 
 test('generated status line opens the stable launcher, captures readings and preserves Claude settings', async t => {
@@ -95,8 +101,10 @@ test('generated status line opens the stable launcher, captures readings and pre
   const reset = Math.floor(Date.now() / 1000) + 300;
   const payload = JSON.stringify({
     session_id: 'statusline-session',
+    model: { display_name: 'Sonnet 4.6' }, effort: { level: 'high' },
     rate_limits: { five_hour: { used_percentage: 65, resets_at: reset }, seven_day: { used_percentage: 89, resets_at: reset } },
-    context_window: { used_percentage: 37, context_window_size: 200_000 },
+    context_window: { used_percentage: 37, context_window_size: 200_000,
+      current_usage: { input_tokens: 54_000, cache_creation_input_tokens: 10_000, cache_read_input_tokens: 10_000, output_tokens: 900 } },
     cwd: 'fixture private directory', transcript_path: 'fixture private transcript',
   });
   const windows = process.platform === 'win32';
@@ -113,6 +121,7 @@ test('generated status line opens the stable launcher, captures readings and pre
   const snapshot = cliJson(env, 'quotas', 'claude');
   assert.equal(snapshot.windows.length, 2);
   assert.deepEqual(snapshot.context, { usedPercent: 37, capacityTokens: 200_000, sessionId: 'statusline-session',
+    usedTokens: 74_000, model: 'Sonnet 4.6', reasoningEffort: 'high',
     observedAt: snapshot.observedAt });
   assert.doesNotMatch(JSON.stringify(snapshot), /fixture private/);
   const schedules = await readQuotaResets(env.AGENTDECK_HOME);

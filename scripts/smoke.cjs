@@ -101,7 +101,7 @@ async function releaseRelayAfterHost(fixture, fleetDirectory) {
 
 async function prepareFixtures(profile, env) {
   const { QuotaHistory } = require('../dist/runtime/quota-history');
-  const { saveClaudeQuotas } = require('../dist/runtime/claude-quotas');
+  const { normalizeClaudeStatusline, saveClaudeQuotas } = require('../dist/runtime/claude-quotas');
   const now = Date.now();
   const iso = millis => new Date(millis).toISOString();
   const day = iso(now).slice(0, 10);
@@ -131,13 +131,15 @@ async function prepareFixtures(profile, env) {
     provider: 'codex', status: 'available', observedAt: iso(now - 30 * 60_000),
     windows: [{ kind: 'primary', usedPercent: 30, durationMinutes: 300, resetsAt: iso(reset) }],
   }, env.CODEX_HOME);
-  await saveClaudeQuotas({
-    observedAt: iso(now), replaceWindows: true, context: { usedPercent: 37, capacityTokens: 200_000 },
-    windows: [
-      { kind: 'primary', usedPercent: 65, durationMinutes: 300, resetsAt: iso(reset) },
-      { kind: 'secondary', usedPercent: 89, durationMinutes: 10_080, resetsAt: iso(now + 4 * 24 * 60 * 60_000) },
-    ],
-  }, env.AGENTDECK_HOME, env.CLAUDE_CONFIG_DIR);
+  await saveClaudeQuotas(normalizeClaudeStatusline({
+    model: { display_name: 'Sonnet 4.6' }, effort: { level: 'high' },
+    context_window: { used_percentage: 37, context_window_size: 200_000,
+      current_usage: { input_tokens: 54_000, cache_creation_input_tokens: 10_000, cache_read_input_tokens: 10_000 } },
+    rate_limits: {
+      five_hour: { used_percentage: 65, resets_at: iso(reset) },
+      seven_day: { used_percentage: 89, resets_at: iso(now + 4 * 24 * 60 * 60_000) },
+    },
+  }, now), env.AGENTDECK_HOME, env.CLAUDE_CONFIG_DIR);
 }
 
 async function prepareQuotaNexusHistory(profile, env, now) {

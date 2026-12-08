@@ -275,6 +275,7 @@ test('conversation changes and sidebar filters persist through refresh while foc
   const select = document.querySelector('#quota-reading select');
   const originalOption = select.options[1];
   assert.equal(select.value, 'selected');
+  assert.match(document.getElementById('quota-reading').textContent, /30 \/ 100 tokens used · 70 left in model window/);
   select.focus();
   sendContext([{ ...latest, sessionId: 'newest' }, latest, selected]);
   assert.equal(document.activeElement, select);
@@ -286,6 +287,17 @@ test('conversation changes and sidebar filters persist through refresh while foc
   assert.equal(select.options[2], originalOption);
   assert.equal(select.value, 'latest');
   assert.equal(persisted().conversations.codex, 'latest');
+  assert.match(document.getElementById('quota-reading').textContent, /10 \/ 100 tokens used · 90 left in model window/);
+
+  const claude = document.getElementById('claude-quota-reading');
+  const claudeSnapshot = { provider: 'claude', status: 'available', observedAt, windows: [quotaWindow],
+    context: { usedPercent: 95, usedTokens: 105, capacityTokens: 100, model: 'Sonnet 4.6', reasoningEffort: 'high' } };
+  send({ type: 'quotas:profile', snapshot: claudeSnapshot });
+  assert.match(claude.textContent, /Context · Sonnet 4\.6 · high effort95% used/);
+  assert.match(claude.textContent, /105 \/ 100 tokens used · 0 left in model window/);
+  send({ type: 'quotas:profile', snapshot: { ...claudeSnapshot, context: { usedPercent: 15, capacityTokens: 100 } } });
+  assert.match(claude.textContent, /100 token context window/);
+  assert.doesNotMatch(claude.textContent, /left in model window/);
 });
 
 test('RPC error replies unblock refresh, alert and account actions without losing the account request identity', async t => {

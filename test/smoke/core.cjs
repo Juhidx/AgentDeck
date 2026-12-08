@@ -41,6 +41,9 @@ async function verifyCore(api, messages, root) {
   assert.deepEqual(profiles.codex, snapshot);
   assert.deepEqual(profiles.claude.windows.map(window => window.usedPercent), [65, 89]);
   assert.equal(profiles.claude.context.usedPercent, 37);
+  assert.equal(profiles.claude.context.usedTokens, 74_000);
+  assert.equal(profiles.claude.context.model, 'Sonnet 4.6');
+  assert.equal(profiles.claude.context.reasoningEffort, 'high');
   assert.equal(profiles.antigravity.provider, 'antigravity');
   assert.equal(profiles.copilot, undefined);
   const display = vscode.workspace.getConfiguration('agentDeck.display');

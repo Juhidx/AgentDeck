@@ -82,6 +82,9 @@ export interface ClaudeContextReading {
   observedAt?: string;
   usedPercent: number;
   capacityTokens: number | null;
+  usedTokens?: number;
+  model?: string;
+  reasoningEffort?: string;
 }
 
 export type ClaudeQuotaSnapshot =

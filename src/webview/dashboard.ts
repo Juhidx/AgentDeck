@@ -618,9 +618,12 @@ function renderContext(context: AntigravityConversationContext | ClaudeContextRe
   const label = document.createElement('div');
   label.className = 'quota-label';
   const name = document.createElement('span');
-  name.textContent = 'Context';
+  const model = 'model' in context ? context.model : undefined;
+  const effort = 'reasoningEffort' in context ? context.reasoningEffort : undefined;
+  name.textContent = ['Context', model, effort && `${effort} effort`].filter(Boolean).join(' · ');
   const usage = document.createElement('strong');
-  const tokenCount = 'usedTokens' in context && Number.isFinite(context.usedTokens) ? context.usedTokens.toLocaleString() : undefined;
+  const usedTokens = typeof context.usedTokens === 'number' && Number.isSafeInteger(context.usedTokens) ? context.usedTokens : undefined;
+  const tokenCount = usedTokens?.toLocaleString();
   const { usedPercent } = context;
   const hasPercent = usedPercent !== null && Number.isFinite(usedPercent);
   usage.textContent = hasPercent ? `${Math.round(usedPercent)}% used` :
@@ -636,8 +639,12 @@ function renderContext(context: AntigravityConversationContext | ClaudeContextRe
   if (context.capacityTokens !== null && Number.isFinite(context.capacityTokens)) {
     const capacity = document.createElement('p');
     capacity.className = 'muted';
-    capacity.textContent = tokenCount ? `${tokenCount} / ${context.capacityTokens.toLocaleString()} tokens used`
-      : `${context.capacityTokens.toLocaleString()} token context window`;
+    const limit = context.capacityTokens.toLocaleString();
+    if (usedTokens === undefined) capacity.textContent = `${limit} token context window`;
+    else {
+      const left = Math.max(0, context.capacityTokens - usedTokens).toLocaleString();
+      capacity.textContent = `${tokenCount} / ${limit} tokens used · ${left} left in model window`;
+    }
     group.append(capacity);
   }
   return group;

@@ -156,6 +156,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
   - Dropdown reveals all remaining available grants sorted by soonest expiration.
   - **Hides completely** when `resetGrants.length === 0` or the provider opt-in is off (never renders an empty box).
 - **Context section** (shown on the active account card when attribution is verified): Model + effort label, `% · usedTokens / capacityTokens`, blue bar, dropdown of up to **10 recent conversations** (`Latest: {sanitized title}`), and `{leftTokens} left`. Rollout and status-line context without verified account attribution stays in the provider's `Local profile` section.
+  - **Claude Code** shows the reported model and effort when present. Its percentage follows the status line, and remaining model-window tokens use the current input and cache token counts. [Claude Code status line reference](https://code.claude.com/docs/en/statusline#context-window-fields)
 - **Multi-Account controls**:
   - Active account cards display a green `Active` badge; non-active saved account cards display a one-click `Switch` button in their header.
 - The `Accounts` action in the `Quotas` header opens the **Multi-Account Manager Drawer** for adding via OAuth, importing, locking, configuring auto-switch, or backup/restore. The sidebar header's `Refresh All` action remains available while the drawer is open.
