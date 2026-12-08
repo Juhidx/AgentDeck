@@ -239,6 +239,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
     - Security: **MUST** use scoped command trust `tooltip.isTrusted = { enabledCommands: ['agentDeck.open', 'agentDeck.openAnalytics', 'agentDeck.refresh', 'agentDeck.togglePercentMode', 'agentDeck.snoozeAlerts'] }` (NEVER blanket `isTrusted = true`!) AND escape all dynamic interpolated labels (account names, model names, plan tiers) before injecting into Markdown.
     - Content: Per-provider ASCII bar table listing **all saved accounts** (marking the active account with `●` and other accounts with `○` so browser-used accounts are visible in the tooltip too), `% used (% left)`, `Resets in (local time)`, burn-rate/pace forecast bullets (respecting the `>=2` samples / `>=5m` guard), active live sessions count, and footer command links (`Show left instead` · `Open AgentDeck` · `Usage Analytics`).
 - **Optional Second Status Bar Item (`agentDeck.contextWindow`)**: Controlled by `agentDeck.contextWindow.display` (`auto | antigravity | claudeCode | codex | all | off`), positioned adjacent to `agentDeck.quotas`. Under `auto`, displays context readings updated within the last 15 minutes, falling back to the newest available reading.
+  - The hover shows the observation time and, where available, the reported model, effort, token counts and remaining model-window tokens. Token headroom uses the reported counts independently of the displayed percentage.
 
 ---
 

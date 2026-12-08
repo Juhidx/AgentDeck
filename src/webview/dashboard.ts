@@ -1,5 +1,6 @@
 import { PROVIDER_CATALOG, type LiveProvider } from '../shared/providers.js';
-import { activeQuotaAccount, availableResetGrants, displayedQuotaPercent, localQuotaWindows, quotaPaceDetails, quotaRefreshKey, quotaResetTiming, quotaWarning, type AntigravityContextSnapshot,
+import { activeQuotaAccount, availableResetGrants, contextModelLabel, contextTokenDetails, displayedQuotaPercent, localQuotaWindows,
+  quotaPaceDetails, quotaRefreshKey, quotaResetTiming, quotaWarning, type AntigravityContextSnapshot,
   type AntigravityConversationContext, type ClaudeContextReading, type QuotaPace, type QuotaPercentMode, type QuotaRefreshTarget,
   type QuotaWindow, type UsageResetGrant } from '../shared/quotas.js';
 import type { ContextTitleProvider, DashboardQuota, ExtensionToWebview, QuotaOptIns, SavedQuotasUpdate, SidebarTab } from '../shared/rpc.js';
@@ -721,8 +722,8 @@ function renderContext(context: AntigravityConversationContext | ClaudeContextRe
   const label = document.createElement('div');
   label.className = 'quota-label';
   const name = document.createElement('span');
-  const { model, reasoningEffort: effort } = context;
-  name.textContent = ['Context', model, effort && `${effort} effort`].filter(Boolean).join(' · ');
+  const model = contextModelLabel(context);
+  name.textContent = model ? `Context · ${model}` : 'Context';
   const usage = document.createElement('strong');
   const usedTokens = typeof context.usedTokens === 'number' && Number.isSafeInteger(context.usedTokens) ? context.usedTokens : undefined;
   const tokenCount = usedTokens?.toLocaleString();
@@ -738,15 +739,11 @@ function renderContext(context: AntigravityConversationContext | ClaudeContextRe
   progress.max = 100;
   progress.setAttribute('aria-label', `${provider} context usage`);
   group.append(progress);
-  if (context.capacityTokens !== null && Number.isFinite(context.capacityTokens)) {
+  const tokenDetails = contextTokenDetails(context.capacityTokens, usedTokens);
+  if (tokenDetails) {
     const capacity = document.createElement('p');
     capacity.className = 'muted';
-    const limit = context.capacityTokens.toLocaleString();
-    if (usedTokens === undefined) capacity.textContent = `${limit} token context window`;
-    else {
-      const left = Math.max(0, context.capacityTokens - usedTokens).toLocaleString();
-      capacity.textContent = `${tokenCount} / ${limit} tokens used · ${left} left in model window`;
-    }
+    capacity.textContent = tokenDetails;
     group.append(capacity);
   }
   return group;

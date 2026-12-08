@@ -342,8 +342,11 @@ test('status bar favors live saved readings and excludes expired and cached quot
   status.update({
     profiles: {
       codex: { provider: 'codex', status: 'available', observedAt: iso(now), windows: [window(80, now + 60_000)],
-        context: { active: { usedPercent: 51, observedAt: iso(now - 16 * 60_000) } } },
-      claude: { provider: 'claude', status: 'available', observedAt: iso(now), windows: [], context: { usedPercent: 24 } },
+        context: { active: { usedPercent: 51, capacityTokens: 200_000, observedAt: iso(now - 16 * 60_000) } } },
+      claude: { provider: 'claude', status: 'available', observedAt: iso(now), windows: [], context: {
+        usedPercent: 24, usedTokens: 25_000, capacityTokens: 100_000, model: 'Claude Fixture', reasoningEffort: 'high',
+        observedAt: iso(now - 60_000),
+      } },
       antigravity: { provider: 'antigravity', status: 'unavailable' },
       copilot,
     },
@@ -357,6 +360,12 @@ test('status bar favors live saved readings and excludes expired and cached quot
   }, histories);
   assert.equal(item.text, '$(dashboard) Codex reset due · Copilot 40% used');
   assert.equal(context.text, '$(symbol-numeric) Claude 24%');
+  assert.equal(context.tooltip, [
+    'Claude Code context window · 24% used',
+    'Claude Fixture · high effort',
+    `${(25_000).toLocaleString()} / ${(100_000).toLocaleString()} tokens used · ${(75_000).toLocaleString()} left in model window`,
+    `Last received ${new Date(now - 60_000).toLocaleString()}`,
+  ].join('\n'));
   assert.equal(context.visible, true);
   assert.equal(item.backgroundColor, undefined);
   assert.deepEqual(item.tooltip.isTrusted,
@@ -379,6 +388,11 @@ test('status bar favors live saved readings and excludes expired and cached quot
   status.configure({ ...display, format: 'minimal', contextDisplay: 'codex' });
   assert.equal(item.text, '$(dashboard) ↑ CX reset due · CP 40%');
   assert.equal(context.text, '$(symbol-numeric) Codex 51%');
+  assert.equal(context.tooltip, [
+    'Codex context window · 51% used',
+    `${(200_000).toLocaleString()} token context window`,
+    `Last received ${new Date(now - 16 * 60_000).toLocaleString()}`,
+  ].join('\n'));
   status.configure({ ...display, show: false });
   assert.equal(item.visible, false);
   assert.equal(context.visible, true);

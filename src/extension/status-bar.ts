@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import { activeAlertSnooze } from '../shared/alerts';
 import { PROVIDER_CATALOG } from '../shared/providers';
-import { activeQuotaAccount, displayedQuotaPercent, localQuotaWindows, quotaPaceDetails, quotaSeriesKey, summarizeQuotaWindows, type AccountQuotaCardSnapshot,
+import { activeQuotaAccount, contextModelLabel, contextTokenDetails, displayedQuotaPercent, localQuotaWindows,
+  quotaPaceDetails, quotaSeriesKey, summarizeQuotaWindows, type AccountQuotaCardSnapshot,
   type QuotaPercentMode, type QuotaRefreshResult, type QuotaWindow, type UsageQuotaSnapshot } from '../shared/quotas';
 import type { ActivityStatus } from './activity';
 import { describeQuotaWindow, projectQuotaPace, type QuotaHistories } from './quota-presentation';
@@ -132,8 +133,12 @@ export class StatusBarController implements vscode.Disposable {
     }
     this.contextItem.text = `$(symbol-numeric) ${selected.map(({ provider, usedPercent }) =>
       `${PROVIDER_CATALOG[provider].shortName} ${Math.round(usedPercent)}%`).join(' · ')}`;
-    this.contextItem.tooltip = selected.map(({ provider, usedPercent }) =>
-      `${PROVIDER_CATALOG[provider].name} context window · ${Math.round(usedPercent)}% used`).join('\n');
+    this.contextItem.tooltip = selected.map(({ provider, usedPercent, model, tokens, observedAt }) => [
+      `${PROVIDER_CATALOG[provider].name} context window · ${Math.round(usedPercent)}% used`,
+      model,
+      tokens,
+      `Last received ${new Date(observedAt).toLocaleString()}`,
+    ].filter(Boolean).join('\n')).join('\n\n');
     this.contextItem.show();
   }
 
@@ -154,6 +159,8 @@ interface ContextReading {
   provider: 'codex' | 'claude' | 'antigravity';
   usedPercent: number;
   observedAt: number;
+  model: string;
+  tokens: string | undefined;
 }
 
 function selectContextReadings(result: QuotaRefreshResult | undefined, display: StatusBarSettings['contextDisplay'],
@@ -175,5 +182,8 @@ function contextReadings(snapshot: UsageQuotaSnapshot): ContextReading[] {
   const context = snapshot.provider === 'claude' ? snapshot.context : snapshot.context.active;
   const observedAt = Date.parse(context.observedAt ?? snapshot.observedAt);
   if (context.usedPercent === null || !Number.isFinite(context.usedPercent) || !Number.isFinite(observedAt)) return [];
-  return [{ provider: snapshot.provider, usedPercent: context.usedPercent, observedAt }];
+  return [{
+    provider: snapshot.provider, usedPercent: context.usedPercent, observedAt,
+    model: contextModelLabel(context), tokens: contextTokenDetails(context.capacityTokens, context.usedTokens),
+  }];
 }

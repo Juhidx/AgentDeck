@@ -69,6 +69,18 @@ export interface ContextModelDetails {
   reasoningEffort?: string;
 }
 
+export function contextModelLabel({ model, reasoningEffort }: ContextModelDetails): string {
+  return [model, reasoningEffort && `${reasoningEffort} effort`].filter(Boolean).join(' · ');
+}
+
+export function contextTokenDetails(capacityTokens: number | null, usedTokens: number | undefined): string | undefined {
+  if (capacityTokens === null || !Number.isSafeInteger(capacityTokens) || capacityTokens <= 0) return;
+  const capacity = capacityTokens.toLocaleString();
+  if (usedTokens === undefined || !Number.isSafeInteger(usedTokens) || usedTokens < 0) return `${capacity} token context window`;
+  const left = Math.max(0, capacityTokens - usedTokens).toLocaleString();
+  return `${usedTokens.toLocaleString()} / ${capacity} tokens used · ${left} left in model window`;
+}
+
 export interface CodexConversationContext extends ContextModelDetails {
   sessionId: string;
   observedAt: string;
