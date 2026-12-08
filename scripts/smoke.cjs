@@ -23,7 +23,7 @@ const scenarios = {
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { code: { type: 'string' }, list: { type: 'boolean' }, keep: { type: 'boolean' } },
+    options: { code: { type: 'string' }, list: { type: 'boolean' }, keep: { type: 'boolean' }, 'native-desktop': { type: 'boolean' } },
   });
   if (values.list) {
     for (const [name, description] of Object.entries(scenarios)) console.log(`${name.padEnd(10)} ${description}`);
@@ -32,6 +32,7 @@ async function main() {
   const selection = positionals.length ? positionals : Object.keys(scenarios);
   const unknown = selection.find(name => !Object.hasOwn(scenarios, name));
   assert.equal(unknown, undefined, `Unknown scenario ${unknown}. Use --list to see the available scenarios.`);
+  assert.ok(!values['native-desktop'] || selection.includes('cutover'), '--native-desktop requires the cutover scenario.');
   const code = values.code ?? process.env.AGENTDECK_VSCODE ?? (process.platform === 'win32' ? 'Code.exe' : 'code');
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(code)) {
     throw new Error('Pass the path to Code.exe with --code when running smoke tests on Windows.');
@@ -54,7 +55,7 @@ async function main() {
     ], env);
     if (selection.includes('runtime')) await verifyRelayAfterHost(fixture, env.FLEET_DIR);
     if (upgrade) await verifyRuntimeUpgrade(upgrade, env);
-    if (selection.includes('cutover')) await verifyCutover(fixture, extension);
+    if (selection.includes('cutover')) await verifyCutover(fixture, extension, values['native-desktop']);
     console.log('AgentDeck smoke passed.');
   } finally {
     if (selection.includes('runtime')) await releaseRelayAfterHost(fixture, env.FLEET_DIR).catch(() => undefined);

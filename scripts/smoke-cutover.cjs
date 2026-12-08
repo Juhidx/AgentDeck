@@ -5,7 +5,7 @@ const { dirname, join } = require('node:path');
 const { parse } = require('smol-toml');
 const { eventually, fixtureEnvironment, preloadLauncher, runCli } = require('../test/helpers/fixture.cjs');
 
-async function verifyCutover(fixture, extension) {
+async function verifyCutover(fixture, extension, nativeDesktop = false) {
   const root = join(fixture, 'cutover');
   const env = fixtureEnvironment(root);
   const release = runCli(join(extension, 'dist', 'runtime', 'cli.js'), env, ['runtime', 'install']);
@@ -59,11 +59,12 @@ async function verifyCutover(fixture, extension) {
   assert.deepEqual(servers.claude.args.slice(1), ['mcp', 'claude']);
   assert.equal(servers.claude.args[0], launcher);
   const { command, args } = hooks.Stop.flatMap(group => group.hooks).find(hook => hook.args?.[0] === launcher);
-  await verifyDesktopDelivery(root, env, call, command, args);
+  const toastLog = nativeDesktop ? undefined : await interceptDesktopCommands(root, env);
+  await verifyDesktopDelivery(env, call, command, args, toastLog);
   console.log('AgentDeck verified fixture cutover and companion desktop delivery after VS Code exited.');
 }
 
-async function verifyDesktopDelivery(root, env, call, command, args) {
+async function interceptDesktopCommands(root, env) {
   const toastLog = join(root, 'desktop.jsonl');
   const preload = join(root, 'desktop-fixture.cjs');
   env.AGENTDECK_TEST_TOAST_LOG = toastLog;
@@ -77,7 +78,13 @@ async function verifyDesktopDelivery(root, env, call, command, args) {
     }
   `);
   await preloadLauncher(env.AGENTDECK_HOME, preload);
-  call(['alerts', 'settings', 'desktopEnabled=true', 'minimumDurationSeconds=0', 'lowQuota=false']);
+  return toastLog;
+}
+
+async function verifyDesktopDelivery(env, call, command, args, toastLog) {
+  const nativeDesktop = toastLog === undefined;
+  if (nativeDesktop) console.log('Observe the Claude completion and two Codex reset notifications with sound enabled.');
+  call(['alerts', 'settings', 'desktopEnabled=true', `sound=${nativeDesktop}`, 'minimumDurationSeconds=0', 'lowQuota=false']);
   const completion = spawnSync(command, args, {
     env, encoding: 'utf8', windowsHide: true, timeout: 8000, input: JSON.stringify({
       hook_event_name: 'Stop', session_id: 'retired-components', turn_id: 'finished',
@@ -93,7 +100,7 @@ async function verifyDesktopDelivery(root, env, call, command, args) {
   await writeFile(join(sessions, 'rollout-cutover.jsonl'), JSON.stringify({
     timestamp: new Date(now).toISOString(), type: 'event_msg', payload: { type: 'token_count', rate_limits: {
       primary: { used_percent: 100, window_minutes: 300, resets_at: resetsAt },
-      secondary: { used_percent: 100, window_minutes: 10080, resets_at: resetsAt },
+      secondary: { used_percent: 100, window_minutes: 10080, resets_at: nativeDesktop ? resetsAt + 5000 : resetsAt },
     } },
   }));
   assert.equal(call(['quotas', 'codex']).status, 'available');
@@ -106,9 +113,11 @@ async function verifyDesktopDelivery(root, env, call, command, args) {
   assert.deepEqual(history.map(alert => alert.category).sort(), ['completion', 'quotaReset', 'quotaReset']);
   assert.deepEqual(history.filter(alert => alert.category === 'quotaReset').map(alert => alert.event.window).sort(),
     ['five-hour', 'weekly']);
-  const commands = (await readFile(toastLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(commands.length, 3);
-  assert.ok(commands.every(executable => /(?:powershell\.exe|osascript|notify-send)$/.test(executable)));
+  if (toastLog) {
+    const commands = (await readFile(toastLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(commands.length, 3);
+    assert.ok(commands.every(executable => /(?:powershell\.exe|osascript|notify-send)$/.test(executable)));
+  }
   await eventually(async () => {
     try {
       await stat(join(env.AGENTDECK_HOME, 'quota-reset-watcher.lock'));
