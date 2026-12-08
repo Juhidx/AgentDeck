@@ -21,7 +21,7 @@ import { autoSwitchBlock } from './account-ui-adapters';
 import type { ActivityStatus } from './activity';
 import { readEditorGitHubToken, signInToGitHub } from './copilot-auth';
 import { Dashboard } from './dashboard';
-import { collectDiagnostics } from './diagnostics';
+import { collectDiagnostics, collectHookCardStatuses } from './diagnostics';
 import { EditorFocusReporter } from './focus';
 import { importQuotaNexusHistory, importQuotaNexusSettings } from './quota-nexus-import';
 import type { QuotaReading } from './quota-presentation';
@@ -42,7 +42,7 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
   const isTestHost = context.extensionMode === vscode.ExtensionMode.Test;
   const smokeMessages = isTestHost ? new vscode.EventEmitter<ExtensionToWebview>() : undefined;
   const dashboard = new Dashboard(context.extensionUri, antigravityContextRoots, settings,
-    smokeMessages && (message => smokeMessages.fire(message)));
+    smokeMessages && (message => smokeMessages.fire(message)), collectHookCardStatuses);
   const output = vscode.window.createOutputChannel('AgentDeck');
   const status = new StatusBarController();
   const updateActivityStatus = (activity: ActivityStatus) => status.updateActivity(activity);

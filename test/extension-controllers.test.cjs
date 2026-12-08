@@ -444,6 +444,12 @@ test('dashboard publishes cached quota after ready, routes settings, and release
   assert.deepEqual(first.messages.slice(-3), [
     { type: 'live:clearTitles' }, { type: 'ui:maskEmails', enabled: false }, { type: 'ui:maskEmailsSaved' },
   ]);
+  first.receive({ type: 'ui:openHookSetup' });
+  await eventually(() => first.messages.at(-1)?.scope === 'hookSetup');
+  assert.deepEqual(executeCommand.mock.calls[2].arguments,
+    ['markdown.showPreview', 'https://fixture.invalid/extension/docs/HOOK-MIGRATION.md']);
+  assert.deepEqual(first.messages.at(-1), { type: 'ui:feedback', scope: 'hookSetup', level: 'error',
+    message: 'Could not open the hook setup guide.', code: 'EACCES' });
 
   const next = webviewFixture();
   dashboard.resolveWebviewView(next.view);

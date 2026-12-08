@@ -63,6 +63,32 @@ const observedAt = now.toISOString();
 const resetsAt = new Date(now.getTime() + 60 * 60_000).toISOString();
 const quotaWindow = { kind: 'primary', usedPercent: 42, durationMinutes: 300, resetsAt };
 
+test('hook cards distinguish registration health from observed sessions and open setup', async t => {
+  const { click, document, requests, send } = await sidebar(t);
+  const cursor = document.getElementById('cursor-activity');
+  const kimi = document.getElementById('kimi-activity');
+  const setup = document.getElementById('cursor-hook-setup');
+  assert.equal(cursor.textContent, 'Checking user hooks…');
+  assert.equal(setup.hidden, true);
+  const session = { provider: 'cursor', sessionId: 'workspace-session', status: 'waiting',
+    last: { provider: 'cursor', kind: 'agent.needsInput', occurredAt: observedAt }, dismissibleAt: Infinity };
+  send({ type: 'live:update', rows: [session], tree: [], activeCount: 1 });
+  send({ type: 'quotas:hookStatus', providers: { cursor: 'needs-setup', kimi: 'configured' } });
+  assert.equal(cursor.textContent, '1 active session · User hooks not configured');
+  assert.equal(kimi.textContent, 'Ready · Hooks OK');
+  assert.equal(setup.hidden, false);
+  click('cursor-hook-setup');
+  assert.deepEqual(requests.at(-1), { type: 'ui:openHookSetup' });
+  send({ type: 'ui:feedback', scope: 'hookSetup', level: 'error', message: 'Could not open the hook setup guide.' });
+  assert.equal(document.getElementById('hook-setup-feedback').textContent, 'Could not open the hook setup guide.');
+  send({ type: 'quotas:hookStatus', providers: { cursor: 'configured', kimi: 'unreadable' } });
+  assert.equal(cursor.textContent, '1 active session · Hooks OK');
+  assert.equal(setup.hidden, true);
+  assert.equal(kimi.textContent, 'Could not check user hooks');
+  send({ type: 'quotas:hookStatus', providers: { cursor: 'configured', kimi: 'runtime-unavailable' } });
+  assert.equal(kimi.textContent, 'Companion runtime unavailable');
+});
+
 test('quota cards render text safely and survive refresh and switch-button removal', async t => {
   const { document, requests, send, persisted } = await sidebar(t);
   assert.deepEqual(requests, [{ type: 'ready', tab: 'quotas' }]);

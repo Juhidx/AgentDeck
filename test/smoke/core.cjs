@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { mkdir, readdir, readFile, writeFile } = require('node:fs/promises');
+const { mkdir, readdir, readFile, rm, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const vscode = require('vscode');
 const { eventually } = require('../helpers/fixture.cjs');
@@ -13,6 +13,23 @@ async function verifyCore(api, messages, root) {
   assert.equal(report.providers.find(row => row.provider === 'copilot').quota, 'disabled');
   assert.equal(report.providers.find(row => row.provider === 'kimi').quota, 'unsupported');
   assert.doesNotMatch(JSON.stringify(report), /auth\.json|fixture-|agentdeck home/i);
+
+  const hookStatus = () => messages.findLast(message => message.type === 'quotas:hookStatus')?.providers;
+  assert.deepEqual(await eventually(hookStatus), { cursor: 'needs-setup', kimi: 'needs-setup' });
+  api.sendRequest({ type: 'ui:openHookSetup' });
+  const hookGuide = await eventually(() => vscode.window.tabGroups.all.flatMap(group => group.tabs)
+    .find(tab => tab.input instanceof vscode.TabInputWebview && tab.label.includes('HOOK-MIGRATION')));
+  await vscode.window.tabGroups.close(hookGuide);
+  const cursorConfig = join(process.env.CURSOR_HOME, 'hooks.json');
+  await writeFile(cursorConfig, '{"hooks":');
+  try {
+    api.sendRequest({ type: 'quotas:refresh' });
+    await eventually(() => hookStatus()?.cursor === 'unreadable');
+    assert.equal(hookStatus().kimi, 'needs-setup');
+    assert.equal(await readFile(cursorConfig, 'utf8'), '{"hooks":');
+  } finally {
+    await rm(cursorConfig);
+  }
 
   const snapshot = await vscode.commands.executeCommand('agentDeck.refresh');
   assert.equal((await vscode.commands.executeCommand('agentDeck.showDiagnostics')).providers
@@ -153,6 +170,15 @@ async function verifyRuntime(extension) {
 }
 
 async function verifyRelayRuntime(extension, node, root, api, messages) {
+  const { defaultHookMigrationService } = moduleAt(extension, 'runtime/hooks/config.js');
+  await defaultHookMigrationService.configure('cursor', 'apply');
+  await defaultHookMigrationService.configure('kimi', 'apply');
+  api.sendRequest({ type: 'quotas:refresh' });
+  await eventually(() => {
+    const status = messages.findLast(message => message.type === 'quotas:hookStatus')?.providers;
+    return status?.cursor === 'configured' && status.kimi === 'configured';
+  });
+
   const { DurableRelayJobs } = moduleAt(extension, 'runtime/relay/durable-jobs.js');
   const { FleetJobReader } = moduleAt(extension, 'runtime/sources/fleet.js');
   const workspace = join(root, 'extension host Relay fixture');

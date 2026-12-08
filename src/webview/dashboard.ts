@@ -237,6 +237,7 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
       dashboardActivity.handle(message);
       break;
     case 'live:update':
+    case 'quotas:hookStatus':
     case 'alerts:update':
     case 'alerts:strip':
     case 'alerts:settingsResult':
@@ -279,6 +280,9 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
           break;
         case 'diagnostics':
           diagnosticsFeedback.textContent = feedbackText(message);
+          break;
+        case 'hookSetup':
+          dashboardActivity.handle({ ...message, scope: message.scope });
           break;
         case 'quotas':
         case 'copilot': {

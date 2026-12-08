@@ -4,7 +4,7 @@ import { multiAccountProviders } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
 import type { AccountQuotaCardSnapshot, QuotaPercentMode, QuotaRefreshResult, QuotaSample, UsageQuotaSnapshot } from '../shared/quotas';
 import { AccountPanelMessage, AccountPanelRequest, ContextTitleProvider, DashboardQuota, ExtensionToWebview,
-  isSidebarRequestId, parseWebviewMessage, SavedQuotasUpdate, type WebviewToExtension } from '../shared/rpc';
+  isSidebarRequestId, parseWebviewMessage, SavedQuotasUpdate, type HookCardsUpdate, type SidebarTab, type WebviewToExtension } from '../shared/rpc';
 import { object } from '../shared/validation';
 import { ActivityPanel, type ActivityStatus } from './activity';
 import { projectQuotaPace, quotaSummaryText } from './quota-presentation';
@@ -20,6 +20,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   readonly onAccountAction = this.accountActionRequested.event;
   private view: vscode.WebviewView | undefined;
   private viewReady = false;
+  private tab: SidebarTab = 'quotas';
+  private checkingHooks: Promise<HookCardsUpdate['providers']> | undefined;
   private viewDisposables: vscode.Disposable[] = [];
   private readonly quotas = new Map<UsageQuotaSnapshot['provider'], DashboardQuota>();
   private savedQuotas: SavedQuotasUpdate | undefined;
@@ -33,7 +35,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
 
   constructor(private readonly extensionUri: vscode.Uri, antigravityRoots: () => string[],
     private readonly titleSettings: Pick<ExtensionSettingsService, 'chatTitles' | 'toggleMaskEmails'>,
-    private readonly observeMessage?: (message: ExtensionToWebview) => void) {
+    private readonly observeMessage?: (message: ExtensionToWebview) => void,
+    private readonly inspectHookCards?: () => Promise<HookCardsUpdate['providers']>) {
     this.activity = new ActivityPanel(message => this.post(message), antigravityRoots);
     this.titlePreferences = titleSettings.chatTitles;
     this.activity.setTitleOptions(this.titlePreferences.enabled, this.titlePreferences.maskEmails);
@@ -77,7 +80,10 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     const visibility = view.onDidChangeVisibility(() => {
       if (this.view === view && this.viewReady) {
         this.activity.setVisible(view.visible);
-        if (view.visible) this.publishContextTitles();
+        if (view.visible) {
+          this.publishContextTitles();
+          if (this.tab === 'quotas') void this.publishHookCards(view);
+        }
       }
     });
     const disposal = view.onDidDispose(() => { if (this.view === view) this.releaseView(); });
@@ -93,7 +99,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     const request = parseWebviewMessage(input);
     if (request?.type === 'ready') {
       this.viewReady = true;
-      this.activity.selectTab(request.tab ?? 'quotas');
+      this.selectTab(view, request.tab ?? 'quotas');
       this.sendSnapshot();
       this.activity.setVisible(view.visible);
       return;
@@ -106,6 +112,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     switch (request.type) {
       case 'quotas:refresh':
         this.refreshRequested.fire();
+        void this.publishHookCards(view);
         break;
       case 'accounts:action':
       case 'accounts:read':
@@ -113,7 +120,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         this.accountActionRequested.fire(request);
         break;
       case 'tab:select':
-        this.activity.selectTab(request.tab);
+        this.selectTab(view, request.tab);
         break;
       case 'alerts:patchSettings':
         void this.activity.patchAlertSettings(request.patch)
@@ -184,9 +191,32 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         void Promise.resolve(vscode.commands.executeCommand('agentDeck.showDiagnostics')).catch(error =>
           this.post(errorFeedback('diagnostics', 'Could not open AgentDeck diagnostics.', error), view));
         break;
+      case 'ui:openHookSetup':
+        void Promise.resolve(vscode.commands.executeCommand('markdown.showPreview',
+          vscode.Uri.joinPath(this.extensionUri, 'docs', 'HOOK-MIGRATION.md'))).catch(error =>
+          this.post(errorFeedback('hookSetup', 'Could not open the hook setup guide.', error), view));
+        break;
       case 'ui:copySummary':
         void this.copySummary(view);
         break;
+    }
+  }
+
+  private selectTab(view: vscode.WebviewView, tab: SidebarTab): void {
+    this.tab = tab;
+    this.activity.selectTab(tab);
+    if (tab === 'quotas' && view.visible) void this.publishHookCards(view);
+  }
+
+  private async publishHookCards(view: vscode.WebviewView): Promise<void> {
+    if (!this.inspectHookCards) return;
+    const inspection = this.checkingHooks ??= Promise.resolve().then(this.inspectHookCards);
+    try {
+      this.post({ type: 'quotas:hookStatus', providers: await inspection }, view);
+    } catch {
+      this.post({ type: 'quotas:hookStatus', providers: { cursor: 'unreadable', kimi: 'unreadable' } }, view);
+    } finally {
+      if (this.checkingHooks === inspection) this.checkingHooks = undefined;
     }
   }
 
@@ -394,10 +424,15 @@ function dashboardHtml(source: string, script: string, style: string): string {
           <h4 id="antigravity-profile-heading" hidden>Local profile</h4>
           <div id="antigravity-quota-reading"></div>
         </section>
-        <h3>${PROVIDER_CATALOG.cursor.name}</h3>
-        <p id="cursor-activity" class="muted">Waiting for ${PROVIDER_CATALOG.cursor.name} hook activity.</p>
-        <h3>${PROVIDER_CATALOG.kimi.name}</h3>
-        <p id="kimi-activity" class="muted">Waiting for ${PROVIDER_CATALOG.kimi.name} hook activity.</p>
+        ${(['cursor', 'kimi'] as const).map(provider => `
+          <section aria-labelledby="${provider}-hooks-heading">
+            <h3 id="${provider}-hooks-heading">${PROVIDER_CATALOG[provider].name}</h3>
+            <div class="account-toolbar">
+              <span id="${provider}-activity" class="muted" role="status">Checking user hooks…</span>
+              <button id="${provider}-hook-setup" class="dashboard-button" type="button" aria-label="Open ${PROVIDER_CATALOG[provider].name} hook setup guide" hidden>Setup</button>
+            </div>
+          </section>`).join('')}
+        <p id="hook-setup-feedback" class="muted feedback" role="status"></p>
       </div>
       <section id="accounts-panel" aria-labelledby="accounts-heading" hidden>
         <header class="accounts-header"><h2 id="accounts-heading">Accounts</h2><button id="back-to-quotas" class="account-control" type="button">Back to Quotas</button></header>

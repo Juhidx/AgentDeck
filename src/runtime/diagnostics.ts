@@ -5,11 +5,11 @@ import { defaultHookRegistry } from './hooks/registry';
 import { defaultMcpMigrationService } from './relay/mcp-migration';
 
 export async function inspectProviderRegistrations(provider: Provider) {
-  const [hooks, mcp] = await Promise.all([inspectHooks(provider), inspectMcp(provider)]);
+  const [hooks, mcp] = await Promise.all([inspectProviderHooks(provider), inspectMcp(provider)]);
   return { hooks, mcp };
 }
 
-async function inspectHooks(provider: Provider) {
+export async function inspectProviderHooks(provider: Provider) {
   if (!PROVIDER_CATALOG[provider].hooks || !defaultHookRegistry.has(provider)) return { state: 'unsupported' as const };
   try {
     const plan = await defaultHookMigrationService.configure(provider, 'plan');

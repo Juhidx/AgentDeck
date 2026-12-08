@@ -2,7 +2,7 @@ import { isLiveProvider, PROVIDER_CATALOG, type LiveProvider } from '../shared/p
 import type { AlertEvent, AlertQuietSettings, AlertRecord } from '../shared/alerts.js';
 import { relayJobLabel } from '../shared/relay.js';
 import type { LiveTreeNode } from '../shared/live-tree.js';
-import type { ActivityFeedbackScope, ActivityMessage, LiveRow, UiFeedback } from '../shared/rpc.js';
+import type { ActivityFeedbackScope, ActivityMessage, HookCardsUpdate, LiveRow, UiFeedback } from '../shared/rpc.js';
 import type { SessionStatus } from '../shared/sessions.js';
 import { AlertSettingsForm } from './alert-settings.js';
 import { durationLabel, element, feedbackText, type PostMessage } from './dom.js';
@@ -35,8 +35,17 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
   const liveFeedback = element('live-feedback', HTMLElement);
   const liveFilter = element('live-filter', HTMLElement);
   const liveCount = element('live-count', HTMLElement);
-  const cursorActivity = element('cursor-activity', HTMLElement);
-  const kimiActivity = element('kimi-activity', HTMLElement);
+  const hookCards = (['cursor', 'kimi'] as const).map(provider => ({
+    provider, status: element(`${provider}-activity`, HTMLElement), setup: element(`${provider}-hook-setup`, HTMLButtonElement),
+  }));
+  const hookSetupFeedback = element('hook-setup-feedback', HTMLElement);
+  let hookStatuses: HookCardsUpdate['providers'] | undefined;
+  for (const { setup } of hookCards) {
+    setup.addEventListener('click', () => {
+      hookSetupFeedback.textContent = '';
+      postMessage({ type: 'ui:openHookSetup' });
+    });
+  }
   const historyList = element('alert-history', HTMLElement);
   const historyFeedback = element('alert-history-feedback', HTMLElement);
   const historyFilter = element('alert-filter', HTMLSelectElement);
@@ -330,13 +339,23 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     return sourceLabel ?? event.sourceEvent ?? 'Activity';
   }
 
-  function showProviderActivity(element: HTMLElement, provider: LiveProvider) {
-    const rows = sessions.filter(row => row.provider === provider);
-    const active = rows.filter(row => row.status === 'active' || row.status === 'waiting').length;
-    const name = providerDisplayName(provider);
-    if (active) element.textContent = `${active} active ${name} ${active === 1 ? 'session' : 'sessions'}`;
-    else if (rows[0]) element.textContent = `Last activity ${new Date(rows[0].last.occurredAt).toLocaleString()}`;
-    else element.textContent = `Waiting for ${name} hook activity.`;
+  function showHookCards() {
+    for (const { provider, status, setup } of hookCards) {
+      const rows = sessions.filter(row => row.provider === provider);
+      const active = rows.filter(row => row.status === 'active' || row.status === 'waiting').length;
+      const sessionText = active ? `${active} active ${active === 1 ? 'session' : 'sessions'} · ` : '';
+      const registration = hookStatuses?.[provider];
+      const label = {
+        configured: active ? 'Hooks OK' : 'Ready · Hooks OK',
+        'needs-setup': 'User hooks not configured',
+        unreadable: 'Could not check user hooks',
+        'runtime-unavailable': 'Companion runtime unavailable',
+      };
+      status.textContent = sessionText + (registration ? label[registration] : 'Checking user hooks…');
+      if (rows[0]) status.title = `Last activity ${new Date(rows[0].last.occurredAt).toLocaleString()}`;
+      else status.removeAttribute('title');
+      setup.hidden = registration === undefined || registration === 'configured';
+    }
   }
 
   function renderHistory() {
@@ -469,16 +488,19 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
   }
 
   return {
-    handle(message: ActivityMessage) {
+    handle(message: ActivityMessage | HookCardsUpdate | UiFeedback<'hookSetup'>) {
       switch (message.type) {
+        case 'quotas:hookStatus':
+          hookStatuses = message.providers;
+          showHookCards();
+          break;
         case 'live:update':
           liveFeedback.textContent = '';
           sessions = message.rows;
           liveTree = message.tree;
           activeCount = message.activeCount;
           renderLive();
-          showProviderActivity(cursorActivity, 'cursor');
-          showProviderActivity(kimiActivity, 'kimi');
+          showHookCards();
           break;
         case 'live:clearTitles':
           sessions = sessions.map(({ displayTitle, ...row }) => row);
@@ -504,7 +526,8 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
           setAlertQuickPending(false);
           break;
         case 'ui:feedback':
-          handleFeedback(message);
+          if (message.scope === 'hookSetup') hookSetupFeedback.textContent = feedbackText(message);
+          else handleFeedback(message);
           break;
       }
     },

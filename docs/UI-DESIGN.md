@@ -71,6 +71,7 @@ The canonical shipped sidebar protocol lives in [`src/shared/rpc.ts`](../src/sha
 - **Footer actions** use `ui:showDiagnostics` to open the same report as the Command Palette and `ui:copySummary` to copy a plain-text summary of the last quota readings. The summary includes saved accounts, cached labels and reset information. The footer timestamp reflects the last completed quota refresh.
 - **Sidebar actions** send `quotas:refresh` from the shared header and report refresh failures there. `ui:openSettings` opens VS Code settings filtered to AgentDeck and accepts an optional text search. `ui:toggleMaskEmails` saves `agentDeck.privacy.maskEmails`. The host publishes the effective setting as `ui:maskEmails` and acknowledges a successful write with `ui:maskEmailsSaved`.
 - **Quota display** uses `ui:togglePercentMode` from the Quotas header to invoke the same command as the status bar. The host publishes the effective `agentDeck.display.percentMode` as `quotas:display` and acknowledges the sidebar request with `ui:percentModeSaved`.
+- **Hook cards** receive `quotas:hookStatus` after opening Quotas, returning to the sidebar, or choosing Refresh All. The status includes user registrations and companion availability. `ui:openHookSetup` opens the bundled hook migration guide.
 - **Relay health** uses `relay:healthUpdate` with `adapters: McpAdapterStatus[]` and `advisories: QuotaAdvisory[]`. Job updates stream independently of readiness probes. The runtime shares one probe across callers and caches adapter status for 60 seconds when the companion is installed. Fresh active-account weekly usage warns at 80% and becomes critical at 90%.
 - **Instant alert settings** send one field in each `alerts:patchSettings` request. The host replies with a matching `requestId` in `alerts:settingsResult`. If a write fails, the webview restores the affected field's last confirmed value and shows inline feedback.
 
@@ -169,7 +170,7 @@ Use VS Code CSS custom properties with semantic fallbacks so Dark, Light, and Hi
     - If `burnRate > 0`: `{Label}: {used}% used · Resets in {rel} ({localTime}) · Tick: {elapsed}% of the window gone · ↓ {burnRate}%/hr · At this pace it {lasts until the reset | runs out in X}`
     - If `burnRate <= 0`: `{Label}: {used}% used · Resets in {rel} ({localTime}) · Tick: {elapsed}% of the window gone · Stable at current pace`
   - Before 2 samples / 5m elapsed: omit burn-rate/forecast cleanly (never show `NaN`, `Infinity`, or noisy spikes).
-- **Cursor & Kimi rows**: Compact cards showing hook/session status (`1 active session · Hooks OK`, `Ready · Hooks OK`, or `Hooks not configured — Setup`), never fabricating quota percentages.
+- **Cursor & Kimi rows**: Compact cards showing hook and session status, such as `1 active session · Hooks OK`, `Ready · Hooks OK`, or `User hooks not configured` with a Setup button. Workspace-only Cursor registrations can still contribute session activity. The cards use session and registration data only.
 
 ### 5.3 Multi-Account Manager Drawer (see [tab-relay-and-accounts.jpg](./mockups/tab-relay-and-accounts.jpg), right)
 - Opened from the `Accounts` action in the `Quotas` header (`← Back to Quotas`) for account lifecycle management — **never required just to see saved accounts' live quotas**, because every saved account already renders as its own independent card in the `Quotas` tab.

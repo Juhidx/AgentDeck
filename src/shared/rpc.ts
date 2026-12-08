@@ -14,6 +14,12 @@ export type SidebarTab = 'quotas' | 'live' | 'alerts' | 'relay';
 export type LiveRow = LiveSession & { dismissibleAt: number };
 export type ContextTitleProvider = 'codex' | 'antigravity';
 export type DashboardQuota = UsageQuotaSnapshot & { pace?: Partial<Record<string, QuotaPace>> };
+export type HookCardProvider = 'cursor' | 'kimi';
+export type HookCardStatus = 'configured' | 'needs-setup' | 'unreadable' | 'runtime-unavailable';
+export interface HookCardsUpdate {
+  type: 'quotas:hookStatus';
+  providers: Record<HookCardProvider, HookCardStatus>;
+}
 
 export interface LiveDismissRequest {
   type: 'live:dismissSession';
@@ -42,6 +48,7 @@ export type WebviewToExtension =
   | { type: 'ui:openSettings'; query?: string }
   | { type: 'ui:copySummary' }
   | { type: 'ui:showDiagnostics' }
+  | { type: 'ui:openHookSetup' }
   | { type: 'tab:select'; tab: SidebarTab }
   | { type: 'alerts:patchSettings'; requestId: string; patch: Partial<AlertSettings> }
   | { type: 'alerts:toggleSnooze'; minutes?: number; indefinite?: never }
@@ -63,7 +70,7 @@ export interface UiFeedback<Scope extends FeedbackScope = FeedbackScope> {
 
 export type ActivityFeedbackScope = 'live' | 'live:dismissSession' | 'alerts' | 'alerts:snooze';
 export type FeedbackScope = ActivityFeedbackScope | 'alerts:settings' | 'quotas' | 'accounts' | 'copilot' |
-  'diagnostics' | 'settings' | 'privacy' | 'summary' | 'quotaDisplay';
+  'diagnostics' | 'hookSetup' | 'settings' | 'privacy' | 'summary' | 'quotaDisplay';
 
 export type AlertSettingsResult =
   | { type: 'alerts:settingsResult'; requestId: string; outcome: 'saved' }
@@ -162,6 +169,7 @@ export type ExtensionToWebview =
   | { type: 'quotas:display'; percentMode: QuotaPercentMode }
   | { type: 'quotas:contextTitles'; provider: ContextTitleProvider; titles: Record<string, string> }
   | SavedQuotasUpdate
+  | HookCardsUpdate
   | ActivityMessage
   | RelayJobsUpdate
   | RelayRunningCountUpdate
@@ -176,7 +184,7 @@ export type ExtensionToWebview =
   | { type: 'ui:maskEmails'; enabled: boolean }
   | { type: 'ui:maskEmailsSaved' }
   | { type: 'ui:percentModeSaved' }
-  | UiFeedback<'quotas' | 'copilot' | 'diagnostics' | 'settings' | 'privacy' | 'summary' | 'quotaDisplay'>;
+  | UiFeedback<'quotas' | 'copilot' | 'diagnostics' | 'hookSetup' | 'settings' | 'privacy' | 'summary' | 'quotaDisplay'>;
 
 export function parseWebviewMessage(input: unknown): WebviewToExtension | undefined {
   const value = object(input);
@@ -193,6 +201,7 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
     case 'ui:togglePercentMode':
     case 'ui:copySummary':
     case 'ui:showDiagnostics':
+    case 'ui:openHookSetup':
       return { type: value.type };
     case 'ui:openSettings': {
       if (value.query === undefined) return { type: value.type };

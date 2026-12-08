@@ -1,13 +1,26 @@
 import { accountDiagnostics } from '../runtime/accounts/diagnostics';
 import type { AccountVaultRegistry } from '../runtime/accounts/registry';
-import { inspectProviderRegistrations } from '../runtime/diagnostics';
+import { inspectProviderHooks, inspectProviderRegistrations } from '../runtime/diagnostics';
 import { inspectCompanion } from '../runtime/install';
 import { isProvider, PROVIDER_CATALOG, type Provider } from '../shared/providers';
 import type { QuotaRefreshResult } from '../shared/quotas';
+import type { HookCardsUpdate, HookCardStatus } from '../shared/rpc';
 import { coexistingExtensions, codexAccountsManagerStatus } from './coexisting-extensions';
 import type { ExtensionSettingsService } from './settings';
 
 type QuotaPreferences = Pick<ExtensionSettingsService, 'antigravityEnabled' | 'copilotEnabled' | 'claudeUsageEnabled'>;
+
+export async function collectHookCardStatuses(): Promise<HookCardsUpdate['providers']> {
+  const [cursor, kimi, companion] = await Promise.all([
+    inspectProviderHooks('cursor'), inspectProviderHooks('kimi'), inspectCompanion(),
+  ]);
+  const status = (state: typeof cursor.state): HookCardStatus => {
+    if (state === 'unsupported') return 'unreadable';
+    if (state === 'configured' && companion.state !== 'installed') return 'runtime-unavailable';
+    return state;
+  };
+  return { cursor: status(cursor.state), kimi: status(kimi.state) };
+}
 
 export async function collectDiagnostics(vaults: AccountVaultRegistry, preferences: QuotaPreferences,
   quotas: QuotaRefreshResult | undefined, extensionVersion: string, quotaNexusImported: boolean) {
