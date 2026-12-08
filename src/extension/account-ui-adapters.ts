@@ -9,6 +9,7 @@ import { RuntimeError } from '../runtime/files';
 import type { CodexBrowserLogin } from '../runtime/sources/codex-login';
 import type { AccountSwitchResult, AutoSwitchSettings, FileAccountProvider, MultiAccountProvider } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
+import { codexAccountsManagerStatus } from './coexisting-extensions';
 import { readClaudeUsageEnabled } from './settings';
 
 export type AccountDialogs = Pick<typeof vscode.window, 'showInputBox' | 'showOpenDialog' | 'showQuickPick' | 'showInformationMessage' |
@@ -208,12 +209,6 @@ const accountSwitchGuards: AccountSwitchGuards = {
 
 export function autoSwitchBlock(provider: MultiAccountProvider): string | undefined {
   return accountSwitchGuards[provider]?.();
-}
-
-export function codexAccountsManagerStatus(): 'active' | 'enabled' | 'inactive' {
-  const extension = vscode.extensions.getExtension('wannanbigpig.codex-accounts-manager');
-  if (extension?.isActive) return 'active';
-  return extension ? 'enabled' : 'inactive';
 }
 
 export function validateAccountLabel(label: string): string | undefined {

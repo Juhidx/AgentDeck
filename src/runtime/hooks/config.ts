@@ -1,5 +1,6 @@
 import { access } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { ConfigFileMigrator } from '../config-migrator';
 import { FileSnapshot, readSnapshot, RuntimeError } from '../files';
 import { installedRuntime, launcherPath } from '../install';
@@ -22,6 +23,26 @@ export class HookMigrationService {
     private readonly registry: HookProviderRegistry = defaultHookRegistry,
     private readonly migrator = new ConfigFileMigrator(() => join(agentDeckHome(), 'hook-backups'), 'Hook'),
   ) {}
+
+  async inspect(provider: HookProvider): Promise<{ configured: boolean; legacy: HookChange[] }> {
+    const adapter = this.registry.get(provider);
+    const path = adapter.configPath();
+    await adapter.verifyWorkspace();
+    const [snapshot, runtime] = await Promise.all([readSnapshot(path), installedRuntime().catch(() => null)]);
+    const context = { snapshot, mode: 'plan' as const, replaceLegacy: false, node: runtime?.node ?? process.execPath,
+      launcher: launcherPath() };
+    const plan = adapter.planConfig(context);
+    if (runtime || plan.notice) return { configured: !plan.changes.length && !plan.notice, legacy: plan.legacy };
+
+    // Compare registrations by event and matcher when the Node path is unavailable. The adapter's
+    // removal plan identifies owned launcher hooks independently of the executable in each entry.
+    const owned = adapter.planConfig({ ...context, mode: 'remove' });
+    const expected = adapter.planConfig({ ...context, snapshot: { ...snapshot, content: null } });
+    const registrations = (changes: HookChange[]) => changes.filter(change => change.owner === 'AgentDeck')
+      .map(({ event, matcher }) => JSON.stringify([event, matcher])).sort();
+    const configured = isDeepStrictEqual(registrations(owned.changes), registrations(expected.changes));
+    return { configured, legacy: plan.legacy };
+  }
 
   async configure(
     provider: HookProvider,

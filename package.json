@@ -36,6 +36,34 @@
     "configuration": {
       "title": "AgentDeck",
       "properties": {
+        "agentDeck.display.percentMode": {
+          "type": "string",
+          "enum": ["used", "left"],
+          "default": "used",
+          "scope": "application",
+          "description": "Show quota percentages used or left in the status bar and Quotas cards."
+        },
+        "agentDeck.statusBar.show": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Show the unified quota item in the status bar."
+        },
+        "agentDeck.statusBar.format": {
+          "type": "string",
+          "enum": ["descriptive", "compact", "minimal"],
+          "default": "descriptive",
+          "scope": "application",
+          "description": "Choose full provider names and labels, abbreviated providers with direction arrows, or abbreviated providers with a shared direction marker."
+        },
+        "agentDeck.contextWindow.display": {
+          "type": "string",
+          "enum": ["auto", "antigravity", "claudeCode", "codex", "all", "off"],
+          "enumDescriptions": ["Show context readings from the last 15 minutes, or the newest available reading.", "Show Antigravity context.", "Show Claude Code context.", "Show Codex context.", "Show context for every provider with a reading.", "Hide the context item."],
+          "default": "auto",
+          "scope": "application",
+          "description": "Choose which context readings appear in the separate status bar item."
+        },
         "agentDeck.live.showChatTitles": {
           "type": "boolean",
           "default": true,
@@ -46,7 +74,14 @@
           "type": "boolean",
           "default": true,
           "scope": "application",
-          "description": "Mask email addresses in Live chat titles."
+          "description": "Legacy preference for masking email addresses in conversation titles.",
+          "deprecationMessage": "Use agentDeck.privacy.maskEmails. This value applies until the new setting is explicitly set."
+        },
+        "agentDeck.privacy.maskEmails": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Mask email addresses in conversation titles in Live and Quotas. Saved account labels and diagnostics always redact email addresses."
         },
         "agentDeck.refresh.activeIntervalMs": {
           "type": "number",
@@ -85,6 +120,18 @@
           "default": false,
           "scope": "application",
           "description": "Run the installed Antigravity CLI usage command when the local hub cannot provide quotas."
+        },
+        "agentDeck.codex.enable": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Collect local and saved-account Codex quotas and context in VS Code."
+        },
+        "agentDeck.claudeCode.enable": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Collect local and saved-account Claude Code quotas and context in VS Code."
         },
         "agentDeck.codex.fetchResetGrants": {
           "type": "boolean",
@@ -126,6 +173,14 @@
       {
         "command": "agentDeck.refresh",
         "title": "AgentDeck: Refresh Quotas"
+      },
+      {
+        "command": "agentDeck.togglePercentMode",
+        "title": "AgentDeck: Toggle Used / Left Display"
+      },
+      {
+        "command": "agentDeck.snoozeAlerts",
+        "title": "AgentDeck: Mute / Snooze Alerts"
       },
       {
         "command": "agentDeck.refreshAll",

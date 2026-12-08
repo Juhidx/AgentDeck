@@ -23,6 +23,10 @@ export class CopilotRelayAdapter extends RelayProviderAdapter {
 
   constructor(private readonly resolveBinary = () => resolveRelayBinary('COPILOT_BIN', findCopilotBinary)) { super(); }
 
+  override async readyForRead(): Promise<boolean> {
+    return Boolean(await this.resolveBinary());
+  }
+
   protected async prepareRead({ model, reasoningEffort }: RelayModelOverrides, workspace: string) {
     const executable = await this.resolveBinary();
     if (!executable) throw new RuntimeError('Install the standalone GitHub Copilot CLI or set COPILOT_BIN to its executable.');

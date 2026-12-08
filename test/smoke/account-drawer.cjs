@@ -11,7 +11,9 @@ async function verifyAccountPanel(extension, provider, authPath) {
   const { Dashboard } = moduleAt(extension, 'extension', 'dashboard.js');
   const { createAccountVaultRegistry } = moduleAt(extension, 'runtime', 'accounts', 'registry.js');
   const desktopRequests = [];
-  const dashboard = new Dashboard(extension.extensionUri, () => [], { enabled: true, maskEmails: true });
+  const dashboard = new Dashboard(extension.extensionUri, () => [], {
+    chatTitles: { enabled: true, maskEmails: true },
+  });
   const updates = [];
   const errors = [];
   const notices = [];
@@ -96,7 +98,8 @@ async function verifyAccountPanel(extension, provider, authPath) {
   assert.equal(pending, undefined);
   assert.deepEqual(updates, []);
   receive({ type: 'ready' });
-  assert.deepEqual(updates[0], { type: 'quotas:profile', snapshot: { ...cached, pace: {} } });
+  assert.deepEqual(updates.find(message => message.type === 'quotas:profile'),
+    { type: 'quotas:profile', snapshot: { ...cached, pace: {} } });
   const send = async request => {
     receive({ provider, ...request });
     await pending;

@@ -82,6 +82,7 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
   await storeEvent({ ...hook, sessionId: 'smoke-relay-worker', relayJobId: relayId }, runtime);
 
   const latestRows = () => messages.findLast(message => message.type === 'live:update');
+  const relayRunningCount = () => messages.findLast(message => message.type === 'relay:runningCount')?.count;
   let createdIndex = false;
   try {
     await writeFile(codexIndex, JSON.stringify({ id: codexContext.sessionId, thread_name: indexedTitle }) + '\n', { flag: 'wx' });
@@ -89,6 +90,7 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     api.sendRequest({ type: 'tab:select', tab: 'live' });
     await eventually(() => latestRows()?.rows.some(row => row.sessionId === 'fleet:smoke-build') &&
       latestRows()?.rows.some(row => row.displayTitle === 'Review fixture in [path]'));
+    await eventually(() => relayRunningCount() === 1, { message: 'Relay badge did not count the running job on the Live tab.' });
     const { rows: live, tree: liveTree } = latestRows();
     const children = live?.filter(row => row.sessionId === child) ?? [];
     assert.equal(children.length, 1);
@@ -119,6 +121,17 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     assert.deepEqual(codexTree?.children.map(node => node.key), ['antigravity:smoke-relay-worker']);
     console.log('AgentDeck published one reconciled Relay worker under its cross-provider parent.');
 
+    await storeEvent({ provider: 'codex', sessionId: codexContext.sessionId, sourceEvent: 'Stop',
+      kind: 'agent.finished', occurredAt: time(3000) }, runtime);
+    const updatedLive = await eventually(() => {
+      const update = latestRows();
+      return update?.rows.some(row => row.provider === 'codex' && row.sessionId === codexContext.sessionId &&
+        row.status === 'finished') && update.tree.some(node => node.key === 'antigravity:smoke-relay-worker') && update;
+    }, { message: 'Live did not promote the running Relay worker after its Codex parent stopped.' });
+    const detached = updatedLive.rows.filter(row => row.relayJobId === relayId);
+    assert.equal(detached.length, 1);
+    assert.equal(detached[0].detachedFromParent, true);
+
     await writeFile(fleetPath, JSON.stringify({ ...job, state: 'done', step: 3, beat: seconds + 3 }));
     const row = await eventually(() => latestRows()?.rows.find(row => row.sessionId === 'fleet:smoke-build' && row.status === 'finished'));
     api.sendRequest({ type: 'live:dismissSession', provider: row.provider, sessionId: row.sessionId, lastOccurredAt: row.last.occurredAt });
@@ -126,8 +139,11 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     console.log('AgentDeck removed a dismissed Fleet row from the Live webview payload.');
 
     const latestRelay = () => messages.findLast(message => message.type === 'relay:update');
+    const liveRelay = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.cancelId));
+    assert.equal(liveRelay.logSizes, undefined);
+    assert.match(liveRelay.logsId, /^[a-f0-9]{16}$/);
     api.sendRequest({ type: 'tab:select', tab: 'relay' });
-    const relay = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId));
+    const relay = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.logSizes));
     assert.deepEqual(latestRelay().jobs.map(job => job.jobId), [relayId]);
     assert.equal(relay.parentProvider, 'codex');
     assert.equal(relay.provider, 'antigravity');
@@ -139,7 +155,9 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     assert.equal(relay.canCancel, true);
     assert.deepEqual(relay.logSizes, [{ stream: 'stdout', bytes: Buffer.byteLength(log) },
       { stream: 'stderr', bytes: Buffer.byteLength('Worker fixture stderr\n') }]);
-    api.sendRequest({ type: 'relay:logs', jobId: relayId, logsId: relay.logsId });
+    api.sendRequest({ type: 'tab:select', tab: 'live' });
+    const liveActions = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && !job.logSizes && job.cancelId));
+    api.sendRequest({ type: 'relay:logs', jobId: relayId, logsId: liveActions.logsId });
     const logs = await eventually(() => messages.findLast(message =>
       message.type === 'relay:logsResult' && message.jobId === relayId));
     assert.equal(logs.outcome, 'opened');
@@ -156,7 +174,7 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     assert.doesNotMatch(JSON.stringify(messages.filter(message => message.type.startsWith('relay:'))),
       /Worker fixture|stdout\.log|durableRunDir/);
     await vscode.window.tabGroups.close(vscode.window.tabGroups.activeTabGroup.activeTab);
-    api.sendRequest({ type: 'relay:cancel', jobId: relayId, cancelId: relay.cancelId });
+    api.sendRequest({ type: 'relay:cancel', jobId: relayId, cancelId: liveActions.cancelId });
     const cancellation = await eventually(() => messages.findLast(message =>
       message.type === 'relay:cancelResult' && message.jobId === relayId));
     assert.equal(cancellation.outcome, 'requested');
@@ -165,7 +183,10 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     assert.equal(cancelling.canCancel, undefined);
     const failedMetadata = { ...relayMetadata, status: 'failed', finished_at: Date.now(),
       runner: { pid: process.pid }, quiescence: { state: 'unknown' } };
+    api.sendRequest({ type: 'tab:select', tab: 'live' });
     await writeFile(relayMetadataPath, JSON.stringify(failedMetadata));
+    await eventually(() => relayRunningCount() === 0, { message: 'Relay badge did not clear the terminal job on the Live tab.' });
+    api.sendRequest({ type: 'tab:select', tab: 'relay' });
     const workerless = await eventually(() => latestRelay()?.jobs?.find(job => job.jobId === relayId && job.status === 'failed'));
     assert.equal(workerless.recoverId, undefined);
     await writeFile(relayMetadataPath, JSON.stringify({ ...failedMetadata, worker: { pid: process.pid } }));
@@ -216,7 +237,7 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     } finally {
       diff.dispose();
     }
-    console.log('AgentDeck discovered a Relay job, requested cancellation, and tracked its published outcome.');
+    console.log('AgentDeck opened logs and requested cancellation from Live and tracked the outcome in Relay.');
   } finally {
     if (createdIndex) await rm(codexIndex);
   }
@@ -257,15 +278,23 @@ async function verifyActivity(extension, api, messages) {
   console.log('AgentDeck published Claude, Cursor, and Kimi activity and alerts.');
 
   const config = vscode.workspace.getConfiguration('agentDeck.live');
+  const privacy = vscode.workspace.getConfiguration('agentDeck.privacy');
+  const previousMask = privacy.inspect('maskEmails').globalValue;
   const target = vscode.ConfigurationTarget.Global;
+  const liveTitle = () => messages.findLast(message => message.type === 'live:update')?.rows
+    .find(row => row.sessionId === 'view-smoke')?.displayTitle;
   await config.update('showChatTitles', false, target);
   try {
     api.sendRequest({ type: 'tab:select', tab: 'live' });
     await eventually(() => messages.some(message => message.type === 'live:clearTitles'));
     await config.update('showChatTitles', undefined, target);
-    await eventually(() => messages.findLast(message => message.type === 'live:update')?.rows
-      .some(row => row.sessionId === 'view-smoke' && row.displayTitle === 'Summarize the build for [email]'));
+    await eventually(() => liveTitle() === 'Summarize the build for [email]');
+    await privacy.update('maskEmails', false, target);
+    await eventually(() => liveTitle() === 'Summarize the build for reader@example.test');
+    await privacy.update('maskEmails', true, target);
+    await eventually(() => liveTitle() === 'Summarize the build for [email]');
   } finally {
+    await privacy.update('maskEmails', previousMask, target);
     await config.update('showChatTitles', undefined, target);
   }
   console.log('AgentDeck applied chat-title settings and masked the fixture email.');

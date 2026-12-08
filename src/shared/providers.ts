@@ -45,6 +45,10 @@ export function isProvider(value: unknown): value is Provider {
   return isLiveProvider(value) && value !== 'shell';
 }
 
+export function isQuotaProvider(value: unknown): value is QuotaProvider {
+  return isProvider(value) && PROVIDER_CATALOG[value].quotas;
+}
+
 export function normalizeProviderAlias(value: unknown): LiveProvider | undefined {
   if (typeof value !== 'string') return;
   const alias = value.toLowerCase();

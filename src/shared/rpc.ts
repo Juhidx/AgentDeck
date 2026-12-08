@@ -1,12 +1,12 @@
 import { AccountBackupSummary, AccountSummary, AccountSwitchRequest, AutoSwitchPolicy, AutoSwitchSettings,
   FileAccountProvider, isAccountBackupId, isSavedAccountId, MultiAccountProvider, multiAccountProviders,
   readAutoSwitchSettings } from './accounts';
-import { AlertSettings, AlertSnapshot, parseAlertSettingsPatch } from './alerts';
+import { AlertQuietSettings, AlertSettings, AlertSnapshot, isSnoozeMinutes, parseAlertSettingsPatch } from './alerts';
 import { eventIdentifier, relayJobIdentifier } from './events';
 import { LiveTreeNode } from './live-tree';
-import { isLiveProvider, LiveProvider } from './providers';
-import { AccountQuotaCardSnapshot, QuotaPace, UsageQuotaSnapshot } from './quotas';
-import type { DurableJobSummary, RelayLogStream } from './relay';
+import { isLiveProvider, isQuotaProvider, LiveProvider } from './providers';
+import { AccountQuotaCardSnapshot, QuotaPace, type QuotaPercentMode, type QuotaRefreshTarget, UsageQuotaSnapshot } from './quotas';
+import type { DurableJobSummary, McpAdapterStatus, QuotaAdvisory, RelayLogStream } from './relay';
 import { LiveSession } from './sessions';
 import { object } from './validation';
 
@@ -14,6 +14,16 @@ export type SidebarTab = 'quotas' | 'live' | 'alerts' | 'relay';
 export type LiveRow = LiveSession & { dismissibleAt: number };
 export type ContextTitleProvider = 'codex' | 'antigravity';
 export type DashboardQuota = UsageQuotaSnapshot & { pace?: Partial<Record<string, QuotaPace>> };
+export interface QuotaOptIns {
+  codexResetGrants: boolean;
+  claudeUsageLimits: boolean;
+}
+export type HookCardProvider = 'cursor' | 'kimi';
+export type HookCardStatus = 'configured' | 'needs-setup' | 'unreadable' | 'runtime-unavailable';
+export interface HookCardsUpdate {
+  type: 'quotas:hookStatus';
+  providers: Record<HookCardProvider, HookCardStatus>;
+}
 
 export interface LiveDismissRequest {
   type: 'live:dismissSession';
@@ -34,11 +44,19 @@ export type AccountPanelRequest =
 
 export type WebviewToExtension =
   | { type: 'ready'; tab?: SidebarTab }
-  | { type: 'quotas:refresh' }
+  | ({ type: 'quotas:refresh' } & ({ provider?: never; accountId?: never } | QuotaRefreshTarget))
   | { type: 'copilot:signIn' }
   | { type: 'live:titleSettings' }
+  | { type: 'ui:toggleMaskEmails' }
+  | { type: 'ui:togglePercentMode' }
+  | { type: 'ui:openSettings'; query?: string }
+  | { type: 'ui:copySummary' }
+  | { type: 'ui:showDiagnostics' }
+  | { type: 'ui:openHookSetup' }
   | { type: 'tab:select'; tab: SidebarTab }
-  | { type: 'alerts:saveSettings'; settings: Partial<AlertSettings> }
+  | { type: 'alerts:patchSettings'; requestId: string; patch: Partial<AlertSettings> }
+  | { type: 'alerts:toggleSnooze'; minutes?: number; indefinite?: never }
+  | { type: 'alerts:toggleSnooze'; indefinite: true; minutes?: never }
   | { type: 'relay:cancel'; jobId: string; cancelId: string }
   | { type: 'relay:recover'; jobId: string; recoverId: string }
   | { type: 'relay:logs'; jobId: string; logsId: string }
@@ -54,13 +72,21 @@ export interface UiFeedback<Scope extends FeedbackScope = FeedbackScope> {
   code?: string;
 }
 
-export type ActivityFeedbackScope = 'live' | 'live:dismissSession' | 'alerts' | 'alerts:settings';
-export type FeedbackScope = ActivityFeedbackScope | 'quotas' | 'accounts' | 'copilot';
+export type ActivityFeedbackScope = 'live' | 'live:dismissSession' | 'alerts' | 'alerts:snooze';
+export type FeedbackScope = ActivityFeedbackScope | 'alerts:settings' | 'quotas' | 'accounts' | 'copilot' |
+  'diagnostics' | 'hookSetup' | 'settings' | 'privacy' | 'summary' | 'quotaDisplay';
+
+export type AlertSettingsResult =
+  | { type: 'alerts:settingsResult'; requestId: string; outcome: 'saved' }
+  | { type: 'alerts:settingsResult'; requestId: string; outcome: 'failed'; feedback: UiFeedback<'alerts:settings'> };
 
 export type ActivityMessage =
-  | { type: 'live:update'; rows: LiveRow[]; tree: LiveTreeNode[] }
+  | { type: 'live:update'; rows: LiveRow[]; tree: LiveTreeNode[]; activeCount: number }
   | { type: 'alerts:update'; snapshot: AlertSnapshot }
-  | { type: 'alerts:settingsSaved'; settings: AlertSettings }
+  | { type: 'alerts:strip'; desktopEnabled: boolean; sound: boolean; latest?: AlertSnapshot['history'][number]['event'] }
+  | AlertSettingsResult
+  | { type: 'alerts:quiet'; settings: AlertQuietSettings }
+  | { type: 'alerts:snoozeSaved' }
   | { type: 'live:clearTitles' }
   | UiFeedback<ActivityFeedbackScope>;
 
@@ -75,6 +101,17 @@ export type RelaySidebarJob = DurableJobSummary & {
 export type RelayJobsUpdate =
   | { type: 'relay:update'; status: 'available'; jobs: RelaySidebarJob[] }
   | { type: 'relay:update'; status: 'unavailable' };
+
+export interface RelayRunningCountUpdate {
+  type: 'relay:runningCount';
+  count: number;
+}
+
+export interface RelayHealthUpdate {
+  type: 'relay:healthUpdate';
+  adapters: McpAdapterStatus[];
+  advisories: QuotaAdvisory[];
+}
 
 export interface RelayCancelResult {
   type: 'relay:cancelResult';
@@ -128,15 +165,23 @@ export type AccountPanelMessage =
 export interface SavedQuotasUpdate {
   type: 'quotas:update';
   cards: (AccountQuotaCardSnapshot & { pace?: DashboardQuota['pace'] })[];
-  updatedAt: string;
+  // Provider results streamed during a full refresh omit the completion timestamp.
+  updatedAt?: string;
+  targeted?: true;
 }
 
 export type ExtensionToWebview =
   | { type: 'quotas:profile'; snapshot: DashboardQuota }
+  | ({ type: 'quotas:optIns' } & QuotaOptIns)
+  | { type: 'quotas:display'; percentMode: QuotaPercentMode }
   | { type: 'quotas:contextTitles'; provider: ContextTitleProvider; titles: Record<string, string> }
   | SavedQuotasUpdate
+  | { type: 'quotas:refreshResult'; target: QuotaRefreshTarget; error?: string; code?: string }
+  | HookCardsUpdate
   | ActivityMessage
   | RelayJobsUpdate
+  | RelayRunningCountUpdate
+  | RelayHealthUpdate
   | RelayCancelResult
   | RelayRecoverResult
   | RelayReviewResult
@@ -144,7 +189,10 @@ export type ExtensionToWebview =
   | RelayAbandonResult
   | RelayLogsResult
   | AccountPanelMessage
-  | UiFeedback<'quotas' | 'copilot'>;
+  | { type: 'ui:maskEmails'; enabled: boolean }
+  | { type: 'ui:maskEmailsSaved' }
+  | { type: 'ui:percentModeSaved' }
+  | UiFeedback<'quotas' | 'copilot' | 'diagnostics' | 'hookSetup' | 'settings' | 'privacy' | 'summary' | 'quotaDisplay'>;
 
 export function parseWebviewMessage(input: unknown): WebviewToExtension | undefined {
   const value = object(input);
@@ -154,10 +202,28 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
       if (value.tab === undefined) return { type: value.type };
       if (isSidebarTab(value.tab)) return { type: value.type, tab: value.tab };
       return;
-    case 'quotas:refresh':
+    case 'quotas:refresh': {
+      const { provider, accountId } = value;
+      if (provider === undefined && accountId === undefined) return { type: value.type };
+      if (!isQuotaProvider(provider)) return;
+      if (accountId === undefined) return { type: value.type, provider };
+      if (provider !== 'copilot' && isSavedAccountId(accountId)) return { type: value.type, provider, accountId };
+      return;
+    }
     case 'copilot:signIn':
     case 'live:titleSettings':
+    case 'ui:toggleMaskEmails':
+    case 'ui:togglePercentMode':
+    case 'ui:copySummary':
+    case 'ui:showDiagnostics':
+    case 'ui:openHookSetup':
       return { type: value.type };
+    case 'ui:openSettings': {
+      if (value.query === undefined) return { type: value.type };
+      if (typeof value.query !== 'string' || value.query.includes('@')) return;
+      const query = value.query.trim();
+      return { type: value.type, ...(query && { query }) };
+    }
     case 'tab:select':
       if (isSidebarTab(value.tab)) return { type: value.type, tab: value.tab };
       return;
@@ -187,11 +253,19 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
       if (jobId && reviewId && Object.keys(value).length === 3) return { type: value.type, jobId, reviewId };
       return;
     }
-    case 'alerts:saveSettings': {
-      const { patch, issue } = parseAlertSettingsPatch(value.settings);
-      if (!issue) return { type: value.type, settings: patch };
+    case 'alerts:patchSettings': {
+      const { patch, issue } = parseAlertSettingsPatch(value.patch);
+      if (!issue && Object.keys(patch).length === 1 && isSidebarRequestId(value.requestId)) {
+        return { type: value.type, requestId: value.requestId, patch };
+      }
       return;
     }
+    case 'alerts:toggleSnooze':
+      if (value.indefinite === true && value.minutes === undefined) return { type: value.type, indefinite: true };
+      if (value.indefinite !== undefined) return;
+      if (value.minutes === undefined) return { type: value.type };
+      if (isSnoozeMinutes(value.minutes)) return { type: value.type, minutes: value.minutes };
+      return;
     case 'live:dismissSession': {
       const { provider, lastOccurredAt } = value;
       const sessionId = eventIdentifier(value.sessionId);
@@ -212,12 +286,15 @@ function isSidebarTab(value: unknown): value is SidebarTab {
   return value === 'quotas' || value === 'live' || value === 'alerts' || value === 'relay';
 }
 
+export function isSidebarRequestId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
+}
+
 export function parseAccountPanelRequest(input: unknown): AccountPanelRequest | undefined {
   const value = object(input);
   const provider = multiAccountProviders.find(candidate => candidate === value?.provider);
   if (!value || !provider) return;
-  if (value.type === 'accounts:read' && typeof value.requestId === 'string' &&
-      /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value.requestId)) {
+  if (value.type === 'accounts:read' && isSidebarRequestId(value.requestId)) {
     return { type: value.type, provider, requestId: value.requestId };
   }
   if (value.type === 'accounts:patchPolicy' && provider !== 'antigravity') {

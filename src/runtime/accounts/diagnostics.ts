@@ -18,7 +18,8 @@ export async function accountDiagnostics({
   const [vaultLocation, entries] = await Promise.all([
     windowsVaultLocation(home, platform, windowsProfile),
     Promise.all(vaults.list().map(async vault =>
-      [vault.provider, await vault.credentialStore({ platform, userHome, ...profiles })] as const)),
+      [vault.provider, await vault.credentialStore({ platform, userHome, ...profiles })
+        .catch(() => 'unsupported-or-unreadable' as const)] as const)),
   ]);
   const stores = new Map(entries);
   return {

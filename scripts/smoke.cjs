@@ -101,7 +101,7 @@ async function releaseRelayAfterHost(fixture, fleetDirectory) {
 
 async function prepareFixtures(profile, env) {
   const { QuotaHistory } = require('../dist/runtime/quota-history');
-  const { saveClaudeQuotas } = require('../dist/runtime/claude-quotas');
+  const { normalizeClaudeStatusline, saveClaudeQuotas } = require('../dist/runtime/claude-quotas');
   const now = Date.now();
   const iso = millis => new Date(millis).toISOString();
   const day = iso(now).slice(0, 10);
@@ -111,8 +111,10 @@ async function prepareFixtures(profile, env) {
     .map(path => mkdir(path, { recursive: true })));
   await writeFile(join(profile, 'User', 'settings.json'), JSON.stringify({
     'agentDeck.copilot.enable': false, 'agentDeck.refresh.activeIntervalMs': 300_000,
+    'quotaNexus.copilot.enable': true, 'quotaNexus.refresh.activeInterval': 120_000, 'quotaNexus.statusBar.format': 'compact',
     'telemetry.telemetryLevel': 'off', 'update.mode': 'none', 'workbench.startupEditor': 'none',
   }));
+  await prepareQuotaNexusHistory(profile, env, now);
   const reset = now + 90 * 60_000;
   const tokenCount = (timestamp, used, rate_limits) => JSON.stringify({
     timestamp: iso(timestamp), type: 'event_msg', payload: {
@@ -121,6 +123,7 @@ async function prepareFixtures(profile, env) {
     },
   });
   await writeFile(join(sessions, `rollout-${day}T08-00-00-context-1.jsonl`), [
+    JSON.stringify({ timestamp: iso(now - 1000), type: 'turn_context', payload: { model: 'gpt-fixture', effort: 'high' } }),
     tokenCount(now, 50_000, { primary: { used_percent: 42, window_minutes: 300, resets_at: reset } }),
     JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'Review usage for reader@example.test' } }),
   ].join('\n'));
@@ -129,13 +132,32 @@ async function prepareFixtures(profile, env) {
     provider: 'codex', status: 'available', observedAt: iso(now - 30 * 60_000),
     windows: [{ kind: 'primary', usedPercent: 30, durationMinutes: 300, resetsAt: iso(reset) }],
   }, env.CODEX_HOME);
-  await saveClaudeQuotas({
-    observedAt: iso(now), replaceWindows: true, context: { usedPercent: 37, capacityTokens: 200_000 },
-    windows: [
-      { kind: 'primary', usedPercent: 65, durationMinutes: 300, resetsAt: iso(reset) },
-      { kind: 'secondary', usedPercent: 89, durationMinutes: 10_080, resetsAt: iso(now + 4 * 24 * 60 * 60_000) },
-    ],
-  }, env.AGENTDECK_HOME, env.CLAUDE_CONFIG_DIR);
+  await saveClaudeQuotas(normalizeClaudeStatusline({
+    model: { display_name: 'Sonnet 4.6' }, effort: { level: 'high' },
+    context_window: { used_percentage: 37, context_window_size: 200_000,
+      current_usage: { input_tokens: 54_000, cache_creation_input_tokens: 10_000, cache_read_input_tokens: 10_000 } },
+    rate_limits: {
+      five_hour: { used_percentage: 65, resets_at: iso(reset) },
+      seven_day: { used_percentage: 89, resets_at: iso(now + 4 * 24 * 60 * 60_000) },
+    },
+  }, now), env.AGENTDECK_HOME, env.CLAUDE_CONFIG_DIR);
+}
+
+async function prepareQuotaNexusHistory(profile, env, now) {
+  let sqlite;
+  try { sqlite = require('node:sqlite'); } catch { return; }
+  const globalStorage = join(profile, 'User', 'globalStorage');
+  await mkdir(globalStorage);
+  const db = new sqlite.DatabaseSync(join(globalStorage, 'state.vscdb'));
+  try {
+    db.exec('CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)');
+    db.prepare('INSERT INTO ItemTable VALUES (?, ?)').run('quota-nexus.quota-nexus', JSON.stringify({
+      'nexus.history.v1': { 'cx:cx-5-hour': [[now - 45 * 60_000, 76]] },
+    }));
+    env.AGENTDECK_SMOKE_QUOTA_NEXUS_HISTORY = '1';
+  } finally {
+    db.close();
+  }
 }
 
 async function extractVsix(destination) {

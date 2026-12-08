@@ -1,10 +1,18 @@
 import type { AccountBackupSummary, AccountSummary, AutoSwitchPolicy, MultiAccountProvider } from '../shared/accounts.js';
-import type { AccountPanelMessage, AccountPanelRequest } from '../shared/rpc.js';
+import { quotaRefreshKey } from '../shared/quotas.js';
+import type { AccountPanelMessage, AccountPanelRequest, SavedQuotasUpdate } from '../shared/rpc.js';
 import { element, feedbackText, type PostMessage } from './dom.js';
 
 import { keyed, patch, patchSelect } from './patch.js';
 
 type AccountAction = Extract<AccountPanelRequest, { type: 'accounts:action' }>;
+type SavedQuotaCard = SavedQuotasUpdate['cards'][number];
+const signInStatus: Record<AccountSummary['authState'], string> = {
+  ok: 'Sign-in saved',
+  expired: 'Sign-in expired',
+  missing: 'Sign-in missing',
+  unsupported: 'Sign-in unsupported',
+};
 
 export class AccountPanel {
   #panel = element('accounts-panel', HTMLElement);
@@ -19,8 +27,6 @@ export class AccountPanel {
   #detailsFeedback = element('account-details-feedback', HTMLElement);
   #actionFeedback = element('account-action-feedback', HTMLElement);
   #overviewFeedback = element('refresh-feedback', HTMLElement);
-  #refresh = element('accounts-refresh', HTMLButtonElement);
-  #refreshFeedback = element('accounts-refresh-feedback', HTMLElement);
   #backups = element('account-backups', HTMLSelectElement);
   #backupControls = element('account-backup-controls', HTMLElement);
   #restore = element('restore-backup', HTMLButtonElement);
@@ -45,11 +51,12 @@ export class AccountPanel {
   #provider: MultiAccountProvider = 'codex';
   #readId: string | undefined;
   #busy = false;
-  #postMessage: PostMessage;
+  #accounts: AccountSummary[] = [];
+  #quotaCards = new Map<string, SavedQuotaCard>();
 
-  constructor(postMessage: PostMessage, refreshQuotas: () => void) {
-    this.#postMessage = postMessage;
-    this.#openButton.addEventListener('click', () => this.#setOpen(true));
+  constructor(private readonly postMessage: PostMessage,
+    private readonly renderQuotaPreview: (card: SavedQuotaCard, label: string) => HTMLElement | undefined) {
+    this.#openButton.addEventListener('click', () => this.open());
     this.#backButton.addEventListener('click', () => this.#setOpen(false));
     this.#panel.addEventListener('keydown', event => {
       if (event.key === 'Escape' && !(event.target instanceof HTMLSelectElement)) this.#setOpen(false);
@@ -60,7 +67,6 @@ export class AccountPanel {
         button.addEventListener('click', () => this.#selectProvider(provider));
       }
     }
-    this.#refresh.addEventListener('click', refreshQuotas);
     this.#backups.addEventListener('change', () => { this.#restore.disabled = !this.#backups.value; });
     this.wireAction(this.#signIn, () => this.#provider === 'codex' && ({ type: 'accounts:action', action: 'signIn', provider: 'codex' }));
     this.wireAction(this.#signInAntigravity, () => this.#provider === 'antigravity' &&
@@ -73,10 +79,7 @@ export class AccountPanel {
       type: 'accounts:action',
       action: 'restore', provider: this.#provider, backupId: this.#backups.value,
     });
-    this.wireAction(this.#lockButton, () => this.#provider !== 'antigravity' && ({
-      type: 'accounts:action',
-      action: this.#lockUntil > Date.now() ? 'unlock' : 'lock', provider: this.#provider,
-    }));
+    this.#wireLock(this.#lockButton);
     this.#autoSwitch.addEventListener('input', () => { this.#policyDirty = true; });
     this.#autoSwitch.addEventListener('submit', event => {
       event.preventDefault();
@@ -107,17 +110,14 @@ export class AccountPanel {
     };
   }
 
-  refreshStarted() {
-    this.#refresh.disabled = true;
-    this.#refreshFeedback.textContent = '';
+  refreshFinished(requested: boolean) {
+    this.#showLock();
+    if (requested && !this.#panel.hidden) this.#readDetails();
   }
 
-  refreshFinished(message = '') {
-    const refreshed = this.#refresh.disabled;
-    this.#refresh.disabled = false;
-    this.#refreshFeedback.textContent = message;
-    this.#showLock();
-    if (refreshed && !this.#panel.hidden) this.#readDetails();
+  updateQuotaCards(cards: SavedQuotasUpdate['cards']): void {
+    this.#quotaCards = new Map(cards.map(card => [quotaRefreshKey(card), card]));
+    if (!this.#panel.hidden) this.#renderAccounts();
   }
 
   handle(message: AccountPanelMessage) {
@@ -161,12 +161,19 @@ export class AccountPanel {
     this.#detailsFeedback.textContent = message.accounts.length ? '' : 'No saved accounts for this provider.';
   }
 
+  open(): void {
+    this.#setOpen(true);
+  }
+
   #setOpen(open: boolean) {
     this.#panel.hidden = !open;
     this.#overview.hidden = open;
     this.#openButton.setAttribute('aria-expanded', String(open));
     (open ? this.#backButton : this.#openButton).focus();
-    if (open) this.#readDetails();
+    if (open) {
+      this.#renderAccounts();
+      this.#readDetails();
+    }
   }
 
   #selectProvider(provider: MultiAccountProvider) {
@@ -184,7 +191,7 @@ export class AccountPanel {
     for (const button of this.#providerButtons) {
       button.setAttribute('aria-pressed', String(button.dataset.provider === provider));
     }
-    patch(this.#accountList, []);
+    this.#showAccounts([]);
     this.#showBackups([]);
     this.#showPolicy();
     this.#readDetails();
@@ -193,7 +200,7 @@ export class AccountPanel {
   #readDetails() {
     this.#readId = crypto.randomUUID();
     this.#detailsFeedback.textContent = 'Reading saved accounts…';
-    this.#postMessage({ type: 'accounts:read', provider: this.#provider, requestId: this.#readId });
+    this.postMessage({ type: 'accounts:read', provider: this.#provider, requestId: this.#readId });
   }
 
   #setBusy(busy: boolean) {
@@ -207,7 +214,7 @@ export class AccountPanel {
   #sendAction(request: AccountPanelRequest) {
     this.#setBusy(true);
     (this.#panel.hidden ? this.#overviewFeedback : this.#actionFeedback).textContent = '';
-    this.#postMessage(request);
+    this.postMessage(request);
   }
 
   #showPolicy(policy?: AutoSwitchPolicy, lockUntil?: string, block?: string) {
@@ -229,23 +236,62 @@ export class AccountPanel {
 
   #showLock() {
     const locked = this.#lockUntil > Date.now();
-    this.#lockButton.textContent = locked ? 'Unlock Auto-Switch' : 'Lock Auto-Switch';
-    this.#lockButton.disabled = !locked && !this.#policy?.lockDurationMinutes;
+    const activeLock = this.#accountList.querySelector<HTMLButtonElement>('[data-account-lock]');
+    const moveFocus = activeLock && document.activeElement === this.#lockButton;
+    this.#lockButton.hidden = !!activeLock;
+    const button = activeLock ?? this.#lockButton;
+    const duration = this.#policy?.lockDurationMinutes;
+    button.textContent = locked ? 'Unlock Auto-Switch' : duration ? `Lock ${duration}m` : 'Lock Auto-Switch';
+    button.disabled = !locked && !duration;
+    if (moveFocus && !button.disabled) button.focus({ preventScroll: true });
     this.#lockStatus.textContent = locked ? `Locked until ${new Date(this.#lockUntil).toLocaleString()}` : '';
   }
 
+  #wireLock(button: HTMLButtonElement): void {
+    button.setAttribute('aria-describedby', this.#lockStatus.id);
+    this.wireAction(button, () => this.#provider !== 'antigravity' && ({
+      type: 'accounts:action',
+      action: this.#lockUntil > Date.now() ? 'unlock' : 'lock', provider: this.#provider,
+    }));
+  }
+
   #showAccounts(accounts: AccountSummary[]) {
-    const rows = accounts.map(account => {
-      const row = keyed(document.createElement('li'), `${account.provider}:${account.accountId}`);
+    this.#accounts = accounts;
+    this.#renderAccounts();
+  }
+
+  #renderAccounts() {
+    const rows = this.#accounts.map(account => {
+      const key = quotaRefreshKey(account);
+      const row = keyed(document.createElement('li'), key);
       const label = document.createElement('strong');
       label.textContent = account.label;
+      const status = document.createElement('span');
+      status.className = 'account-sign-in-status';
+      status.dataset.signIn = account.authState;
+      status.textContent = signInStatus[account.authState];
       row.append(label);
-      if (account.planTier) row.append(` · ${account.planTier}`);
+      if (account.planTier) {
+        const plan = document.createElement('span');
+        plan.className = 'badge';
+        plan.textContent = account.planTier;
+        row.append(plan);
+      }
+      row.append(status);
       if (account.isActive) {
         const badge = document.createElement('span');
         badge.className = 'badge';
         badge.textContent = 'Active';
         row.append(badge);
+        if (account.provider !== 'antigravity') {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'account-control';
+          button.dataset.accountLock = '';
+          button.dataset.focusId = `account-lock:${key}`;
+          this.#wireLock(button);
+          row.append(button);
+        }
       } else {
         const button = document.createElement('button');
         button.type = 'button';
@@ -256,9 +302,13 @@ export class AccountPanel {
         this.wireAction(button, () => ({ type: 'accounts:action', action: 'switch', provider: account.provider, accountId: account.accountId }));
         row.append(button);
       }
+      const card = this.#quotaCards.get(key);
+      const preview = card && this.renderQuotaPreview(card, account.label);
+      if (preview) row.append(preview);
       return row;
     });
     patch(this.#accountList, rows, () => this.#providerButtons.find(button => button.dataset.provider === this.#provider));
+    this.#showLock();
   }
 
   #showBackups(backups: AccountBackupSummary[]) {

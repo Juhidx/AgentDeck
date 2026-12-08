@@ -1,9 +1,10 @@
 import { join } from 'node:path';
-import { alertCategory, AlertDelivery, AlertRecord, AlertSettings, AlertSnapshot,
-  parseAlertSettingsPatch } from '../../shared/alerts';
+import { activeAlertSnooze, alertCategory, AlertDelivery, AlertRecord, AlertSettings, AlertSnapshot,
+  isSnoozeMinutes, parseAlertSettingsPatch } from '../../shared/alerts';
 import { eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
 import { isAntigravityQuotaPool } from '../../shared/quotas';
 import { isRelayRoute, isRelayTerminalStatus, providerForRoute, type RelayTerminalStatus } from '../../shared/relay';
+import { isoFromMillis, isoTimestamp } from '../../shared/validation';
 import { json, object, RuntimeError, writeAtomically } from '../files';
 import { CorruptJsonStateError, readJsonState } from '../json-state';
 import { withFileLock } from '../locks';
@@ -60,8 +61,12 @@ function parseStoredAlerts(value: unknown): StoredAlerts | undefined {
   if (!state || !Array.isArray(state.history)) return;
   const history = state.history.filter(isAlertRecord).slice(0, historyLimit).map(sanitizedAlert);
   const lowQuotaCycles = Array.isArray(state.lowQuotaCycles) ? state.lowQuotaCycles.filter(isLowQuotaCycle).slice(0, lowQuotaCycleLimit) : [];
-  const settings = { ...defaults, ...parseAlertSettingsPatch(state.settings, false).patch };
-  const unknownSettings = Object.fromEntries(Object.entries(object(state.settings) ?? {}).filter(([key]) => !Object.hasOwn(defaults, key)));
+  const storedSettings = object(state.settings);
+  const storedSnooze = storedSettings?.snoozedUntil;
+  const snoozedUntil = storedSnooze === 'indefinite' ? storedSnooze : isoTimestamp(storedSnooze);
+  const settings = { ...defaults, ...parseAlertSettingsPatch(storedSettings, false).patch, ...(snoozedUntil && { snoozedUntil }) };
+  const unknownSettings = Object.fromEntries(Object.entries(storedSettings ?? {})
+    .filter(([key]) => key !== 'snoozedUntil' && !Object.hasOwn(defaults, key)));
   return { settings, history, lowQuotaCycles, unknownSettings };
 }
 
@@ -160,6 +165,26 @@ export async function updateAlertSettings(update: unknown, home = agentDeckHome(
   return editAlerts(home, async state => {
     if (Object.keys(patch).length === 0) return { value: state.settings, changed: false };
     state.settings = { ...state.settings, ...patch };
+    return { value: state.settings, changed: true };
+  });
+}
+
+export async function toggleAlertSnooze(duration?: unknown, home = agentDeckHome(), clock = Date.now): Promise<AlertSettings> {
+  if (duration !== undefined && duration !== 'indefinite' && !isSnoozeMinutes(duration)) {
+    throw new RuntimeError('Snooze duration must be a positive whole number of minutes or indefinite.');
+  }
+  return editAlerts(home, async state => {
+    const now = clock();
+    if (duration === 'indefinite') {
+      state.settings.snoozedUntil = duration;
+    } else if (duration !== undefined) {
+      const deadline = isoFromMillis(now + duration * 60_000);
+      if (!deadline) throw new RuntimeError('Snooze duration exceeds the supported date range.');
+      state.settings.snoozedUntil = deadline;
+    } else {
+      if (!activeAlertSnooze(state.settings, now)) state.settings.muted = !state.settings.muted;
+      delete state.settings.snoozedUntil;
+    }
     return { value: state.settings, changed: true };
   });
 }

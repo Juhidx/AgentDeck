@@ -1,10 +1,12 @@
 import { PROVIDER_CATALOG, type LiveProvider } from '../shared/providers.js';
-import type { AntigravityContextSnapshot, AntigravityConversationContext, ClaudeContextReading, QuotaPace,
-  QuotaWindow, UsageResetGrant } from '../shared/quotas.js';
-import type { ContextTitleProvider, DashboardQuota, ExtensionToWebview, SavedQuotasUpdate, SidebarTab } from '../shared/rpc.js';
+import { activeQuotaAccount, availableResetGrants, contextModelLabel, contextTokenDetails, displayedQuotaPercent, localQuotaWindows,
+  quotaPaceDetails, quotaReadErrorCode, quotaRefreshKey, quotaResetTiming, quotaWarning, type AntigravityContextSnapshot,
+  type AntigravityConversationContext, type ClaudeContextReading, type QuotaPace, type QuotaPercentMode, type QuotaRefreshTarget,
+  type QuotaWindow, type UsageResetGrant } from '../shared/quotas.js';
+import type { ContextTitleProvider, DashboardQuota, ExtensionToWebview, QuotaOptIns, SavedQuotasUpdate, SidebarTab } from '../shared/rpc.js';
 import { AccountPanel } from './accounts.js';
 import { createActivityPanel } from './activity.js';
-import { element, feedbackText, type PostMessage } from './dom.js';
+import { createProviderBadge, element, feedbackText, type PostMessage } from './dom.js';
 
 import { keyed, patch } from './patch.js';
 import { RelayPanel } from './relay.js';
@@ -27,26 +29,89 @@ const tabs = (['quotas', 'live', 'alerts', 'relay'] as const).map(tab => ({
 }));
 const quotaReading = element('quota-reading', HTMLElement);
 const claudeReading = element('claude-quota-reading', HTMLElement);
+const codexQuota = element('codex-quota', HTMLElement);
+const claudeQuota = element('claude-quota', HTMLElement);
+const openAccounts = element('open-accounts', HTMLButtonElement);
+const codexOptIn = element('codex-opt-in', HTMLElement);
+const claudeOptIn = element('claude-opt-in', HTMLElement);
+element('codex-grant-settings', HTMLButtonElement).addEventListener('click', () => {
+  postMessage({ type: 'ui:openSettings', query: 'agentDeck.codex.fetchResetGrants' });
+});
+element('claude-usage-settings', HTMLButtonElement).addEventListener('click', () => {
+  postMessage({ type: 'ui:openSettings', query: 'agentDeck.claudeCode.fetchUsageLimits' });
+});
 const copilotQuota = element('copilot-quota', HTMLElement);
 const copilotReading = element('copilot-quota-reading', HTMLElement);
 const antigravityQuota = element('antigravity-quota', HTMLElement);
 const antigravityReading = element('antigravity-quota-reading', HTMLElement);
-const antigravityProfileHeading = element('antigravity-profile-heading', HTMLElement);
 const refresh = element('refresh', HTMLButtonElement);
+const relayTab = element('tab-relay', HTMLButtonElement);
+const relayCount = element('relay-count', HTMLElement);
 const refreshFeedback = element('refresh-feedback', HTMLElement);
-const savedQuotaProviders = [
-  { provider: 'codex', container: element('codex-saved-quotas', HTMLElement), heading: element('codex-profile-heading', HTMLElement) },
-  { provider: 'claude', container: element('claude-saved-quotas', HTMLElement), heading: element('claude-profile-heading', HTMLElement) },
-  { provider: 'antigravity', container: element('antigravity-saved-quotas', HTMLElement), heading: antigravityProfileHeading },
-] as const;
+const cardRefreshFeedback = element('quota-card-refresh-feedback', HTMLElement);
+const pendingCardRefreshes = new Set<string>();
+const providerRefreshButtons = new Map((['codex', 'claude', 'copilot', 'antigravity'] as const).map(provider => {
+  const control = element(`refresh-${provider}-quota`, HTMLButtonElement);
+  wireCardRefresh(control, { provider });
+  return [provider, control];
+}));
+const togglePercentMode = element('toggle-percent-mode', HTMLButtonElement);
+const quotaDisplayFeedback = element('quota-display-feedback', HTMLElement);
+togglePercentMode.addEventListener('click', () => {
+  if (togglePercentMode.disabled || togglePercentMode.hasAttribute('aria-busy')) return;
+  quotaDisplayFeedback.textContent = '';
+  togglePercentMode.setAttribute('aria-busy', 'true');
+  postMessage({ type: 'ui:togglePercentMode' });
+});
+const maskEmails = element('mask-emails', HTMLButtonElement);
+const privacyFeedback = element('privacy-feedback', HTMLElement);
+maskEmails.addEventListener('click', () => {
+  if (maskEmails.disabled || maskEmails.hasAttribute('aria-busy')) return;
+  privacyFeedback.textContent = '';
+  maskEmails.setAttribute('aria-busy', 'true');
+  postMessage({ type: 'ui:toggleMaskEmails' });
+});
+const settingsFeedback = element('settings-feedback', HTMLElement);
+element('open-settings', HTMLButtonElement).addEventListener('click', () => {
+  settingsFeedback.textContent = '';
+  postMessage({ type: 'ui:openSettings' });
+});
+const diagnosticsFeedback = element('diagnostics-feedback', HTMLElement);
+const quotaUpdated = element('quota-updated', HTMLTimeElement);
+const copySummary = element('copy-summary', HTMLButtonElement);
+const summaryFeedback = element('summary-feedback', HTMLElement);
+copySummary.addEventListener('click', () => {
+  if (copySummary.hasAttribute('aria-busy')) return;
+  summaryFeedback.textContent = '';
+  copySummary.setAttribute('aria-busy', 'true');
+  postMessage({ type: 'ui:copySummary' });
+});
+element('open-diagnostics', HTMLButtonElement).addEventListener('click', () => {
+  diagnosticsFeedback.textContent = '';
+  postMessage({ type: 'ui:showDiagnostics' });
+});
+const savedQuotaProviders = {
+  codex: { container: element('codex-saved-quotas', HTMLElement), heading: element('codex-profile-heading', HTMLElement), profile: quotaReading },
+  claude: { container: element('claude-saved-quotas', HTMLElement), heading: element('claude-profile-heading', HTMLElement), profile: claudeReading },
+  antigravity: { container: element('antigravity-saved-quotas', HTMLElement),
+    heading: element('antigravity-profile-heading', HTMLElement), profile: antigravityReading },
+};
 const antigravityPools = PROVIDER_CATALOG.antigravity.pools;
-let antigravityAccountCount = 0;
-let antigravityHasActiveAccount = false;
-const contextSnapshots = new Map<ContextTitleProvider, QuotaFor<ContextTitleProvider>>();
+const grantExpirationFormat = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+});
+const profileSnapshots = new Map<DashboardQuota['provider'], DashboardQuota>();
+let savedQuotaCards: SavedQuotasUpdate['cards'] = [];
+let quotaOptIns: QuotaOptIns | undefined;
+let percentMode: QuotaPercentMode = 'used';
 const contextTitles = new Map<ContextTitleProvider, Record<string, string>>();
-const accountPanel = new AccountPanel(postMessage, requestQuotaRefresh);
-const dashboardActivity = createActivityPanel(postMessage, state);
-const relayPanel = new RelayPanel(postMessage);
+const accountPanel = new AccountPanel(postMessage, renderAccountQuotaPreview);
+const relayPanel = new RelayPanel(postMessage, () => {
+  selectTab('quotas');
+  accountPanel.open();
+}, () => dashboardActivity.refreshRelayActions());
+const dashboardActivity = createActivityPanel(postMessage, state,
+  (jobId, provider, sessionKey) => relayPanel.liveActions(jobId, provider, sessionKey));
 
 function providerDisplayName(provider: LiveProvider) {
   return PROVIDER_CATALOG[provider].name;
@@ -79,6 +144,7 @@ for (const [index, { tab, button }] of tabs.entries()) {
     selectTab(next.tab, { focus: true });
   });
 }
+element('alert-strip-summary', HTMLButtonElement).addEventListener('click', () => selectTab('alerts', { focus: true }));
 
 function describeDuration(window: QuotaWindow) {
   if (window.durationMinutes === null) return window.kind === 'primary' ? 'Primary limit' : 'Secondary limit';
@@ -92,10 +158,10 @@ function describeDuration(window: QuotaWindow) {
   return `${window.durationMinutes} minutes`;
 }
 
-function renderWindow(window: QuotaWindow, scope: string, pace: QuotaPace | undefined, name = describeDuration(window), usageText = `${Math.round(window.usedPercent)}% used`, showReset = true) {
-  const resetTime = Date.parse(window.resetsAt ?? '');
-  const reset = Number.isFinite(resetTime) ? new Date(resetTime) : undefined;
-  const resetDue = reset !== undefined && resetTime <= Date.now();
+function renderWindow(window: QuotaWindow, scope: string, pace: QuotaPace | undefined, name = describeDuration(window),
+  usageText = `${displayedQuotaPercent(window.usedPercent, percentMode)}% ${percentMode}`, showReset = true) {
+  const reset = quotaResetTiming(window.resetsAt, Date.now());
+  const resetDue = reset?.due;
   const group = keyed(document.createElement('div'), window.pool ? `${window.pool}:${window.kind}` : window.kind);
   group.className = 'quota';
 
@@ -104,51 +170,49 @@ function renderWindow(window: QuotaWindow, scope: string, pace: QuotaPace | unde
   const period = document.createElement('span');
   period.textContent = name;
   const usage = document.createElement('strong');
-  usage.textContent = resetDue ? 'Reset due' : usageText;
+  const warning = resetDue ? undefined : quotaWarning(window.usedPercent);
+  usage.textContent = resetDue ? 'Reset due' : warning ? `${usageText} · ${warning}` : usageText;
   label.append(period, usage);
+  const resetText = reset && (resetDue ? `${reset.summary} ${reset.localTime}` : `${reset.summary} (${reset.localTime})`);
+  const timingDetails = [resetText, pace && !resetDue && quotaPaceDetails(pace)].filter(Boolean).join(' · ');
+  group.title = [`${name}: ${usage.textContent}`, timingDetails].filter(Boolean).join(' · ');
 
   group.append(label);
   if (!resetDue) {
     const track = document.createElement('div');
     track.className = 'quota-track';
     const progress = document.createElement('progress');
-    progress.value = window.usedPercent;
+    progress.className = 'quota-bar';
+    if (window.usedPercent >= 90) progress.dataset.level = 'critical';
+    else if (window.usedPercent >= 65) progress.dataset.level = 'warning';
+    progress.value = displayedQuotaPercent(window.usedPercent, percentMode);
     progress.max = 100;
-    progress.setAttribute('aria-label', `${scope} ${name} usage`);
+    progress.setAttribute('aria-label', `${scope} ${name} ${percentMode === 'left' ? 'remaining' : 'usage'}`);
+    if (timingDetails) progress.setAttribute('aria-description', timingDetails);
     track.append(progress);
     if (pace) {
       const tick = document.createElement('span');
       tick.className = 'quota-pace-tick';
-      tick.style.left = `${pace.elapsedPercent}%`;
+      const tickPercent = percentMode === 'left' ? 100 - pace.elapsedPercent : pace.elapsedPercent;
+      tick.style.left = `${tickPercent}%`;
       tick.setAttribute('aria-hidden', 'true');
       track.append(tick);
-      const details = quotaPaceDetails(pace);
-      const resetLabel = reset ? ` · Resets ${reset.toLocaleString()}` : '';
-      group.title = `${period.textContent}: ${usage.textContent}${resetLabel} · ${details}`;
-      progress.setAttribute('aria-description', details);
     }
     group.append(track);
   }
 
-  if (reset && showReset) {
+  if (reset && window.resetsAt && showReset) {
     const description = document.createElement('p');
     description.className = 'muted';
-    description.textContent = `${resetDue ? 'Scheduled reset was' : 'Resets'} ${reset.toLocaleString()}`;
+    const time = document.createElement('time');
+    time.dateTime = window.resetsAt;
+    time.textContent = reset.localTime;
+    if (resetDue) description.append(`${reset.summary} `, time);
+    else description.append(`${reset.summary} (`, time, ')');
     group.append(description);
   }
 
   return group;
-}
-
-function quotaPaceDetails(pace: QuotaPace) {
-  const elapsed = `${Math.round(pace.elapsedPercent)}% of the window elapsed`;
-  if (!pace.forecast) return elapsed;
-  if (pace.forecast.kind === 'stable') return `${elapsed} · Stable at current pace`;
-  const rate = `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(pace.burnRatePerHour ?? 0)}%/hr`;
-  if (pace.forecast.kind !== 'runs-out') return `${elapsed} · ${rate} · At this pace it lasts until the reset`;
-  const minutes = Math.ceil(pace.forecast.minutes);
-  const time = minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-  return `${elapsed} · ${rate} · At this pace it ${minutes === 0 ? 'has run out' : `runs out in ${time}`}`;
 }
 
 window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToWebview>) => {
@@ -160,28 +224,80 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
     case 'accounts:policySaved':
       accountPanel.handle(message);
       break;
-    case 'quotas:profile':
+    case 'quotas:profile': {
+      profileSnapshots.set(message.snapshot.provider, message.snapshot);
+      const button = providerRefreshButtons.get(message.snapshot.provider);
+      if (button) button.disabled = false;
       renderProfile(message.snapshot);
       break;
-    case 'quotas:update':
-      renderSavedQuotas(message.cards);
-      refresh.disabled = false;
-      accountPanel.refreshFinished();
-      refreshFeedback.textContent = '';
+    }
+    case 'quotas:optIns':
+      quotaOptIns = message;
+      setQuotaSectionHidden(codexOptIn, message.codexResetGrants);
+      setQuotaSectionHidden(claudeOptIn, message.claudeUsageLimits);
+      renderSavedQuotas(savedQuotaCards);
       break;
+    case 'quotas:display': {
+      togglePercentMode.textContent = message.percentMode === 'used' ? 'Show left instead' : 'Show used instead';
+      togglePercentMode.disabled = false;
+      if (message.percentMode === percentMode) break;
+      percentMode = message.percentMode;
+      const copilot = profileSnapshots.get('copilot');
+      if (copilot) renderProfile(copilot);
+      renderSavedQuotas(savedQuotaCards);
+      break;
+    }
+    case 'ui:percentModeSaved':
+      togglePercentMode.removeAttribute('aria-busy');
+      break;
+    case 'quotas:update':
+      savedQuotaCards = message.cards;
+      renderSavedQuotas(savedQuotaCards);
+      if (message.targeted || !message.updatedAt) break;
+      accountPanel.refreshFinished(refresh.disabled);
+      refresh.disabled = false;
+      refreshFeedback.textContent = '';
+      quotaUpdated.dateTime = message.updatedAt;
+      quotaUpdated.textContent = `Updated ${new Date(message.updatedAt).toLocaleString()}`;
+      quotaUpdated.hidden = false;
+      break;
+    case 'quotas:refreshResult': {
+      const key = quotaRefreshKey(message.target);
+      if (!pendingCardRefreshes.delete(key)) break;
+      const button = document.querySelector<HTMLButtonElement>(`[data-quota-refresh="${key}"]`);
+      button?.removeAttribute('aria-busy');
+      if (message.error) {
+        const detail = feedbackText({ message: message.error, ...(message.code && { code: message.code }) });
+        cardRefreshFeedback.replaceChildren(detail, ' ',
+          quotaRecoveryButton('Diagnostics', 'ui:showDiagnostics', 'quota-refresh'));
+      }
+      break;
+    }
     case 'quotas:contextTitles':
       updateContextTitles(message.provider, message.titles);
+      break;
+    case 'ui:maskEmails':
+      maskEmails.setAttribute('aria-pressed', String(message.enabled));
+      maskEmails.disabled = false;
+      break;
+    case 'ui:maskEmailsSaved':
+      maskEmails.removeAttribute('aria-busy');
       break;
     case 'live:clearTitles':
       for (const provider of contextTitles.keys()) updateContextTitles(provider);
       dashboardActivity.handle(message);
       break;
     case 'live:update':
+    case 'quotas:hookStatus':
     case 'alerts:update':
-    case 'alerts:settingsSaved':
+    case 'alerts:strip':
+    case 'alerts:settingsResult':
+    case 'alerts:quiet':
+    case 'alerts:snoozeSaved':
       dashboardActivity.handle(message);
       break;
     case 'relay:update':
+    case 'relay:healthUpdate':
     case 'relay:cancelResult':
     case 'relay:recoverResult':
     case 'relay:reviewResult':
@@ -190,14 +306,41 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
     case 'relay:logsResult':
       relayPanel.handle(message);
       break;
+    case 'relay:runningCount':
+      relayCount.hidden = message.count === 0;
+      relayCount.textContent = String(message.count);
+      if (message.count) relayTab.setAttribute('aria-label', `Relay, ${message.count} running ${message.count === 1 ? 'job' : 'jobs'}`);
+      else relayTab.removeAttribute('aria-label');
+      break;
     case 'ui:feedback':
       switch (message.scope) {
+        case 'quotaDisplay':
+          togglePercentMode.removeAttribute('aria-busy');
+          quotaDisplayFeedback.textContent = feedbackText(message);
+          break;
+        case 'summary':
+          copySummary.removeAttribute('aria-busy');
+          summaryFeedback.textContent = feedbackText(message);
+          break;
+        case 'privacy':
+          maskEmails.removeAttribute('aria-busy');
+          privacyFeedback.textContent = feedbackText(message);
+          break;
+        case 'settings':
+          settingsFeedback.textContent = feedbackText(message);
+          break;
+        case 'diagnostics':
+          diagnosticsFeedback.textContent = feedbackText(message);
+          break;
+        case 'hookSetup':
+          dashboardActivity.handle({ ...message, scope: message.scope });
+          break;
         case 'quotas':
         case 'copilot': {
           const feedback = feedbackText(message);
           if (message.scope === 'quotas') {
+            accountPanel.refreshFinished(refresh.disabled);
             refresh.disabled = false;
-            accountPanel.refreshFinished(feedback);
           }
           refreshFeedback.textContent = feedback;
           break;
@@ -208,7 +351,7 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
         case 'live':
         case 'live:dismissSession':
         case 'alerts':
-        case 'alerts:settings':
+        case 'alerts:snooze':
           dashboardActivity.handle({ ...message, scope: message.scope });
           break;
       }
@@ -220,7 +363,7 @@ function updateContextTitles(provider: ContextTitleProvider, titles?: Record<str
   if (JSON.stringify(titles) === JSON.stringify(contextTitles.get(provider))) return;
   if (titles) contextTitles.set(provider, titles);
   else contextTitles.delete(provider);
-  const reading = contextSnapshots.get(provider);
+  const reading = profileSnapshots.get(provider);
   if (reading) renderProfile(reading);
 }
 
@@ -230,35 +373,95 @@ function renderProfile(snapshot: DashboardQuota) {
       renderCopilotQuota(snapshot);
       break;
     case 'antigravity':
-      contextSnapshots.set(snapshot.provider, snapshot);
       renderAntigravityQuota(snapshot);
       break;
     case 'codex':
-      contextSnapshots.set(snapshot.provider, snapshot);
-      renderQuotaSnapshot(snapshot);
+      renderQuotaSnapshot(snapshot, codexQuota);
       break;
     case 'claude':
-      renderQuotaSnapshot(snapshot);
+      renderQuotaSnapshot(snapshot, claudeQuota);
       break;
   }
 }
 
 function renderSavedQuotas(cards: SavedQuotasUpdate['cards']) {
-  for (const { provider, container, heading } of savedQuotaProviders) {
+  for (const provider of ['codex', 'claude', 'antigravity'] as const) {
+    const { container } = savedQuotaProviders[provider];
     const accounts = cards.filter(card => card.provider === provider);
     patch(container, accounts.map(renderSavedQuota), id => {
       const accountId = id.slice(id.lastIndexOf(':') + 1);
-      return [...container.querySelectorAll<HTMLButtonElement>('.saved-quota-toggle')]
-        .find(button => button.dataset.focusId === `quota:${provider}:${accountId}`) ?? refresh;
+      return savedQuotaToggle(provider, accountId) ?? refresh;
     });
-    heading.hidden = accounts.length === 0;
-    if (provider === 'antigravity') {
-      antigravityAccountCount = accounts.length;
-      antigravityHasActiveAccount = accounts.some(card => card.isActive);
-      const profile = contextSnapshots.get(provider);
-      if (profile?.provider === 'antigravity') renderAntigravityQuota(profile);
-    }
+    const profile = profileSnapshots.get(provider);
+    if (profile) renderProfile(profile);
   }
+  accountPanel.updateQuotaCards(cards);
+}
+
+function savedQuotaToggle(provider: SavedQuotaCard['provider'], accountId: string) {
+  const { container } = savedQuotaProviders[provider];
+  return [...container.querySelectorAll<HTMLButtonElement>('.saved-quota-toggle')]
+    .find(button => button.dataset.focusId === `quota:${provider}:${accountId}`);
+}
+
+function localProfileView(snapshot: QuotaFor<SavedQuotaCard['provider']>) {
+  const { provider } = snapshot;
+  const { heading, profile } = savedQuotaProviders[provider];
+  const active = activeQuotaAccount(savedQuotaCards, provider);
+  const now = Date.now();
+  const available = snapshot.status === 'available';
+  const windows = available ? localQuotaWindows(snapshot.windows, active, now) : [];
+  const grants = available && 'resetGrants' in snapshot && !visibleResetGrants(provider, active?.resetGrants, now).length
+    ? visibleResetGrants(provider, snapshot.resetGrants, now) : [];
+  const hasLocalDetails = windows.length > 0 || grants.length > 0 || (available && !!snapshot.context);
+  if (active && !hasLocalDetails && profile.contains(document.activeElement)) {
+    savedQuotaToggle(provider, active.accountId)?.focus();
+  }
+  profile.hidden = !!active && !hasLocalDetails;
+  heading.hidden = profile.hidden || !savedQuotaCards.some(card => card.provider === provider);
+  return { profile, windows, grants, showUnavailableLimits: !active && !windows.length };
+}
+
+function visibleResetGrants(provider: SavedQuotaCard['provider'], grants: UsageResetGrant[] | undefined, now: number) {
+  if ((provider === 'codex' && quotaOptIns?.codexResetGrants === false) ||
+      (provider === 'claude' && quotaOptIns?.claudeUsageLimits === false)) return [];
+  return availableResetGrants(grants ?? [], now);
+}
+
+function resetGrantCountLabel(grants: UsageResetGrant[]): string {
+  const count = grants.reduce((total, grant) => total + grant.count, 0);
+  return count ? `${count} ${count === 1 ? 'reset' : 'resets'}` : '';
+}
+
+function renderSavedQuotaWindows(card: SavedQuotaCard, label: string, showReset: boolean): HTMLElement[] {
+  const scope = `${providerDisplayName(card.provider)} ${label}`;
+  return card.windows.map(window => {
+    const pool = window.pool && antigravityPools[window.pool];
+    const pace = card.pace?.[pool ? `${window.pool}:${window.kind}` : window.kind];
+    const name = pool ? `${pool} · ${describeDuration(window)}` : undefined;
+    return renderWindow(window, scope, pace, name, undefined, showReset);
+  });
+}
+
+function renderAccountQuotaPreview(card: SavedQuotaCard, label: string): HTMLElement | undefined {
+  const resets = resetGrantCountLabel(visibleResetGrants(card.provider, card.resetGrants, Date.now()));
+  if (!card.windows.length && !resets) return;
+  const preview = keyed(document.createElement('div'), 'quota-preview');
+  preview.className = 'account-quota-preview';
+  const cached = card.source === 'cached-inactive' && card.windows.length > 0;
+  if (cached || resets) {
+    const status = document.createElement('p');
+    status.className = 'muted';
+    status.textContent = [cached ? 'Cached reading' : '', resets].filter(Boolean).join(' · ');
+    preview.append(status);
+  }
+  if (card.windows.length) {
+    const bars = document.createElement('div');
+    bars.className = 'saved-quota-preview';
+    bars.append(...renderSavedQuotaWindows(card, label, false));
+    preview.append(bars);
+  }
+  return preview;
 }
 
 function renderSavedQuota(card: SavedQuotaCard) {
@@ -266,9 +469,12 @@ function renderSavedQuota(card: SavedQuotaCard) {
   const disclosure = `quota:${accountKey}`;
   const scope = `${providerDisplayName(card.provider)} ${card.accountLabel}`;
   const open = state.isOpen(disclosure, card.isActive);
+  const grants = visibleResetGrants(card.provider, card.resetGrants, Date.now());
+  const resetLabel = resetGrantCountLabel(grants);
   const group = keyed(document.createElement('div'), accountKey);
   group.className = 'saved-quota-card';
   group.dataset.accountId = card.accountId;
+  group.toggleAttribute('data-active', card.isActive);
   const header = document.createElement('div');
   header.className = 'saved-quota-header';
   const details = keyed(document.createElement('div'), 'details');
@@ -282,7 +488,7 @@ function renderSavedQuota(card: SavedQuotaCard) {
   summary.setAttribute('aria-expanded', String(open));
   const label = document.createElement('strong');
   label.textContent = card.accountLabel;
-  summary.append(label);
+  summary.append(createProviderBadge(card.provider), ' ', label);
   if (card.isActive) {
     const active = document.createElement('span');
     active.className = 'badge';
@@ -290,6 +496,19 @@ function renderSavedQuota(card: SavedQuotaCard) {
     summary.append(active);
   }
   if (card.planTier) summary.append(` · ${card.planTier}`);
+  if (card.source === 'cached-inactive' && card.windows.length) {
+    const cached = document.createElement('span');
+    cached.className = 'badge';
+    cached.textContent = 'Cached';
+    summary.append(cached);
+  }
+  if (resetLabel) {
+    const badge = document.createElement('span');
+    badge.className = 'badge quota-reset-count';
+    badge.textContent = resetLabel;
+    badge.hidden = open;
+    summary.append(badge);
+  }
   header.append(summary);
 
   const preview = document.createElement('div');
@@ -307,41 +526,35 @@ function renderSavedQuota(card: SavedQuotaCard) {
     button.setAttribute('aria-expanded', String(expanded));
     body.hidden = !expanded;
     collapsed.hidden = expanded;
+    const resetBadge = button.querySelector<HTMLElement>('.quota-reset-count');
+    if (resetBadge) resetBadge.hidden = expanded;
   };
   const noData = { 'auth-required': 'Sign-in required.', unreadable: 'Could not read quota data.', unavailable: 'Quota service unavailable.',
     available: 'No quota reading.', 'no-data': 'No quota reading.' };
   if (card.windows.length) {
-    for (const quota of card.windows) {
-      const pool = quota.pool && antigravityPools[quota.pool];
-      const pace = card.pace?.[pool ? `${quota.pool}:${quota.kind}` : quota.kind];
-      const name = pool ? `${pool} · ${describeDuration(quota)}` : undefined;
-      details.append(renderWindow(quota, scope, pace, name));
-      preview.append(renderWindow(quota, scope, pace, name, undefined, false));
-    }
+    details.append(...renderSavedQuotaWindows(card, card.accountLabel, true));
+    preview.append(...renderSavedQuotaWindows(card, card.accountLabel, false));
   } else {
-    const message = noData[card.status] ?? 'No quota reading.';
+    const message = quotaReadFeedback(card, noData[card.status] ?? 'No quota reading.');
     const note = document.createElement('p');
     note.className = 'muted';
     note.textContent = message;
     details.append(note);
-    preview.append(message);
+    if (card.status === 'unreadable' || card.status === 'unavailable') {
+      details.append(quotaRecoveryButton('Diagnostics', 'ui:showDiagnostics', accountKey));
+    }
+    preview.append(note.cloneNode(true));
   }
 
-  const grants = renderResetGrants(`grants:${accountKey}`, card.resetGrants);
-  if (grants) details.append(grants);
-  if (card.observedAt) {
-    const observed = document.createElement('p');
-    observed.className = 'muted';
-    const source = card.source === 'cached-inactive' ? 'Cached reading' : 'Last received';
-    observed.textContent = `${source} ${new Date(card.observedAt).toLocaleString()}`;
-    details.append(observed);
-  }
+  const grantDetails = renderResetGrants(`grants:${accountKey}`, grants);
+  if (grantDetails) details.append(grantDetails);
   if (card.hint) {
     const hint = document.createElement('p');
     hint.className = 'muted';
     hint.textContent = card.hint;
     details.append(hint);
   }
+  if (card.observedAt) details.append(renderQuotaFooter(card.observedAt));
   group.append(header, details, preview);
   if (!card.isActive) {
     const button = document.createElement('button');
@@ -353,11 +566,66 @@ function renderSavedQuota(card: SavedQuotaCard) {
     accountPanel.wireAction(button, () => ({ type: 'accounts:action', action: 'switch', provider: card.provider, accountId: card.accountId }));
     header.append(button);
   }
+  const refreshCard = document.createElement('button');
+  refreshCard.type = 'button';
+  refreshCard.className = 'dashboard-button';
+  refreshCard.textContent = 'Refresh';
+  refreshCard.setAttribute('aria-label', `Refresh ${scope} quota`);
+  wireCardRefresh(refreshCard, { provider: card.provider, accountId: card.accountId });
+  header.append(keyed(refreshCard, 'refresh'));
   return group;
 }
 
+function wireCardRefresh(button: HTMLButtonElement, target: QuotaRefreshTarget): void {
+  const key = quotaRefreshKey(target);
+  button.dataset.quotaRefresh = key;
+  button.dataset.focusId = `refresh:${key}`;
+  if (pendingCardRefreshes.has(key)) button.setAttribute('aria-busy', 'true');
+  button.onclick = event => {
+    const control = event.currentTarget;
+    if (!(control instanceof HTMLButtonElement) || pendingCardRefreshes.has(key)) return;
+    pendingCardRefreshes.add(key);
+    control.setAttribute('aria-busy', 'true');
+    cardRefreshFeedback.textContent = '';
+    postMessage({ type: 'quotas:refresh', ...target });
+  };
+}
+
+function renderQuotaFooter(observedAt: string, label = 'Last received'): HTMLElement {
+  const footer = document.createElement('footer');
+  footer.className = 'quota-card-footer muted';
+  const observation = document.createElement('span');
+  const time = document.createElement('time');
+  time.dateTime = observedAt;
+  time.textContent = new Date(observedAt).toLocaleString();
+  observation.append(`${label} `, time);
+  footer.append(observation);
+  return footer;
+}
+
+function quotaRecoveryButton(label: string, type: 'ui:showDiagnostics' | 'ui:openHookSetup', scope: string) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'dashboard-button';
+  button.dataset.focusId = `${type}:${scope}`;
+  button.textContent = label;
+  button.onclick = () => postMessage({ type });
+  return button;
+}
+
+function quotaReadFeedback(snapshot: { status: DashboardQuota['status']; code?: unknown }, message: string) {
+  const code = snapshot.status === 'unreadable' ? quotaReadErrorCode(snapshot.code) : undefined;
+  return code ? feedbackText({ message, code }) : message;
+}
+
+function setQuotaSectionHidden(section: HTMLElement, hidden: boolean): void {
+  if (hidden && section.contains(document.activeElement)) openAccounts.focus();
+  section.hidden = hidden;
+}
+
 function renderCopilotQuota(snapshot: QuotaFor<'copilot'>) {
-  copilotQuota.hidden = snapshot.status !== 'available' && snapshot.disabled === true;
+  setQuotaSectionHidden(copilotQuota, snapshot.status !== 'available' && snapshot.disabled === true);
+  if (copilotQuota.hidden) return;
   if (snapshot.status === 'auth-required') {
     const message = document.createElement('p');
     message.textContent = 'Connect GitHub to see Copilot usage.';
@@ -371,16 +639,15 @@ function renderCopilotQuota(snapshot: QuotaFor<'copilot'>) {
     return;
   }
   if (snapshot.status !== 'available') {
-    patch(copilotReading, ['Copilot Premium usage is unavailable.'], () => refresh);
+    const message = snapshot.status === 'unreadable' ? 'Could not read Copilot Premium usage.' : 'Copilot Premium usage is unavailable.';
+    patch(copilotReading, [quotaReadFeedback(snapshot, message), ' ',
+      quotaRecoveryButton('Diagnostics', 'ui:showDiagnostics', 'copilot')], () => refresh);
     return;
   }
   const { used, limit, unit, resetDate } = snapshot.premium;
   const amount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
   const name = unit === 'credits' ? 'Copilot AI credits' : 'Premium requests';
-  const observed = document.createElement('p');
-  observed.className = 'muted';
-  observed.textContent = `Last received ${new Date(snapshot.observedAt).toLocaleString()}`;
-  const usage = used === null ? undefined : `${amount.format(used)} / ${amount.format(limit)} used`;
+  const usage = used === null || percentMode === 'left' ? undefined : `${amount.format(used)} / ${amount.format(limit)} used`;
   const quota = renderWindow(snapshot.windows[0], providerDisplayName(snapshot.provider), undefined, name, usage);
   if (resetDate) {
     const reset = document.createElement('p');
@@ -389,92 +656,97 @@ function renderCopilotQuota(snapshot: QuotaFor<'copilot'>) {
     reset.textContent = `Reset date ${calendarDate}`;
     quota.append(reset);
   }
-  patch(copilotReading, [quota, observed], () => refresh);
+  patch(copilotReading, [quota, renderQuotaFooter(snapshot.observedAt)], () => refresh);
 }
 
 function renderAntigravityQuota(snapshot: QuotaFor<'antigravity'>) {
-  antigravityQuota.hidden = snapshot.status !== 'available' && snapshot.disabled === true;
-  antigravityReading.hidden = antigravityHasActiveAccount && !(snapshot.status === 'available' && snapshot.context);
-  antigravityProfileHeading.hidden = !antigravityAccountCount || antigravityReading.hidden;
-  if (antigravityQuota.hidden || antigravityReading.hidden) return;
+  setQuotaSectionHidden(antigravityQuota, snapshot.status !== 'available' && snapshot.disabled === true);
+  if (antigravityQuota.hidden) return;
+  const { windows, showUnavailableLimits } = localProfileView(snapshot);
+  if (antigravityReading.hidden) return;
   if (snapshot.status !== 'available') {
-    patch(antigravityReading, ['Quota usage is unavailable from the local Antigravity hub.'], () => refresh);
-    return;
-  }
-  if (antigravityHasActiveAccount && snapshot.context) {
-    patch(antigravityReading, [renderConversationContext(snapshot.context, 'antigravity', providerDisplayName('antigravity'))], () => refresh);
+    const message = snapshot.status === 'unreadable' ? 'Could not read Antigravity quota data.' : 'Quota usage is unavailable from the local Antigravity hub.';
+    patch(antigravityReading, [quotaReadFeedback(snapshot, message), ' ',
+      quotaRecoveryButton('Diagnostics', 'ui:showDiagnostics', 'antigravity')], () => refresh);
     return;
   }
   const groups: (HTMLElement | string)[] = [];
   for (const [pool, label] of Object.entries(antigravityPools)) {
-    const windows = snapshot.windows.filter(window => window.pool === pool);
-    if (!windows.length) continue;
+    const poolWindows = windows.filter(window => window.pool === pool);
+    if (!poolWindows.length) continue;
     const heading = keyed(document.createElement('h4'), pool);
     heading.textContent = label;
-    groups.push(heading, ...windows.map(window =>
+    groups.push(heading, ...poolWindows.map(window =>
       renderWindow(window, `${providerDisplayName(snapshot.provider)} ${label}`, snapshot.pace?.[`${pool}:${window.kind}`])));
   }
-  const observed = document.createElement('p');
-  observed.className = 'muted';
-  const source = snapshot.source === 'cli' ? ' from Antigravity CLI' : '';
-  observed.textContent = `Last received${source} ${new Date(snapshot.observedAt).toLocaleString()}`;
-  if (!groups.length) groups.push('Quota usage is unavailable from the local Antigravity hub.');
+  const source = snapshot.source === 'cli' ? 'Last received from Antigravity CLI' : 'Last received';
+  if (showUnavailableLimits) groups.push('Quota usage is unavailable from the local Antigravity hub.');
   if (snapshot.context) groups.push(renderConversationContext(snapshot.context, 'antigravity', providerDisplayName('antigravity')));
-  patch(antigravityReading, [...groups, observed], () => refresh);
+  patch(antigravityReading, [...groups, renderQuotaFooter(snapshot.observedAt, source)], () => refresh);
 }
 
-function renderQuotaSnapshot(snapshot: QuotaFor<'codex' | 'claude'>) {
-  const codex = snapshot.provider === 'codex';
-  const container = codex ? quotaReading : claudeReading;
+function renderQuotaSnapshot(snapshot: QuotaFor<'codex' | 'claude'>, section: HTMLElement) {
+  setQuotaSectionHidden(section, snapshot.status !== 'available' && snapshot.disabled === true);
+  if (section.hidden) return;
+  const { profile: container, windows, grants, showUnavailableLimits } = localProfileView(snapshot);
+  if (container.hidden) return;
   if (snapshot.status !== 'available') {
-    const message = codex
-      ? (snapshot.status === 'unreadable' ? 'Codex session logs could not be read.' : 'No quota reading found in recent Codex session logs.')
-      : (snapshot.status === 'unreadable' ? 'Stored Claude Code usage could not be read.' : 'Set up the AgentDeck status line in Claude Code to see usage.');
-    patch(container, [message], () => refresh);
+    const { provider, status } = snapshot;
+    const name = providerDisplayName(provider);
+    const showDiagnostics = status === 'unreadable' || status === 'unavailable';
+    const message = {
+      unreadable: `Could not read ${name} usage data.`,
+      unavailable: `${name} quota usage is unavailable.`,
+      'auth-required': `Sign in to ${name} to refresh usage data.`,
+      'no-data': provider === 'codex' ? 'Run a Codex turn to populate local quota readings.' :
+        'Set up the AgentDeck status line in Claude Code to see usage.',
+    }[status];
+    const sections: (HTMLElement | string)[] = [quotaReadFeedback(snapshot, message)];
+    if (showDiagnostics) sections.push(' ', quotaRecoveryButton('Diagnostics', 'ui:showDiagnostics', provider));
+    else if (provider === 'claude' && status === 'no-data') {
+      sections.push(' ', quotaRecoveryButton('Status line setup', 'ui:openHookSetup', provider));
+    }
+    patch(container, sections, () => refresh);
     return;
   }
 
-  const observed = document.createElement('p');
-  observed.className = 'muted';
-  observed.textContent = `Last received ${new Date(snapshot.observedAt).toLocaleString()}`;
-  const sections: HTMLElement[] = snapshot.windows.map(window => renderWindow(window, providerDisplayName(snapshot.provider), snapshot.pace?.[window.kind]));
-  const grants = renderResetGrants(`grants:${snapshot.provider}`, snapshot.resetGrants);
-  if (grants) sections.push(grants);
+  const sections: (HTMLElement | string)[] = [];
+  sections.push(...windows.map(window => renderWindow(window, providerDisplayName(snapshot.provider), snapshot.pace?.[window.kind])));
+  const grantDetails = renderResetGrants(`grants:${snapshot.provider}`, grants);
+  if (grantDetails) sections.push(grantDetails);
+  if (showUnavailableLimits) sections.push('Subscription limit readings are unavailable.');
   if (snapshot.context) {
-    if (!snapshot.windows.length) {
-      const message = document.createElement('p');
-      message.className = 'muted';
-      message.textContent = 'Subscription limit readings are unavailable.';
-      sections.push(message);
-    }
     const name = providerDisplayName(snapshot.provider);
     sections.push(snapshot.provider === 'codex' ? renderConversationContext(snapshot.context, 'codex', name) : renderContext(snapshot.context, name));
   }
-  patch(container, [...sections, observed], () => refresh);
+  patch(container, [...sections, renderQuotaFooter(snapshot.observedAt)], () => refresh);
 }
 
-function renderResetGrants(disclosure: string, grants: UsageResetGrant[] = []) {
-  const now = Date.now();
-  const available = grants.filter(grant => grant.expiresAt === null || Date.parse(grant.expiresAt) > now);
-  const first = available[0];
+function renderResetGrants(disclosure: string, grants: UsageResetGrant[]) {
+  const first = grants[0];
   if (!first) return;
   const names = { full: 'Full reset (Weekly + 5 hr)', 'five-hour': '5-hour reset', weekly: 'Weekly reset',
     fable: 'Fable reset', other: 'Usage limit reset' };
-  function describe(grant: UsageResetGrant) {
-    const expires = grant.expiresAt ? ` · Expires ${new Date(grant.expiresAt).toLocaleString()}` : '';
+  function appendDescription(target: HTMLElement, grant: UsageResetGrant) {
     const name = Object.hasOwn(names, grant.kind) ? names[grant.kind] : names.other;
-    return `${name}${grant.count > 1 ? ` ×${grant.count}` : ''}${expires}`;
+    target.append(`${name}${grant.count > 1 ? ` ×${grant.count}` : ''}`);
+    if (!grant.expiresAt) return;
+    const expires = document.createElement('time');
+    expires.dateTime = grant.expiresAt;
+    expires.textContent = grantExpirationFormat.format(new Date(grant.expiresAt));
+    target.append(' · Expires ', expires);
   }
   const group = keyed(document.createElement('details'), disclosure);
   group.dataset.disclosure = disclosure;
   group.open = state.isOpen(disclosure);
   const summary = document.createElement('summary');
   summary.dataset.focusId = disclosure;
-  summary.textContent = `Usage limit resets · ${describe(first)}`;
+  summary.append('Usage limit resets · ');
+  appendDescription(summary, first);
   const items = document.createElement('ul');
-  for (const grant of available) {
+  for (const grant of grants) {
     const row = document.createElement('li');
-    row.textContent = describe(grant);
+    appendDescription(row, grant);
     items.append(row);
   }
   group.append(summary, items);
@@ -518,9 +790,11 @@ function renderContext(context: AntigravityConversationContext | ClaudeContextRe
   const label = document.createElement('div');
   label.className = 'quota-label';
   const name = document.createElement('span');
-  name.textContent = 'Context';
+  const model = contextModelLabel(context);
+  name.textContent = model ? `Context · ${model}` : 'Context';
   const usage = document.createElement('strong');
-  const tokenCount = 'usedTokens' in context && Number.isFinite(context.usedTokens) ? context.usedTokens.toLocaleString() : undefined;
+  const usedTokens = typeof context.usedTokens === 'number' && Number.isSafeInteger(context.usedTokens) ? context.usedTokens : undefined;
+  const tokenCount = usedTokens?.toLocaleString();
   const { usedPercent } = context;
   const hasPercent = usedPercent !== null && Number.isFinite(usedPercent);
   usage.textContent = hasPercent ? `${Math.round(usedPercent)}% used` :
@@ -533,11 +807,11 @@ function renderContext(context: AntigravityConversationContext | ClaudeContextRe
   progress.max = 100;
   progress.setAttribute('aria-label', `${provider} context usage`);
   group.append(progress);
-  if (context.capacityTokens !== null && Number.isFinite(context.capacityTokens)) {
+  const tokenDetails = contextTokenDetails(context.capacityTokens, usedTokens);
+  if (tokenDetails) {
     const capacity = document.createElement('p');
     capacity.className = 'muted';
-    capacity.textContent = tokenCount ? `${tokenCount} / ${context.capacityTokens.toLocaleString()} tokens used`
-      : `${context.capacityTokens.toLocaleString()} token context window`;
+    capacity.textContent = tokenDetails;
     group.append(capacity);
   }
   return group;
@@ -547,7 +821,6 @@ function requestQuotaRefresh() {
   if (refresh.disabled) return;
   refresh.disabled = true;
   refreshFeedback.textContent = '';
-  accountPanel.refreshStarted();
   postMessage({ type: 'quotas:refresh' });
 }
 

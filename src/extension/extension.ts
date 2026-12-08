@@ -1,8 +1,8 @@
 import * as vscode from 'vscode';
 import { AntigravityAccountVault } from '../runtime/accounts/antigravity';
 import { AutoSwitchCoordinator, publishAutoSwitchAlert } from '../runtime/accounts/auto-switch';
-import { accountDiagnostics } from '../runtime/accounts/diagnostics';
 import { createAccountVaultRegistry } from '../runtime/accounts/registry';
+import { errorCodeSuffix, RuntimeError } from '../runtime/files';
 import { syncInstalledRuntime } from '../runtime/install';
 import { antigravityHomes, antigravityTranscriptHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
@@ -15,20 +15,27 @@ import { createQuotaCollectorRegistry } from '../runtime/quotas/registry';
 import { AntigravityHubSource } from '../runtime/sources/antigravity-hub';
 import type { FileAccountProvider } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
-import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult } from '../shared/quotas';
+import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult, type QuotaRefreshTarget,
+  type QuotaSample, type UsageQuotaSnapshot } from '../shared/quotas';
 import type { ExtensionToWebview, WebviewToExtension } from '../shared/rpc';
 import { AccountManager } from './account-manager';
-import { autoSwitchBlock, codexAccountsManagerStatus } from './account-ui-adapters';
+import { autoSwitchBlock } from './account-ui-adapters';
+import type { ActivityStatus } from './activity';
 import { readEditorGitHubToken, signInToGitHub } from './copilot-auth';
 import { Dashboard } from './dashboard';
+import { collectDiagnostics, collectHookCardStatuses } from './diagnostics';
 import { EditorFocusReporter } from './focus';
+import { importQuotaNexusHistory, importQuotaNexusSettings } from './quota-nexus-import';
+import type { QuotaReading } from './quota-presentation';
 import { QuotaRefreshScheduler } from './quota-refresh';
 import { ExtensionSettingsService } from './settings';
 import { StatusBarController } from './status-bar';
+import { errorFeedback } from './ui-feedback';
 
 interface SmokeApi {
   onMessage: vscode.Event<ExtensionToWebview>;
   sendRequest(request: WebviewToExtension): void;
+  historyImport: Promise<void>;
 }
 
 export function activate(context: vscode.ExtensionContext): SmokeApi | undefined {
@@ -37,15 +44,42 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
   const antigravityContextRoots = () => antigravityTranscriptHomes(settings.antigravityDataDirectory);
   const isTestHost = context.extensionMode === vscode.ExtensionMode.Test;
   const smokeMessages = isTestHost ? new vscode.EventEmitter<ExtensionToWebview>() : undefined;
-  const dashboard = new Dashboard(context.extensionUri, antigravityContextRoots, settings.chatTitles,
-    smokeMessages && (message => smokeMessages.fire(message)));
+  const dashboard = new Dashboard(context.extensionUri, antigravityContextRoots, settings,
+    smokeMessages && (message => smokeMessages.fire(message)), collectHookCardStatuses);
   const output = vscode.window.createOutputChannel('AgentDeck');
   const status = new StatusBarController();
+  const updateActivityStatus = (activity: ActivityStatus) => status.updateActivity(activity);
+  const configureQuotaDisplay = () => {
+    const display = settings.statusBar;
+    status.configure(display);
+    dashboard.updatePercentMode(display.percentMode);
+    dashboard.trackActivityStatus(display.show ? updateActivityStatus : undefined);
+  };
+  configureQuotaDisplay();
+  const publishQuotaOptIns = () => dashboard.updateQuotaOptIns({
+    codexResetGrants: settings.codexResetGrantsEnabled,
+    claudeUsageLimits: settings.claudeUsageEnabled,
+  });
+  publishQuotaOptIns();
 
   let disposed = false;
+  let lastQuotas: QuotaRefreshResult | undefined;
+  let lastHistories = new Map<QuotaReading, readonly QuotaSample[]>();
+  let diagnosticsOutput: vscode.OutputChannel | undefined;
+  let settingsImportFinished = false;
+  const importSettings = importQuotaNexusSettings(context.globalState);
+  const reportImport = (message: string) => { if (!disposed) output.appendLine(message); };
+  const settingsImport = importSettings.catch((error: unknown) => {
+    reportImport(`Quota Nexus settings import failed${errorCodeSuffix(error)}. AgentDeck will retry on the next launch.`);
+  })
+    .finally(() => { settingsImportFinished = true; });
+  const historyImport = settingsImport.then(() => disposed ? undefined : importQuotaNexusHistory(context, reportImport));
+  void historyImport.catch((error: unknown) => {
+    reportImport(`Quota Nexus history import failed${errorCodeSuffix(error)}. AgentDeck will retry on the next launch.`);
+  });
   const accountUi: { manager?: AccountManager } = {};
   const mayChangeAccount = (provider: FileAccountProvider) =>
-    !disposed && accountUi.manager?.isBusy() === false && !autoSwitchBlock(provider);
+    !disposed && settings.fileQuotaEnabled(provider) && accountUi.manager?.isBusy() === false && !autoSwitchBlock(provider);
   const warnAccountVault = (message: string) => {
     if (!disposed) output.appendLine(message);
   };
@@ -67,8 +101,9 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     () => mayChangeAccount('codex'));
   const registry = createQuotaCollectorRegistry({
     vaults, copilot, antigravity,
-    codex: new CodexQuotaCollector({ enabled: () => settings.codexResetGrantsEnabled }),
-    claude: new ClaudeQuotaCollector({ enabled: () => settings.claudeUsageEnabled }),
+    enabled: provider => settings.fileQuotaEnabled(provider),
+    codex: new CodexQuotaCollector({ enabled: () => settings.fileQuotaEnabled('codex') && settings.codexResetGrantsEnabled }),
+    claude: new ClaudeQuotaCollector({ enabled: () => settings.fileQuotaEnabled('claude') && settings.claudeUsageEnabled }),
     onFailure: provider => {
       if (!disposed) output.appendLine(`${PROVIDER_CATALOG[provider].shortName} quota refresh failed.`);
     },
@@ -76,11 +111,45 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
   const runtimeSync = syncInstalledRuntime();
   const autoSwitch = new AutoSwitchCoordinator(vaults, mayChangeAccount,
     provider => { if (!disposed) output.appendLine(`${PROVIDER_CATALOG[provider].shortName} automatic account switch could not finish.`); });
-  const collectQuotas = (force: boolean) =>
-    registry.collectWithSavedAccounts(force, (snapshot, history) => {
-      if (!disposed) dashboard.update(snapshot, history);
-    });
+  const savedReadings = (cards: AccountQuotaCardSnapshot[], histories: Map<QuotaReading, readonly QuotaSample[]>) =>
+    Promise.all(cards.map(async card => {
+      const history = histories.get(card) ?? await registry.readAccountHistory(card);
+      histories.set(card, history);
+      return { card, history };
+    }));
+  const publishQuotas = async (collected: QuotaRefreshResult, histories: Map<QuotaReading, readonly QuotaSample[]>,
+    target?: QuotaRefreshTarget, profile?: UsageQuotaSnapshot) => {
+    const readings = await savedReadings(collected.accounts, histories);
+    const result = registry.applyAvailability(collected);
+    if (disposed) return result;
+    lastQuotas = result;
+    lastHistories = histories;
+    for (const snapshot of Object.values(result.profiles)) {
+      if (snapshot === profile || snapshot !== collected.profiles[snapshot.provider]) dashboard.update(snapshot, histories.get(snapshot));
+    }
+    const retained = new Set(result.accounts);
+    dashboard.updateSavedAccounts(readings.filter(({ card }) => retained.has(card)), target);
+    dashboard.updateRelayQuotas(result);
+    status.update(result, lastHistories);
+    return result;
+  };
   const scheduler = new QuotaRefreshScheduler(async force => {
+    await settingsImport;
+    if (disposed) throw new Error('AgentDeck was disposed before quota collection.');
+    const histories = new Map<QuotaReading, readonly QuotaSample[]>();
+    const collectQuotas = (forced: boolean) => registry.collectWithSavedAccounts(forced, (snapshot, history) => {
+      if (disposed) return;
+      histories.set(snapshot, history);
+      dashboard.update(snapshot, history);
+    }, async (snapshot, cards) => {
+      const { provider } = snapshot;
+      if (disposed) return;
+      const readings = cards && await savedReadings(cards, histories);
+      const collectedDisabled = snapshot.status !== 'available' && snapshot.disabled;
+      if (disposed || (!settings.fileQuotaEnabled(provider) && !collectedDisabled)) return;
+      status.updateProvider(snapshot, cards, histories);
+      if (readings) dashboard.updateProviderSavedAccounts(provider, readings);
+    });
     const observed = await collectQuotas(force);
     const switched = await autoSwitch.evaluate(observed.accounts);
     await Promise.all(switched.map(async ({ provider, event }) => {
@@ -94,13 +163,35 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
       }
     }));
     const result = switched.length && !disposed ? await collectQuotas(false) : observed;
-    const readings = await Promise.all(result.accounts.map(async card => ({ card, history: await registry.readAccountHistory(card) })));
-    if (!disposed) {
-      dashboard.updateSavedAccounts(readings);
-      status.update(result);
-    }
-    return result;
+    return publishQuotas(result, histories);
   }, settings.refresh, vscode.window.state.focused);
+  const collectTarget = async (target: QuotaRefreshTarget): Promise<QuotaRefreshResult> => {
+    if (!settings.fileQuotaEnabled(target.provider)) throw new RuntimeError('Quota collection is disabled for this provider.');
+    const previous = lastQuotas;
+    if (!previous) throw new Error('Quota collection has not initialized.');
+    const histories = new Map(lastHistories);
+    let result: QuotaRefreshResult;
+    let updatedProfile: UsageQuotaSnapshot | undefined;
+    if (target.accountId !== undefined) {
+      const card = await registry.savedAccounts(target.provider)?.collect(target.accountId, true);
+      if (!card || !previous.accounts.some(row => row.provider === card.provider && row.accountId === card.accountId)) {
+        throw new Error('The saved account is no longer available.');
+      }
+      result = { ...previous, accounts: previous.accounts.map(row =>
+        row.provider === card.provider && row.accountId === card.accountId ? { ...card, isActive: row.isActive } : row) };
+    } else {
+      const { snapshot, accounts } = await registry.collectProvider(target.provider, true, (profile, history) => {
+        histories.set(profile, history);
+      });
+      if (!accounts) throw new Error('The provider account list could not be refreshed.');
+      updatedProfile = snapshot;
+      result = { profiles: { ...previous.profiles, [snapshot.provider]: snapshot },
+        accounts: [...previous.accounts.filter(row => row.provider !== target.provider), ...accounts] };
+    }
+    const current = new Set<QuotaReading>([...Object.values(result.profiles), ...result.accounts]);
+    for (const reading of histories.keys()) if (!current.has(reading)) histories.delete(reading);
+    return publishQuotas(result, histories, target, updatedProfile);
+  };
   const onRefreshFailure = (error: unknown) => {
     if (!disposed) dashboard.refreshFailed(error);
   };
@@ -124,39 +215,54 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
       if (change.chatTitles) dashboard.updateChatTitleSettings(settings.chatTitles);
       if (change.antigravityData) dashboard.resetTitles();
       if (change.claudeUsage) dashboard.publishAccountMessage({ type: 'accounts:changed', provider: 'claude' });
-      if (change.quotas) void scheduler.refreshAfterCurrent().catch(onRefreshFailure);
+      if (change.quotaDisplay) configureQuotaDisplay();
+      if (change.quotas) {
+        publishQuotaOptIns();
+        if (settingsImportFinished) void scheduler.refreshAfterCurrent().catch(onRefreshFailure);
+      }
     }),
     vscode.authentication.onDidChangeSessions(event => {
       if (event.provider.id === 'github' && settings.copilotEnabled) void scheduler.refreshAfterCurrent().catch(onRefreshFailure);
     }),
     status,
     vscode.window.registerWebviewViewProvider('agentDeck.dashboard', dashboard),
-    dashboard.onRefresh(() => void scheduler.refresh().catch(onRefreshFailure)),
+    dashboard.onRefresh(request => {
+      if (!request) {
+        void scheduler.refresh().catch(onRefreshFailure);
+        return;
+      }
+      void scheduler.refreshTarget(request.target, () => collectTarget(request.target))
+        .then(() => request.reply(), error => {
+          const feedback = errorFeedback('quotas', 'Could not refresh this quota card. Try again.', error);
+          request.reply(feedback.message, feedback.code);
+        });
+    }),
     dashboard.onAccountAction(request => void accounts.handle(request)),
     dashboard,
     vscode.commands.registerCommand('agentDeck.open', () => vscode.commands.executeCommand('agentDeck.dashboard.focus')),
     vscode.commands.registerCommand('agentDeck.refresh', async () => (await scheduler.refresh()).profiles.codex),
     vscode.commands.registerCommand('agentDeck.refreshAll', async () => quotaCards(await scheduler.refresh())),
+    vscode.commands.registerCommand('agentDeck.togglePercentMode', () => settings.togglePercentMode()),
+    vscode.commands.registerCommand('agentDeck.snoozeAlerts', async (duration?: unknown) => {
+      try {
+        return await dashboard.toggleAlertSnooze(duration);
+      } catch {
+        if (!disposed) void vscode.window.showWarningMessage('AgentDeck could not change alert mute or snooze. Try again.');
+      }
+    }),
     vscode.commands.registerCommand('agentDeck.switchAccount', (target?: unknown) => accounts.switchAccount(target)),
     vscode.commands.registerCommand('agentDeck.showDiagnostics', async () => {
-      const report = await accountDiagnostics({ vaults, codexAccountsManager: codexAccountsManagerStatus() });
+      const { version } = context.extension.packageJSON as { version?: unknown };
+      const report = await collectDiagnostics(vaults, settings, lastQuotas,
+        typeof version === 'string' ? version : 'unknown', context.globalState.get('agentDeck.quotaNexusImported', false));
       if (disposed) return report;
-      output.appendLine('AgentDeck account diagnostics');
-      output.appendLine(`Windows vault location: ${report.vaultLocation}`);
-      output.appendLine(`Codex credential store: ${report.codex.credentialStore}`);
-      output.appendLine(`Codex Accounts Manager: ${report.codex.accountsManager}`);
-      output.appendLine(`Claude Code credential store: ${report.claude.credentialStore}`);
-      output.appendLine(`Antigravity credential store: ${report.antigravity.credentialStore}`);
-      if (report.vaultLocation === 'outside-profile') {
-        output.appendLine('The account vault is outside the Windows user profile. Check its directory permissions.');
+      if (!diagnosticsOutput) {
+        diagnosticsOutput = vscode.window.createOutputChannel('AgentDeck Diagnostics');
+        context.subscriptions.push(diagnosticsOutput);
       }
-      if (report.codex.accountsManager === 'active' || report.codex.accountsManager === 'enabled') {
-        output.appendLine('Disable Codex Accounts Manager before using AgentDeck auto-switch or token refresh.');
-      }
-      if (report.claude.credentialStore === 'keychain-unsupported') {
-        output.appendLine('The default macOS Claude Code profile uses Keychain. Account switching requires a file-based profile.');
-      }
-      output.show(true);
+      diagnosticsOutput.clear();
+      diagnosticsOutput.appendLine(JSON.stringify(report, null, 2));
+      diagnosticsOutput.show(true);
       return report;
     }),
     vscode.commands.registerCommand('agentDeck.copilot.signIn', async () => {
@@ -203,13 +309,13 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
   });
   if (smokeMessages) {
     context.subscriptions.push(smokeMessages);
-    return { onMessage: smokeMessages.event, sendRequest: request => dashboard.acceptWebviewRequest(request) };
+    return { onMessage: smokeMessages.event, sendRequest: request => dashboard.acceptWebviewRequest(request), historyImport };
   }
 }
 
 function quotaCards(result: QuotaRefreshResult): (ProfileQuotaCardSnapshot | AccountQuotaCardSnapshot)[] {
   return Object.values(result.profiles).flatMap((snapshot): (ProfileQuotaCardSnapshot | AccountQuotaCardSnapshot)[] => {
-    if ('disabled' in snapshot && snapshot.disabled) return [];
+    if (snapshot.status !== 'available' && snapshot.disabled) return [];
     const accounts = result.accounts.filter(card => card.provider === snapshot.provider);
     if (accounts.some(card => card.isActive)) return accounts;
     return [

@@ -13,7 +13,7 @@ Activation must never block VS Code startup or webview mount on network calls, h
 ```mermaid
 flowchart TD
   ACT["VS Code Activation (onStartupFinished)"] --> REG["Register Sidebar WebviewView, Status Bars, Commands, Analytics Serializer"]
-  REG --> CACHE_INIT["Webview mounts -> flush cached init RPC immediately (under 100ms, 0 network)"]
+  REG --> CACHE_INIT["Webview mounts -> send incremental cached RPC updates without network"]
 
   ACT --> SYNC["Background: syncInstalledRuntime(AGENTDECK_HOME)"]
   SYNC --> NODE{"Standalone Node >=20 resolvable?"}
@@ -44,10 +44,10 @@ flowchart TD
 ```
 
 ### Startup & Multi-Window Invariants
-1. **Zero Startup Blocking:** Sidebar `init` flushes immediately from cached snapshots and `~/.agentdeck/alerts.json`; fresh reads stream in asynchronously via `quotas:update`, `live:update`, `alerts:update`, `accounts:update`, and `relay:update`.
+1. **Zero Startup Blocking:** The sidebar flushes cached snapshots and alert state incrementally. Fresh readings stream asynchronously via `quotas:update`, `live:update`, `alerts:update`, and `relay:update`. `accounts:changed` signals the Accounts drawer to reload its details.
 2. **Electron Safety:** Any detached background spawn (`deliver-alert`, `watch-quota-resets`, `durable-runner`) resolves `installedRuntime(home).node` + `launcherPath(home)` — **never** `process.execPath` (`Code.exe`).
 3. **Corrupt State Resilience:** If any derived JSON file (`quotas/*.json`, `alerts.json`, `quota-resets.json`, `analytics/*.index.json`) fails JSON parse or schema validation, quarantine a copy to `{file}.corrupt-{epochMs}` (bounded), fall back to safe defaults/rebuild, and surface a sanitized diagnostic — never crash activation.
-4. **One-Shot `quotaNexus.*` First-Run Import Contract:** Guarded by `globalState` key `agentDeck.quotaNexusImported`. Runs at most once, reads existing `quotaNexus.*` user settings and Quota Nexus history strictly read-only (never mutating Quota Nexus data), writes an `agentDeck.*` setting **only** when `config.inspect(targetKey)?.globalValue === undefined` (never overwriting user-edited AgentDeck settings), merges historical samples without duplicating timestamps, persists the `globalState` marker only after completing cleanly (or when no Quota Nexus data exists), and degrades silently on missing/unreadable source files.
+4. **One-Shot `quotaNexus.*` First-Run Import Contract:** Guarded by `globalState` key `agentDeck.quotaNexusImported`. Read Quota Nexus settings and history without changing the source. Write an `agentDeck.*` setting only when `config.inspect(targetKey)?.globalValue === undefined`. Merge history by timestamp into a per-profile `quotas/history/quota-nexus-<profileHash>.json` archive with hashed series identifiers. Quota Nexus points carry observed usage, so the import preserves those readings separately from the reset deadlines and account identifiers required by native quota history. Quarantine invalid archives before rebuilding. Retry snapshots that change or are busy. Persist the marker after settings and history finish, including when source history is absent or permanently unreadable. Report failures in AgentDeck Output and leave failed destination writes eligible for retry.
 
 ---
 
@@ -301,7 +301,7 @@ sequenceDiagram
 2. **Honest Windows Containment (Zero `node-gyp`):** Carry over Frenemy 2.0.0's C# non-breakaway Windows Job Object supervisor (`KILL_ON_JOB_CLOSE`), compiled on-demand via built-in .NET `csc.exe` and cached **once per user** under `~/.agentdeck/bin/windows-job-supervisor-{hash}.exe` (NOT inside each project repo), while keeping per-run state in `{project}/.worker-state/durable-jobs/runs/{id}/`.
 3. **Cross-Workspace Discovery & Parent-Child Lineage:** Every durable job writes a lightweight pointer `{ jobId, workdir, durableRunDir, parentProvider?, parentSessionId?, parentJobId? }` in `~/.fleet/jobs/` and propagates `AGENTDECK_PARENT_PROVIDER`, `AGENTDECK_PARENT_SESSION_ID`, `AGENTDECK_PARENT_JOB_ID`, and `AGENTDECK_RELAY_JOB_ID` to the child environment so the `Relay` tab discovers jobs across workspaces and the `Live` tab nests cross-provider & multi-agent children cleanly under their parent without duplicating child hook rows.
 4. **MCP Migration Safety:** `agentdeck mcp plan|apply|remove|rollback <agent> [--replace-legacy]` migrates legacy Frenemy MCP registrations to `launcher.cjs mcp <agent>` using the same dry-run diff, base64 backup, concurrent-edit hash check, and unrelated-server preservation guarantees as `agentdeck hooks`.
-5. **Sync Backstops & Quota Advisory:** `agentdeck mcp apply --replace-legacy` preserves existing driver server options (such as `tool_timeout_sec`) when migrating legacy entries. Non-blocking `QuotaAdvisory` sidebar banners (`>=80%` weekly used warning, `>=90%` critical) are scheduled for Milestone F.
+5. **Sync Backstops & Quota Advisory:** `agentdeck mcp apply --replace-legacy` preserves existing driver server options (such as `tool_timeout_sec`) when migrating legacy entries. Relay shows non-blocking sidebar warnings at 80% weekly quota used and critical advisories at 90%. It uses a fresh local profile reading when no fresh active saved-account reading is usable.
 
 ---
 

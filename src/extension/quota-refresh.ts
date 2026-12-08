@@ -1,4 +1,4 @@
-import { QuotaRefreshResult } from '../shared/quotas';
+import { quotaRefreshKey, type QuotaRefreshResult, type QuotaRefreshTarget } from '../shared/quotas';
 
 export interface QuotaRefreshSettings {
   activeIntervalMs: number;
@@ -13,6 +13,8 @@ export class QuotaRefreshScheduler {
   private pending: Promise<QuotaRefreshResult> | undefined;
   private pendingForce = false;
   private queuedForce: Promise<QuotaRefreshResult> | undefined;
+  private collectionTail: Promise<void> | undefined;
+  private readonly scoped = new Map<string, Promise<QuotaRefreshResult>>();
   private completedAt: number | undefined;
   private nextReset: number | undefined;
   private retryDelay: number | undefined;
@@ -37,27 +39,14 @@ export class QuotaRefreshScheduler {
     if (this.queuedForce) return this.queuedForce;
     this.clearTimer();
     this.pendingForce = force;
-    this.pending = this.collect(force).then(result => {
-      const now = this.timers.now();
-      let next = Infinity;
-      let expired = false;
-      const liveAccounts = result.accounts.filter(card => card.source !== 'cached-inactive');
-      for (const snapshot of [...Object.values(result.profiles), ...liveAccounts]) {
-        if (snapshot.status !== 'available') continue;
-        for (const window of snapshot.windows) {
-          const reset = Date.parse(window.resetsAt ?? '');
-          if (!Number.isFinite(reset)) continue;
-          if (reset <= now) expired = true;
-          else next = Math.min(next, reset);
-        }
-      }
-      this.nextReset = Number.isFinite(next) ? next : undefined;
-      this.retryDelay = expired ? (this.retryDelay === undefined ? resetRetryMs :
-        Math.min(this.retryDelay * 2, this.settings.activeIntervalMs)) : undefined;
+    this.pending = this.enqueue(async () => {
+      const result = await this.collect(force);
+      this.updateDeadlines(result, true);
       return result;
-    }, error => {
-      // Avoid rescheduling a past deadline in a tight loop if collection fails.
-      if (this.nextReset !== undefined && this.nextReset <= this.timers.now()) this.nextReset = undefined;
+    }).catch(error => {
+      const resetDue = this.nextReset !== undefined && this.nextReset <= this.timers.now();
+      if (resetDue) this.nextReset = undefined;
+      if (resetDue || this.retryDelay !== undefined) this.backOffResetRetry();
       throw error;
     }).finally(() => {
       this.pending = undefined;
@@ -66,6 +55,20 @@ export class QuotaRefreshScheduler {
       this.schedule();
     });
     return this.pending;
+  }
+
+  refreshTarget(target: QuotaRefreshTarget, collect: () => Promise<QuotaRefreshResult>): Promise<QuotaRefreshResult> {
+    const key = quotaRefreshKey(target);
+    const existing = this.scoped.get(key);
+    if (existing) return existing;
+    const pending = this.enqueue(async () => {
+      const result = await collect();
+      this.updateDeadlines(result, false);
+      this.schedule();
+      return result;
+    }).finally(() => this.scoped.delete(key));
+    this.scoped.set(key, pending);
+    return pending;
   }
 
   async refreshAfterCurrent(): Promise<void> {
@@ -88,6 +91,44 @@ export class QuotaRefreshScheduler {
   dispose(): void {
     this.disposed = true;
     this.clearTimer();
+  }
+
+  private enqueue(collect: () => Promise<QuotaRefreshResult>): Promise<QuotaRefreshResult> {
+    const run = async () => {
+      if (this.disposed) throw new Error('The quota refresh scheduler was disposed before collection.');
+      return collect();
+    };
+    const result = this.collectionTail ? this.collectionTail.then(run) : run();
+    const tail = result.then(() => undefined, () => undefined);
+    this.collectionTail = tail;
+    void tail.then(() => { if (this.collectionTail === tail) this.collectionTail = undefined; });
+    return result;
+  }
+
+  private updateDeadlines(result: QuotaRefreshResult, full: boolean): void {
+    const now = this.timers.now();
+    let next = Infinity;
+    let expired = false;
+    const liveAccounts = result.accounts.filter(card => card.source !== 'cached-inactive');
+    for (const snapshot of [...Object.values(result.profiles), ...liveAccounts]) {
+      if (snapshot.status !== 'available') continue;
+      for (const window of snapshot.windows) {
+        const reset = Date.parse(window.resetsAt ?? '');
+        if (!Number.isFinite(reset)) continue;
+        if (reset <= now) expired = true;
+        else next = Math.min(next, reset);
+      }
+    }
+    // A card refresh can introduce an earlier deadline without advancing the full refresh backoff.
+    if (expired && !full && this.retryDelay === undefined) next = now;
+    this.nextReset = Number.isFinite(next) ? next : undefined;
+    if (!expired) this.retryDelay = undefined;
+    else if (full) this.backOffResetRetry();
+  }
+
+  private backOffResetRetry(): void {
+    this.retryDelay = this.retryDelay === undefined ? resetRetryMs :
+      Math.min(this.retryDelay * 2, this.settings.activeIntervalMs);
   }
 
   private schedule(): void {

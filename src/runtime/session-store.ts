@@ -2,7 +2,7 @@ import { lstat, readdir, unlink } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { AgentEvent, isPromptEvent } from '../shared/events';
 import { LiveSession } from '../shared/sessions';
-import { errorCode, hash, json, object, readBoundedFile, statStamp, writeAtomically } from './files';
+import { errorCode, FileReplacedError, hash, json, object, readBoundedFile, statStamp, writeAtomically } from './files';
 import { withFileLock } from './locks';
 import { activityRetentionMs, parseStoredEvent } from './stored-event';
 
@@ -73,7 +73,15 @@ function isToolActivity(event: AgentEvent): boolean {
 }
 
 export async function readSessionEvents(event: Pick<AgentEvent, 'provider' | 'sessionId'>, home: string): Promise<AgentEvent[]> {
-  return (await readSessionFile(sessionPath(event, home))).events;
+  const path = sessionPath(event, home);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return (await readSessionFile(path)).events;
+    } catch (error) {
+      // Another hook can atomically replace the timeline between lstat and open.
+      if (!(error instanceof FileReplacedError) || attempt >= 2) throw error;
+    }
+  }
 }
 
 export async function readStoredSessions(home: string): Promise<{

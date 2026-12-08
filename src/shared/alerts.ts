@@ -11,6 +11,7 @@ export type AlertDelivery = 'disabled' | 'muted' | 'focused' | 'filtered' | 'sho
 export interface AlertSettings {
   desktopEnabled: boolean;
   muted: boolean;
+  snoozedUntil?: string;
   sound: boolean;
   suppressWhenEditorFocused: boolean;
   minimumDurationSeconds: number;
@@ -21,6 +22,17 @@ export interface AlertSettings {
   lowQuota: boolean;
   autoSwitch: boolean;
   relayJob: boolean;
+}
+
+export type AlertQuietSettings = Pick<AlertSettings, 'muted' | 'snoozedUntil'>;
+
+export function activeAlertSnooze(settings: Pick<AlertQuietSettings, 'snoozedUntil'>, now = Date.now()): string | undefined {
+  const until = settings.snoozedUntil;
+  if (until === 'indefinite' || (until && Date.parse(until) > now)) return until;
+}
+
+export function isSnoozeMinutes(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
 export function parseAlertSettingsPatch(input: unknown, strict = true): { patch: Partial<AlertSettings>; issue?: string } {
@@ -81,7 +93,7 @@ export interface RelayJobEvent {
 
 export type AlertEvent = AgentEvent | QuotaResetEvent | LowQuotaEvent | AutoSwitchEvent | RelayJobEvent;
 
-export const lowQuotaThresholds = [20, 5] as const;
+export { lowQuotaThresholds } from './quotas';
 
 export interface AlertRecord {
   id: string;

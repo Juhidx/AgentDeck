@@ -53,10 +53,7 @@ export class McpMigrationService {
     const adapter = this.config(driver);
     const path = adapter.path();
     const home = agentDeckHome();
-    const canonicalHome = await realpath(home).catch(error => {
-      if (errorCode(error) === 'ENOENT') return home;
-      throw error;
-    });
+    const canonicalHome = await canonicalRuntimeHome(home);
     const launcher = launcherPath(canonicalHome);
     const launcherPaths = [launcher, launcherPath(home)].map(normalizePath);
     const runtime = mode === 'remove' ? null : await installedRuntime();
@@ -131,6 +128,24 @@ export class McpMigrationService {
     await this.migrator.rollback(this.config(driver).path(), id);
   }
 
+  async inspect(driver: RelayRoute) {
+    const adapter = this.config(driver);
+    const home = agentDeckHome();
+    const canonicalHome = await canonicalRuntimeHome(home);
+    const launcherPaths = [launcherPath(canonicalHome), launcherPath(home)].map(normalizePath);
+    const registrations = { owned: 0, legacy: 0, conflicts: 0 };
+    adapter.edit(await readSnapshot(adapter.path()), servers => {
+      for (const route of routes) {
+        if (route === driver || !Object.hasOwn(servers, route)) continue;
+        const entry = servers[route];
+        if (ownedServer(entry, launcherPaths, route)) registrations.owned++;
+        else if (isFrenemyServer(entry, route)) registrations.legacy++;
+        else registrations.conflicts++;
+      }
+    });
+    return registrations;
+  }
+
   async removeAll(onFailure: (driver: RelayRoute, error: unknown) => void): Promise<McpRemoval[]> {
     const removed: McpRemoval[] = [];
     for (const driver of this.registry.keys()) {
@@ -149,6 +164,13 @@ export class McpMigrationService {
     if (!adapter) throw new RuntimeError('MCP registration migration is unavailable for this driver.');
     return adapter;
   }
+}
+
+async function canonicalRuntimeHome(home: string): Promise<string> {
+  return await realpath(home).catch(error => {
+    if (errorCode(error) === 'ENOENT') return home;
+    throw error;
+  });
 }
 
 function normalizePath(path: string): string {

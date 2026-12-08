@@ -1,10 +1,11 @@
 import { isLiveProvider, PROVIDER_CATALOG, type LiveProvider } from '../shared/providers.js';
-import type { AlertEvent, AlertRecord, AlertSettings } from '../shared/alerts.js';
+import type { AlertEvent, AlertQuietSettings, AlertRecord } from '../shared/alerts.js';
 import { relayJobLabel } from '../shared/relay.js';
 import type { LiveTreeNode } from '../shared/live-tree.js';
-import type { ActivityFeedbackScope, ActivityMessage, LiveRow, UiFeedback } from '../shared/rpc.js';
+import type { ActivityFeedbackScope, ActivityMessage, HookCardsUpdate, LiveRow, UiFeedback } from '../shared/rpc.js';
 import type { SessionStatus } from '../shared/sessions.js';
-import { durationLabel, element, feedbackText, type PostMessage } from './dom.js';
+import { AlertSettingsForm } from './alert-settings.js';
+import { createProviderBadge, durationLabel, element, feedbackText, type PostMessage } from './dom.js';
 
 import { keyed, patch } from './patch.js';
 import { isAlertFilter, type DashboardState } from './state.js';
@@ -29,19 +30,34 @@ function providerDisplayName(provider: LiveProvider) {
   return PROVIDER_CATALOG[provider].name;
 }
 
-export function createActivityPanel(postMessage: PostMessage, state: DashboardState) {
+export function createActivityPanel(postMessage: PostMessage, state: DashboardState,
+  relayActions: (jobId: string, provider: LiveProvider, sessionKey: string) => HTMLElement | undefined) {
   const liveList = element('live-sessions', HTMLElement);
   const liveFeedback = element('live-feedback', HTMLElement);
   const liveFilter = element('live-filter', HTMLElement);
   const liveCount = element('live-count', HTMLElement);
-  const cursorActivity = element('cursor-activity', HTMLElement);
-  const kimiActivity = element('kimi-activity', HTMLElement);
+  const hookCards = (['cursor', 'kimi'] as const).map(provider => ({
+    provider, status: element(`${provider}-activity`, HTMLElement), setup: element(`${provider}-hook-setup`, HTMLButtonElement),
+  }));
+  const hookSetupFeedback = element('hook-setup-feedback', HTMLElement);
+  let hookStatuses: HookCardsUpdate['providers'] | undefined;
+  for (const { setup } of hookCards) {
+    setup.addEventListener('click', () => {
+      hookSetupFeedback.textContent = '';
+      postMessage({ type: 'ui:openHookSetup' });
+    });
+  }
   const historyList = element('alert-history', HTMLElement);
   const historyFeedback = element('alert-history-feedback', HTMLElement);
   const historyFilter = element('alert-filter', HTMLSelectElement);
-  const settingsForm = element('alert-settings', HTMLFormElement);
-  const saveButton = element('save-alerts', HTMLButtonElement);
-  const feedback = element('alert-feedback', HTMLElement);
+  const historyProviderFilter = element('alert-provider-filter', HTMLSelectElement);
+  const alertSettings = new AlertSettingsForm(postMessage);
+  const alertQuickControl = element('alert-quick-control', HTMLSelectElement);
+  const alertQuickFeedback = element('alert-quick-feedback', HTMLElement);
+  const alertStripSummary = element('alert-strip-summary', HTMLButtonElement);
+  const alertStripToggle = element('alert-strip-toggle', HTMLButtonElement);
+  let alertQuiet: AlertQuietSettings | undefined;
+  let alertStrip: Extract<ActivityMessage, { type: 'alerts:strip' }> | undefined;
   const titleSettings = element('title-settings', HTMLElement);
   const workerOrigins = { relay: 'MCP Relay', subagent: 'Subagent', swarm: 'Swarm' };
   const statusNames = {
@@ -64,14 +80,12 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     disabled: 'Desktop alerts off', muted: 'Muted', focused: 'VS Code was focused', filtered: 'Category turned off', 'short-turn': 'Below minimum duration',
     queued: 'Queued', sending: 'Sending', sent: 'Sent to desktop', failed: 'Desktop delivery failed',
   };
-  const changedSettings = new Set<string>();
   const terminalStatuses = new Set<SessionStatus>(['finished', 'failed', 'interrupted', 'ended']);
   let sessions: LiveRow[] = [];
   let liveTree: LiveTreeNode[] = [];
+  let activeCount = 0;
   let history: AlertRecord[] = [];
   let nextDismissibleAt = Infinity;
-  let saving = false;
-  let settingsLoaded = false;
 
   function textElement<K extends keyof HTMLElementTagNameMap>(tag: K, text: string, className?: string) {
     const element = document.createElement(tag);
@@ -101,14 +115,13 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     const now = Date.now();
     nextDismissibleAt = sessions.reduce((next, row) => row.dismissibleAt > now ? Math.min(next, row.dismissibleAt) : next, Infinity);
 
-    const active = sessions.filter(isWorking).length;
-    liveCount.hidden = active === 0;
-    liveCount.textContent = String(active);
-    liveCount.setAttribute('aria-label', `${active} active or waiting sessions`);
+    liveCount.hidden = activeCount === 0;
+    liveCount.textContent = String(activeCount);
+    liveCount.setAttribute('aria-label', `${activeCount} active or waiting sessions`);
     const empty = selectedProvider === 'all' ? 'No recent agent or job activity.' : 'No recent activity for this provider.';
     patch(liveList, roots.length ? [sessionList(roots)] : [empty], id => {
       const summaries = [...liveList.querySelectorAll<HTMLElement>('summary[data-focus-id]')];
-      const key = id.replace(/^(?:summary:(?:workers:|completed:)?|remove:)/, '');
+      const key = id.replace(/^(?:summary:(?:workers:|completed:)?|remove:|relay-(?:logs|cancel):)/, '');
       const workers = id.startsWith('summary:completed:') &&
         summaries.find(control => control.dataset.focusId === 'summary:workers:' + key);
       const summary = workers || summaries.find(control => control.dataset.focusId === 'summary:' + key);
@@ -148,6 +161,11 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     for (const branch of branches) {
       const entry = keyed(document.createElement('li'), branch.key);
       entry.append(sessionCard(branch, nested));
+      const { relayJobId, provider } = branch.row;
+      if (relayJobId) {
+        const actions = relayActions(relayJobId, provider, branch.key);
+        if (actions) entry.append(actions);
+      }
       list.append(entry);
     }
     return list;
@@ -163,7 +181,7 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
 
   function providerPill(provider: LiveProvider, count = 1) {
     const monogram = PROVIDER_CATALOG[provider].monogram;
-    const pill = textElement('span', count > 1 ? `${monogram} ×${count}` : monogram, 'worker-provider');
+    const pill = textElement('span', count > 1 ? `${monogram} ×${count}` : monogram, 'provider-pill');
     pill.title = providerDisplayName(provider);
     return pill;
   }
@@ -201,30 +219,57 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     return group;
   }
 
+  function sessionHeading(row: LiveRow, label: string, shortId: string): HTMLElement {
+    const heading = document.createElement('span');
+    heading.className = 'session-heading';
+    const name = row.displayTitle || row.projectLabel || shortId;
+    const title = textElement('strong', name, 'session-title');
+    title.title = name;
+    const status = textElement('span', statusNames[row.status], 'session-status');
+    status.dataset.status = row.status;
+    if (row.status === 'active') {
+      const occurredAt = row.last.occurredAt;
+      const activityAt = row.heartbeatAt && Date.parse(row.heartbeatAt) > Date.parse(occurredAt) ? row.heartbeatAt : occurredAt;
+      const timestamp = Date.parse(activityAt);
+      if (Number.isFinite(timestamp)) {
+        const age = textElement('time', activityAge(timestamp, Date.now()));
+        age.dateTime = activityAt;
+        age.title = `Last activity ${new Date(timestamp).toLocaleString()}`;
+        age.dataset.activityAt = String(timestamp);
+        status.append(' · ', age);
+      }
+    }
+    heading.append(createProviderBadge(row.provider, label), title, status);
+    return heading;
+  }
+
+  function activityAge(timestamp: number, now: number): string {
+    return `${durationLabel(now - timestamp)} ago`;
+  }
+
   function sessionCard(branch: LiveBranch, nested: boolean) {
     const { row, key, workers, summary: workerCounts, viaProvider } = branch;
-    const details = disclosure(`session:${key}`, false, nested ? 'session-card worker-card' : 'session-card');
+    const details = disclosure(`session:${key}`, false, nested ? 'session-card worker-card' : 'session-card live-session-card');
     details.dataset.session = key;
     details.dataset.status = row.status;
     const summary = document.createElement('summary');
     summary.dataset.focusId = 'summary:' + key;
     const provider = providerDisplayName(row.provider);
     const isJob = row.source === 'fleet' || row.source === 'shell';
+    const shortId = (isJob && row.sessionId.startsWith('fleet:') ? row.sessionId.slice(6) : row.sessionId).slice(0, 12);
     const label = row.relayJobId || isJob ? `${provider} job` : row.origin === 'swarm' ? `${provider} worker` :
       row.parentSessionId || row.isSubagent ? `${provider} subagent` : provider;
-    if (nested) summary.append(providerPill(row.provider));
-    summary.append(textElement('strong', label));
-    const name = row.displayTitle || row.projectLabel;
-    if (name) {
-      const title = textElement('span', name, 'session-title');
-      title.title = name;
-      summary.append(title);
-    }
-    const statusText = nested && row.status === 'active' ? 'Running' : statusNames[row.status] ?? row.status;
-    const status = textElement('span', statusText, 'session-status');
-    status.dataset.status = row.status;
-    summary.append(status);
     if (nested) {
+      summary.append(providerPill(row.provider), textElement('strong', label));
+      const name = row.displayTitle || row.projectLabel;
+      if (name) {
+        const title = textElement('span', name, 'session-title');
+        title.title = name;
+        summary.append(title);
+      }
+      const status = textElement('span', row.status === 'active' ? 'Running' : statusNames[row.status], 'session-status');
+      status.dataset.status = row.status;
+      summary.append(status);
       const origin = (row.origin && workerOrigins[row.origin]) ?? (row.relayJobId ? workerOrigins.relay :
         row.parentSessionId || row.isSubagent ? workerOrigins.subagent : undefined);
       if (origin) summary.append(textElement('span', origin, 'worker-tag'));
@@ -232,26 +277,26 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
       const end = terminalStatuses.has(row.status) ? Date.parse(row.last.occurredAt) : Date.now();
       const started = Date.parse(row.startedAt);
       const elapsed = textElement('time', durationLabel(end - started), 'worker-elapsed');
-      if (isWorking(row)) elapsed.dataset.runningSince = String(started);
+      if (isWorking(row) && Number.isFinite(started)) elapsed.dataset.runningSince = String(started);
       summary.append(elapsed, textElement('span', eventName(row.last), 'worker-action'));
-    }
+    } else summary.append(sessionHeading(row, label, shortId));
+    const badges = document.createElement('span');
+    badges.className = 'session-badges';
     if (row.detachedFromParent) {
       const parent = row.parentProvider ?? row.provider;
-      summary.append(textElement('span', `Detached from ${providerDisplayName(parent)}`, 'session-status'));
+      badges.append(textElement('span', `Detached from ${providerDisplayName(parent)}`, 'session-badge'));
     }
     if (row.contextPercent !== undefined) {
-      const context = textElement('span', `Ctx ${Math.round(row.contextPercent)}%`, 'session-status');
+      const context = textElement('span', `Ctx ${Math.round(row.contextPercent)}%`, 'session-badge');
       context.title = 'Context window used';
-      summary.append(context);
+      badges.append(context);
     }
     if (row.accountLabel) {
-      const account = textElement('span', row.accountLabel, 'badge');
+      const account = textElement('span', row.accountLabel, 'session-badge');
       account.title = `Account ${row.accountLabel}`;
-      summary.append(account);
+      badges.append(account);
     }
-    const shortId = textElement('code', (isJob ? row.sessionId.slice(6) : row.sessionId).slice(0, 12), 'session-id');
-    shortId.title = row.sessionId;
-    summary.append(shortId);
+    if (badges.childElementCount) summary.append(badges);
     if (workers.length) summary.append(workerPreview(workerCounts));
     details.append(summary);
 
@@ -272,6 +317,11 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     started.append(timeElement(row.startedAt));
     timeline.append(textElement('dt', 'Started'), started);
     if (row.projectLabel) timeline.append(textElement('dt', 'Project'), textElement('dd', row.projectLabel));
+    const id = textElement('code', shortId, 'session-id');
+    id.title = row.sessionId;
+    const identity = document.createElement('dd');
+    identity.append(id);
+    timeline.append(textElement('dt', isJob ? 'Job ID' : 'Session ID'), identity);
     details.append(timeline);
     if (workers.length) details.append(workerPanel(branch));
     if (row.dismissibleAt <= Date.now()) {
@@ -290,9 +340,14 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
 
   window.setInterval(() => {
     if (document.hidden || liveList.closest('[hidden]')) return;
-    if (Date.now() >= nextDismissibleAt) renderLive();
+    const now = Date.now();
+    if (now >= nextDismissibleAt) renderLive();
+    for (const age of liveList.querySelectorAll<HTMLTimeElement>('time[data-activity-at]')) {
+      const label = activityAge(Number(age.dataset.activityAt), now);
+      if (age.textContent !== label) age.textContent = label;
+    }
     for (const elapsed of liveList.querySelectorAll<HTMLTimeElement>('time[data-running-since]')) {
-      elapsed.textContent = durationLabel(Date.now() - Number(elapsed.dataset.runningSince));
+      elapsed.textContent = durationLabel(now - Number(elapsed.dataset.runningSince));
     }
   }, 1000);
 
@@ -327,20 +382,32 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     return sourceLabel ?? event.sourceEvent ?? 'Activity';
   }
 
-  function showProviderActivity(element: HTMLElement, provider: LiveProvider) {
-    const rows = sessions.filter(row => row.provider === provider);
-    const active = rows.filter(row => row.status === 'active' || row.status === 'waiting').length;
-    const name = providerDisplayName(provider);
-    if (active) element.textContent = `${active} active ${name} ${active === 1 ? 'session' : 'sessions'}`;
-    else if (rows[0]) element.textContent = `Last activity ${new Date(rows[0].last.occurredAt).toLocaleString()}`;
-    else element.textContent = `Waiting for ${name} hook activity.`;
+  function showHookCards() {
+    for (const { provider, status, setup } of hookCards) {
+      const rows = sessions.filter(row => row.provider === provider);
+      const active = rows.filter(row => row.status === 'active' || row.status === 'waiting').length;
+      const sessionText = active ? `${active} active ${active === 1 ? 'session' : 'sessions'} · ` : '';
+      const registration = hookStatuses?.[provider];
+      const label = {
+        configured: active ? 'Hooks OK' : 'Ready · Hooks OK',
+        'needs-setup': 'User hooks not configured',
+        unreadable: 'Could not check user hooks',
+        'runtime-unavailable': 'Companion runtime unavailable',
+      };
+      status.textContent = sessionText + (registration ? label[registration] : 'Checking user hooks…');
+      if (rows[0]) status.title = `Last activity ${new Date(rows[0].last.occurredAt).toLocaleString()}`;
+      else status.removeAttribute('title');
+      setup.hidden = registration === undefined || registration === 'configured';
+    }
   }
 
   function renderHistory() {
-    const selected = historyFilter.value;
-    const records = history.filter(record => selected === 'all' || selected === record.category);
+    const category = state.alertFilter;
+    const provider = state.alertProviderFilter;
+    const records = history.filter(record => (category === 'all' || category === record.category) &&
+      (provider === 'all' || provider === record.event.provider));
     if (!records.length) {
-      patch(historyList, [selected === 'all' ? 'No alerts recorded.' : 'No alerts in this category.']);
+      patch(historyList, [category === 'all' && provider === 'all' ? 'No alerts recorded.' : 'No alerts match these filters.']);
       return;
     }
     const list = document.createElement('ul');
@@ -348,7 +415,7 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     for (const record of records) {
       const { event } = record;
       const item = keyed(document.createElement('li'), record.id);
-      const action = event.kind === 'agent.idle' ? 'Possible idle session' : eventName(event);
+      const action = alertAction(event);
       const name = providerDisplayName(event.provider);
       const account = (event.kind === 'quota.reset' || event.kind === 'quota.low') && event.accountLabel ? ` (${event.accountLabel})` : '';
       item.append(textElement('strong', `${name}${account} · ${action}`));
@@ -360,15 +427,63 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     patch(historyList, [list]);
   }
 
-  function showSettings(settings: AlertSettings) {
-    settingsLoaded = true;
-    for (const [name, value] of Object.entries(settings)) {
-      const field = settingsForm.elements.namedItem(name);
-      if (!(field instanceof HTMLInputElement) || changedSettings.has(name)) continue;
-      if (typeof value === 'boolean') field.checked = value;
-      else field.value = String(value);
+  function alertAction(event: AlertEvent) {
+    if (event.kind === 'agent.idle') return 'Possible idle session (inferred)';
+    if (event.kind === 'agent.needsInput' && !event.sourceEvent) return 'Waiting for input';
+    return eventName(event);
+  }
+
+  function shortTime(value: string) {
+    return new Date(value).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  }
+
+  function showAlertQuiet(settings: AlertQuietSettings) {
+    alertQuiet = settings;
+    renderAlertStrip();
+  }
+
+  function renderAlertStrip() {
+    if (!alertQuiet) return;
+    const { muted, snoozedUntil } = alertQuiet;
+    const until = snoozedUntil === 'indefinite' ? 'resumed' : snoozedUntil ? shortTime(snoozedUntil) : '';
+    const placeholder = alertQuickControl.options[0];
+    const toggleOption = alertQuickControl.options[1];
+    const quietLabel = until ? `Snoozed until ${until}` : muted ? 'Alerts muted' : '';
+    const action = until ? 'End snooze' : muted ? 'Unmute alerts' : 'Mute alerts';
+    if (placeholder) placeholder.textContent = quietLabel || 'Alerts';
+    if (toggleOption) toggleOption.textContent = action;
+    alertStripToggle.textContent = action;
+    alertStripToggle.disabled = false;
+    if (!alertStrip) return;
+    const { desktopEnabled, sound, latest } = alertStrip;
+    const soundStatus = sound ? 'Sound on' : 'Sound off';
+    const status = quietLabel || (desktopEnabled ? soundStatus : 'Desktop alerts off');
+    let text = status;
+    if (latest) {
+      const provider = providerDisplayName(latest.provider);
+      const latestAction = latest.kind === 'account.switched' ? 'Account switched' : alertAction(latest);
+      text += ` · Last: ${provider} · ${latestAction} (${shortTime(latest.occurredAt)})`;
     }
-    saveButton.disabled = saving || changedSettings.size === 0;
+    alertStripSummary.textContent = text;
+    alertStripSummary.setAttribute('aria-label', `Open Alerts. ${text}`);
+    alertStripSummary.title = text;
+  }
+
+  function setAlertQuickPending(pending: boolean) {
+    alertQuickControl.disabled = pending;
+    alertStripToggle.setAttribute('aria-disabled', String(pending));
+    if (pending) alertStripToggle.setAttribute('aria-busy', 'true');
+    else alertStripToggle.removeAttribute('aria-busy');
+  }
+
+  function requestAlertQuietChange(selection: string) {
+    if (!selection || alertQuickControl.disabled) return;
+    alertQuickControl.value = '';
+    setAlertQuickPending(true);
+    alertQuickFeedback.textContent = '';
+    if (selection === 'toggle') postMessage({ type: 'alerts:toggleSnooze' });
+    else if (selection === 'indefinite') postMessage({ type: 'alerts:toggleSnooze', indefinite: true });
+    else postMessage({ type: 'alerts:toggleSnooze', minutes: Number(selection) });
   }
 
   function updateLiveFilterButtons() {
@@ -379,6 +494,7 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
 
   updateLiveFilterButtons();
   historyFilter.value = state.alertFilter;
+  historyProviderFilter.value = state.alertProviderFilter;
   liveFilter.addEventListener('click', event => {
     const selected = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-provider]') : null;
     const provider = selected?.dataset.provider;
@@ -389,53 +505,17 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
     renderLive();
   });
   titleSettings.addEventListener('click', () => postMessage({ type: 'live:titleSettings' }));
+  alertQuickControl.addEventListener('change', () => requestAlertQuietChange(alertQuickControl.value));
+  alertStripToggle.addEventListener('click', () => requestAlertQuietChange('toggle'));
   historyFilter.addEventListener('change', () => {
     if (isAlertFilter(historyFilter.value)) state.selectAlertFilter(historyFilter.value);
     renderHistory();
   });
-  settingsForm.addEventListener('input', event => {
-    if (!settingsLoaded || saving || !(event.target instanceof HTMLInputElement)) return;
-    changedSettings.add(event.target.name);
-    feedback.textContent = '';
-    saveButton.disabled = false;
+  historyProviderFilter.addEventListener('change', () => {
+    const provider = historyProviderFilter.value;
+    if (provider === 'all' || isLiveProvider(provider)) state.selectAlertProviderFilter(provider);
+    renderHistory();
   });
-  settingsForm.addEventListener('submit', event => {
-    event.preventDefault();
-    if (!settingsLoaded || saving || changedSettings.size === 0 || !settingsForm.reportValidity()) return;
-    const settings: Partial<AlertSettings> = {};
-    for (const name of changedSettings) {
-      const input = settingsForm.elements.namedItem(name);
-      if (!(input instanceof HTMLInputElement)) continue;
-      switch (name) {
-        case 'minimumDurationSeconds':
-          settings[name] = input.valueAsNumber;
-          break;
-        case 'desktopEnabled':
-        case 'muted':
-        case 'sound':
-        case 'suppressWhenEditorFocused':
-        case 'completion':
-        case 'input':
-        case 'failure':
-        case 'quotaReset':
-        case 'lowQuota':
-        case 'autoSwitch':
-        case 'relayJob':
-          settings[name] = input.checked;
-          break;
-      }
-    }
-    saving = true;
-    saveButton.disabled = true;
-    for (const field of settingsForm.querySelectorAll('input')) field.disabled = true;
-    postMessage({ type: 'alerts:saveSettings', settings });
-  });
-
-  function finishSaving() {
-    saving = false;
-    for (const field of settingsForm.querySelectorAll('input')) field.disabled = false;
-  }
-
   function handleFeedback(message: UiFeedback<ActivityFeedbackScope>) {
     switch (message.scope) {
       case 'live':
@@ -445,24 +525,30 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
       case 'alerts':
         historyFeedback.textContent = feedbackText(message);
         break;
-      case 'alerts:settings':
-        finishSaving();
-        saveButton.disabled = false;
-        feedback.textContent = feedbackText(message);
+      case 'alerts:snooze':
+        setAlertQuickPending(false);
+        alertQuickFeedback.textContent = feedbackText(message);
         break;
     }
   }
 
   return {
-    handle(message: ActivityMessage) {
+    refreshRelayActions() {
+      if (state.tab === 'live') renderLive();
+    },
+    handle(message: ActivityMessage | HookCardsUpdate | UiFeedback<'hookSetup'>) {
       switch (message.type) {
+        case 'quotas:hookStatus':
+          hookStatuses = message.providers;
+          showHookCards();
+          break;
         case 'live:update':
           liveFeedback.textContent = '';
           sessions = message.rows;
           liveTree = message.tree;
+          activeCount = message.activeCount;
           renderLive();
-          showProviderActivity(cursorActivity, 'cursor');
-          showProviderActivity(kimiActivity, 'kimi');
+          showHookCards();
           break;
         case 'live:clearTitles':
           sessions = sessions.map(({ displayTitle, ...row }) => row);
@@ -471,17 +557,25 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
         case 'alerts:update':
           historyFeedback.textContent = '';
           history = message.snapshot.history;
-          showSettings(message.snapshot.settings);
+          alertSettings.update(message.snapshot.settings);
           renderHistory();
           break;
-        case 'alerts:settingsSaved':
-          finishSaving();
-          changedSettings.clear();
-          showSettings(message.settings);
-          feedback.textContent = 'Saved.';
+        case 'alerts:settingsResult':
+          alertSettings.handle(message);
+          break;
+        case 'alerts:strip':
+          alertStrip = message;
+          renderAlertStrip();
+          break;
+        case 'alerts:quiet':
+          showAlertQuiet(message.settings);
+          break;
+        case 'alerts:snoozeSaved':
+          setAlertQuickPending(false);
           break;
         case 'ui:feedback':
-          handleFeedback(message);
+          if (message.scope === 'hookSetup') hookSetupFeedback.textContent = feedbackText(message);
+          else handleFeedback(message);
           break;
       }
     },

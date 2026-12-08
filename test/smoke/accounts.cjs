@@ -4,6 +4,7 @@ const { mkdir, readFile, rm, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { promisify } = require('node:util');
 const vscode = require('vscode');
+const { eventually } = require('../helpers/fixture.cjs');
 const { moduleAt } = require('./support.cjs');
 const { verifyAccountPanel } = require('./account-drawer.cjs');
 
@@ -48,7 +49,7 @@ async function verifyAccountImport(node, launcher) {
   }
 }
 
-async function verifySavedQuotas(extension, companion, messages) {
+async function verifySavedQuotas(extension, companion, api, messages) {
   const claude = vscode.workspace.getConfiguration('agentDeck.claudeCode');
   const target = vscode.ConfigurationTarget.Global;
   assert.equal(claude.get('fetchUsageLimits'), false);
@@ -61,6 +62,7 @@ async function verifySavedQuotas(extension, companion, messages) {
   const trace = [];
   const accounts = [];
   const latestSavedQuotas = () => messages.findLast(message => message.type === 'quotas:update');
+  let claudeResponse;
   await mkdir(process.env.CLAUDE_CONFIG_DIR, { recursive: true });
   global.fetch = async (url, options) => {
     const fixture = fixtures.get(options?.headers?.Authorization);
@@ -76,6 +78,7 @@ async function verifySavedQuotas(extension, companion, messages) {
         secondary_window: { used_percent: weeklyUsed, limit_window_seconds: 604_800, reset_at: reset / 1000 },
       } });
     }
+    await claudeResponse;
     return Response.json({
       five_hour: { utilization: fixture.percent, resets_at: reset },
       seven_day: { utilization: weeklyUsed, resets_at: reset },
@@ -101,8 +104,28 @@ async function verifySavedQuotas(extension, companion, messages) {
       assert.equal(findCard(cold, account).source, 'cached-inactive');
       assert.equal(findCard(cold, account).status, 'no-data');
     }
+    const beforeOptIn = messages.length;
+    const previousCards = latestSavedQuotas().cards;
+    const codexAccounts = accounts.filter(account => account.provider === 'codex');
+    const previousClaudeCards = previousCards.filter(card => card.provider === 'claude');
+    let releaseClaude;
+    claudeResponse = new Promise(resolve => { releaseClaude = resolve; });
     await claude.update('fetchUsageLimits', true, target);
-    const cards = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    const refresh = vscode.commands.executeCommand('agentDeck.refreshAll');
+    let cards;
+    try {
+      await eventually(() => trace.some(([provider]) => provider === 'claude'));
+      const interim = await eventually(() => messages.slice(beforeOptIn).find(message => message.type === 'quotas:update' &&
+        !message.updatedAt && codexAccounts.every(account => {
+          const card = findCard(message.cards, account);
+          return card?.windows[0]?.usedPercent === account.percent && card !== findCard(previousCards, account);
+        })), { message: 'Codex cards did not update while the Claude quota response was held.' });
+      assert.deepEqual(interim.cards.filter(card => card.provider === 'claude'), previousClaudeCards);
+      assert.ok(!messages.slice(beforeOptIn).some(message => message.type === 'quotas:update' && message.updatedAt));
+    } finally {
+      releaseClaude();
+      cards = await refresh;
+    }
     const update = latestSavedQuotas();
     assert.equal(update?.type, 'quotas:update');
     assert.ok(Number.isFinite(Date.parse(update.updatedAt)));
@@ -140,6 +163,24 @@ async function verifySavedQuotas(extension, companion, messages) {
     assert.equal(trace.length, 4);
     console.log('AgentDeck refreshed independent saved Codex and Claude quota cards, coalesced the active reading, and honored Claude opt-in.');
 
+    const config = vscode.workspace.getConfiguration('agentDeck');
+    try {
+      await config.update('codex.enable', false, target);
+      await config.update('claudeCode.enable', false, target);
+      const disabledCards = await vscode.commands.executeCommand('agentDeck.refreshAll');
+      assert.ok(!disabledCards.some(card => card.provider === 'codex' || card.provider === 'claude'));
+      assert.deepEqual(await vscode.commands.executeCommand('agentDeck.refresh'), { provider: 'codex', status: 'unavailable', disabled: true });
+      assert.ok(!latestSavedQuotas().cards.some(card => card.provider === 'codex' || card.provider === 'claude'));
+      const report = await vscode.commands.executeCommand('agentDeck.showDiagnostics');
+      for (const provider of ['codex', 'claude']) assert.equal(report.providers.find(row => row.provider === provider).quota, 'disabled');
+      assert.equal(trace.length, 4);
+    } finally {
+      await config.update('codex.enable', undefined, target);
+      await config.update('claudeCode.enable', undefined, target);
+    }
+    const resumed = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    for (const account of accounts) assert.equal(findCard(resumed, account)?.windows[0]?.usedPercent, account.percent);
+
     for (const [provider, path] of [['codex', codexAuth], ['claude', claudeAuth]]) {
       const first = accounts.find(account => account.provider === provider && account.label === 'First');
       const second = accounts.find(account => account.provider === provider && account.label === 'Second');
@@ -165,6 +206,24 @@ async function verifySavedQuotas(extension, companion, messages) {
     }
     assert.equal(trace.filter(([provider]) => provider === 'claude').length, 2);
     console.log('AgentDeck switched saved Codex and Claude accounts through VS Code, kept backups, and refreshed the active cards.');
+    const saved = accounts.find(account => account.provider === 'codex' && account.label === 'Second');
+    const before = latestSavedQuotas();
+    for (const [scope, profileUpdates] of [[{ provider: 'codex', accountId: saved.accountId }, []],
+      [{ provider: 'codex' }, ['codex']]]) {
+      const start = messages.length;
+      api.sendRequest({ type: 'quotas:refresh', ...scope });
+      const response = await eventually(() => messages.slice(start).find(message => message.type === 'quotas:refreshResult'));
+      assert.deepEqual(response, { type: 'quotas:refreshResult', target: scope });
+      const published = messages.slice(start);
+      assert.deepEqual(published.filter(message => message.type === 'quotas:profile')
+        .map(message => message.snapshot.provider), profileUpdates);
+      const updated = published.find(message => message.type === 'quotas:update');
+      assert.equal(updated.targeted, true);
+      assert.equal(updated.updatedAt, before.updatedAt);
+      assert.deepEqual(updated.cards.filter(card => card.provider === 'claude'),
+        before.cards.filter(card => card.provider === 'claude'));
+      assert.equal(findCard(updated.cards, saved).isActive, false);
+    }
     await verifyAccountPanel(extension, 'codex', codexAuth);
     await verifyAccountPanel(extension, 'claude', claudeAuth);
   } finally {

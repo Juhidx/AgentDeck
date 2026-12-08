@@ -40,14 +40,14 @@ exports.run = async function () {
     if (scenarios.has('runtime')) await verifyAccountImport(companion.node, companion.launcher);
     if (scenarios.has('providers')) {
       await verifyAntigravity(extension, profiles.antigravity, messages);
-      await verifyUsageGrants(profiles);
+      await verifyUsageGrants(profiles, messages);
       await verifyCopilot(extension, messages);
     }
     if (scenarios.has('live')) {
       await verifyActivity(extension, api, messages);
       await verifyLiveSources(extension, snapshot.context.active, api, messages);
     }
-    if (scenarios.has('accounts')) await verifySavedQuotas(extension, companion, messages);
+    if (scenarios.has('accounts')) await verifySavedQuotas(extension, companion, api, messages);
     if (scenarios.has('runtime')) await verifyRelayRuntime(extension, companion.node, root, api, messages);
     console.log('AgentDeck extension host smoke passed.');
   } finally {

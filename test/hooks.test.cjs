@@ -185,6 +185,32 @@ test('Antigravity Stop commands from both scopes merge ID-less callbacks only wi
   assert.doesNotMatch(JSON.stringify([events, alerts]), /private|outside-transcript/);
 });
 
+test('session history survives an atomic replacement while a hook opens it', async t => {
+  const { env } = await temporaryHomes(t);
+  const { storeSessionEvent, readSessionEvents } = require('../dist/runtime/session-store');
+  const event = { provider: 'antigravity', kind: 'agent.active', sourceEvent: 'PreInvocation',
+    occurredAt: new Date().toISOString(), sessionId: 'concurrent-hooks', toolCallId: 'invocation:0:0', startsTurn: true };
+  await storeSessionEvent(event, env.AGENTDECK_HOME);
+  const directory = join(env.AGENTDECK_HOME, 'sessions');
+  const [filename] = await fs.readdir(directory);
+  const path = join(directory, filename);
+  const replacement = join(directory, 'replacement.tmp');
+  await fs.copyFile(path, replacement);
+
+  const lstat = fs.lstat;
+  let replaced = false;
+  t.mock.method(fs, 'lstat', async candidate => {
+    const listed = await lstat(candidate);
+    if (candidate === path && !replaced) {
+      await fs.rename(replacement, path);
+      replaced = true;
+    }
+    return listed;
+  });
+  assert.deepEqual(await readSessionEvents(event, env.AGENTDECK_HOME), [event]);
+  assert.equal(replaced, true);
+});
+
 test('Codex short-budget hooks exit neutrally when the input pipe stays open', async t => {
   const { env } = await temporaryHomes(t);
   const child = spawn(process.execPath, [cli, 'hook', 'codex', 'SessionEnd'], { env, timeout: 2800 });

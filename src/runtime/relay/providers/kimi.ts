@@ -56,6 +56,12 @@ export class KimiRelayAdapter extends RelayProviderAdapter {
     return !!await kimiModelEnvironment(this.account);
   }
 
+  override async readyForRead(): Promise<boolean> {
+    if (!await this.isEnabled()) return false;
+    await requireUnmanagedKimi();
+    return Boolean(await this.resolveCommand());
+  }
+
   protected async prepareRead(overrides: RelayModelOverrides, workspace: string) {
     return this.prepareCommand(overrides, await canonicalDirectory(workspace), false);
   }

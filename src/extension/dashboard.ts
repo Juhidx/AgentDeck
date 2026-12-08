@@ -2,41 +2,81 @@ import * as vscode from 'vscode';
 import { titleKey } from '../runtime/session-titles';
 import { multiAccountProviders } from '../shared/accounts';
 import { PROVIDER_CATALOG } from '../shared/providers';
-import type { AccountQuotaCardSnapshot, QuotaSample, UsageQuotaSnapshot } from '../shared/quotas';
+import { quotaRefreshKey, type AccountQuotaCardSnapshot, type QuotaPercentMode, type QuotaRefreshResult,
+  type QuotaRefreshTarget, type QuotaSample, type UsageQuotaSnapshot } from '../shared/quotas';
 import { AccountPanelMessage, AccountPanelRequest, ContextTitleProvider, DashboardQuota, ExtensionToWebview,
-  parseWebviewMessage, SavedQuotasUpdate, type WebviewToExtension } from '../shared/rpc';
+  isSidebarRequestId, parseWebviewMessage, SavedQuotasUpdate, type HookCardsUpdate, type QuotaOptIns, type SidebarTab, type WebviewToExtension } from '../shared/rpc';
 import { object } from '../shared/validation';
-import { ActivityPanel } from './activity';
-import { projectQuotaPace } from './quota-presentation';
+import { ActivityPanel, type ActivityStatus } from './activity';
+import { projectQuotaPace, quotaSummaryText } from './quota-presentation';
 import { RelayLogs } from './relay-logs';
 import { RelayReview } from './relay-review';
-import type { ChatTitleSettings } from './settings';
+import type { ChatTitleSettings, ExtensionSettingsService } from './settings';
 import { errorFeedback } from './ui-feedback';
 
+interface CardRefresh {
+  target: QuotaRefreshTarget;
+  reply(error?: string, code?: string): void;
+}
+
+interface SavedQuotaReading {
+  card: AccountQuotaCardSnapshot;
+  history: readonly QuotaSample[];
+}
+
+function projectSavedQuota({ card, history }: SavedQuotaReading, now: number): SavedQuotasUpdate['cards'][number] {
+  return { ...card, pace: projectQuotaPace(card, history, now) };
+}
+
 export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable {
-  private readonly refreshRequested = new vscode.EventEmitter<void>();
+  private readonly refreshRequested = new vscode.EventEmitter<CardRefresh | undefined>();
   readonly onRefresh = this.refreshRequested.event;
   private readonly accountActionRequested = new vscode.EventEmitter<AccountPanelRequest>();
   readonly onAccountAction = this.accountActionRequested.event;
   private view: vscode.WebviewView | undefined;
   private viewReady = false;
+  private tab: SidebarTab = 'quotas';
+  private checkingHooks: Promise<HookCardsUpdate['providers']> | undefined;
   private viewDisposables: vscode.Disposable[] = [];
   private readonly quotas = new Map<UsageQuotaSnapshot['provider'], DashboardQuota>();
   private savedQuotas: SavedQuotasUpdate | undefined;
+  private percentMode: QuotaPercentMode = 'used';
+  private quotaOptIns: QuotaOptIns | undefined;
   private accountActionBusy = false;
+  private titlePreferences: ChatTitleSettings;
+  private maskChange: Promise<ChatTitleSettings> | undefined;
   private readonly activity: ActivityPanel;
   private readonly relayReview = new RelayReview();
   private readonly relayLogs = new RelayLogs();
 
-  constructor(private readonly extensionUri: vscode.Uri, antigravityRoots: () => string[], titleSettings: ChatTitleSettings,
-    private readonly observeMessage?: (message: ExtensionToWebview) => void) {
+  constructor(private readonly extensionUri: vscode.Uri, antigravityRoots: () => string[],
+    private readonly titleSettings: Pick<ExtensionSettingsService, 'chatTitles' | 'toggleMaskEmails'>,
+    private readonly observeMessage?: (message: ExtensionToWebview) => void,
+    private readonly inspectHookCards?: () => Promise<HookCardsUpdate['providers']>) {
     this.activity = new ActivityPanel(message => this.post(message), antigravityRoots);
-    this.updateChatTitleSettings(titleSettings);
+    this.titlePreferences = titleSettings.chatTitles;
+    this.activity.setTitleOptions(this.titlePreferences.enabled, this.titlePreferences.maskEmails);
   }
 
   updateChatTitleSettings(settings: ChatTitleSettings): void {
+    const previous = this.titlePreferences;
+    if (previous.enabled === settings.enabled && previous.maskEmails === settings.maskEmails) return;
+    this.titlePreferences = settings;
     this.activity.setTitleOptions(settings.enabled, settings.maskEmails);
+    if (previous.maskEmails !== settings.maskEmails) this.post({ type: 'ui:maskEmails', enabled: settings.maskEmails });
     this.publishContextTitles();
+  }
+
+  trackActivityStatus(listener: ((status: ActivityStatus) => void) | undefined): void {
+    this.activity.trackStatus(listener);
+  }
+
+  updateRelayQuotas(quotas: QuotaRefreshResult): void {
+    this.activity.updateRelayQuotas(quotas);
+  }
+
+  toggleAlertSnooze(duration?: unknown): Promise<boolean | undefined> {
+    return this.activity.toggleSnooze(duration);
   }
 
   resetTitles(): void {
@@ -56,7 +96,10 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     const visibility = view.onDidChangeVisibility(() => {
       if (this.view === view && this.viewReady) {
         this.activity.setVisible(view.visible);
-        if (view.visible) this.publishContextTitles();
+        if (view.visible) {
+          this.publishContextTitles();
+          if (this.tab === 'quotas') void this.publishHookCards(view);
+        }
       }
     });
     const disposal = view.onDidDispose(() => { if (this.view === view) this.releaseView(); });
@@ -72,19 +115,23 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     const request = parseWebviewMessage(input);
     if (request?.type === 'ready') {
       this.viewReady = true;
-      this.activity.selectTab(request.tab ?? 'quotas');
+      this.selectTab(view, request.tab ?? 'quotas');
       this.sendSnapshot();
       this.activity.setVisible(view.visible);
       return;
     }
     if (!this.viewReady) return;
     if (!request) {
-      this.rejectRequest(object(input)?.type);
+      this.rejectRequest(object(input));
       return;
     }
     switch (request.type) {
       case 'quotas:refresh':
-        this.refreshRequested.fire();
+        if (request.provider) this.refreshCard(view, request);
+        else {
+          this.refreshRequested.fire(undefined);
+          void this.publishHookCards(view);
+        }
         break;
       case 'accounts:action':
       case 'accounts:read':
@@ -92,10 +139,20 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         this.accountActionRequested.fire(request);
         break;
       case 'tab:select':
-        this.activity.selectTab(request.tab);
+        this.selectTab(view, request.tab);
         break;
-      case 'alerts:saveSettings':
-        void this.activity.saveSettings(request.settings, reply => this.post(reply, view));
+      case 'alerts:patchSettings':
+        void this.activity.patchAlertSettings(request.patch)
+          .then(() => this.post({ type: 'alerts:settingsResult', requestId: request.requestId, outcome: 'saved' }, view))
+          .catch(error => this.post({
+            type: 'alerts:settingsResult', requestId: request.requestId, outcome: 'failed',
+            feedback: errorFeedback('alerts:settings', 'Could not save the alert setting.', error),
+          }, view));
+        break;
+      case 'alerts:toggleSnooze':
+        void this.toggleAlertSnooze(request.indefinite ? 'indefinite' : request.minutes)
+          .then(() => this.post({ type: 'alerts:snoozeSaved' }, view))
+          .catch(error => this.post(errorFeedback('alerts:snooze', 'Could not change alert mute or snooze.', error), view));
         break;
       case 'live:dismissSession':
         void this.activity.dismissRow(request);
@@ -137,12 +194,103 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         void Promise.resolve(vscode.commands.executeCommand('workbench.action.openSettings', 'agentDeck.live')).catch(error =>
           this.post(errorFeedback('live', 'Could not open chat title settings.', error), view));
         break;
+      case 'ui:toggleMaskEmails':
+        void this.changeMaskEmails(view);
+        break;
+      case 'ui:togglePercentMode':
+        void this.changePercentMode(view);
+        break;
+      case 'ui:openSettings': {
+        const search = ['@ext:juhidx.agentdeck', request.query].filter(Boolean).join(' ');
+        void Promise.resolve(vscode.commands.executeCommand('workbench.action.openSettings', search)).catch(error =>
+          this.post(errorFeedback('settings', 'Could not open AgentDeck settings.', error), view));
+        break;
+      }
+      case 'ui:showDiagnostics':
+        void Promise.resolve(vscode.commands.executeCommand('agentDeck.showDiagnostics')).catch(error =>
+          this.post(errorFeedback('diagnostics', 'Could not open AgentDeck diagnostics.', error), view));
+        break;
+      case 'ui:openHookSetup':
+        void Promise.resolve(vscode.commands.executeCommand('markdown.showPreview',
+          vscode.Uri.joinPath(this.extensionUri, 'docs', 'HOOK-MIGRATION.md'))).catch(error =>
+          this.post(errorFeedback('hookSetup', 'Could not open the hook setup guide.', error), view));
+        break;
+      case 'ui:copySummary':
+        void this.copySummary(view);
+        break;
     }
   }
 
-  private rejectRequest(type: unknown): void {
-    if (type === 'alerts:saveSettings') {
-      this.post(errorFeedback('alerts:settings', 'Could not save invalid alert settings.'));
+  private refreshCard(view: vscode.WebviewView, request: QuotaRefreshTarget): void {
+    const target: QuotaRefreshTarget = request.accountId === undefined ? { provider: request.provider } :
+      { provider: request.provider, accountId: request.accountId };
+    const reply = (error?: string, code?: string) => this.post({
+      type: 'quotas:refreshResult', target, ...(error && { error, ...(code && { code }) }),
+    }, view);
+    const known = target.accountId === undefined ? this.quotas.has(target.provider) :
+      this.savedQuotas?.cards.some(card => card.provider === target.provider && card.accountId === target.accountId);
+    if (known) this.refreshRequested.fire({ target, reply });
+    else reply('This quota card is no longer available.');
+  }
+
+  private selectTab(view: vscode.WebviewView, tab: SidebarTab): void {
+    this.tab = tab;
+    this.activity.selectTab(tab);
+    if (tab === 'quotas' && view.visible) void this.publishHookCards(view);
+  }
+
+  private async publishHookCards(view: vscode.WebviewView): Promise<void> {
+    if (!this.inspectHookCards) return;
+    const inspection = this.checkingHooks ??= Promise.resolve().then(this.inspectHookCards);
+    try {
+      this.post({ type: 'quotas:hookStatus', providers: await inspection }, view);
+    } catch {
+      this.post({ type: 'quotas:hookStatus', providers: { cursor: 'unreadable', kimi: 'unreadable' } }, view);
+    } finally {
+      if (this.checkingHooks === inspection) this.checkingHooks = undefined;
+    }
+  }
+
+  private async changePercentMode(view: vscode.WebviewView): Promise<void> {
+    try {
+      await vscode.commands.executeCommand('agentDeck.togglePercentMode');
+      this.post({ type: 'ui:percentModeSaved' }, view);
+    } catch (error) {
+      this.post(errorFeedback('quotaDisplay', 'Could not change the quota percentage display.', error), view);
+    }
+  }
+
+  private async copySummary(view: vscode.WebviewView): Promise<void> {
+    try {
+      const summary = quotaSummaryText(this.quotas, this.savedQuotas?.cards ?? [], this.percentMode);
+      await vscode.env.clipboard.writeText(summary);
+      this.post({ type: 'ui:feedback', scope: 'summary', level: 'info', message: 'Quota summary copied.' }, view);
+    } catch (error) {
+      this.post(errorFeedback('summary', 'Could not copy the quota summary.', error), view);
+    }
+  }
+
+  private async changeMaskEmails(view: vscode.WebviewView): Promise<void> {
+    const change = this.maskChange ??= Promise.resolve().then(() => this.titleSettings.toggleMaskEmails());
+    try {
+      this.updateChatTitleSettings(await change);
+      this.post({ type: 'ui:maskEmailsSaved' }, view);
+    } catch (error) {
+      this.post(errorFeedback('privacy', 'Could not change email masking.', error), view);
+    } finally {
+      if (this.maskChange === change) this.maskChange = undefined;
+    }
+  }
+
+  private rejectRequest(input: Record<string, unknown> | undefined): void {
+    const type = input?.type;
+    if (type === 'alerts:patchSettings' && isSidebarRequestId(input?.requestId)) {
+      this.post({
+        type: 'alerts:settingsResult', requestId: input.requestId, outcome: 'failed',
+        feedback: errorFeedback('alerts:settings', 'Could not save an invalid alert setting.'),
+      });
+    } else if (type === 'alerts:toggleSnooze') {
+      this.post(errorFeedback('alerts:snooze', 'Choose a positive whole number of minutes or snooze until resumed.'));
     } else if (type === 'accounts:read') {
       this.post({ type: 'accounts:readRejected' });
     } else if (type === 'accounts:action' || type === 'accounts:patchPolicy') {
@@ -161,11 +309,46 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     }
   }
 
-  updateSavedAccounts(readings: { card: AccountQuotaCardSnapshot; history: QuotaSample[] }[]): void {
+  updateProviderSavedAccounts(provider: QuotaRefreshTarget['provider'], readings: SavedQuotaReading[]): void {
+    const previous = this.savedQuotas;
+    if (!readings.length && !previous?.cards.some(card => card.provider === provider)) return;
     const now = Date.now();
-    const cards = readings.map(({ card, history }) => ({ ...card, pace: projectQuotaPace(card, history, now) }));
-    this.savedQuotas = { type: 'quotas:update', cards, updatedAt: new Date().toISOString() };
-    this.post(this.savedQuotas);
+    const cards = [
+      ...(previous?.cards.filter(card => card.provider !== provider) ?? []),
+      ...readings.map(reading => projectSavedQuota(reading, now)),
+    ];
+    const progress: SavedQuotasUpdate = { type: 'quotas:update', cards };
+    this.savedQuotas = { ...previous, ...progress };
+    this.post(progress);
+  }
+
+  updateSavedAccounts(readings: SavedQuotaReading[], target?: QuotaRefreshTarget): void {
+    const now = Date.now();
+    const previousCards = new Map(this.savedQuotas?.cards.map(card => [quotaRefreshKey(card), card]));
+    const cards = readings.map(reading => {
+      const { card } = reading;
+      if (target && (target.provider !== card.provider || (target.accountId && target.accountId !== card.accountId))) {
+        const previous = previousCards.get(quotaRefreshKey(card));
+        if (previous) return previous;
+      }
+      return projectSavedQuota(reading, now);
+    });
+    this.savedQuotas = { type: 'quotas:update', cards,
+      updatedAt: (target && this.savedQuotas?.updatedAt) || new Date(now).toISOString() };
+    this.post(target ? { ...this.savedQuotas, targeted: true } : this.savedQuotas);
+  }
+
+  updatePercentMode(percentMode: QuotaPercentMode): void {
+    if (this.percentMode === percentMode) return;
+    this.percentMode = percentMode;
+    this.post({ type: 'quotas:display', percentMode });
+  }
+
+  updateQuotaOptIns(optIns: QuotaOptIns): void {
+    if (this.quotaOptIns?.codexResetGrants === optIns.codexResetGrants &&
+        this.quotaOptIns.claudeUsageLimits === optIns.claudeUsageLimits) return;
+    this.quotaOptIns = optIns;
+    this.post({ type: 'quotas:optIns', ...optIns });
   }
 
   update(snapshot: UsageQuotaSnapshot, history: readonly QuotaSample[] = []): void {
@@ -186,8 +369,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   }
 
   dispose(): void {
-    this.releaseView();
     this.activity.dispose();
+    this.releaseView();
     this.relayReview.dispose();
     this.relayLogs.dispose();
     this.refreshRequested.dispose();
@@ -202,8 +385,11 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   }
 
   private sendSnapshot(): void {
+    this.post({ type: 'quotas:display', percentMode: this.percentMode });
+    if (this.quotaOptIns) this.post({ type: 'quotas:optIns', ...this.quotaOptIns });
     for (const snapshot of this.quotas.values()) this.post({ type: 'quotas:profile', snapshot });
     if (this.savedQuotas) this.post(this.savedQuotas);
+    this.post({ type: 'ui:maskEmails', enabled: this.titlePreferences.maskEmails });
     this.publishAccountMessage({ type: 'accounts:busy', busy: this.accountActionBusy });
     this.publishContextTitles();
   }
@@ -232,10 +418,19 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
 }
 
 function dashboardHtml(source: string, script: string, style: string): string {
+  const quotaHeading = (provider: UsageQuotaSnapshot['provider']) => `<header>
+    <h3 id="${provider}-heading">${PROVIDER_CATALOG[provider].name}</h3>
+    <button id="refresh-${provider}-quota" type="button" class="dashboard-button"
+      aria-label="Refresh ${PROVIDER_CATALOG[provider].name} quotas" disabled>Refresh</button>
+  </header>`;
   const accountButtons = multiAccountProviders.map((provider, index) =>
     `<button type="button" data-provider="${provider}" aria-pressed="${index === 0}">${PROVIDER_CATALOG[provider].name}</button>`).join('\n');
-  const liveButtons = Object.values(PROVIDER_CATALOG).map(({ id, name, shortName }) =>
-    `<button type="button" data-provider="${id}" aria-pressed="false">${id === 'copilot' ? shortName : name}</button>`).join('\n');
+  const liveButtons = Object.values(PROVIDER_CATALOG).map(({ id, name, shortName, monogram }) =>
+    id === 'antigravity'
+      ? `<button type="button" data-provider="${id}" aria-label="${monogram} (${name})" aria-pressed="false">${monogram}</button>`
+      : `<button type="button" data-provider="${id}" aria-label="${name}" aria-pressed="false">${shortName}</button>`).join('\n');
+  const alertProviders = Object.values(PROVIDER_CATALOG).map(({ id, name }) =>
+    `<option value="${id}">${name}</option>`).join('\n');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -247,42 +442,78 @@ function dashboardHtml(source: string, script: string, style: string): string {
   <title>AgentDeck</title>
 </head>
 <body>
+  <div class="dashboard-content">
+  <header id="dashboard-toolbar" class="dashboard-actions dashboard-toolbar" aria-label="AgentDeck controls">
+    <button id="refresh" class="dashboard-button" type="button" aria-label="Refresh all providers and accounts">Refresh All</button>
+    <select id="alert-quick-control" aria-label="Mute or snooze alerts">
+      <option value="" selected disabled>Alerts</option>
+      <option value="toggle">Mute alerts</option>
+      <option value="15">Snooze for 15 minutes</option>
+      <option value="30">Snooze for 30 minutes</option>
+      <option value="60">Snooze for 1 hour</option>
+      <option value="indefinite">Snooze until resumed</option>
+    </select>
+    <button id="mask-emails" class="dashboard-button" type="button" aria-pressed="false"
+      title="Mask email addresses in conversation titles" disabled>Mask Emails</button>
+    <button id="open-settings" class="dashboard-button" type="button" aria-label="Open AgentDeck settings">Settings</button>
+    <p id="refresh-feedback" class="muted feedback" role="status"></p>
+    <p id="settings-feedback" class="muted feedback" role="status"></p>
+    <p id="privacy-feedback" class="muted feedback" role="status"></p>
+  </header>
   <nav role="tablist" aria-label="AgentDeck sections">
     <button id="tab-quotas" type="button" role="tab" aria-controls="quotas" aria-selected="true">Quotas</button>
     <button id="tab-live" type="button" role="tab" aria-controls="live" aria-selected="false" tabindex="-1">Live <span id="live-count" class="badge" hidden></span></button>
     <button id="tab-alerts" type="button" role="tab" aria-controls="alerts" aria-selected="false" tabindex="-1">Alerts</button>
-    <button id="tab-relay" type="button" role="tab" aria-controls="relay" aria-selected="false" tabindex="-1">Relay</button>
+    <button id="tab-relay" type="button" role="tab" aria-controls="relay" aria-selected="false" tabindex="-1">Relay <span id="relay-count" class="badge" aria-hidden="true" hidden></span></button>
   </nav>
   <main>
     <section id="quotas" role="tabpanel" aria-labelledby="tab-quotas">
       <div id="quota-overview">
         <header><h2>Quota usage</h2><div class="account-toolbar">
-          <button id="refresh" class="dashboard-button" type="button">Refresh All</button>
+          <button id="toggle-percent-mode" class="dashboard-button" type="button" disabled>Show left instead</button>
           <button id="open-accounts" class="account-control" type="button" aria-controls="accounts-panel" aria-expanded="false">Accounts</button>
         </div></header>
-        <p id="refresh-feedback" class="muted feedback" role="status"></p>
-        <h3>${PROVIDER_CATALOG.codex.name}</h3>
-        <div id="codex-saved-quotas" class="saved-quotas"></div>
-        <h4 id="codex-profile-heading" hidden>Local profile</h4>
-        <div id="quota-reading">Reading local session logs…</div>
-        <h3>${PROVIDER_CATALOG.claude.name}</h3>
-        <div id="claude-saved-quotas" class="saved-quotas"></div>
-        <h4 id="claude-profile-heading" hidden>Local profile</h4>
-        <div id="claude-quota-reading">Reading local status line data…</div>
+        <p id="quota-display-feedback" class="muted feedback" role="status"></p>
+        <p id="quota-card-refresh-feedback" class="muted feedback" role="status"></p>
+        <section id="codex-quota" aria-labelledby="codex-heading">
+          ${quotaHeading('codex')}
+          <p id="codex-opt-in" class="muted" hidden>
+            ChatGPT reset grants are off. AgentDeck still reads local Codex session logs.
+            <button id="codex-grant-settings" type="button" class="dashboard-button">Codex grant settings</button>
+          </p>
+          <div id="codex-saved-quotas" class="saved-quotas"></div>
+          <h4 id="codex-profile-heading" hidden>Local profile</h4>
+          <div id="quota-reading">Reading local session logs…</div>
+        </section>
+        <section id="claude-quota" aria-labelledby="claude-heading">
+          ${quotaHeading('claude')}
+          <p id="claude-opt-in" class="muted" hidden>
+            OAuth usage-limit requests are off. AgentDeck can still read the local Claude Code status line.
+            <button id="claude-usage-settings" type="button" class="dashboard-button">Claude usage settings</button>
+          </p>
+          <div id="claude-saved-quotas" class="saved-quotas"></div>
+          <h4 id="claude-profile-heading" hidden>Local profile</h4>
+          <div id="claude-quota-reading">Reading local status line data…</div>
+        </section>
         <section id="copilot-quota" aria-labelledby="copilot-heading" hidden>
-          <h3 id="copilot-heading">${PROVIDER_CATALOG.copilot.name}</h3>
+          ${quotaHeading('copilot')}
           <div id="copilot-quota-reading"></div>
         </section>
         <section id="antigravity-quota" aria-labelledby="antigravity-heading" hidden>
-          <h3 id="antigravity-heading">${PROVIDER_CATALOG.antigravity.name}</h3>
+          ${quotaHeading('antigravity')}
           <div id="antigravity-saved-quotas" class="saved-quotas"></div>
           <h4 id="antigravity-profile-heading" hidden>Local profile</h4>
           <div id="antigravity-quota-reading"></div>
         </section>
-        <h3>${PROVIDER_CATALOG.cursor.name}</h3>
-        <p id="cursor-activity" class="muted">Waiting for ${PROVIDER_CATALOG.cursor.name} hook activity.</p>
-        <h3>${PROVIDER_CATALOG.kimi.name}</h3>
-        <p id="kimi-activity" class="muted">Waiting for ${PROVIDER_CATALOG.kimi.name} hook activity.</p>
+        ${(['cursor', 'kimi'] as const).map(provider => `
+          <section aria-labelledby="${provider}-hooks-heading">
+            <h3 id="${provider}-hooks-heading">${PROVIDER_CATALOG[provider].name}</h3>
+            <div class="account-toolbar">
+              <span id="${provider}-activity" class="muted" role="status">Checking user hooks…</span>
+              <button id="${provider}-hook-setup" class="dashboard-button" type="button" aria-label="Open ${PROVIDER_CATALOG[provider].name} hook setup guide" hidden>Setup</button>
+            </div>
+          </section>`).join('')}
+        <p id="hook-setup-feedback" class="muted feedback" role="status"></p>
       </div>
       <section id="accounts-panel" aria-labelledby="accounts-heading" hidden>
         <header class="accounts-header"><h2 id="accounts-heading">Accounts</h2><button id="back-to-quotas" class="account-control" type="button">Back to Quotas</button></header>
@@ -294,9 +525,7 @@ function dashboardHtml(source: string, script: string, style: string): string {
           <button id="sign-in-antigravity" class="account-control" type="button" hidden>Sign In With Another Account…</button>
           <button id="import-current" class="account-control" type="button">Import Current</button>
           <button id="import-legacy" class="account-control" type="button">Import Codex JSON…</button>
-          <button id="accounts-refresh" class="account-control" type="button">Refresh All</button>
         </div>
-        <p id="accounts-refresh-feedback" class="muted feedback" role="status"></p>
         <p id="account-action-feedback" class="muted feedback" role="status"></p>
         <h3 id="saved-accounts-heading">Saved accounts</h3>
         <ul id="managed-accounts" class="session-list managed-accounts" aria-labelledby="saved-accounts-heading"></ul>
@@ -344,6 +573,7 @@ function dashboardHtml(source: string, script: string, style: string): string {
       </div>
       <div id="live-sessions">Reading local events…</div>
       <p id="live-feedback" class="muted feedback" role="status"></p>
+      <p id="live-relay-feedback" class="muted feedback" role="status"></p>
     </section>
     <section id="alerts" role="tabpanel" aria-labelledby="tab-alerts" hidden>
       <h2>Notifications</h2>
@@ -363,22 +593,43 @@ function dashboardHtml(source: string, script: string, style: string): string {
           <label><input type="checkbox" name="autoSwitch"> Automatic account switches</label>
           <label><input type="checkbox" name="relayJob"> Relay job outcomes</label>
         </fieldset>
-        <button id="save-alerts" class="dashboard-button" type="submit" disabled>Save alert settings</button>
         <p id="alert-feedback" class="muted feedback" role="status"></p>
       </form>
       <header class="history-heading"><h2>History</h2>
-        <select id="alert-filter" aria-label="Filter alert history"><option value="all">All categories</option><option value="input">Input</option><option value="completion">Completion</option><option value="failure">Failure</option><option value="quotaReset">Quota resets</option><option value="lowQuota">Low quota</option><option value="autoSwitch">Automatic account switches</option><option value="relayJob">Relay job outcomes</option></select>
+        <select id="alert-filter" aria-label="Filter alert history by category"><option value="all">All categories</option><option value="input">Input</option><option value="completion">Completion</option><option value="failure">Failure</option><option value="quotaReset">Quota resets</option><option value="lowQuota">Low quota</option><option value="autoSwitch">Automatic account switches</option><option value="relayJob">Relay job outcomes</option></select>
+        <select id="alert-provider-filter" aria-label="Filter alert history by provider"><option value="all">All providers</option>${alertProviders}</select>
       </header>
       <div id="alert-history">Reading alert history…</div>
       <p id="alert-history-feedback" class="muted feedback" role="status"></p>
     </section>
     <section id="relay" role="tabpanel" aria-labelledby="tab-relay" hidden>
+      <h2>MCP adapters</h2>
+      <p id="relay-health-loading" class="muted" role="status">Checking local adapters…</p>
+      <ul id="relay-health" class="relay-health" aria-label="MCP adapter health"></ul>
+      <section id="relay-quota-advisory" class="relay-advisory" aria-label="Relay quota advisory" hidden>
+        <p>Weekly quota is getting low. Check Accounts before starting heavy Relay work.</p>
+        <ul id="relay-quota-list" aria-live="polite"></ul>
+        <button id="relay-quota-accounts" class="dashboard-button" type="button">Open Accounts</button>
+      </section>
       <h2>Durable jobs</h2>
       <p id="relay-status" class="muted" role="status">Reading local Relay jobs…</p>
       <p id="relay-feedback" class="muted feedback" role="status"></p>
       <ul id="relay-jobs" class="session-list"></ul>
     </section>
   </main>
+  <footer class="dashboard-actions dashboard-footer">
+    <time id="quota-updated" class="muted" hidden></time>
+    <button id="copy-summary" class="dashboard-button" type="button">Copy summary</button>
+    <button id="open-diagnostics" class="dashboard-button" type="button">Diagnostics</button>
+    <p id="summary-feedback" class="muted feedback" role="status"></p>
+    <p id="diagnostics-feedback" class="muted feedback" role="status"></p>
+  </footer>
+  </div>
+  <section class="alert-strip" aria-label="Alert status">
+    <button id="alert-strip-summary" type="button" aria-label="Open Alerts" aria-controls="alerts">Reading alert status…</button>
+    <button id="alert-strip-toggle" class="dashboard-button" type="button" disabled>Mute alerts</button>
+    <p id="alert-quick-feedback" class="muted feedback" role="status"></p>
+  </section>
 </body>
 </html>`;
 }

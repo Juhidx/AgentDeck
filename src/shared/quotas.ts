@@ -1,6 +1,6 @@
-import { AntigravityQuotaPool, isAntigravityQuotaPool, QuotaProvider } from './providers';
-export { isAntigravityQuotaPool, quotaPoolName } from './providers';
-export type { AntigravityQuotaPool, QuotaProvider } from './providers';
+import { AntigravityQuotaPool, isAntigravityQuotaPool, QuotaProvider } from './providers.js';
+export { isAntigravityQuotaPool, quotaPoolName } from './providers.js';
+export type { AntigravityQuotaPool, QuotaProvider } from './providers.js';
 
 export function isQuotaAccountId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-z\d_-]{1,100}$/.test(value);
@@ -12,6 +12,32 @@ export interface QuotaWindow {
   durationMinutes: number | null;
   resetsAt: string | null;
   pool?: AntigravityQuotaPool;
+}
+
+export const lowQuotaThresholds = [20, 5] as const;
+
+export type QuotaPercentMode = 'used' | 'left';
+
+const quotaReadCodes = new Set(['EACCES', 'EBUSY', 'EIO', 'EISDIR', 'ELOOP', 'EMFILE', 'ENFILE', 'ENOSPC', 'ENOTDIR',
+  'EPERM', 'EROFS', 'ETIMEDOUT']);
+
+export function quotaReadErrorCode(value: unknown): string | undefined {
+  if (typeof value === 'string' && quotaReadCodes.has(value)) return value;
+}
+
+type QuotaReadFailure<Status extends string> =
+  { status: 'unreadable'; code?: string; disabled?: true } | { status: Status; disabled?: true };
+
+export function displayedQuotaPercent(usedPercent: number, mode: QuotaPercentMode): number {
+  const used = Math.round(usedPercent);
+  return mode === 'used' ? used : Math.max(0, 100 - used);
+}
+
+export function quotaWarning(usedPercent: number): string | undefined {
+  const remaining = 100 - usedPercent;
+  if (remaining <= 0) return 'Limit reached';
+  if (remaining <= lowQuotaThresholds[1]) return 'Critically low quota';
+  if (remaining <= lowQuotaThresholds[0]) return 'Low quota';
 }
 
 export function quotaSeriesKey(window: Pick<QuotaWindow, 'kind' | 'pool'>): string {
@@ -37,12 +63,35 @@ export interface UsageResetGrant {
   count: number;
 }
 
+export function availableResetGrants(grants: readonly UsageResetGrant[], now: number): UsageResetGrant[] {
+  const expiration = (grant: UsageResetGrant) => grant.expiresAt === null ? Infinity : Date.parse(grant.expiresAt);
+  return grants.filter(grant => expiration(grant) > now)
+    .sort((first, second) => expiration(first) - expiration(second) || 0);
+}
+
 export type CodexQuotaSnapshot =
   | { provider: 'codex'; status: 'available'; observedAt: string; windows: QuotaWindow[];
     context?: CodexContextSnapshot; resetGrants?: UsageResetGrant[] }
-  | { provider: 'codex'; status: 'no-data' | 'unreadable' | 'unavailable' | 'auth-required' };
+  | ({ provider: 'codex' } & QuotaReadFailure<'no-data' | 'unavailable' | 'auth-required'>);
 
-export interface CodexConversationContext {
+export interface ContextModelDetails {
+  model?: string;
+  reasoningEffort?: string;
+}
+
+export function contextModelLabel({ model, reasoningEffort }: ContextModelDetails): string {
+  return [model, reasoningEffort && `${reasoningEffort} effort`].filter(Boolean).join(' · ');
+}
+
+export function contextTokenDetails(capacityTokens: number | null, usedTokens: number | undefined): string | undefined {
+  if (capacityTokens === null || !Number.isSafeInteger(capacityTokens) || capacityTokens <= 0) return;
+  const capacity = capacityTokens.toLocaleString();
+  if (usedTokens === undefined || !Number.isSafeInteger(usedTokens) || usedTokens < 0) return `${capacity} token context window`;
+  const left = Math.max(0, capacityTokens - usedTokens).toLocaleString();
+  return `${usedTokens.toLocaleString()} / ${capacity} tokens used · ${left} left in model window`;
+}
+
+export interface CodexConversationContext extends ContextModelDetails {
   sessionId: string;
   observedAt: string;
   usedTokens: number;
@@ -55,16 +104,18 @@ export interface CodexContextSnapshot {
   conversations: CodexConversationContext[];
 }
 
-export interface ClaudeContextReading {
+export interface ClaudeContextReading extends ContextModelDetails {
   sessionId?: string;
+  observedAt?: string;
   usedPercent: number;
   capacityTokens: number | null;
+  usedTokens?: number;
 }
 
 export type ClaudeQuotaSnapshot =
   | { provider: 'claude'; status: 'available'; observedAt: string; windows: QuotaWindow[];
     context?: ClaudeContextReading; resetGrants?: UsageResetGrant[] }
-  | { provider: 'claude'; status: 'no-data' | 'unreadable' | 'unavailable' | 'auth-required' };
+  | ({ provider: 'claude' } & QuotaReadFailure<'no-data' | 'unavailable' | 'auth-required'>);
 
 export type CopilotQuotaSnapshot =
   | {
@@ -74,7 +125,7 @@ export type CopilotQuotaSnapshot =
     windows: [QuotaWindow];
     premium: { used: number | null; limit: number; unit: 'requests' | 'credits'; resetDate?: string };
   }
-  | { provider: 'copilot'; status: 'auth-required' | 'unavailable' | 'unreadable'; disabled?: true };
+  | ({ provider: 'copilot' } & QuotaReadFailure<'auth-required' | 'unavailable'>);
 
 export interface AntigravityQuotaWindow extends QuotaWindow {
   pool: AntigravityQuotaPool;
@@ -93,7 +144,7 @@ export interface AntigravityContextSnapshot {
 export type AntigravityQuotaSnapshot =
   | { provider: 'antigravity'; status: 'available'; observedAt: string; windows: AntigravityQuotaWindow[];
     context?: AntigravityContextSnapshot; source?: 'cli' }
-  | { provider: 'antigravity'; status: 'unavailable' | 'unreadable'; disabled?: true };
+  | ({ provider: 'antigravity' } & QuotaReadFailure<'unavailable'>);
 
 export type UsageQuotaSnapshot = CodexQuotaSnapshot | ClaudeQuotaSnapshot | CopilotQuotaSnapshot | AntigravityQuotaSnapshot;
 export type QuotaProviderSnapshot<P extends QuotaProvider> = Extract<UsageQuotaSnapshot, { provider: P }>;
@@ -113,6 +164,21 @@ export interface AccountQuotaCardSnapshot {
   observedAt?: string;
   resetGrants?: UsageResetGrant[];
   hint?: string;
+  code?: string;
+}
+
+export function activeQuotaAccount(accounts: readonly AccountQuotaCardSnapshot[], provider: QuotaProvider) {
+  return accounts.find(card => card.provider === provider && card.isActive && card.status === 'available' &&
+    card.source !== 'cached-inactive' && card.windows.length > 0);
+}
+
+export function localQuotaWindows<W extends QuotaWindow>(windows: readonly W[], active: AccountQuotaCardSnapshot | undefined,
+  now: number): readonly W[] {
+  if (!active) return windows;
+  // An expired saved window cannot cover a fresh local cycle.
+  return windows.filter(window => !active.windows.some(saved => saved.kind === window.kind && saved.pool === window.pool &&
+    saved.durationMinutes === window.durationMinutes &&
+    !(Date.parse(saved.resetsAt ?? '') <= now && Date.parse(window.resetsAt ?? '') > now)));
 }
 
 export type ProfileQuotaCardSnapshot = UsageQuotaSnapshot & {
@@ -127,6 +193,14 @@ export interface QuotaRefreshResult {
   accounts: AccountQuotaCardSnapshot[];
 }
 
+export type QuotaRefreshTarget =
+  | { provider: QuotaProvider; accountId?: never }
+  | { provider: AccountQuotaCardSnapshot['provider']; accountId: string };
+
+export function quotaRefreshKey({ provider, accountId }: QuotaRefreshTarget): string {
+  return accountId === undefined ? provider : `${provider}:${accountId}`;
+}
+
 export interface QuotaSample {
   kind: QuotaWindow['kind'];
   durationMinutes: number;
@@ -139,11 +213,36 @@ export interface QuotaSample {
 export interface QuotaPace {
   elapsedPercent: number;
   burnRatePerHour?: number;
-  forecast?: { kind: 'stable' | 'lasts' } | { kind: 'runs-out'; minutes: number };
+  forecast?: { kind: 'stable' } | { kind: 'lasts' } | { kind: 'runs-out'; minutes: number };
+}
+
+export function quotaPaceDetails(pace: QuotaPace): string {
+  const elapsed = `${Math.round(pace.elapsedPercent)}% of the window elapsed`;
+  if (!pace.forecast) return elapsed;
+  if (pace.forecast.kind === 'stable') return `${elapsed} · Stable at current pace`;
+  const rate = `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(pace.burnRatePerHour ?? 0)}%/hr`;
+  if (pace.forecast.kind === 'lasts') return `${elapsed} · ${rate} · At this pace it lasts until the reset`;
+  const minutes = Math.ceil(pace.forecast.minutes);
+  const time = minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  return `${elapsed} · ${rate} · At this pace it ${minutes === 0 ? 'has run out' : `runs out in ${time}`}`;
 }
 
 const minuteMs = 60_000;
 export const resetJitterMs = 3000;
+
+export function quotaResetTiming(resetsAt: string | null, now: number) {
+  const timestamp = Date.parse(resetsAt ?? '');
+  if (!Number.isFinite(timestamp)) return;
+  const localTime = new Date(timestamp).toLocaleString();
+  const remaining = timestamp - now;
+  if (remaining <= 0) return { due: true, summary: 'Scheduled reset was', localTime };
+  const minutes = Math.floor(remaining / minuteMs);
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const timeLeft = days ? `${days}d ${hours}h` :
+    hours ? `${hours}h ${minutes % 60}m` : minutes ? `${minutes}m` : '<1m';
+  return { due: false, summary: `Resets in ${timeLeft}`, localTime };
+}
 
 export function quotaResetBucket(resetsAt: number): number {
   return Math.floor(resetsAt / minuteMs);

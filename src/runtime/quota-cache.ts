@@ -1,4 +1,4 @@
-import { CodexContextSnapshot, CodexQuotaSnapshot, QuotaWindow } from '../shared/quotas';
+import { CodexContextSnapshot, CodexQuotaSnapshot, quotaReadErrorCode, QuotaWindow } from '../shared/quotas';
 import { readCodexQuotas } from './codex';
 import { codexConversationContext } from './sources/codex-source';
 import { object } from './files';
@@ -29,7 +29,11 @@ export async function sharedCodexQuotas(refresh = false, accountId = defaultQuot
 export function parseCodexSnapshot(raw: unknown): CodexQuotaSnapshot | undefined {
   const value = object(raw);
   if (value?.provider !== 'codex') return;
-  if (value.status === 'no-data' || value.status === 'unreadable' || value.status === 'unavailable' || value.status === 'auth-required') {
+  if (value.status === 'unreadable') {
+    const code = quotaReadErrorCode(value.code);
+    return { provider: 'codex', status: 'unreadable', ...(code && { code }) };
+  }
+  if (value.status === 'no-data' || value.status === 'unavailable' || value.status === 'auth-required') {
     return { provider: 'codex', status: value.status };
   }
   if (value.status !== 'available' || typeof value.observedAt !== 'string' || !Array.isArray(value.windows)) return;
@@ -44,7 +48,7 @@ function parseContext(raw: unknown): CodexContextSnapshot | undefined {
   if (!Array.isArray(value?.conversations)) return;
   const conversations = value.conversations.slice(0, 10).flatMap(entry => {
     const row = object(entry);
-    const reading = row && codexConversationContext(row.sessionId, row.observedAt, row.usedTokens, row.capacityTokens);
+    const reading = row && codexConversationContext(row.sessionId, row.observedAt, row.usedTokens, row.capacityTokens, row);
     return reading ? [reading] : [];
   });
   const active = conversations[0];

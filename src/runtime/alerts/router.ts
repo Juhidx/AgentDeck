@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { AlertCategory, AlertDelivery, AlertRecord, AlertSettings, AutoSwitchEvent, LowQuotaEvent, QuotaResetEvent, RelayJobEvent,
-  alertCategory, lowQuotaThresholds } from '../../shared/alerts';
+  activeAlertSnooze, alertCategory, lowQuotaThresholds } from '../../shared/alerts';
 import { AgentEvent, isPromptEvent, subagentLifecycleEvent } from '../../shared/events';
 import { resetJitterMs, sameQuotaReset } from '../../shared/quotas';
 import { recentEvents } from '../event-store';
@@ -11,7 +11,7 @@ import { editAlerts, LowQuotaCycle, lowQuotaCycleLimit, relayAlertId } from './s
 
 const permissionOverlapMs = 3000;
 
-export async function routeAgentEvent(event: AgentEvent, home = agentDeckHome()): Promise<AlertRecord | undefined> {
+export async function routeAgentEvent(event: AgentEvent, home = agentDeckHome(), now = Date.now()): Promise<AlertRecord | undefined> {
   const category = alertCategory(event.kind);
   if (!category) return;
   const [focused, duration] = await Promise.all([hasFocusedEditor(home),
@@ -26,7 +26,7 @@ export async function routeAgentEvent(event: AgentEvent, home = agentDeckHome())
       return { value: undefined, changed: enrich };
     }
 
-    const delivery = deliveryFor(category, state.settings, focused, duration);
+    const delivery = deliveryFor(category, state.settings, focused, duration, now);
     const alert: AlertRecord = { id: randomUUID(), event, category, delivery };
     state.history.unshift(alert);
     return { value: alert, changed: true };
@@ -59,7 +59,7 @@ export async function routeLowQuotaReadings(readings: readonly LowQuotaReading[]
       const thresholdLeft = fresh.at(-1);
       if (thresholdLeft === undefined) continue;
 
-      delivery ??= suppressed(category, state.settings, focused) ?? 'queued';
+      delivery ??= suppressed(category, state.settings, focused, now) ?? 'queued';
       const id = randomUUID();
       cycles.unshift(...fresh.map(threshold => ({
         scope, resetsAt, thresholdLeft: threshold, alertId: id, ...(profileScope && { profileScope }),
@@ -104,8 +104,8 @@ function adoptProfileCycles(cycles: LowQuotaCycle[], history: AlertRecord[], rea
   return changed;
 }
 
-export async function routeQuotaReset(id: string, event: QuotaResetEvent, home: string): Promise<AlertRecord> {
-  return (await routeOnce(id, event, 'quotaReset', home)).alert;
+export async function routeQuotaReset(id: string, event: QuotaResetEvent, home: string, now = Date.now()): Promise<AlertRecord> {
+  return (await routeOnce(id, event, 'quotaReset', home, now)).alert;
 }
 
 export async function routeAutoSwitch(event: AutoSwitchEvent, home: string): Promise<AlertRecord> {
@@ -119,12 +119,12 @@ export async function routeRelayJob(event: RelayJobEvent, home: string): Promise
 
 async function routeOnce(id: string, event: QuotaResetEvent | AutoSwitchEvent | RelayJobEvent,
   category: 'quotaReset' | 'autoSwitch' | 'relayJob',
-  home: string): Promise<{ alert: AlertRecord; created: boolean }> {
+  home: string, now = Date.now()): Promise<{ alert: AlertRecord; created: boolean }> {
   const focused = await hasFocusedEditor(home);
   return editAlerts<{ alert: AlertRecord; created: boolean }>(home, async state => {
     const previous = state.history.find(record => record.id === id);
     if (previous) return { value: { alert: previous, created: false }, changed: false };
-    const delivery = suppressed(category, state.settings, focused) ?? 'queued';
+    const delivery = suppressed(category, state.settings, focused, now) ?? 'queued';
     const alert: AlertRecord = { id, event, category, delivery };
     state.history.unshift(alert);
     return { value: { alert, created: true }, changed: true };
@@ -149,15 +149,16 @@ function sameAlert(previous: AgentEvent, current: AgentEvent): boolean {
   return false;
 }
 
-function suppressed(category: AlertCategory, settings: AlertSettings, focused: boolean): AlertDelivery | undefined {
-  if (settings.muted) return 'muted';
+function suppressed(category: AlertCategory, settings: AlertSettings, focused: boolean, now: number): AlertDelivery | undefined {
+  if (settings.muted || activeAlertSnooze(settings, now)) return 'muted';
   if (!settings[category]) return 'filtered';
   if (!settings.desktopEnabled) return 'disabled';
   if (settings.suppressWhenEditorFocused && focused) return 'focused';
 }
 
-function deliveryFor(category: AlertCategory, settings: AlertSettings, focused: boolean, duration: number | undefined): AlertDelivery {
-  const reason = suppressed(category, settings, focused);
+function deliveryFor(category: AlertCategory, settings: AlertSettings, focused: boolean, duration: number | undefined,
+  now: number): AlertDelivery {
+  const reason = suppressed(category, settings, focused, now);
   if (reason) return reason;
   if (duration !== undefined && settings.minimumDurationSeconds > 0 && duration < settings.minimumDurationSeconds) return 'short-turn';
   return 'queued';
@@ -181,12 +182,12 @@ function elapsedTurn(event: AgentEvent, events: AgentEvent[]): number | undefine
   }
 }
 
-export async function claimAlert(id: string, home: string): Promise<{ alert: AlertRecord; sound: boolean } | undefined> {
+export async function claimAlert(id: string, home: string, now = Date.now()): Promise<{ alert: AlertRecord; sound: boolean } | undefined> {
   const focused = await hasFocusedEditor(home);
   return editAlerts(home, async state => {
     const alert = state.history.find(record => record.id === id);
     if (alert?.delivery !== 'queued') return { value: undefined, changed: false };
-    const reason = suppressed(alert.category, state.settings, focused);
+    const reason = suppressed(alert.category, state.settings, focused, now);
     alert.delivery = reason ?? 'sending';
     return { value: reason ? undefined : { alert, sound: state.settings.sound }, changed: true };
   });

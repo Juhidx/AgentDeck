@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import type { QuotaPercentMode, QuotaProvider } from '../shared/quotas';
 import type { QuotaRefreshSettings } from './quota-refresh';
 
 type SettingsWorkspace = Pick<typeof vscode.workspace, 'getConfiguration' | 'onDidChangeConfiguration'>;
@@ -8,12 +9,20 @@ export interface ChatTitleSettings {
   maskEmails: boolean;
 }
 
+export interface StatusBarSettings {
+  show: boolean;
+  format: 'descriptive' | 'compact' | 'minimal';
+  percentMode: QuotaPercentMode;
+  contextDisplay: 'auto' | 'antigravity' | 'claudeCode' | 'codex' | 'all' | 'off';
+}
+
 export interface SettingsChange {
   refreshSchedule: boolean;
   quotas: boolean;
   claudeUsage: boolean;
   chatTitles: boolean;
   antigravityData: boolean;
+  quotaDisplay: boolean;
 }
 
 export class ExtensionSettingsService implements vscode.Disposable {
@@ -28,9 +37,12 @@ export class ExtensionSettingsService implements vscode.Disposable {
         claudeUsage,
         refreshSchedule: event.affectsConfiguration('agentDeck.refresh'),
         quotas: claudeUsage || event.affectsConfiguration('agentDeck.copilot.enable') ||
+          event.affectsConfiguration('agentDeck.codex.enable') || event.affectsConfiguration('agentDeck.claudeCode.enable') ||
           event.affectsConfiguration('agentDeck.antigravity') || event.affectsConfiguration('agentDeck.codex.fetchResetGrants'),
-        chatTitles: event.affectsConfiguration('agentDeck.live'),
+        chatTitles: event.affectsConfiguration('agentDeck.live') || event.affectsConfiguration('agentDeck.privacy.maskEmails'),
         antigravityData: event.affectsConfiguration('agentDeck.antigravity.dataDirectory'),
+        quotaDisplay: event.affectsConfiguration('agentDeck.display.percentMode') ||
+          event.affectsConfiguration('agentDeck.statusBar') || event.affectsConfiguration('agentDeck.contextWindow.display'),
       };
       if (Object.values(changes).some(Boolean)) this.changes.fire(changes);
     });
@@ -46,8 +58,42 @@ export class ExtensionSettingsService implements vscode.Disposable {
   }
 
   get chatTitles(): ChatTitleSettings {
-    const config = this.workspace.getConfiguration('agentDeck.live');
-    return { enabled: config.get('showChatTitles', true), maskEmails: config.get('maskChatTitleEmails', true) };
+    const live = this.workspace.getConfiguration('agentDeck.live');
+    const privacy = this.workspace.getConfiguration('agentDeck.privacy');
+    const maskEmails = privacy.inspect<unknown>('maskEmails')?.globalValue;
+    return {
+      enabled: live.get('showChatTitles', true),
+      maskEmails: typeof maskEmails === 'boolean' ? maskEmails : live.get('maskChatTitleEmails', true),
+    };
+  }
+
+  async toggleMaskEmails(): Promise<ChatTitleSettings> {
+    const privacy = this.workspace.getConfiguration('agentDeck.privacy');
+    await privacy.update('maskEmails', !this.chatTitles.maskEmails, vscode.ConfigurationTarget.Global);
+    return this.chatTitles;
+  }
+
+  get percentMode(): QuotaPercentMode {
+    return this.workspace.getConfiguration('agentDeck.display').get<string>('percentMode') === 'left' ? 'left' : 'used';
+  }
+
+  async togglePercentMode(): Promise<QuotaPercentMode> {
+    const mode = this.percentMode === 'used' ? 'left' : 'used';
+    await this.workspace.getConfiguration('agentDeck.display').update('percentMode', mode, vscode.ConfigurationTarget.Global);
+    return mode;
+  }
+
+  get statusBar(): StatusBarSettings {
+    const config = this.workspace.getConfiguration('agentDeck.statusBar');
+    const format = config.get<string>('format');
+    const contextDisplay = this.workspace.getConfiguration('agentDeck.contextWindow').get<string>('display');
+    return {
+      show: config.get('show', true),
+      format: format === 'compact' || format === 'minimal' ? format : 'descriptive',
+      percentMode: this.percentMode,
+      contextDisplay: contextDisplay === 'antigravity' || contextDisplay === 'claudeCode' ||
+        contextDisplay === 'codex' || contextDisplay === 'all' || contextDisplay === 'off' ? contextDisplay : 'auto',
+    };
   }
 
   get copilotEnabled(): boolean {
@@ -63,11 +109,18 @@ export class ExtensionSettingsService implements vscode.Disposable {
   }
 
   get antigravityDataDirectory(): string | undefined {
-    return this.workspace.getConfiguration('agentDeck.antigravity').get('dataDirectory', '').trim() || undefined;
+    const directory = this.workspace.getConfiguration('agentDeck.antigravity').get<unknown>('dataDirectory');
+    return typeof directory === 'string' ? directory.trim() || undefined : undefined;
   }
 
   get codexResetGrantsEnabled(): boolean {
     return this.workspace.getConfiguration('agentDeck.codex').get('fetchResetGrants', false);
+  }
+
+  fileQuotaEnabled(provider: QuotaProvider): boolean {
+    if (provider === 'codex') return this.workspace.getConfiguration('agentDeck.codex').get('enable', true);
+    if (provider === 'claude') return this.workspace.getConfiguration('agentDeck.claudeCode').get('enable', true);
+    return true;
   }
 
   get claudeUsageEnabled(): boolean {

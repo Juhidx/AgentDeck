@@ -1,22 +1,30 @@
 import { randomBytes } from 'node:crypto';
-import { alertPath, readAlerts, updateAlertSettings } from '../runtime/alerts/store';
+import { alertPath, readAlerts, toggleAlertSnooze, updateAlertSettings } from '../runtime/alerts/store';
 import { activityChangeStamp, SessionEventFallback } from '../runtime/event-store';
 import { fileStamp } from '../runtime/files';
 import { dismissSession, readSessions, SupplementalSessionReader, supplementalSessionSources } from '../runtime/live';
 import { agentDeckHome, antigravityTranscriptHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
 import { DurableRelayJobs } from '../runtime/relay/durable-jobs';
+import { RelayHealthCache } from '../runtime/relay/health';
 import { SessionTitleReader, TitleCandidate, supportsTitle, titleKey } from '../runtime/session-titles';
 import { FleetJobReader } from '../runtime/sources/fleet';
-import { AntigravityQuotaSnapshot, ClaudeQuotaSnapshot, CodexQuotaSnapshot } from '../shared/quotas';
+import { activeAlertSnooze, type AlertQuietSettings } from '../shared/alerts';
+import { AntigravityQuotaSnapshot, ClaudeQuotaSnapshot, CodexQuotaSnapshot, type QuotaRefreshResult } from '../shared/quotas';
 import { liveWorkerTree } from '../shared/live-tree';
-import type { RelayProvider } from '../shared/relay';
-import { ActivityMessage, LiveDismissRequest, LiveRow, RelayCancelResult, RelayJobsUpdate, RelayRecoverResult,
-  SidebarTab } from '../shared/rpc';
+import { isRelayProvider, type RelayProvider } from '../shared/relay';
+import { ActivityMessage, LiveDismissRequest, LiveRow, RelayCancelResult, RelayJobsUpdate, RelayHealthUpdate, RelayRecoverResult,
+  RelayRunningCountUpdate, SidebarTab } from '../shared/rpc';
 import { dismissibleAt, LiveSession } from '../shared/sessions';
+import { object } from '../shared/validation';
+import { relayHealthUpdate } from './relay-quota';
 import { errorFeedback } from './ui-feedback';
 
 const systemClock = { now: Date.now, set: setTimeout, clear: clearTimeout };
+
+export interface ActivityStatus extends AlertQuietSettings {
+  activeCount: number;
+}
 
 interface RelayActionTarget {
   actionId: string;
@@ -41,7 +49,12 @@ export class ActivityPanel {
   private timer: NodeJS.Timeout | undefined;
   private eventStamp: string | undefined;
   private alertStamp: string | undefined;
+  private alertRevision = 0;
   private relayStamp: string | undefined;
+  private relayRunningCount: number | undefined;
+  private relayHealthStamp: string | undefined;
+  private checkingRelayHealth = false;
+  private relayQuotas: QuotaRefreshResult | undefined;
   private relayTargets = new Map<string, RelayActionTarget>();
   private readonly pendingRelayCancels = new Set<string>();
   private readonly pendingRelayRecoveries = new Set<string>();
@@ -58,46 +71,76 @@ export class ActivityPanel {
   private contextVersion = 0;
   private readonly contexts = new Map<string, Map<string, number>>();
   private readonly titles = new Map<string, string>();
+  private status: ActivityStatus = { activeCount: 0, muted: false };
+  private statusListener: ((status: ActivityStatus) => void) | undefined;
 
   constructor(
-    private readonly send: (message: ActivityMessage | RelayJobsUpdate) => void,
+    private readonly send: (message: ActivityMessage | RelayJobsUpdate | RelayHealthUpdate | RelayRunningCountUpdate) => void,
     private readonly antigravityRoots = antigravityTranscriptHomes,
     supplemental?: Pick<SupplementalSessionReader, 'read'>,
     private readonly clock = systemClock,
     private readonly fleet = new FleetJobReader(undefined, () => clock.now()),
     private readonly relay = new DurableRelayJobs(),
+    private readonly relayHealth = new RelayHealthCache(),
   ) {
     this.supplemental = supplemental ?? new SupplementalSessionReader(supplementalSessionSources(antigravityRoots, fleet));
     this.titleReader = new SessionTitleReader(true, antigravityRoots);
   }
 
   setVisible(visible: boolean): void {
-    if (this.disposed) return;
+    if (this.disposed || this.watching === visible) return;
     this.watching = visible;
     this.clock.clear(this.timer);
     this.timer = undefined;
     this.relayTargets.clear();
-    if (!visible) this.pendingPoll = false;
+    if (!this.shouldPoll) this.pendingPoll = false;
     if (visible) {
       this.eventStamp = undefined;
       this.lastLiveRows = undefined;
       this.alertStamp = undefined;
       this.relayStamp = undefined;
+      this.relayRunningCount = undefined;
+      this.relayHealthStamp = undefined;
       this.nextSupplementalRead = 0;
-      void this.poll();
     }
+    if (this.shouldPoll) void this.poll();
+  }
+
+  trackStatus(listener: ((status: ActivityStatus) => void) | undefined): void {
+    if (this.disposed || this.statusListener === listener) return;
+    this.statusListener = listener;
+    listener?.(this.status);
+    this.eventStamp = undefined;
+    this.alertStamp = undefined;
+    this.clock.clear(this.timer);
+    this.timer = undefined;
+    if (this.shouldPoll) void this.poll();
+  }
+
+  private get shouldPoll(): boolean {
+    return !this.disposed && (this.watching || this.statusListener !== undefined);
+  }
+
+  private updateStatus(update: Partial<Omit<ActivityStatus, 'snoozedUntil'>> & { snoozedUntil?: string | undefined }): void {
+    const { snoozedUntil, ...status } = { ...this.status, ...update };
+    const next = { ...status, ...(snoozedUntil && { snoozedUntil }) };
+    if (next.activeCount === this.status.activeCount && next.muted === this.status.muted &&
+        next.snoozedUntil === this.status.snoozedUntil) return;
+    this.status = next;
+    this.statusListener?.(next);
   }
 
   selectTab(tab: SidebarTab): void {
     if (this.disposed) return;
     this.showingAlerts = tab === 'alerts';
     const relay = tab === 'relay';
-    if (relay !== this.showingRelay) {
+    const live = tab === 'live';
+    if (relay !== this.showingRelay || live !== this.showingLive) {
       this.relayStamp = undefined;
+      this.relayHealthStamp = undefined;
       this.relayTargets.clear();
     }
     this.showingRelay = relay;
-    const live = tab === 'live';
     if (live !== this.showingLive) {
       this.eventStamp = undefined;
       this.nextSupplementalRead = 0;
@@ -148,18 +191,41 @@ export class ActivityPanel {
     if (this.watching && this.showingLive) void this.poll();
   }
 
-  async saveSettings(update: unknown, reply = this.send): Promise<void> {
+  async patchAlertSettings(update: unknown) {
     if (this.disposed) return;
-    try {
-      const settings = await updateAlertSettings(update, this.home);
-      if (this.disposed) return;
-      void startQuotaResetWatcher(this.home).catch(() => undefined);
-      this.alertStamp = undefined;
-      reply({ type: 'alerts:settingsSaved', settings });
-      await this.poll();
-    } catch (error) {
-      if (!this.disposed) reply(errorFeedback('alerts:settings', 'Could not save alert settings.', error));
+    const settings = await updateAlertSettings(update, this.home);
+    if (!this.disposed) {
+      this.alertSettingsChanged(settings);
+      const patch = object(update);
+      if (patch?.desktopEnabled === true || patch?.quotaReset === true) {
+        void startQuotaResetWatcher(this.home).catch(() => undefined);
+      }
+      void this.poll().catch(() => undefined);
     }
+    return settings;
+  }
+
+  async toggleSnooze(duration?: unknown): Promise<boolean | undefined> {
+    if (this.disposed) return;
+    const settings = await toggleAlertSnooze(duration, this.home, this.clock.now);
+    if (!this.disposed) {
+      this.alertSettingsChanged(settings);
+      await this.poll();
+    }
+    return settings.muted;
+  }
+
+  private alertSettingsChanged(settings: AlertQuietSettings): void {
+    this.alertRevision++;
+    this.alertStamp = undefined;
+    this.publishAlertQuiet(settings);
+  }
+
+  private publishAlertQuiet(settings: AlertQuietSettings): void {
+    const { muted } = settings;
+    const snoozedUntil = activeAlertSnooze(settings, this.clock.now());
+    this.updateStatus({ muted, snoozedUntil });
+    if (this.watching) this.send({ type: 'alerts:quiet', settings: { muted, ...(snoozedUntil && { snoozedUntil }) } });
   }
 
   async dismissRow(request: Omit<LiveDismissRequest, 'type'>): Promise<void> {
@@ -179,7 +245,7 @@ export class ActivityPanel {
   async cancelRelayJob(jobId: string, cancelId: string, reply: (message: RelayCancelResult) => void): Promise<void> {
     if (this.pendingRelayCancels.has(jobId)) return;
     const target = this.relayTargets.get(jobId);
-    if (!this.watching || !this.showingRelay || !target || target.stageId || target.actionId !== cancelId) {
+    if (!this.canShowRelayActions || !target || target.stageId || target.actionId !== cancelId) {
       reply({ type: 'relay:cancelResult', jobId, outcome: 'unavailable' });
       return;
     }
@@ -245,12 +311,36 @@ export class ActivityPanel {
   }
 
   async refreshRelayJobs(): Promise<void> {
-    if (this.showingRelay) await this.poll();
+    if (this.canShowRelayActions) await this.poll();
+  }
+
+  updateRelayQuotas(quotas: QuotaRefreshResult): void {
+    if (this.disposed) return;
+    this.relayQuotas = quotas;
+    this.refreshRelayHealth();
+  }
+
+  private refreshRelayHealth(): void {
+    if (!this.watching || !this.showingRelay || this.checkingRelayHealth) return;
+    this.checkingRelayHealth = true;
+    void this.relayHealth.read().then(adapters => {
+      if (!this.watching || !this.showingRelay) return;
+      const update = relayHealthUpdate(adapters, this.relayQuotas, this.clock.now());
+      const stamp = JSON.stringify(update);
+      if (stamp === this.relayHealthStamp) return;
+      this.relayHealthStamp = stamp;
+      this.send(update);
+    }).catch(() => undefined).finally(() => { this.checkingRelayHealth = false; });
   }
 
   dispose(): void {
-    this.setVisible(false);
     this.disposed = true;
+    this.watching = false;
+    this.statusListener = undefined;
+    this.relayQuotas = undefined;
+    this.clock.clear(this.timer);
+    this.timer = undefined;
+    this.relayTargets.clear();
     this.eventFallback = undefined;
     this.titleGeneration++;
     this.titleReader = undefined;
@@ -264,7 +354,7 @@ export class ActivityPanel {
 
   async relayLogsTarget(jobId: string, logsId: string) {
     const target = this.relayTargets.get(jobId);
-    if (!this.watching || !this.showingRelay || target?.logsId !== logsId) return;
+    if (!this.canShowRelayActions || target?.logsId !== logsId) return;
     const { workspace, provider, startedAt } = target;
     const [current] = await this.fleet.readRelayEntries({ jobId, workspace, provider });
     if (current?.ownedWorkspace === workspace && current.summary.startedAt === startedAt &&
@@ -272,7 +362,7 @@ export class ActivityPanel {
   }
 
   private async poll(): Promise<void> {
-    if (!this.watching) return;
+    if (!this.shouldPoll) return;
     if (this.reading) {
       this.pendingPoll = true;
       return;
@@ -280,25 +370,36 @@ export class ActivityPanel {
     this.reading = true;
     this.clock.clear(this.timer);
     try {
-      if (this.showingRelay) await this.updateRelay();
-      if (this.watching) await this.updateLive();
-      if (this.watching && this.showingAlerts) await this.updateAlerts();
+      if (this.shouldPoll) await this.updateLive();
+      if (this.canShowRelayActions) {
+        if (this.showingRelay) this.refreshRelayHealth();
+        await this.updateRelay();
+      }
+      if (this.shouldPoll) await this.updateAlerts();
     } finally {
       this.reading = false;
       const again = this.pendingPoll;
       this.pendingPoll = false;
-      if (this.watching) {
+      if (this.shouldPoll) {
         if (again) void this.poll();
-        else this.timer = this.clock.set(() => { void this.poll(); }, 1500);
+        else this.timer = this.clock.set(() => { void this.poll(); }, this.watching ? 1500 : 5000);
       }
     }
   }
 
+  private get canShowRelayActions(): boolean {
+    return this.watching && (this.showingRelay || this.showingLive);
+  }
+
   private async updateRelay(): Promise<void> {
-    const entries = await this.fleet.readRelayEntries({ includeLogSizes: true }).catch(() => undefined);
-    if (!this.watching || !this.showingRelay) return;
+    const fullDetails = this.showingRelay;
+    const liveJobIds = new Set([...this.liveRows.values()].map(row => row.relayJobId).filter(Boolean));
+    const entries = fullDetails || liveJobIds.size
+      ? await this.fleet.readRelayEntries({ includeLogSizes: fullDetails }).catch(() => undefined) : [];
+    if (!this.canShowRelayActions || fullDetails !== this.showingRelay) return;
     const targets = new Map<string, RelayActionTarget>();
-    const jobs = entries?.map(({ summary, ownedWorkspace: workspace, cancelWorkspace, recoverWorkspace,
+    const displayedEntries = entries?.filter(({ summary }) => fullDetails || liveJobIds.has(summary.jobId));
+    const jobs = displayedEntries?.map(({ summary, ownedWorkspace: workspace, cancelWorkspace, recoverWorkspace,
       reviewWorkspace, abandonWorkspace, logSizes }) => {
       if (!workspace) return summary;
       const { jobId, provider, startedAt } = summary;
@@ -308,11 +409,11 @@ export class ActivityPanel {
       const logsId = sameJob ? previous.logsId : randomBytes(8).toString('hex');
       const actionId = sameJob && previous.stageId === stageId ? previous.actionId : randomBytes(8).toString('hex');
       const previousRecoverId = sameJob ? previous.recoverId : undefined;
-      const recoverId = recoverWorkspace ? previousRecoverId ?? randomBytes(8).toString('hex') : undefined;
+      const recoverId = fullDetails && recoverWorkspace ? previousRecoverId ?? randomBytes(8).toString('hex') : undefined;
       targets.set(jobId, { actionId, logsId, workspace, provider, startedAt, ...(stageId && { stageId }),
         ...(recoverId && { recoverId }) });
       return { ...summary, logsId, ...(logSizes && { logSizes }),
-        ...(stageId && { reviewId: actionId }), ...(cancelWorkspace && { cancelId: actionId }), ...(recoverId && { recoverId }) };
+        ...(fullDetails && stageId && { reviewId: actionId }), ...(cancelWorkspace && { cancelId: actionId }), ...(recoverId && { recoverId }) };
     });
     this.relayTargets = targets;
     const update: RelayJobsUpdate = jobs
@@ -327,18 +428,20 @@ export class ActivityPanel {
   private async updateLive(): Promise<void> {
     try {
       const next = `${await activityChangeStamp(this.home)}:${this.contextVersion}`;
-      const liveTab = this.showingLive;
+      const liveTab = this.watching && this.showingLive;
       await this.updateSupplemental();
       const showTitles = liveTab && this.titlesEnabled;
       const readTitles = showTitles && this.clock.now() >= this.nextTitleRead;
       if (next === this.eventStamp && !readTitles) return;
       const generation = this.titleGeneration;
       const rows = await readSessions(this.home, this.supplementalRows, this.eventFallback);
-      if (!this.watching) return;
-      if (readTitles && this.showingLive && generation === this.titleGeneration) await this.resolveTitles(rows);
-      if (generation !== this.titleGeneration || liveTab !== this.showingLive) return;
-      if (!this.watching) return;
+      if (!this.shouldPoll) return;
+      const activeCount = rows.filter(row => row.status === 'active' || row.status === 'waiting').length;
+      this.updateStatus({ activeCount });
+      if (readTitles && this.watching && this.showingLive && generation === this.titleGeneration) await this.resolveTitles(rows);
+      if (!this.shouldPoll || generation !== this.titleGeneration || liveTab !== (this.watching && this.showingLive)) return;
       this.eventStamp = next;
+      if (!this.watching) return;
       const liveRows = rows.map(row => {
         const displayTitle = showTitles ? this.titles.get(titleKey(row)) : undefined;
         const contextPercent = this.contexts.get(row.provider)?.get(row.sessionId);
@@ -348,14 +451,12 @@ export class ActivityPanel {
       const signature = JSON.stringify(liveRows);
       if (signature === this.lastLiveRows) return;
       this.liveRows = new Map(liveRows.map(row => [titleKey(row), row]));
-      this.send({ type: 'live:update', rows: liveRows, tree: liveWorkerTree(liveRows) });
+      this.send({ type: 'live:update', rows: liveRows, tree: liveWorkerTree(liveRows), activeCount });
       this.lastLiveRows = signature;
     } catch (error) {
-      if (this.watching) {
-        this.eventStamp = undefined;
-        this.lastLiveRows = undefined;
-        this.send(errorFeedback('live', 'Could not read local events.', error));
-      }
+      this.eventStamp = undefined;
+      this.lastLiveRows = undefined;
+      if (this.watching) this.send(errorFeedback('live', 'Could not read local events.', error));
     }
   }
 
@@ -363,10 +464,23 @@ export class ActivityPanel {
     if (!this.supplemental || this.clock.now() < this.nextSupplementalRead) return;
     const rows = await this.supplemental.read();
     if (this.disposed) return;
-    this.nextSupplementalRead = this.clock.now() + (this.showingLive ? 3000 : 10_000);
+    this.nextSupplementalRead = this.clock.now() + (this.watching && this.showingLive ? 3000 : 10_000);
+    if (this.watching) this.publishRelayRunningCount(rows);
     if (JSON.stringify(this.supplementalRows) === JSON.stringify(rows)) return;
     this.supplementalRows = rows;
     this.eventStamp = undefined;
+  }
+
+  private publishRelayRunningCount(rows: readonly LiveSession[]): void {
+    // Count Fleet's durable rows before Live can merge a worker into its native session.
+    const runningJobs = new Set<string>();
+    for (const row of rows) {
+      if (row.source === 'fleet' && row.origin === 'relay' && row.relayJobId &&
+          row.status === 'active' && isRelayProvider(row.provider)) runningJobs.add(row.relayJobId);
+    }
+    if (runningJobs.size === this.relayRunningCount) return;
+    this.relayRunningCount = runningJobs.size;
+    this.send({ type: 'relay:runningCount', count: runningJobs.size });
   }
 
   private async resolveTitles(rows: LiveSession[]): Promise<void> {
@@ -380,14 +494,24 @@ export class ActivityPanel {
 
   private async updateAlerts(): Promise<void> {
     try {
+      const revision = this.alertRevision;
       const next = await fileStamp(alertPath(this.home)) ?? 'missing';
-      if (next === this.alertStamp) return;
+      if (next === this.alertStamp) {
+        if (this.status.snoozedUntil && !activeAlertSnooze(this.status, this.clock.now())) this.publishAlertQuiet(this.status);
+        return;
+      }
       const snapshot = await readAlerts(this.home);
-      if (!this.watching) return;
+      if (!this.shouldPoll || revision !== this.alertRevision) return;
       this.alertStamp = next;
-      this.send({ type: 'alerts:update', snapshot });
+      this.publishAlertQuiet(snapshot.settings);
+      if (this.watching) {
+        const { desktopEnabled, sound } = snapshot.settings;
+        const latest = snapshot.history[0]?.event;
+        this.send({ type: 'alerts:strip', desktopEnabled, sound, ...(latest && { latest }) });
+        if (this.showingAlerts) this.send({ type: 'alerts:update', snapshot });
+      }
     } catch (error) {
-      if (this.watching) this.send(errorFeedback('alerts', 'Could not read alert history.', error));
+      if (this.watching && this.showingAlerts) this.send(errorFeedback('alerts', 'Could not read alert history.', error));
     }
   }
 }

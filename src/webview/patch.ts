@@ -28,11 +28,12 @@ export function patch(parent: HTMLElement, children: Child[], fallbackFocus?: (i
 
   patchChildren(parent, children.map(child => typeof child === 'string' ? document.createTextNode(child) : child));
 
-  if (focusId && document.activeElement !== active) {
-    const controls = parent.querySelectorAll<HTMLElement>('[data-focus-id]');
-    const control = [...controls].find(candidate => candidate.dataset.focusId === focusId && !candidate.closest('[hidden]'));
-    control?.focus({ preventScroll: true });
-    if (document.activeElement !== control) fallbackFocus?.(focusId)?.focus({ preventScroll: true });
+  if (focusId) {
+    const control = active instanceof HTMLElement && parent.contains(active) ? active :
+      [...parent.querySelectorAll<HTMLElement>('[data-focus-id]')].find(candidate => candidate.dataset.focusId === focusId);
+    const visible = visibleFocusTarget(control);
+    if (visible && document.activeElement !== visible) visible.focus({ preventScroll: true });
+    if (document.activeElement !== visible) visibleFocusTarget(fallbackFocus?.(focusId))?.focus({ preventScroll: true });
   }
   if (keepSelection && selection && parent.contains(anchor) && parent.contains(end) &&
       (selection.anchorNode !== anchor || selection.focusNode !== end ||
@@ -40,6 +41,18 @@ export function patch(parent: HTMLElement, children: Child[], fallbackFocus?: (i
     selection.setBaseAndExtent(anchor, boundedOffset(anchor, anchorOffset), end, boundedOffset(end, endOffset));
   }
   if (scroller && scrollTop !== undefined && scroller.scrollTop !== scrollTop) scroller.scrollTop = scrollTop;
+}
+
+function visibleFocusTarget(control: HTMLElement | null | undefined): HTMLElement | undefined {
+  if (!control) return;
+  let target = control;
+  for (let ancestor = control.parentElement; ancestor; ancestor = ancestor.parentElement) {
+    if (!(ancestor instanceof HTMLDetailsElement) || ancestor.open) continue;
+    const summary = ancestor.querySelector<HTMLElement>(':scope > summary');
+    if (!summary) return;
+    if (!summary.contains(target)) target = summary;
+  }
+  if (!target.closest('[hidden]')) return target;
 }
 
 function boundedOffset(node: Node, offset: number): number {

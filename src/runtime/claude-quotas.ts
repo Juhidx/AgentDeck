@@ -1,11 +1,12 @@
 import { isDeepStrictEqual } from 'node:util';
 import { eventIdentifier } from '../shared/events';
-import { ClaudeContextReading, ClaudeQuotaSnapshot, QuotaWindow } from '../shared/quotas';
+import { ClaudeContextReading, ClaudeQuotaSnapshot, quotaReadErrorCode, QuotaWindow } from '../shared/quotas';
 import { isoFromMillis, isoTimestamp, percentage, timestampMillis } from '../shared/validation';
-import { json, object, writeAtomically } from './files';
+import { errorCode, json, object, writeAtomically } from './files';
 import { CorruptJsonStateError, readJsonState } from './json-state';
 import { LockBusyError, withFileLock } from './locks';
 import { agentDeckHome, claudeHome } from './paths';
+import { contextModelDetails, contextModelLabel } from './private-text';
 import { defaultQuotaAccount, quotaSnapshotPath } from './quota-scope';
 import { QuotaObservations } from './quotas/base';
 
@@ -25,8 +26,11 @@ export function normalizeClaudeStatusline(payload: unknown, now = Date.now()): C
   if (fiveHour) windows.push(fiveHour);
   if (weekly) windows.push(weekly);
   const contextWindow = object(data?.context_window);
+  const model = object(data?.model);
   const context = contextWindow?.used_percentage === null ? null : parseContext({
     usedPercent: contextWindow?.used_percentage, capacityTokens: contextWindow?.context_window_size, sessionId: data?.session_id,
+    usedTokens: currentInputTokens(contextWindow?.current_usage),
+    model: contextModelLabel(model?.display_name) ?? model?.id, reasoningEffort: object(data?.effort)?.level,
   });
   const replaceWindows = windows.length > 0 || (limits !== undefined && Object.keys(limits).length === 0);
   if (!replaceWindows && context === undefined) return;
@@ -56,8 +60,9 @@ export async function readClaudeQuotas(home = agentDeckHome(), profile = claudeH
       if (!(error instanceof CorruptJsonStateError)) throw error;
       return withFileLock(`${path}.lock`, () => readClaudeQuotaFile(path, true), { retries: 3 });
     });
-  } catch {
-    return { provider: 'claude', status: 'unreadable' };
+  } catch (error) {
+    const code = quotaReadErrorCode(errorCode(error));
+    return { provider: 'claude', status: 'unreadable', ...(code && { code }) };
   }
 }
 
@@ -81,7 +86,11 @@ function parseQuotaReading(value: unknown): ClaudeQuotaSnapshot | undefined {
     };
     return [parsed];
   });
-  const context = parseContext(data.context);
+  const parsedContext = parseContext(data.context);
+  const context = parsedContext && {
+    ...parsedContext,
+    observedAt: isoTimestamp(object(data.context)?.observedAt) ?? data.observedAt,
+  };
   if (windows.length === 0 && !context) return { provider: 'claude', status: 'no-data' };
   return { provider: 'claude', status: 'available', observedAt: data.observedAt, windows, ...(context && { context }) };
 }
@@ -89,8 +98,21 @@ function parseQuotaReading(value: unknown): ClaudeQuotaSnapshot | undefined {
 function parseContext(input: unknown): ClaudeContextReading | undefined {
   const value = object(input);
   const usedPercent = value?.usedPercent;
+  if (!percentage(usedPercent)) return;
   const sessionId = eventIdentifier(value?.sessionId);
-  if (percentage(usedPercent)) return { usedPercent, capacityTokens: capacity(value?.capacityTokens), ...(sessionId && { sessionId }) };
+  const usedTokens = capacity(value?.usedTokens);
+  return {
+    usedPercent, capacityTokens: capacity(value?.capacityTokens), ...(sessionId && { sessionId }),
+    ...(usedTokens !== null && { usedTokens }), ...contextModelDetails(value?.model, value?.reasoningEffort),
+  };
+}
+
+function currentInputTokens(input: unknown): number | undefined {
+  const usage = object(input);
+  const components = [usage?.input_tokens, usage?.cache_creation_input_tokens, usage?.cache_read_input_tokens];
+  if (!components.every((value): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)) return;
+  const total = components.reduce((sum, value) => sum + value, 0);
+  if (total > 0 && Number.isSafeInteger(total)) return total;
 }
 
 export async function saveClaudeQuotas(reading: ClaudeStatuslineReading, home = agentDeckHome(), profile = claudeHome(), accountId = defaultQuotaAccount): Promise<boolean> {
@@ -100,12 +122,17 @@ export async function saveClaudeQuotas(reading: ClaudeStatuslineReading, home = 
       const previous = await readClaudeQuotaFile(path, true);
       if (previous.status === 'available' && previous.observedAt > reading.observedAt) return false;
       const windows = reading.replaceWindows ? reading.windows : previous.status === 'available' ? previous.windows : [];
-      const context = reading.context === null ? undefined : (reading.context ?? (previous.status === 'available' ? previous.context : undefined));
+      const previousContext = previous.status === 'available' ? previous.context : undefined;
+      const context = reading.context === null ? undefined : reading.context ?? previousContext;
       if (previous.status === 'no-data' && !windows.length && !context) return false;
-      if (previous.status === 'available' && isDeepStrictEqual([windows, context], [previous.windows, previous.context]) &&
+      const comparableContext = context && { ...context, observedAt: previousContext?.observedAt };
+      if (previous.status === 'available' && isDeepStrictEqual([windows, comparableContext], [previous.windows, previousContext]) &&
           Date.parse(reading.observedAt) - Date.parse(previous.observedAt) < 30_000) return false;
+      // Quota-only updates can advance the snapshot clock without touching context.
+      const observedContext = reading.context ? { ...reading.context, observedAt: reading.observedAt } : context;
       const snapshot: ClaudeReading = {
-        provider: 'claude', status: 'available', observedAt: reading.observedAt, windows, ...(context && { context }),
+        provider: 'claude', status: 'available', observedAt: reading.observedAt, windows,
+        ...(observedContext && { context: observedContext }),
       };
       await writeAtomically(path, json(snapshot));
       if (reading.windows.length) {

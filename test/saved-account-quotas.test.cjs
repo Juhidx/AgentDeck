@@ -12,10 +12,40 @@ const { readQuotaResets } = require('../dist/runtime/quota-resets');
 const { AccountVaultRegistry } = require('../dist/runtime/accounts/registry');
 const { hash } = require('../dist/runtime/files');
 const { CodexQuotaCollector } = require('../dist/runtime/quotas/codex-grants');
-const { createQuotaCollectorRegistry } = require('../dist/runtime/quotas/registry');
+const { QuotaCollectorRegistry, createQuotaCollectorRegistry } = require('../dist/runtime/quotas/registry');
+const { SavedAccountQuotas } = require('../dist/runtime/quotas/saved-accounts');
 
 const cli = join(__dirname, '../dist/runtime/cli.js');
 const hour = 3600_000;
+
+test('disabling a quota provider skips local and saved-account collection and discards an in-flight result', async t => {
+  let enabled = false;
+  const disabled = { provider: 'codex', status: 'unavailable', disabled: true };
+  const available = { provider: 'codex', status: 'available', windows: [] };
+  const profile = t.mock.fn(async () => ({ snapshot: available, history: [] }));
+  const onProvider = t.mock.fn(async () => {});
+  const onProfile = t.mock.fn();
+  let resolveAccounts;
+  const accounts = new Promise(resolve => { resolveAccounts = resolve; });
+  const refreshSet = t.mock.fn(async () => ({ active: Promise.resolve(undefined), accounts }));
+  const registry = new QuotaCollectorRegistry({ codex: { collectWithHistory: profile } }, undefined, { codex: { refreshSet } },
+    () => enabled);
+
+  const first = await registry.collectWithSavedAccounts(true, onProfile, onProvider);
+  assert.deepEqual(first, { profiles: { codex: disabled }, accounts: [] });
+  assert.equal(profile.mock.callCount(), 0);
+  assert.equal(refreshSet.mock.callCount(), 0);
+  assert.equal(registry.savedAccounts('codex'), undefined);
+
+  enabled = true;
+  const afterDisable = await registry.collectWithSavedAccounts(true, snapshot => {
+    if (snapshot !== available) return;
+    enabled = false;
+    resolveAccounts([{ provider: 'codex', accountId: 'fixture' }]);
+  }, onProvider);
+  assert.deepEqual(afterDisable, first);
+  assert.deepEqual(onProvider.mock.calls.map(call => call.arguments), [[disabled, []], [disabled, []]]);
+});
 
 test('saved quota history follows the configured profile, runtime home, and clock', async t => {
   const root = await tempDirectory(t, 'AgentDeck quota scope ');
@@ -42,6 +72,37 @@ test('saved quota history follows the configured profile, runtime home, and cloc
   assert.equal((await registry.readAccountHistory(card))[0]?.usedPercent, 42);
   assert.equal((await readdir(join(home, 'quotas', 'history'))).length, 1);
   await assert.rejects(readdir(ambient), { code: 'ENOENT' });
+});
+
+test('saved quota refresh preserves recognized read codes and clears them after a retry', async t => {
+  const home = await tempDirectory(t, 'AgentDeck saved quota read failure ');
+  const accountId = 'fixture-account';
+  const accounts = [{ accountId, label: 'Fixture', isActive: false }];
+  const vault = {
+    list: async () => ({ accounts }),
+    readQuotaCredential: async () => { throw Object.assign(new Error('Cannot read private/workspace'), { code: 'EBUSY' }); },
+  };
+  const reader = {
+    provider: 'claude',
+    collectionOptions: { home },
+    historyProfile: () => join(home, 'claude'),
+    readSaved: async (_accountId, credential) => {
+      await credential();
+      return { snapshot: { provider: 'claude', status: 'auth-required' }, source: 'oauth-api' };
+    },
+  };
+  const quotas = new SavedAccountQuotas(vault, reader);
+  const [unreadable] = await quotas.collectAll(true);
+  assert.equal(unreadable.status, 'unreadable');
+  assert.deepEqual(unreadable.windows, []);
+  assert.equal(unreadable.code, 'EBUSY');
+  assert.equal(unreadable.hint, undefined);
+  assert.doesNotMatch(JSON.stringify(unreadable), /private\/workspace/);
+
+  t.mock.method(vault, 'readQuotaCredential', async () => undefined);
+  const afterRetry = await quotas.collect(accountId, true);
+  assert.equal(afterRetry.status, 'auth-required');
+  assert.equal(afterRetry.code, undefined);
 });
 
 async function fixture(t) {
