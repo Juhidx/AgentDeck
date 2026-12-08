@@ -31,6 +31,7 @@ const quotaReading = element('quota-reading', HTMLElement);
 const claudeReading = element('claude-quota-reading', HTMLElement);
 const codexQuota = element('codex-quota', HTMLElement);
 const claudeQuota = element('claude-quota', HTMLElement);
+const openAccounts = element('open-accounts', HTMLButtonElement);
 const codexOptIn = element('codex-opt-in', HTMLElement);
 const claudeOptIn = element('claude-opt-in', HTMLElement);
 element('codex-grant-settings', HTMLButtonElement).addEventListener('click', () => {
@@ -231,8 +232,8 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
     }
     case 'quotas:optIns':
       quotaOptIns = message;
-      codexOptIn.hidden = message.codexResetGrants;
-      claudeOptIn.hidden = message.claudeUsageLimits;
+      setQuotaSectionHidden(codexOptIn, message.codexResetGrants);
+      setQuotaSectionHidden(claudeOptIn, message.claudeUsageLimits);
       renderSavedQuotas(savedQuotaCards);
       break;
     case 'quotas:display': {
@@ -616,8 +617,14 @@ function quotaReadFeedback(snapshot: { status: DashboardQuota['status']; code?: 
   return code ? feedbackText({ message, code }) : message;
 }
 
+function setQuotaSectionHidden(section: HTMLElement, hidden: boolean): void {
+  if (hidden && section.contains(document.activeElement)) openAccounts.focus();
+  section.hidden = hidden;
+}
+
 function renderCopilotQuota(snapshot: QuotaFor<'copilot'>) {
-  copilotQuota.hidden = snapshot.status !== 'available' && snapshot.disabled === true;
+  setQuotaSectionHidden(copilotQuota, snapshot.status !== 'available' && snapshot.disabled === true);
+  if (copilotQuota.hidden) return;
   if (snapshot.status === 'auth-required') {
     const message = document.createElement('p');
     message.textContent = 'Connect GitHub to see Copilot usage.';
@@ -652,9 +659,10 @@ function renderCopilotQuota(snapshot: QuotaFor<'copilot'>) {
 }
 
 function renderAntigravityQuota(snapshot: QuotaFor<'antigravity'>) {
-  antigravityQuota.hidden = snapshot.status !== 'available' && snapshot.disabled === true;
+  setQuotaSectionHidden(antigravityQuota, snapshot.status !== 'available' && snapshot.disabled === true);
+  if (antigravityQuota.hidden) return;
   const { windows, showUnavailableLimits } = localProfileView(snapshot);
-  if (antigravityQuota.hidden || antigravityReading.hidden) return;
+  if (antigravityReading.hidden) return;
   if (snapshot.status !== 'available') {
     const message = snapshot.status === 'unreadable' ? 'Could not read Antigravity quota data.' : 'Quota usage is unavailable from the local Antigravity hub.';
     patch(antigravityReading, [quotaReadFeedback(snapshot, message), ' ',
@@ -677,10 +685,8 @@ function renderAntigravityQuota(snapshot: QuotaFor<'antigravity'>) {
 }
 
 function renderQuotaSnapshot(snapshot: QuotaFor<'codex' | 'claude'>, section: HTMLElement) {
-  const disabled = snapshot.status !== 'available' && snapshot.disabled === true;
-  if (disabled && section.contains(document.activeElement)) element('open-accounts', HTMLButtonElement).focus();
-  section.hidden = disabled;
-  if (disabled) return;
+  setQuotaSectionHidden(section, snapshot.status !== 'available' && snapshot.disabled === true);
+  if (section.hidden) return;
   const { profile: container, windows, grants, showUnavailableLimits } = localProfileView(snapshot);
   if (container.hidden) return;
   if (snapshot.status !== 'available') {

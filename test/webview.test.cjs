@@ -227,6 +227,31 @@ test('quota opt-ins hide cached grants immediately and unreadable cards offer re
   assert.doesNotMatch(saved.textContent, /EBUSY|PRIVATE_TOKEN/);
 });
 
+test('Quotas moves keyboard focus before hiding a provider or opt-in control', async t => {
+  const { document, send } = await sidebar(t);
+  const accounts = document.getElementById('open-accounts');
+  for (const [provider, buttonId] of [['copilot', 'copilot:sign-in'], ['antigravity', 'ui:showDiagnostics:antigravity']]) {
+    send({ type: 'quotas:profile', snapshot: { provider, status: provider === 'copilot' ? 'auth-required' : 'unavailable' } });
+    const section = document.getElementById(`${provider}-quota`);
+    const control = section.querySelector(`[data-focus-id="${buttonId}"]`);
+    control.focus();
+    assert.equal(document.activeElement, control);
+    send({ type: 'quotas:profile', snapshot: { provider, status: 'unavailable', disabled: true } });
+    assert.equal(section.hidden, true);
+    assert.equal(document.activeElement, accounts);
+  }
+
+  for (const [provider, buttonId] of [['codex', 'codex-grant-settings'], ['claude', 'claude-usage-settings']]) {
+    send({ type: 'quotas:optIns', codexResetGrants: false, claudeUsageLimits: false });
+    const control = document.getElementById(buttonId);
+    control.focus();
+    assert.equal(document.activeElement, control);
+    send({ type: 'quotas:optIns', codexResetGrants: provider === 'codex', claudeUsageLimits: provider === 'claude' });
+    assert.equal(control.parentElement.hidden, true);
+    assert.equal(document.activeElement, accounts);
+  }
+});
+
 test('hook cards distinguish registration health from observed sessions and open setup', async t => {
   const { click, document, requests, send } = await sidebar(t);
   const cursor = document.getElementById('cursor-activity');
