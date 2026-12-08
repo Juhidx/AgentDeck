@@ -1,11 +1,10 @@
 import * as vscode from 'vscode';
 import { activeAlertSnooze } from '../shared/alerts';
 import { PROVIDER_CATALOG } from '../shared/providers';
-import { displayedQuotaPercent, quotaPaceDetails, quotaPoolName, quotaSeriesKey, quotaWarning, quotaWindowName,
-  resetWindow, summarizeQuotaWindows, type AccountQuotaCardSnapshot, type QuotaPercentMode, type QuotaRefreshResult,
-  type QuotaWindow, type UsageQuotaSnapshot } from '../shared/quotas';
+import { displayedQuotaPercent, quotaPaceDetails, quotaSeriesKey, summarizeQuotaWindows, type AccountQuotaCardSnapshot,
+  type QuotaPercentMode, type QuotaRefreshResult, type UsageQuotaSnapshot } from '../shared/quotas';
 import type { ActivityStatus } from './activity';
-import { projectQuotaPace, type QuotaHistories } from './quota-presentation';
+import { activeQuotaAccount, describeQuotaWindow, projectQuotaPace, type QuotaHistories } from './quota-presentation';
 import type { StatusBarSettings } from './settings';
 
 type StatusItem = Pick<vscode.StatusBarItem, 'name' | 'text' | 'command' | 'tooltip' | 'show' | 'hide' | 'dispose'>;
@@ -66,8 +65,7 @@ export class StatusBarController implements vscode.Disposable {
     const accounts = this.result?.accounts ?? [];
     for (const snapshot of Object.values(this.result?.profiles ?? {})) {
       const { shortName, monogram } = PROVIDER_CATALOG[snapshot.provider];
-      const active = accounts.find(card => card.provider === snapshot.provider && card.isActive &&
-        card.status === 'available' && card.source !== 'cached-inactive' && card.windows.length > 0);
+      const active = activeQuotaAccount(accounts, snapshot.provider);
       const windows = active?.windows ?? (snapshot.status === 'available' ? snapshot.windows : []);
       if (windows.length) {
         const summary = summarizeQuotaWindows(windows, now);
@@ -116,7 +114,7 @@ export class StatusBarController implements vscode.Disposable {
     tooltip.appendMarkdown('**').appendText(label.replace(/\s+/g, ' ')).appendMarkdown('**');
     tooltip.appendText(`${cached && observedAt ? ' · Cached' : ''}${received}`).appendMarkdown('\n\n');
     for (const window of windows) {
-      tooltip.appendMarkdown('- ').appendText(describeWindow(window, now, this.settings.percentMode)).appendMarkdown('\n');
+      tooltip.appendMarkdown('- ').appendText(describeQuotaWindow(window, now, this.settings.percentMode)).appendMarkdown('\n');
       const forecast = pace[quotaSeriesKey(window)];
       if (forecast?.forecast) tooltip.appendMarkdown('  - ').appendText(quotaPaceDetails(forecast)).appendMarkdown('\n');
     }
@@ -176,20 +174,4 @@ function contextReadings(snapshot: UsageQuotaSnapshot): ContextReading[] {
   const observedAt = Date.parse(context.observedAt ?? snapshot.observedAt);
   if (context.usedPercent === null || !Number.isFinite(context.usedPercent) || !Number.isFinite(observedAt)) return [];
   return [{ provider: snapshot.provider, usedPercent: context.usedPercent, observedAt }];
-}
-
-function describeWindow(window: QuotaWindow, now: number, mode: QuotaPercentMode): string {
-  const period = resetWindow(window.durationMinutes);
-  const limit = period ? quotaWindowName(period) : window.kind === 'primary' ? 'Primary limit' : 'Secondary limit';
-  const name = window.pool ? `${quotaPoolName(window.pool)} · ${limit}` : limit;
-  const reset = Date.parse(window.resetsAt ?? '');
-  if (reset <= now) return `${name} · Reset due`;
-  const used = Math.round(window.usedPercent);
-  const filled = Math.min(10, Math.max(0, Math.round(used / 10)));
-  const bar = '#'.repeat(filled) + '-'.repeat(10 - filled);
-  const warning = quotaWarning(window.usedPercent);
-  const resetLabel = Number.isFinite(reset) ? ` · Resets ${new Date(reset).toLocaleString()}` : '';
-  const alternate = mode === 'used' ? 'left' : 'used';
-  const usage = `${displayedQuotaPercent(window.usedPercent, mode)}% ${mode} (${displayedQuotaPercent(window.usedPercent, alternate)}% ${alternate})`;
-  return `${name} · [${bar}] ${usage}${warning ? ` · ${warning}` : ''}${resetLabel}`;
 }

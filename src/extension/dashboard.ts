@@ -7,7 +7,7 @@ import { AccountPanelMessage, AccountPanelRequest, ContextTitleProvider, Dashboa
   isSidebarRequestId, parseWebviewMessage, SavedQuotasUpdate, type WebviewToExtension } from '../shared/rpc';
 import { object } from '../shared/validation';
 import { ActivityPanel, type ActivityStatus } from './activity';
-import { projectQuotaPace } from './quota-presentation';
+import { projectQuotaPace, quotaSummaryText } from './quota-presentation';
 import { RelayLogs } from './relay-logs';
 import { RelayReview } from './relay-review';
 import type { ChatTitleSettings, ExtensionSettingsService } from './settings';
@@ -181,6 +181,19 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
         void Promise.resolve(vscode.commands.executeCommand('agentDeck.showDiagnostics')).catch(error =>
           this.post(errorFeedback('diagnostics', 'Could not open AgentDeck diagnostics.', error), view));
         break;
+      case 'ui:copySummary':
+        void this.copySummary(view);
+        break;
+    }
+  }
+
+  private async copySummary(view: vscode.WebviewView): Promise<void> {
+    try {
+      const summary = quotaSummaryText(this.quotas, this.savedQuotas?.cards ?? [], this.percentMode);
+      await vscode.env.clipboard.writeText(summary);
+      this.post({ type: 'ui:feedback', scope: 'summary', level: 'info', message: 'Quota summary copied.' }, view);
+    } catch (error) {
+      this.post(errorFeedback('summary', 'Could not copy the quota summary.', error), view);
     }
   }
 
@@ -473,9 +486,12 @@ function dashboardHtml(source: string, script: string, style: string): string {
       <ul id="relay-jobs" class="session-list"></ul>
     </section>
   </main>
-  <footer class="dashboard-actions">
+  <footer class="dashboard-actions dashboard-footer">
+    <time id="quota-updated" class="muted" hidden></time>
+    <button id="copy-summary" class="dashboard-button" type="button">Copy summary</button>
     <button id="open-diagnostics" class="dashboard-button" type="button">Diagnostics</button>
-    <span id="diagnostics-feedback" class="muted feedback" role="status"></span>
+    <p id="summary-feedback" class="muted feedback" role="status"></p>
+    <p id="diagnostics-feedback" class="muted feedback" role="status"></p>
   </footer>
   </div>
   <section class="alert-strip" aria-label="Alert status">

@@ -1,8 +1,68 @@
-import { calculateQuotaPace, quotaSeriesKey, type AccountQuotaCardSnapshot, type QuotaPace,
-  type QuotaSample, type QuotaWindow, type UsageQuotaSnapshot } from '../shared/quotas';
+import { safeAccountLabel } from '../runtime/private-text';
+import { PROVIDER_CATALOG } from '../shared/providers';
+import { calculateQuotaPace, displayedQuotaPercent, quotaPoolName, quotaSeriesKey, quotaWarning, quotaWindowName, resetWindow,
+  type AccountQuotaCardSnapshot, type QuotaPace, type QuotaPercentMode, type QuotaProvider, type QuotaSample, type QuotaWindow,
+  type UsageQuotaSnapshot } from '../shared/quotas';
 
 export type QuotaReading = UsageQuotaSnapshot | AccountQuotaCardSnapshot;
 export type QuotaHistories = ReadonlyMap<QuotaReading, readonly QuotaSample[]>;
+
+export function activeQuotaAccount(accounts: readonly AccountQuotaCardSnapshot[], provider: QuotaProvider) {
+  return accounts.find(card => card.provider === provider && card.isActive && card.status === 'available' &&
+    card.source !== 'cached-inactive' && card.windows.length > 0);
+}
+
+export function quotaSummaryText(
+  profiles: ReadonlyMap<QuotaProvider, UsageQuotaSnapshot>,
+  accounts: readonly AccountQuotaCardSnapshot[],
+  mode: QuotaPercentMode,
+  now = Date.now(),
+): string {
+  const sections: string[] = [];
+  for (const { id, name, quotas } of Object.values(PROVIDER_CATALOG)) {
+    if (!quotas) continue;
+    const saved = accounts.filter(account => account.provider === id);
+    const profile = profiles.get(id);
+    if (profile?.status === 'available' && !activeQuotaAccount(saved, id)) {
+      const label = saved.length ? `${name} (local profile)` : name;
+      const resetDate = profile.provider === 'copilot' ? profile.premium.resetDate : undefined;
+      const lines = describeReading(label, profile.windows, profile.observedAt, now, mode);
+      if (resetDate) lines.push(`  Reset date ${resetDate}`);
+      sections.push(lines.join('\n'));
+    }
+    for (const account of saved) {
+      const accountName = safeAccountLabel(account.accountLabel) ?? 'Saved account';
+      const flags = [account.isActive && 'active', account.source === 'cached-inactive' && 'cached'].filter(Boolean);
+      const label = `${name} — ${accountName}${flags.length ? ` (${flags.join(', ')})` : ''}`;
+      sections.push(describeReading(label, account.windows, account.observedAt, now, mode).join('\n'));
+    }
+  }
+  return ['AgentDeck quota summary', ...(sections.length ? sections : ['No quota readings available.'])].join('\n\n');
+}
+
+function describeReading(label: string, windows: readonly QuotaWindow[], observedAt: string | undefined,
+  now: number, mode: QuotaPercentMode): string[] {
+  const observed = Date.parse(observedAt ?? '');
+  const heading = Number.isFinite(observed) ? `${label} · Last received ${new Date(observed).toLocaleString()}` : label;
+  const lines = windows.length ? windows.map(window => describeQuotaWindow(window, now, mode)) : ['Quota unavailable'];
+  return [heading, ...lines.map(line => `  ${line}`)];
+}
+
+export function describeQuotaWindow(window: QuotaWindow, now: number, mode: QuotaPercentMode): string {
+  const period = resetWindow(window.durationMinutes);
+  const limit = period ? quotaWindowName(period) : window.kind === 'primary' ? 'Primary limit' : 'Secondary limit';
+  const name = window.pool ? `${quotaPoolName(window.pool)} · ${limit}` : limit;
+  const reset = Date.parse(window.resetsAt ?? '');
+  if (reset <= now) return `${name} · Reset due`;
+  const used = Math.round(window.usedPercent);
+  const filled = Math.min(10, Math.max(0, Math.round(used / 10)));
+  const bar = '#'.repeat(filled) + '-'.repeat(10 - filled);
+  const warning = quotaWarning(window.usedPercent);
+  const resetLabel = Number.isFinite(reset) ? ` · Resets ${new Date(reset).toLocaleString()}` : '';
+  const alternate = mode === 'used' ? 'left' : 'used';
+  const usage = `${displayedQuotaPercent(window.usedPercent, mode)}% ${mode} (${displayedQuotaPercent(window.usedPercent, alternate)}% ${alternate})`;
+  return `${name} · [${bar}] ${usage}${warning ? ` · ${warning}` : ''}${resetLabel}`;
+}
 
 export function projectQuotaPace(
   reading: QuotaReading,

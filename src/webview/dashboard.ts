@@ -50,6 +50,15 @@ element('open-settings', HTMLButtonElement).addEventListener('click', () => {
   postMessage({ type: 'ui:openSettings' });
 });
 const diagnosticsFeedback = element('diagnostics-feedback', HTMLElement);
+const quotaUpdated = element('quota-updated', HTMLTimeElement);
+const copySummary = element('copy-summary', HTMLButtonElement);
+const summaryFeedback = element('summary-feedback', HTMLElement);
+copySummary.addEventListener('click', () => {
+  if (copySummary.hasAttribute('aria-busy')) return;
+  summaryFeedback.textContent = '';
+  copySummary.setAttribute('aria-busy', 'true');
+  postMessage({ type: 'ui:copySummary' });
+});
 element('open-diagnostics', HTMLButtonElement).addEventListener('click', () => {
   diagnosticsFeedback.textContent = '';
   postMessage({ type: 'ui:showDiagnostics' });
@@ -193,6 +202,9 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
       accountPanel.refreshFinished(refresh.disabled);
       refresh.disabled = false;
       refreshFeedback.textContent = '';
+      quotaUpdated.dateTime = message.updatedAt;
+      quotaUpdated.textContent = `Updated ${new Date(message.updatedAt).toLocaleString()}`;
+      quotaUpdated.hidden = false;
       break;
     case 'quotas:contextTitles':
       updateContextTitles(message.provider, message.titles);
@@ -234,6 +246,10 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
       break;
     case 'ui:feedback':
       switch (message.scope) {
+        case 'summary':
+          copySummary.removeAttribute('aria-busy');
+          summaryFeedback.textContent = feedbackText(message);
+          break;
         case 'privacy':
           maskEmails.removeAttribute('aria-busy');
           privacyFeedback.textContent = feedbackText(message);

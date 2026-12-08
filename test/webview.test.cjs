@@ -28,7 +28,7 @@ async function sidebar(t, initialState) {
     setState: next => { state = structuredClone(next); },
   }) };
   for (const name of ['AbortController', 'Element', 'HTMLElement', 'HTMLButtonElement', 'HTMLDetailsElement', 'HTMLFieldSetElement',
-    'HTMLFormElement', 'HTMLInputElement', 'HTMLSelectElement', 'MessageEvent', 'Option', 'Text']) globals[name] = window[name];
+    'HTMLFormElement', 'HTMLInputElement', 'HTMLSelectElement', 'HTMLTimeElement', 'MessageEvent', 'Option', 'Text']) globals[name] = window[name];
   const previous = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   t.after(() => {
     window.close();
@@ -253,6 +253,23 @@ test('RPC error replies unblock refresh, alert and account actions without losin
   const { document, requests, send, click, change } = await sidebar(t);
   const refresh = document.getElementById('refresh');
   const feedback = document.getElementById('refresh-feedback');
+  const timestamp = document.getElementById('quota-updated');
+  assert.equal(timestamp.hidden, true);
+  send({ type: 'quotas:update', updatedAt: observedAt, cards: [] });
+  assert.equal(timestamp.hidden, false);
+  assert.equal(timestamp.dateTime, observedAt);
+  const copySummary = document.getElementById('copy-summary');
+  const summaryFeedback = document.getElementById('summary-feedback');
+  click('copy-summary');
+  assert.deepEqual(requests.at(-1), { type: 'ui:copySummary' });
+  assert.equal(copySummary.getAttribute('aria-busy'), 'true');
+  send({ type: 'ui:feedback', scope: 'summary', level: 'error', message: 'Fixture clipboard failure' });
+  assert.equal(copySummary.hasAttribute('aria-busy'), false);
+  assert.equal(summaryFeedback.textContent, 'Fixture clipboard failure');
+  click('copy-summary');
+  send({ type: 'ui:feedback', scope: 'summary', level: 'info', message: 'Quota summary copied.' });
+  assert.equal(summaryFeedback.textContent, 'Quota summary copied.');
+  assert.equal(copySummary.hasAttribute('aria-busy'), false);
   click('tab-live');
   const maskEmails = document.getElementById('mask-emails');
   assert.equal(maskEmails.disabled, true);

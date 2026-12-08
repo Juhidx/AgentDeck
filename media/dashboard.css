@@ -100,11 +100,14 @@ header, .quota-label {
   align-items: center;
 }
 
-.dashboard-toolbar .feedback {
+.dashboard-toolbar .feedback, .dashboard-footer .feedback {
   flex-basis: 100%;
   margin: 0;
   overflow-wrap: anywhere;
 }
+
+.dashboard-footer { flex-wrap: wrap; }
+.dashboard-footer time { margin: 0 auto 0 0; }
 
 #mask-emails[aria-pressed="true"] {
   background: var(--vscode-inputOption-activeBackground, var(--vscode-button-secondaryBackground));

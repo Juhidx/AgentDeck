@@ -451,6 +451,50 @@ test('dashboard publishes cached quota after ready, routes settings, and release
     message: 'Quota refresh failed. Try again.', code: 'EACCES' });
 });
 
+test('sidebar copies cached quotas with independent saved accounts and reports clipboard failures', async t => {
+  const writeText = t.mock.fn(async () => {});
+  const { Dashboard } = loadExtensionModule(t, 'dashboard', { env: { clipboard: { writeText } } });
+  const dashboard = new Dashboard('https://fixture.invalid/extension', () => [], {
+    chatTitles: { enabled: true, maskEmails: true },
+  });
+  t.after(() => dashboard.dispose());
+  const fixture = webviewFixture();
+  dashboard.resolveWebviewView(fixture.view);
+  fixture.receive({ type: 'ui:copySummary' });
+  assert.equal(writeText.mock.callCount(), 0);
+  fixture.receive({ type: 'ready' });
+  const now = Date.now();
+  const observedAt = new Date(now).toISOString();
+  const window = { kind: 'primary', durationMinutes: 300, usedPercent: 70, resetsAt: new Date(now + 3_600_000).toISOString() };
+  const saved = { provider: 'codex', accountId: 'private-id', accountLabel: 'Work employer@example.test',
+    isActive: true, status: 'available', source: 'oauth-api', windows: [window], observedAt };
+  dashboard.update({ provider: 'codex', status: 'available', windows: [window], observedAt });
+  dashboard.update({ provider: 'copilot', status: 'available', windows: [window], observedAt,
+    premium: { used: 70, limit: 100, unit: 'requests', resetDate: '2027-01-01' } });
+  dashboard.updateSavedAccounts([
+    { card: saved, history: [] },
+    { card: { ...saved, accountId: 'personal', accountLabel: 'Personal', isActive: false, source: 'cached-inactive',
+      windows: [{ ...window, kind: 'secondary', durationMinutes: 10_080, resetsAt: new Date(now - 3_600_000).toISOString() }] }, history: [] },
+    { card: { ...saved, accountId: 'no-data', accountLabel: 'Spare', isActive: false, status: 'unavailable', windows: [] }, history: [] },
+  ]);
+  dashboard.updatePercentMode('left');
+  fixture.receive({ type: 'ui:copySummary' });
+  await eventually(() => fixture.messages.at(-1)?.scope === 'summary');
+  assert.equal(fixture.messages.at(-1).message, 'Quota summary copied.');
+  const summary = writeText.mock.calls[0].arguments[0];
+  assert.match(summary, /AgentDeck quota summary/);
+  assert.match(summary, /Codex — Work \[email\] \(active\).*\n {2}5-hour.*30% left \(70% used\).*Resets/);
+  assert.match(summary, /Codex — Personal \(cached\).*\n {2}Weekly · Reset due/);
+  assert.match(summary, /Codex — Spare.*\n {2}Quota unavailable/);
+  assert.match(summary, /GitHub Copilot.*[\s\S]*Reset date 2027-01-01/);
+  assert.doesNotMatch(summary, /employer@example|private-id|Codex \(local profile\)/);
+  writeText.mock.mockImplementationOnce(async () => { throw Object.assign(new Error('private/path'), { code: 'EACCES' }); });
+  fixture.receive({ type: 'ui:copySummary' });
+  await eventually(() => fixture.messages.at(-1)?.level === 'error');
+  assert.deepEqual(fixture.messages.at(-1), { type: 'ui:feedback', scope: 'summary', level: 'error',
+    message: 'Could not copy the quota summary.', code: 'EACCES' });
+});
+
 test('account reads preserve request identity and return sanitized failure independently of action state', async t => {
   const { AccountManager } = loadExtensionModule(t, 'account-manager');
   const error = Object.assign(new Error('private/path'), { code: 'EPERM' });
