@@ -664,6 +664,47 @@ test('RPC error replies unblock refresh, alert and account actions without losin
   assert.match(details.textContent, /Could not read saved accounts/);
 });
 
+test('Accounts drawer follows saved quota readings without moving focus or fetching them again', async t => {
+  const { click, document, requests, send } = await sidebar(t);
+  const work = { provider: 'codex', accountId: 'acct_work', label: 'Work account', isActive: false,
+    storageMode: 'vault-file', authState: 'ok', resetGrantCount: 0 };
+  const personal = { ...work, accountId: 'acct_personal', label: 'Personal account', isActive: true };
+  const card = { schemaVersion: 1, provider: work.provider, accountId: work.accountId, accountLabel: work.label,
+    profileHash: 'fixture', isActive: false, status: 'available', source: 'cached-inactive', observedAt,
+    windows: [quotaWindow, { ...quotaWindow, kind: 'secondary', durationMinutes: 10_080, usedPercent: 70 }],
+    resetGrants: [{ kind: 'weekly', expiresAt: resetsAt, count: 2 }] };
+  const publish = (...cards) => send({ type: 'quotas:update', cards });
+  const otherProvider = { ...card, provider: 'claude', windows: [{ ...quotaWindow, usedPercent: 99 }] };
+  send({ type: 'quotas:optIns', codexResetGrants: true, claudeUsageLimits: true });
+  publish(card, otherProvider);
+  click('open-accounts');
+  const { requestId } = requests.at(-1);
+  send({ type: 'accounts:details', provider: 'codex', requestId, status: 'available', accounts: [work, personal], backups: [] });
+  const [workRow, personalRow] = document.querySelectorAll('#managed-accounts > li');
+  const preview = workRow.querySelector('.account-quota-preview');
+  const bars = () => [...preview.querySelectorAll('progress')];
+  assert.deepEqual(bars().map(bar => bar.value), [42, 70]);
+  assert.equal(bars()[0].getAttribute('aria-label'), 'Codex Work account 5 hours usage');
+  assert.match(preview.textContent, /Cached reading · 2 resets/);
+  assert.equal(personalRow.querySelector('.account-quota-preview'), null);
+
+  const switchButton = workRow.querySelector('button');
+  switchButton.focus();
+  const requestCount = requests.length;
+  publish({ ...card, source: 'oauth-api', windows: [{ ...quotaWindow, usedPercent: 25 }] }, otherProvider);
+  assert.equal(workRow.querySelector('.account-quota-preview'), preview);
+  assert.deepEqual(bars().map(bar => bar.value), [25]);
+  assert.doesNotMatch(preview.textContent, /Cached/);
+  send({ type: 'quotas:display', percentMode: 'left' });
+  assert.deepEqual(bars().map(bar => bar.value), [75]);
+  send({ type: 'quotas:optIns', codexResetGrants: false, claudeUsageLimits: true });
+  assert.doesNotMatch(preview.textContent, /2 resets/);
+  publish(otherProvider);
+  assert.equal(workRow.querySelector('.account-quota-preview'), null);
+  assert.equal(document.activeElement, switchButton);
+  assert.equal(requests.length, requestCount);
+});
+
 test('Live session headings update age without replacing keyboard focus', async t => {
   const { click, document, send } = await sidebar(t);
   const started = Date.parse(observedAt);

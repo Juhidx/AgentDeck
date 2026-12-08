@@ -157,6 +157,13 @@ h2 {
 
 .managed-accounts button { margin-inline-start: auto; }
 
+.account-quota-preview {
+  flex-basis: 100%;
+  min-width: 0;
+}
+
+.account-quota-preview .muted { margin: 0; }
+
 .account-restore {
   display: grid;
   gap: 0.35rem;

@@ -1,10 +1,12 @@
 import type { AccountBackupSummary, AccountSummary, AutoSwitchPolicy, MultiAccountProvider } from '../shared/accounts.js';
-import type { AccountPanelMessage, AccountPanelRequest } from '../shared/rpc.js';
+import { quotaRefreshKey } from '../shared/quotas.js';
+import type { AccountPanelMessage, AccountPanelRequest, SavedQuotasUpdate } from '../shared/rpc.js';
 import { element, feedbackText, type PostMessage } from './dom.js';
 
 import { keyed, patch, patchSelect } from './patch.js';
 
 type AccountAction = Extract<AccountPanelRequest, { type: 'accounts:action' }>;
+type SavedQuotaCard = SavedQuotasUpdate['cards'][number];
 
 export class AccountPanel {
   #panel = element('accounts-panel', HTMLElement);
@@ -43,10 +45,11 @@ export class AccountPanel {
   #provider: MultiAccountProvider = 'codex';
   #readId: string | undefined;
   #busy = false;
-  #postMessage: PostMessage;
+  #accounts: AccountSummary[] = [];
+  #quotaCards = new Map<string, SavedQuotaCard>();
 
-  constructor(postMessage: PostMessage) {
-    this.#postMessage = postMessage;
+  constructor(private readonly postMessage: PostMessage,
+    private readonly renderQuotaPreview: (card: SavedQuotaCard, label: string) => HTMLElement | undefined) {
     this.#openButton.addEventListener('click', () => this.open());
     this.#backButton.addEventListener('click', () => this.#setOpen(false));
     this.#panel.addEventListener('keydown', event => {
@@ -109,6 +112,11 @@ export class AccountPanel {
     if (requested && !this.#panel.hidden) this.#readDetails();
   }
 
+  updateQuotaCards(cards: SavedQuotasUpdate['cards']): void {
+    this.#quotaCards = new Map(cards.map(card => [quotaRefreshKey(card), card]));
+    if (!this.#panel.hidden) this.#renderAccounts();
+  }
+
   handle(message: AccountPanelMessage) {
     if (message.type === 'ui:feedback') {
       const target = this.#panel.hidden ? this.#overviewFeedback : this.#actionFeedback;
@@ -159,7 +167,10 @@ export class AccountPanel {
     this.#overview.hidden = open;
     this.#openButton.setAttribute('aria-expanded', String(open));
     (open ? this.#backButton : this.#openButton).focus();
-    if (open) this.#readDetails();
+    if (open) {
+      this.#renderAccounts();
+      this.#readDetails();
+    }
   }
 
   #selectProvider(provider: MultiAccountProvider) {
@@ -177,7 +188,7 @@ export class AccountPanel {
     for (const button of this.#providerButtons) {
       button.setAttribute('aria-pressed', String(button.dataset.provider === provider));
     }
-    patch(this.#accountList, []);
+    this.#showAccounts([]);
     this.#showBackups([]);
     this.#showPolicy();
     this.#readDetails();
@@ -186,7 +197,7 @@ export class AccountPanel {
   #readDetails() {
     this.#readId = crypto.randomUUID();
     this.#detailsFeedback.textContent = 'Reading saved accounts…';
-    this.#postMessage({ type: 'accounts:read', provider: this.#provider, requestId: this.#readId });
+    this.postMessage({ type: 'accounts:read', provider: this.#provider, requestId: this.#readId });
   }
 
   #setBusy(busy: boolean) {
@@ -200,7 +211,7 @@ export class AccountPanel {
   #sendAction(request: AccountPanelRequest) {
     this.#setBusy(true);
     (this.#panel.hidden ? this.#overviewFeedback : this.#actionFeedback).textContent = '';
-    this.#postMessage(request);
+    this.postMessage(request);
   }
 
   #showPolicy(policy?: AutoSwitchPolicy, lockUntil?: string, block?: string) {
@@ -228,8 +239,14 @@ export class AccountPanel {
   }
 
   #showAccounts(accounts: AccountSummary[]) {
-    const rows = accounts.map(account => {
-      const row = keyed(document.createElement('li'), `${account.provider}:${account.accountId}`);
+    this.#accounts = accounts;
+    this.#renderAccounts();
+  }
+
+  #renderAccounts() {
+    const rows = this.#accounts.map(account => {
+      const key = quotaRefreshKey(account);
+      const row = keyed(document.createElement('li'), key);
       const label = document.createElement('strong');
       label.textContent = account.label;
       row.append(label);
@@ -249,6 +266,9 @@ export class AccountPanel {
         this.wireAction(button, () => ({ type: 'accounts:action', action: 'switch', provider: account.provider, accountId: account.accountId }));
         row.append(button);
       }
+      const card = this.#quotaCards.get(key);
+      const preview = card && this.renderQuotaPreview(card, account.label);
+      if (preview) row.append(preview);
       return row;
     });
     patch(this.#accountList, rows, () => this.#providerButtons.find(button => button.dataset.provider === this.#provider));

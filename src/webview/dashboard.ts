@@ -104,7 +104,7 @@ let savedQuotaCards: SavedQuotasUpdate['cards'] = [];
 let quotaOptIns: QuotaOptIns | undefined;
 let percentMode: QuotaPercentMode = 'used';
 const contextTitles = new Map<ContextTitleProvider, Record<string, string>>();
-const accountPanel = new AccountPanel(postMessage);
+const accountPanel = new AccountPanel(postMessage, renderAccountQuotaPreview);
 const relayPanel = new RelayPanel(postMessage, () => {
   selectTab('quotas');
   accountPanel.open();
@@ -393,6 +393,7 @@ function renderSavedQuotas(cards: SavedQuotasUpdate['cards']) {
     const profile = profileSnapshots.get(provider);
     if (profile) renderProfile(profile);
   }
+  accountPanel.updateQuotaCards(cards);
 }
 
 function savedQuotaToggle(provider: SavedQuotaCard['provider'], accountId: string) {
@@ -425,13 +426,49 @@ function visibleResetGrants(provider: SavedQuotaCard['provider'], grants: UsageR
   return availableResetGrants(grants ?? [], now);
 }
 
+function resetGrantCountLabel(grants: UsageResetGrant[]): string {
+  const count = grants.reduce((total, grant) => total + grant.count, 0);
+  return count ? `${count} ${count === 1 ? 'reset' : 'resets'}` : '';
+}
+
+function renderSavedQuotaWindows(card: SavedQuotaCard, label: string, showReset: boolean): HTMLElement[] {
+  const scope = `${providerDisplayName(card.provider)} ${label}`;
+  return card.windows.map(window => {
+    const pool = window.pool && antigravityPools[window.pool];
+    const pace = card.pace?.[pool ? `${window.pool}:${window.kind}` : window.kind];
+    const name = pool ? `${pool} · ${describeDuration(window)}` : undefined;
+    return renderWindow(window, scope, pace, name, undefined, showReset);
+  });
+}
+
+function renderAccountQuotaPreview(card: SavedQuotaCard, label: string): HTMLElement | undefined {
+  const resets = resetGrantCountLabel(visibleResetGrants(card.provider, card.resetGrants, Date.now()));
+  if (!card.windows.length && !resets) return;
+  const preview = keyed(document.createElement('div'), 'quota-preview');
+  preview.className = 'account-quota-preview';
+  const cached = card.source === 'cached-inactive' && card.windows.length > 0;
+  if (cached || resets) {
+    const status = document.createElement('p');
+    status.className = 'muted';
+    status.textContent = [cached ? 'Cached reading' : '', resets].filter(Boolean).join(' · ');
+    preview.append(status);
+  }
+  if (card.windows.length) {
+    const bars = document.createElement('div');
+    bars.className = 'saved-quota-preview';
+    bars.append(...renderSavedQuotaWindows(card, label, false));
+    preview.append(bars);
+  }
+  return preview;
+}
+
 function renderSavedQuota(card: SavedQuotaCard) {
   const accountKey = `${card.provider}:${card.accountId}`;
   const disclosure = `quota:${accountKey}`;
   const scope = `${providerDisplayName(card.provider)} ${card.accountLabel}`;
   const open = state.isOpen(disclosure, card.isActive);
   const grants = visibleResetGrants(card.provider, card.resetGrants, Date.now());
-  const resetCount = grants.reduce((count, grant) => count + grant.count, 0);
+  const resetLabel = resetGrantCountLabel(grants);
   const group = keyed(document.createElement('div'), accountKey);
   group.className = 'saved-quota-card';
   group.dataset.accountId = card.accountId;
@@ -463,10 +500,10 @@ function renderSavedQuota(card: SavedQuotaCard) {
     cached.textContent = 'Cached';
     summary.append(cached);
   }
-  if (resetCount) {
+  if (resetLabel) {
     const badge = document.createElement('span');
     badge.className = 'badge quota-reset-count';
-    badge.textContent = `${resetCount} ${resetCount === 1 ? 'reset' : 'resets'}`;
+    badge.textContent = resetLabel;
     badge.hidden = open;
     summary.append(badge);
   }
@@ -493,13 +530,8 @@ function renderSavedQuota(card: SavedQuotaCard) {
   const noData = { 'auth-required': 'Sign-in required.', unreadable: 'Could not read quota data.', unavailable: 'Quota service unavailable.',
     available: 'No quota reading.', 'no-data': 'No quota reading.' };
   if (card.windows.length) {
-    for (const quota of card.windows) {
-      const pool = quota.pool && antigravityPools[quota.pool];
-      const pace = card.pace?.[pool ? `${quota.pool}:${quota.kind}` : quota.kind];
-      const name = pool ? `${pool} · ${describeDuration(quota)}` : undefined;
-      details.append(renderWindow(quota, scope, pace, name));
-      preview.append(renderWindow(quota, scope, pace, name, undefined, false));
-    }
+    details.append(...renderSavedQuotaWindows(card, card.accountLabel, true));
+    preview.append(...renderSavedQuotaWindows(card, card.accountLabel, false));
   } else {
     const message = quotaReadFeedback(card, noData[card.status] ?? 'No quota reading.');
     const note = document.createElement('p');
