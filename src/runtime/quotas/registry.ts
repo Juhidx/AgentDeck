@@ -10,11 +10,16 @@ import { SavedAccountQuotaCollector, SavedAccountQuotas, SavedQuotaRefresh } fro
 
 type QuotaCollectors = { [P in QuotaProvider]: Pick<QuotaCollector<P>, 'collect' | 'collectWithHistory'> };
 
+function disabledSnapshot<P extends QuotaProvider>(provider: P): QuotaProviderSnapshot<P> {
+  return { provider, status: 'unavailable', disabled: true } as QuotaProviderSnapshot<P>;
+}
+
 export class QuotaCollectorRegistry {
   constructor(
     private readonly collectors: QuotaCollectors,
     private readonly onFailure: (provider: QuotaProvider) => void = () => undefined,
     private readonly savedCollectors: Partial<Record<QuotaProvider, SavedAccountQuotaCollector>> = {},
+    private readonly enabled: (provider: QuotaProvider) => boolean = () => true,
   ) {}
 
   has(provider: string): provider is QuotaProvider {
@@ -22,6 +27,7 @@ export class QuotaCollectorRegistry {
   }
 
   async collect<P extends QuotaProvider>(provider: P, force = false, savedActive?: SavedQuotaRefresh['active']): Promise<QuotaProviderSnapshot<P>> {
+    if (!this.enabled(provider)) return disabledSnapshot(provider);
     try {
       return await this.collectors[provider].collect(force, savedActive);
     } catch {
@@ -36,7 +42,7 @@ export class QuotaCollectorRegistry {
     // Let each publisher finish before releasing the refresh queue, even when a sibling fails.
     const settled = await Promise.allSettled(providers.map(async provider => {
       const result = await this.collectProvider(provider, force, onProfile);
-      if (result.accounts && this.savedAccounts(provider)) await onAccounts(provider, result.accounts);
+      if (result.accounts && this.savedCollectors[provider]) await onAccounts(provider, result.accounts);
       return result;
     }));
     const results = settled.map(result => {
@@ -57,10 +63,16 @@ export class QuotaCollectorRegistry {
       return undefined;
     });
     const profile = this.collectProfile(provider, force, saved?.active).then(reading => {
-      onProfile(reading.snapshot, reading.history);
-      return reading.snapshot;
+      const current = this.enabled(provider) ? reading : { snapshot: disabledSnapshot(provider), history: [] };
+      onProfile(current.snapshot, current.history);
+      return current.snapshot;
     });
     const [snapshot, accounts] = await Promise.allSettled([profile, collector ? saved?.accounts : []]);
+    if (!this.enabled(provider)) {
+      const disabled = disabledSnapshot(provider);
+      if (snapshot.status === 'fulfilled' && (snapshot.value.status === 'available' || !snapshot.value.disabled)) onProfile(disabled, []);
+      return { snapshot: disabled, accounts: [] };
+    }
     if (snapshot.status === 'rejected') throw snapshot.reason;
     if (accounts.status === 'rejected') throw accounts.reason;
     return { snapshot: snapshot.value, accounts: accounts.value };
@@ -73,7 +85,19 @@ export class QuotaCollectorRegistry {
   }
 
   savedAccounts(provider: QuotaProvider): SavedAccountQuotaCollector | undefined {
-    return this.savedCollectors[provider];
+    return this.enabled(provider) ? this.savedCollectors[provider] : undefined;
+  }
+
+  applyAvailability(result: QuotaRefreshResult): QuotaRefreshResult {
+    const providers = Object.keys(result.profiles)
+      .filter((provider): provider is QuotaProvider => this.has(provider) && !this.enabled(provider));
+    if (!providers.length) return result;
+    const profiles = { ...result.profiles };
+    for (const provider of providers) {
+      const snapshot = profiles[provider];
+      if (snapshot.status === 'available' || !snapshot.disabled) Object.assign(profiles, { [provider]: disabledSnapshot(provider) });
+    }
+    return { profiles, accounts: result.accounts.filter(card => !providers.includes(card.provider)) };
   }
 
   async readAccountHistory(card: AccountQuotaCardSnapshot): Promise<QuotaSample[]> {
@@ -82,6 +106,7 @@ export class QuotaCollectorRegistry {
 
   private async collectProfile<P extends QuotaProvider>(provider: P, force: boolean,
     active?: SavedQuotaRefresh['active']): Promise<ProfileQuotaReading<P>> {
+    if (!this.enabled(provider)) return { snapshot: disabledSnapshot(provider), history: [] };
     try {
       return await this.collectors[provider].collectWithHistory(force, active);
     } catch {
@@ -97,20 +122,21 @@ interface RegistryOptions {
   claude?: ClaudeQuotaCollector;
   codex?: CodexQuotaCollector;
   onFailure?: (provider: QuotaProvider) => void;
+  enabled?: (provider: QuotaProvider) => boolean;
   vaults?: AccountVaultRegistry;
 }
 
 export function createQuotaCollectorRegistry({
   vaults = createAccountVaultRegistry(), copilot = new CopilotQuotaCollector(), antigravity,
-  claude = new ClaudeQuotaCollector(), codex = new CodexQuotaCollector(), onFailure,
+  claude = new ClaudeQuotaCollector(), codex = new CodexQuotaCollector(), onFailure, enabled,
 }: RegistryOptions = {}): QuotaCollectorRegistry {
   const codexVault = vaults.capability('codex', 'quotaCredential');
   const claudeVault = vaults.capability('claude', 'quotaCredential');
   const antigravityVault = vaults.capability('antigravity', 'hub');
   const antigravityCollector = antigravity ?? new AntigravityQuotaCollector(antigravityVault ? { vault: antigravityVault } : {});
   return new QuotaCollectorRegistry({ codex, claude, copilot, antigravity: antigravityCollector }, onFailure, {
-    ...(codexVault && { codex: new SavedAccountQuotas(codexVault, codex) }),
-    ...(claudeVault && { claude: new SavedAccountQuotas(claudeVault, claude) }),
+    ...(codexVault && { codex: new SavedAccountQuotas(codexVault, codex, enabled && (() => enabled('codex'))) }),
+    ...(claudeVault && { claude: new SavedAccountQuotas(claudeVault, claude, enabled && (() => enabled('claude'))) }),
     ...(antigravityVault && { antigravity: antigravityCollector.saved }),
-  });
+  }, enabled);
 }

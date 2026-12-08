@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { AntigravityAccountVault } from '../runtime/accounts/antigravity';
 import { AutoSwitchCoordinator, publishAutoSwitchAlert } from '../runtime/accounts/auto-switch';
 import { createAccountVaultRegistry } from '../runtime/accounts/registry';
+import { RuntimeError } from '../runtime/files';
 import { syncInstalledRuntime } from '../runtime/install';
 import { antigravityHomes, antigravityTranscriptHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
@@ -73,7 +74,7 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
   void historyImport.catch(() => undefined);
   const accountUi: { manager?: AccountManager } = {};
   const mayChangeAccount = (provider: FileAccountProvider) =>
-    !disposed && accountUi.manager?.isBusy() === false && !autoSwitchBlock(provider);
+    !disposed && settings.fileQuotaEnabled(provider) && accountUi.manager?.isBusy() === false && !autoSwitchBlock(provider);
   const warnAccountVault = (message: string) => {
     if (!disposed) output.appendLine(message);
   };
@@ -95,8 +96,9 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     () => mayChangeAccount('codex'));
   const registry = createQuotaCollectorRegistry({
     vaults, copilot, antigravity,
-    codex: new CodexQuotaCollector({ enabled: () => settings.codexResetGrantsEnabled }),
-    claude: new ClaudeQuotaCollector({ enabled: () => settings.claudeUsageEnabled }),
+    enabled: provider => settings.fileQuotaEnabled(provider),
+    codex: new CodexQuotaCollector({ enabled: () => settings.fileQuotaEnabled('codex') && settings.codexResetGrantsEnabled }),
+    claude: new ClaudeQuotaCollector({ enabled: () => settings.fileQuotaEnabled('claude') && settings.claudeUsageEnabled }),
     onFailure: provider => {
       if (!disposed) output.appendLine(`${PROVIDER_CATALOG[provider].shortName} quota refresh failed.`);
     },
@@ -110,16 +112,21 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
       histories.set(card, history);
       return { card, history };
     }));
-  const publishQuotas = async (result: QuotaRefreshResult, histories: Map<QuotaReading, readonly QuotaSample[]>,
+  const publishQuotas = async (collected: QuotaRefreshResult, histories: Map<QuotaReading, readonly QuotaSample[]>,
     target?: QuotaRefreshTarget, profile?: UsageQuotaSnapshot) => {
-    const readings = await savedReadings(result.accounts, histories);
-    if (disposed) return;
+    const readings = await savedReadings(collected.accounts, histories);
+    const result = registry.applyAvailability(collected);
+    if (disposed) return result;
     lastQuotas = result;
     lastHistories = histories;
-    if (profile) dashboard.update(profile, histories.get(profile));
-    dashboard.updateSavedAccounts(readings, target);
+    for (const snapshot of Object.values(result.profiles)) {
+      if (snapshot === profile || snapshot !== collected.profiles[snapshot.provider]) dashboard.update(snapshot, histories.get(snapshot));
+    }
+    const retained = new Set(result.accounts);
+    dashboard.updateSavedAccounts(readings.filter(({ card }) => retained.has(card)), target);
     dashboard.updateRelayQuotas(result);
     status.update(result, lastHistories);
+    return result;
   };
   const scheduler = new QuotaRefreshScheduler(async force => {
     await settingsImport;
@@ -130,9 +137,9 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
       histories.set(snapshot, history);
       dashboard.update(snapshot, history);
     }, async (provider, cards) => {
-      if (disposed) return;
+      if (disposed || !settings.fileQuotaEnabled(provider)) return;
       const readings = await savedReadings(cards, histories);
-      if (!disposed) dashboard.updateProviderSavedAccounts(provider, readings);
+      if (!disposed && settings.fileQuotaEnabled(provider)) dashboard.updateProviderSavedAccounts(provider, readings);
     });
     const observed = await collectQuotas(force);
     const switched = await autoSwitch.evaluate(observed.accounts);
@@ -147,10 +154,10 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
       }
     }));
     const result = switched.length && !disposed ? await collectQuotas(false) : observed;
-    await publishQuotas(result, histories);
-    return result;
+    return publishQuotas(result, histories);
   }, settings.refresh, vscode.window.state.focused);
   const collectTarget = async (target: QuotaRefreshTarget): Promise<QuotaRefreshResult> => {
+    if (!settings.fileQuotaEnabled(target.provider)) throw new RuntimeError('Quota collection is disabled for this provider.');
     const previous = lastQuotas;
     if (!previous) throw new Error('Quota collection has not initialized.');
     const histories = new Map(lastHistories);
@@ -174,8 +181,7 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     }
     const current = new Set<QuotaReading>([...Object.values(result.profiles), ...result.accounts]);
     for (const reading of histories.keys()) if (!current.has(reading)) histories.delete(reading);
-    await publishQuotas(result, histories, target, updatedProfile);
-    return result;
+    return publishQuotas(result, histories, target, updatedProfile);
   };
   const onRefreshFailure = (error: unknown) => {
     if (!disposed) dashboard.refreshFailed(error);
@@ -300,7 +306,7 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
 
 function quotaCards(result: QuotaRefreshResult): (ProfileQuotaCardSnapshot | AccountQuotaCardSnapshot)[] {
   return Object.values(result.profiles).flatMap((snapshot): (ProfileQuotaCardSnapshot | AccountQuotaCardSnapshot)[] => {
-    if ('disabled' in snapshot && snapshot.disabled) return [];
+    if (snapshot.status !== 'available' && snapshot.disabled) return [];
     const accounts = result.accounts.filter(card => card.provider === snapshot.provider);
     if (accounts.some(card => card.isActive)) return accounts;
     return [

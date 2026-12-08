@@ -62,7 +62,7 @@ export function availableResetGrants(grants: readonly UsageResetGrant[], now: nu
 export type CodexQuotaSnapshot =
   | { provider: 'codex'; status: 'available'; observedAt: string; windows: QuotaWindow[];
     context?: CodexContextSnapshot; resetGrants?: UsageResetGrant[] }
-  | { provider: 'codex'; status: 'no-data' | 'unreadable' | 'unavailable' | 'auth-required' };
+  | { provider: 'codex'; status: 'no-data' | 'unreadable' | 'unavailable' | 'auth-required'; disabled?: true };
 
 export interface ContextModelDetails {
   model?: string;
@@ -105,7 +105,7 @@ export interface ClaudeContextReading extends ContextModelDetails {
 export type ClaudeQuotaSnapshot =
   | { provider: 'claude'; status: 'available'; observedAt: string; windows: QuotaWindow[];
     context?: ClaudeContextReading; resetGrants?: UsageResetGrant[] }
-  | { provider: 'claude'; status: 'no-data' | 'unreadable' | 'unavailable' | 'auth-required' };
+  | { provider: 'claude'; status: 'no-data' | 'unreadable' | 'unavailable' | 'auth-required'; disabled?: true };
 
 export type CopilotQuotaSnapshot =
   | {

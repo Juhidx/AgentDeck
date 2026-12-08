@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import type { QuotaPercentMode } from '../shared/quotas';
+import type { QuotaPercentMode, QuotaProvider } from '../shared/quotas';
 import type { QuotaRefreshSettings } from './quota-refresh';
 
 type SettingsWorkspace = Pick<typeof vscode.workspace, 'getConfiguration' | 'onDidChangeConfiguration'>;
@@ -37,6 +37,7 @@ export class ExtensionSettingsService implements vscode.Disposable {
         claudeUsage,
         refreshSchedule: event.affectsConfiguration('agentDeck.refresh'),
         quotas: claudeUsage || event.affectsConfiguration('agentDeck.copilot.enable') ||
+          event.affectsConfiguration('agentDeck.codex.enable') || event.affectsConfiguration('agentDeck.claudeCode.enable') ||
           event.affectsConfiguration('agentDeck.antigravity') || event.affectsConfiguration('agentDeck.codex.fetchResetGrants'),
         chatTitles: event.affectsConfiguration('agentDeck.live') || event.affectsConfiguration('agentDeck.privacy.maskEmails'),
         antigravityData: event.affectsConfiguration('agentDeck.antigravity.dataDirectory'),
@@ -112,6 +113,12 @@ export class ExtensionSettingsService implements vscode.Disposable {
 
   get codexResetGrantsEnabled(): boolean {
     return this.workspace.getConfiguration('agentDeck.codex').get('fetchResetGrants', false);
+  }
+
+  fileQuotaEnabled(provider: QuotaProvider): boolean {
+    if (provider === 'codex') return this.workspace.getConfiguration('agentDeck.codex').get('enable', true);
+    if (provider === 'claude') return this.workspace.getConfiguration('agentDeck.claudeCode').get('enable', true);
+    return true;
   }
 
   get claudeUsageEnabled(): boolean {

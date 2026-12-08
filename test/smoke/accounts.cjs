@@ -163,6 +163,24 @@ async function verifySavedQuotas(extension, companion, api, messages) {
     assert.equal(trace.length, 4);
     console.log('AgentDeck refreshed independent saved Codex and Claude quota cards, coalesced the active reading, and honored Claude opt-in.');
 
+    const config = vscode.workspace.getConfiguration('agentDeck');
+    try {
+      await config.update('codex.enable', false, target);
+      await config.update('claudeCode.enable', false, target);
+      const disabledCards = await vscode.commands.executeCommand('agentDeck.refreshAll');
+      assert.ok(!disabledCards.some(card => card.provider === 'codex' || card.provider === 'claude'));
+      assert.deepEqual(await vscode.commands.executeCommand('agentDeck.refresh'), { provider: 'codex', status: 'unavailable', disabled: true });
+      assert.ok(!latestSavedQuotas().cards.some(card => card.provider === 'codex' || card.provider === 'claude'));
+      const report = await vscode.commands.executeCommand('agentDeck.showDiagnostics');
+      for (const provider of ['codex', 'claude']) assert.equal(report.providers.find(row => row.provider === provider).quota, 'disabled');
+      assert.equal(trace.length, 4);
+    } finally {
+      await config.update('codex.enable', undefined, target);
+      await config.update('claudeCode.enable', undefined, target);
+    }
+    const resumed = await vscode.commands.executeCommand('agentDeck.refreshAll');
+    for (const account of accounts) assert.equal(findCard(resumed, account)?.windows[0]?.usedPercent, account.percent);
+
     for (const [provider, path] of [['codex', codexAuth], ['claude', claudeAuth]]) {
       const first = accounts.find(account => account.provider === provider && account.label === 'First');
       const second = accounts.find(account => account.provider === provider && account.label === 'Second');

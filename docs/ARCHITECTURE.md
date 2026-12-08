@@ -534,8 +534,8 @@ account change intact.
 | `agentDeck.claudeCode.fetchUsageLimits` | `[DONE]` | `boolean` | `false` | application | Opt-in Anthropic OAuth fetch for Claude 5h/7d usage + `UsageResetGrant[]` (strictly read-only on token). |
 | `agentDeck.antigravity.enable` | `[DONE]` | `boolean` | `true` | application | Enable Antigravity local hub quota collection. |
 | `agentDeck.copilot.enable` | `[DONE]` | `boolean` | `true` | application | Enable GitHub Copilot Premium quota collection. |
-| `agentDeck.codex.enable` | Milestone F | `boolean` | `true` | application | Enable Codex quota collection. |
-| `agentDeck.claudeCode.enable` | Milestone F | `boolean` | `true` | application | Enable Claude Code quota collection. |
+| `agentDeck.codex.enable` | `[DONE]` | `boolean` | `true` | application | Enable local and saved-account Codex quota and context collection in VS Code. |
+| `agentDeck.claudeCode.enable` | `[DONE]` | `boolean` | `true` | application | Enable local and saved-account Claude Code quota and context collection in VS Code. |
 | `agentDeck.antigravity.dataDirectory` | `[DONE]` | `string` | `""` | application | Optional single canonical Antigravity root override shared by Quotas, Live, and Analytics (empty = auto-detect `~/.gemini/antigravity` & `~/.gemini/antigravity-cli` / `ANTIGRAVITY_HOME`). |
 | `agentDeck.antigravity.cliFallback` | `[DONE]` | `boolean` | `false` | application | Allow the installed Antigravity CLI to supply unscoped usage when the local hub cannot. |
 | `agentDeck.analytics.enable` | Milestone H | `boolean` | `true` | application | Enable the Deep Usage Explorer (`agentDeck.usageAnalytics`) and on-demand local log indexing. When `false`, hides `Deep Usage` links and performs zero analytics scans. |

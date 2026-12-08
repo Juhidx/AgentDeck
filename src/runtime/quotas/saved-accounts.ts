@@ -71,6 +71,7 @@ export class SavedAccountQuotas extends SavedAccountQuotaCollectorBase {
   constructor(
     private readonly vault: QuotaCredentialVault,
     private readonly reader: SavedQuotaReader,
+    private readonly enabled = () => true,
   ) {
     super(reader.provider, () => reader.historyProfile(), 'oauth-api', reader.collectionOptions);
   }
@@ -78,6 +79,7 @@ export class SavedAccountQuotas extends SavedAccountQuotaCollectorBase {
   override async refreshSet(force: boolean): Promise<SavedQuotaRefresh> {
     const profile = this.reader.historyProfile();
     const { accounts } = await this.vault.list();
+    if (!this.enabled()) return { active: Promise.resolve(undefined), accounts: Promise.resolve([]) };
     const activeAccount = accounts.find(account => account.isActive);
     const active = activeAccount ? this.read(activeAccount, profile, force) : Promise.resolve(undefined);
     return { active, accounts: this.readAccounts(accounts, active, profile, force) };
@@ -86,10 +88,11 @@ export class SavedAccountQuotas extends SavedAccountQuotaCollectorBase {
   override async collect(accountId: string, force: boolean): Promise<AccountQuotaCardSnapshot> {
     const profile = this.reader.historyProfile();
     const { accounts } = await this.vault.list();
+    if (!this.enabled()) throw new RuntimeError('Quota collection is disabled.');
     const account = accounts.find(row => row.accountId === accountId);
     if (!account) throw new RuntimeError('No saved account matches that ID.');
     const card = await this.read(account, profile, force);
-    await this.recordAlerts([card], profile);
+    if (this.enabled()) await this.recordAlerts([card], profile);
     return card;
   }
 
@@ -99,10 +102,12 @@ export class SavedAccountQuotas extends SavedAccountQuotaCollectorBase {
     const batchSize = accounts.length === inactive.length ? collectionConcurrency : collectionConcurrency - 1;
     const cards = new Map<string, AccountQuotaCardSnapshot>();
     for (let offset = 0; offset < inactive.length; offset += batchSize) {
+      if (!this.enabled()) break;
       const batch = inactive.slice(offset, offset + batchSize);
       for (const card of await Promise.all(batch.map(account => this.read(account, profile, force)))) cards.set(card.accountId, card);
     }
     const activeCard = await active;
+    if (!this.enabled()) return [];
     if (activeCard) cards.set(activeCard.accountId, activeCard);
     const readings = accounts.flatMap(account => {
       const card = cards.get(account.accountId);

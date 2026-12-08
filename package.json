@@ -121,6 +121,18 @@
           "scope": "application",
           "description": "Run the installed Antigravity CLI usage command when the local hub cannot provide quotas."
         },
+        "agentDeck.codex.enable": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Collect local and saved-account Codex quotas and context in VS Code."
+        },
+        "agentDeck.claudeCode.enable": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Collect local and saved-account Claude Code quotas and context in VS Code."
+        },
         "agentDeck.codex.fetchResetGrants": {
           "type": "boolean",
           "default": false,

@@ -34,7 +34,7 @@ test('diagnostics report known extension conflicts and registrations without exp
   };
   const { collectDiagnostics } = loadExtensionModule(t, 'diagnostics', { extensions: catalog });
   const report = await collectDiagnostics({ list: () => [] },
-    { antigravityEnabled: true, copilotEnabled: false, claudeUsageEnabled: false }, undefined, '0.1.0', true);
+    { antigravityEnabled: true, copilotEnabled: false, claudeUsageEnabled: false, fileQuotaEnabled: () => true }, undefined, '0.1.0', true);
   assert.equal(report.codex.accountsManager, 'enabled');
   assert.equal(report.companion.state, 'not-installed');
   assert.equal(report.quotaNexusImported, true);

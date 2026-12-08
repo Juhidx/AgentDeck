@@ -12,10 +12,39 @@ const { readQuotaResets } = require('../dist/runtime/quota-resets');
 const { AccountVaultRegistry } = require('../dist/runtime/accounts/registry');
 const { hash } = require('../dist/runtime/files');
 const { CodexQuotaCollector } = require('../dist/runtime/quotas/codex-grants');
-const { createQuotaCollectorRegistry } = require('../dist/runtime/quotas/registry');
+const { QuotaCollectorRegistry, createQuotaCollectorRegistry } = require('../dist/runtime/quotas/registry');
 
 const cli = join(__dirname, '../dist/runtime/cli.js');
 const hour = 3600_000;
+
+test('disabling a quota provider skips local and saved-account collection and discards an in-flight result', async t => {
+  let enabled = false;
+  const disabled = { provider: 'codex', status: 'unavailable', disabled: true };
+  const available = { provider: 'codex', status: 'available', windows: [] };
+  const profile = t.mock.fn(async () => ({ snapshot: available, history: [] }));
+  const onAccounts = t.mock.fn(async () => {});
+  const onProfile = t.mock.fn();
+  let resolveAccounts;
+  const accounts = new Promise(resolve => { resolveAccounts = resolve; });
+  const refreshSet = t.mock.fn(async () => ({ active: Promise.resolve(undefined), accounts }));
+  const registry = new QuotaCollectorRegistry({ codex: { collectWithHistory: profile } }, undefined, { codex: { refreshSet } },
+    () => enabled);
+
+  const first = await registry.collectWithSavedAccounts(true, onProfile, onAccounts);
+  assert.deepEqual(first, { profiles: { codex: disabled }, accounts: [] });
+  assert.equal(profile.mock.callCount(), 0);
+  assert.equal(refreshSet.mock.callCount(), 0);
+  assert.equal(registry.savedAccounts('codex'), undefined);
+
+  enabled = true;
+  const afterDisable = await registry.collectWithSavedAccounts(true, snapshot => {
+    if (snapshot !== available) return;
+    enabled = false;
+    resolveAccounts([{ provider: 'codex', accountId: 'fixture' }]);
+  }, onAccounts);
+  assert.deepEqual(afterDisable, first);
+  assert.deepEqual(onAccounts.mock.calls.map(call => call.arguments), [['codex', []], ['codex', []]]);
+});
 
 test('saved quota history follows the configured profile, runtime home, and clock', async t => {
   const root = await tempDirectory(t, 'AgentDeck quota scope ');

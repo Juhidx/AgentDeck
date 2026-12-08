@@ -29,6 +29,7 @@ const tabs = (['quotas', 'live', 'alerts', 'relay'] as const).map(tab => ({
 }));
 const quotaReading = element('quota-reading', HTMLElement);
 const claudeReading = element('claude-quota-reading', HTMLElement);
+const fileQuotaSections = { codex: element('codex-quota', HTMLElement), claude: element('claude-quota', HTMLElement) };
 const codexOptIn = element('codex-opt-in', HTMLElement);
 const claudeOptIn = element('claude-opt-in', HTMLElement);
 element('codex-grant-settings', HTMLButtonElement).addEventListener('click', () => {
@@ -620,6 +621,11 @@ function renderAntigravityQuota(snapshot: QuotaFor<'antigravity'>) {
 }
 
 function renderQuotaSnapshot(snapshot: QuotaFor<'codex' | 'claude'>) {
+  const section = fileQuotaSections[snapshot.provider];
+  const disabled = snapshot.status !== 'available' && snapshot.disabled === true;
+  if (disabled && section.contains(document.activeElement)) element('open-accounts', HTMLButtonElement).focus();
+  section.hidden = disabled;
+  if (disabled) return;
   const { profile: container, windows, grants, showUnavailableLimits } = localProfileView(snapshot);
   if (container.hidden) return;
   if (snapshot.status !== 'available') {

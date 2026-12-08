@@ -188,6 +188,14 @@ test('quota opt-ins hide cached grants immediately and unreadable cards offer re
   claude.querySelector('button').click();
   assert.deepEqual(requests.at(-1), { type: 'ui:showDiagnostics' });
   assert.equal(document.getElementById('refresh-claude-quota').disabled, false);
+  document.getElementById('refresh-claude-quota').focus();
+  const claudeSection = document.getElementById('claude-quota');
+  send({ type: 'quotas:profile', snapshot: { provider: 'claude', status: 'unavailable', disabled: true } });
+  assert.equal(claudeSection.hidden, true);
+  assert.equal(document.getElementById('codex-quota').hidden, false);
+  assert.equal(document.activeElement.id, 'open-accounts');
+  send({ type: 'quotas:profile', snapshot: { ...available, provider: 'claude' } });
+  assert.equal(claudeSection.hidden, false);
 });
 
 test('hook cards distinguish registration health from observed sessions and open setup', async t => {

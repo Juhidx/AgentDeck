@@ -8,7 +8,7 @@ import type { HookCardsUpdate, HookCardStatus } from '../shared/rpc';
 import { coexistingExtensions, codexAccountsManagerStatus } from './coexisting-extensions';
 import type { ExtensionSettingsService } from './settings';
 
-type QuotaPreferences = Pick<ExtensionSettingsService, 'antigravityEnabled' | 'copilotEnabled' | 'claudeUsageEnabled'>;
+type QuotaPreferences = Pick<ExtensionSettingsService, 'antigravityEnabled' | 'copilotEnabled' | 'claudeUsageEnabled' | 'fileQuotaEnabled'>;
 
 export async function collectHookCardStatuses(): Promise<HookCardsUpdate['providers']> {
   const [cursor, kimi, companion] = await Promise.all([
@@ -55,6 +55,7 @@ export async function collectDiagnostics(vaults: AccountVaultRegistry, preferenc
 
 function quotaHealth(provider: Provider, preferences: QuotaPreferences, quotas: QuotaRefreshResult | undefined) {
   if (provider === 'cursor' || provider === 'kimi') return 'unsupported';
+  if (!preferences.fileQuotaEnabled(provider)) return 'disabled';
   if ((provider === 'antigravity' && !preferences.antigravityEnabled) || (provider === 'copilot' && !preferences.copilotEnabled)) return 'disabled';
   return quotas?.profiles[provider]?.status ?? 'not-checked';
 }

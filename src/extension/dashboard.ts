@@ -475,22 +475,26 @@ function dashboardHtml(source: string, script: string, style: string): string {
         </div></header>
         <p id="quota-display-feedback" class="muted feedback" role="status"></p>
         <p id="quota-card-refresh-feedback" class="muted feedback" role="status"></p>
-        ${quotaHeading('codex')}
-        <p id="codex-opt-in" class="muted" hidden>
-          ChatGPT reset grants are off. AgentDeck still reads local Codex session logs.
-          <button id="codex-grant-settings" type="button" class="dashboard-button">Codex grant settings</button>
-        </p>
-        <div id="codex-saved-quotas" class="saved-quotas"></div>
-        <h4 id="codex-profile-heading" hidden>Local profile</h4>
-        <div id="quota-reading">Reading local session logs…</div>
-        ${quotaHeading('claude')}
-        <p id="claude-opt-in" class="muted" hidden>
-          OAuth usage-limit requests are off. AgentDeck can still read the local Claude Code status line.
-          <button id="claude-usage-settings" type="button" class="dashboard-button">Claude usage settings</button>
-        </p>
-        <div id="claude-saved-quotas" class="saved-quotas"></div>
-        <h4 id="claude-profile-heading" hidden>Local profile</h4>
-        <div id="claude-quota-reading">Reading local status line data…</div>
+        <section id="codex-quota" aria-labelledby="codex-heading">
+          ${quotaHeading('codex')}
+          <p id="codex-opt-in" class="muted" hidden>
+            ChatGPT reset grants are off. AgentDeck still reads local Codex session logs.
+            <button id="codex-grant-settings" type="button" class="dashboard-button">Codex grant settings</button>
+          </p>
+          <div id="codex-saved-quotas" class="saved-quotas"></div>
+          <h4 id="codex-profile-heading" hidden>Local profile</h4>
+          <div id="quota-reading">Reading local session logs…</div>
+        </section>
+        <section id="claude-quota" aria-labelledby="claude-heading">
+          ${quotaHeading('claude')}
+          <p id="claude-opt-in" class="muted" hidden>
+            OAuth usage-limit requests are off. AgentDeck can still read the local Claude Code status line.
+            <button id="claude-usage-settings" type="button" class="dashboard-button">Claude usage settings</button>
+          </p>
+          <div id="claude-saved-quotas" class="saved-quotas"></div>
+          <h4 id="claude-profile-heading" hidden>Local profile</h4>
+          <div id="claude-quota-reading">Reading local status line data…</div>
+        </section>
         <section id="copilot-quota" aria-labelledby="copilot-heading" hidden>
           ${quotaHeading('copilot')}
           <div id="copilot-quota-reading"></div>
