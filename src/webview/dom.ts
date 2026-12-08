@@ -1,3 +1,4 @@
+import { PROVIDER_CATALOG, type LiveProvider } from '../shared/providers.js';
 import type { WebviewToExtension } from '../shared/rpc.js';
 
 export type PostMessage = (message: WebviewToExtension) => void;
@@ -10,6 +11,17 @@ export function element<T extends HTMLElement>(id: string, type: { new(): T }): 
 
 export function feedbackText(message: { message: string; code?: string }): string {
   return message.code ? `${message.message} (${message.code})` : message.message;
+}
+
+export function createProviderBadge(provider: LiveProvider, label: string = PROVIDER_CATALOG[provider].name): HTMLSpanElement {
+  const badge = document.createElement('span');
+  badge.className = 'provider-badge';
+  badge.dataset.provider = provider;
+  badge.textContent = PROVIDER_CATALOG[provider].monogram;
+  badge.title = label;
+  badge.setAttribute('role', 'img');
+  badge.setAttribute('aria-label', label);
+  return badge;
 }
 
 export function durationLabel(milliseconds: number): string {

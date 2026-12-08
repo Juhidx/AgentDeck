@@ -6,7 +6,7 @@ import { activeQuotaAccount, availableResetGrants, contextModelLabel, contextTok
 import type { ContextTitleProvider, DashboardQuota, ExtensionToWebview, QuotaOptIns, SavedQuotasUpdate, SidebarTab } from '../shared/rpc.js';
 import { AccountPanel } from './accounts.js';
 import { createActivityPanel } from './activity.js';
-import { element, feedbackText, type PostMessage } from './dom.js';
+import { createProviderBadge, element, feedbackText, type PostMessage } from './dom.js';
 
 import { keyed, patch } from './patch.js';
 import { RelayPanel } from './relay.js';
@@ -435,6 +435,7 @@ function renderSavedQuota(card: SavedQuotaCard) {
   const group = keyed(document.createElement('div'), accountKey);
   group.className = 'saved-quota-card';
   group.dataset.accountId = card.accountId;
+  group.toggleAttribute('data-active', card.isActive);
   const header = document.createElement('div');
   header.className = 'saved-quota-header';
   const details = keyed(document.createElement('div'), 'details');
@@ -448,7 +449,7 @@ function renderSavedQuota(card: SavedQuotaCard) {
   summary.setAttribute('aria-expanded', String(open));
   const label = document.createElement('strong');
   label.textContent = card.accountLabel;
-  summary.append(label);
+  summary.append(createProviderBadge(card.provider), ' ', label);
   if (card.isActive) {
     const active = document.createElement('span');
     active.className = 'badge';

@@ -199,8 +199,14 @@ select {
 
 .saved-quota-card {
   border: 1px solid var(--vscode-contrastBorder, var(--vscode-sideBarSectionHeader-border, var(--vscode-panel-border)));
+  border-radius: 8px;
+  background: var(--vscode-editorWidget-background, var(--vscode-sideBarSectionHeader-background, transparent));
   margin-bottom: 0.55rem;
   padding: 0.55rem;
+}
+
+.saved-quota-card[data-active] {
+  border-color: var(--vscode-contrastBorder, var(--vscode-testing-iconPassed, #3fb950));
 }
 
 .quota-card-footer {
@@ -241,6 +247,28 @@ select {
 
 .saved-quota-toggle[aria-expanded="true"]::before { transform: rotate(90deg); }
 .saved-quota-switch { margin-inline-start: auto; }
+
+.provider-badge {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background-color: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+  outline: 1px solid var(--vscode-contrastBorder, transparent);
+  font-weight: 700;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.provider-badge[data-provider="codex"] { background-color: #0f766e; color: #fff; }
+.provider-badge[data-provider="claude"] { background-color: #b45309; color: #fff; }
+.provider-badge[data-provider="antigravity"] { background-color: #4f46e5; color: #fff; }
+.provider-badge[data-provider="copilot"] { background-color: #6d28d9; color: #fff; }
+.provider-badge[data-provider="cursor"] { background-color: #0891b2; color: #000; }
+.provider-badge[data-provider="kimi"] { background-color: #7c3aed; color: #fff; }
 
 .saved-quota-preview:not([hidden]) {
   display: grid;
@@ -510,7 +538,8 @@ progress {
 
   [role="tab"][aria-selected="true"] { border-bottom-color: Highlight; }
   .filters button[aria-pressed="true"] { border-color: Highlight; }
-  .saved-quota-card, .worker-rail { border-color: CanvasText; }
+  .saved-quota-card, .saved-quota-card[data-active], .worker-rail { border-color: CanvasText; }
+  .provider-badge, .provider-badge[data-provider] { background-color: Canvas; color: CanvasText; outline-color: CanvasText; }
   .live-session-card:is([data-status="active"], [data-status="waiting"]) { border-inline-start-color: Highlight; }
   .quota-pace-tick { background-color: CanvasText; forced-color-adjust: none; }
 }
