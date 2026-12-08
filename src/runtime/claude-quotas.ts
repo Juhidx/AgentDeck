@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { eventIdentifier } from '../shared/events';
-import { ClaudeContextReading, ClaudeQuotaSnapshot, QuotaWindow } from '../shared/quotas';
+import { ClaudeContextReading, ClaudeQuotaSnapshot, quotaReadErrorCode, QuotaWindow } from '../shared/quotas';
 import { isoFromMillis, isoTimestamp, percentage, timestampMillis } from '../shared/validation';
-import { json, object, writeAtomically } from './files';
+import { errorCode, json, object, writeAtomically } from './files';
 import { CorruptJsonStateError, readJsonState } from './json-state';
 import { LockBusyError, withFileLock } from './locks';
 import { agentDeckHome, claudeHome } from './paths';
@@ -60,8 +60,9 @@ export async function readClaudeQuotas(home = agentDeckHome(), profile = claudeH
       if (!(error instanceof CorruptJsonStateError)) throw error;
       return withFileLock(`${path}.lock`, () => readClaudeQuotaFile(path, true), { retries: 3 });
     });
-  } catch {
-    return { provider: 'claude', status: 'unreadable' };
+  } catch (error) {
+    const code = quotaReadErrorCode(errorCode(error));
+    return { provider: 'claude', status: 'unreadable', ...(code && { code }) };
   }
 }
 

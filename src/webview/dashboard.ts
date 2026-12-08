@@ -1,6 +1,6 @@
 import { PROVIDER_CATALOG, type LiveProvider } from '../shared/providers.js';
 import { activeQuotaAccount, availableResetGrants, contextModelLabel, contextTokenDetails, displayedQuotaPercent, localQuotaWindows,
-  quotaPaceDetails, quotaRefreshKey, quotaResetTiming, quotaWarning, type AntigravityContextSnapshot,
+  quotaPaceDetails, quotaReadErrorCode, quotaRefreshKey, quotaResetTiming, quotaWarning, type AntigravityContextSnapshot,
   type AntigravityConversationContext, type ClaudeContextReading, type QuotaPace, type QuotaPercentMode, type QuotaRefreshTarget,
   type QuotaWindow, type UsageResetGrant } from '../shared/quotas.js';
 import type { ContextTitleProvider, DashboardQuota, ExtensionToWebview, QuotaOptIns, SavedQuotasUpdate, SidebarTab } from '../shared/rpc.js';
@@ -571,6 +571,11 @@ function quotaRecoveryButton(label: string, type: 'ui:showDiagnostics' | 'ui:ope
   return button;
 }
 
+function quotaReadFeedback(snapshot: Exclude<DashboardQuota, { status: 'available' }>, message: string) {
+  const code = snapshot.status === 'unreadable' ? quotaReadErrorCode(snapshot.code) : undefined;
+  return code ? feedbackText({ message, code }) : message;
+}
+
 function renderCopilotQuota(snapshot: QuotaFor<'copilot'>) {
   copilotQuota.hidden = snapshot.status !== 'available' && snapshot.disabled === true;
   if (snapshot.status === 'auth-required') {
@@ -587,7 +592,8 @@ function renderCopilotQuota(snapshot: QuotaFor<'copilot'>) {
   }
   if (snapshot.status !== 'available') {
     const message = snapshot.status === 'unreadable' ? 'Could not read Copilot Premium usage.' : 'Copilot Premium usage is unavailable.';
-    patch(copilotReading, [message, ' ', quotaRecoveryButton('Diagnostics', 'ui:showDiagnostics', 'copilot')], () => refresh);
+    patch(copilotReading, [quotaReadFeedback(snapshot, message), ' ',
+      quotaRecoveryButton('Diagnostics', 'ui:showDiagnostics', 'copilot')], () => refresh);
     return;
   }
   const { used, limit, unit, resetDate } = snapshot.premium;
@@ -611,7 +617,8 @@ function renderAntigravityQuota(snapshot: QuotaFor<'antigravity'>) {
   if (antigravityQuota.hidden || antigravityReading.hidden) return;
   if (snapshot.status !== 'available') {
     const message = snapshot.status === 'unreadable' ? 'Could not read Antigravity quota data.' : 'Quota usage is unavailable from the local Antigravity hub.';
-    patch(antigravityReading, [message, ' ', quotaRecoveryButton('Diagnostics', 'ui:showDiagnostics', 'antigravity')], () => refresh);
+    patch(antigravityReading, [quotaReadFeedback(snapshot, message), ' ',
+      quotaRecoveryButton('Diagnostics', 'ui:showDiagnostics', 'antigravity')], () => refresh);
     return;
   }
   const groups: (HTMLElement | string)[] = [];
@@ -648,7 +655,7 @@ function renderQuotaSnapshot(snapshot: QuotaFor<'codex' | 'claude'>) {
       'no-data': provider === 'codex' ? 'Run a Codex turn to populate local quota readings.' :
         'Set up the AgentDeck status line in Claude Code to see usage.',
     }[status];
-    const sections: (HTMLElement | string)[] = [message];
+    const sections: (HTMLElement | string)[] = [quotaReadFeedback(snapshot, message)];
     if (showDiagnostics) sections.push(' ', quotaRecoveryButton('Diagnostics', 'ui:showDiagnostics', provider));
     else if (provider === 'claude' && status === 'no-data') {
       sections.push(' ', quotaRecoveryButton('Status line setup', 'ui:openHookSetup', provider));

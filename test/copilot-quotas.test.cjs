@@ -198,7 +198,7 @@ test('the registry isolates provider failures and refreshes the available provid
   });
   const sample = { kind: 'primary', usedPercent: 42, durationMinutes: 300, resetsAt: 600_000, observedAt: 0 };
   const registry = new QuotaCollectorRegistry({
-    codex: adapter(async () => { throw new Error('fixture failure'); }),
+    codex: adapter(async () => { throw Object.assign(new Error('Cannot read private/workspace'), { code: 'EACCES' }); }),
     claude: adapter(async force => { calls.push(force); return { provider: 'claude', status: 'no-data' }; }, [sample]),
     copilot: adapter(async () => authRequired),
     antigravity: adapter(async () => ({ provider: 'antigravity', status: 'unavailable' })),
@@ -208,7 +208,8 @@ test('the registry isolates provider failures and refreshes the available provid
   const { profiles, accounts } = await registry.collectWithSavedAccounts(true,
     (snapshot, history) => observed.set(snapshot.provider, history));
   assert.deepEqual(profiles, {
-    codex: { provider: 'codex', status: 'unreadable' }, claude: { provider: 'claude', status: 'no-data' }, copilot: authRequired,
+    codex: { provider: 'codex', status: 'unreadable', code: 'EACCES' },
+    claude: { provider: 'claude', status: 'no-data' }, copilot: authRequired,
     antigravity: { provider: 'antigravity', status: 'unavailable' },
   });
   assert.deepEqual(accounts, []);

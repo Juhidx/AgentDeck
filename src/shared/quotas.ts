@@ -18,6 +18,16 @@ export const lowQuotaThresholds = [20, 5] as const;
 
 export type QuotaPercentMode = 'used' | 'left';
 
+const quotaReadCodes = new Set(['EACCES', 'EBUSY', 'EIO', 'EISDIR', 'ELOOP', 'EMFILE', 'ENFILE', 'ENOSPC', 'ENOTDIR',
+  'EPERM', 'EROFS', 'ETIMEDOUT']);
+
+export function quotaReadErrorCode(value: unknown): string | undefined {
+  if (typeof value === 'string' && quotaReadCodes.has(value)) return value;
+}
+
+type QuotaReadFailure<Status extends string> =
+  { status: 'unreadable'; code?: string; disabled?: true } | { status: Status; disabled?: true };
+
 export function displayedQuotaPercent(usedPercent: number, mode: QuotaPercentMode): number {
   const used = Math.round(usedPercent);
   return mode === 'used' ? used : Math.max(0, 100 - used);
@@ -62,7 +72,7 @@ export function availableResetGrants(grants: readonly UsageResetGrant[], now: nu
 export type CodexQuotaSnapshot =
   | { provider: 'codex'; status: 'available'; observedAt: string; windows: QuotaWindow[];
     context?: CodexContextSnapshot; resetGrants?: UsageResetGrant[] }
-  | { provider: 'codex'; status: 'no-data' | 'unreadable' | 'unavailable' | 'auth-required'; disabled?: true };
+  | ({ provider: 'codex' } & QuotaReadFailure<'no-data' | 'unavailable' | 'auth-required'>);
 
 export interface ContextModelDetails {
   model?: string;
@@ -105,7 +115,7 @@ export interface ClaudeContextReading extends ContextModelDetails {
 export type ClaudeQuotaSnapshot =
   | { provider: 'claude'; status: 'available'; observedAt: string; windows: QuotaWindow[];
     context?: ClaudeContextReading; resetGrants?: UsageResetGrant[] }
-  | { provider: 'claude'; status: 'no-data' | 'unreadable' | 'unavailable' | 'auth-required'; disabled?: true };
+  | ({ provider: 'claude' } & QuotaReadFailure<'no-data' | 'unavailable' | 'auth-required'>);
 
 export type CopilotQuotaSnapshot =
   | {
@@ -115,7 +125,7 @@ export type CopilotQuotaSnapshot =
     windows: [QuotaWindow];
     premium: { used: number | null; limit: number; unit: 'requests' | 'credits'; resetDate?: string };
   }
-  | { provider: 'copilot'; status: 'auth-required' | 'unavailable' | 'unreadable'; disabled?: true };
+  | ({ provider: 'copilot' } & QuotaReadFailure<'auth-required' | 'unavailable'>);
 
 export interface AntigravityQuotaWindow extends QuotaWindow {
   pool: AntigravityQuotaPool;
@@ -134,7 +144,7 @@ export interface AntigravityContextSnapshot {
 export type AntigravityQuotaSnapshot =
   | { provider: 'antigravity'; status: 'available'; observedAt: string; windows: AntigravityQuotaWindow[];
     context?: AntigravityContextSnapshot; source?: 'cli' }
-  | { provider: 'antigravity'; status: 'unavailable' | 'unreadable'; disabled?: true };
+  | ({ provider: 'antigravity' } & QuotaReadFailure<'unavailable'>);
 
 export type UsageQuotaSnapshot = CodexQuotaSnapshot | ClaudeQuotaSnapshot | CopilotQuotaSnapshot | AntigravityQuotaSnapshot;
 export type QuotaProviderSnapshot<P extends QuotaProvider> = Extract<UsageQuotaSnapshot, { provider: P }>;

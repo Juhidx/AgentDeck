@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { CodexQuotaSnapshot, CodexConversationContext } from '../shared/quotas';
+import { CodexQuotaSnapshot, CodexConversationContext, quotaReadErrorCode } from '../shared/quotas';
 import { errorCode } from './files';
 import { codexHome } from './paths';
 import { readCodexRollout, recentCodexRollouts } from './sources/codex-source';
@@ -10,6 +10,7 @@ export async function readCodexQuotas(home = codexHome()): Promise<CodexQuotaSna
   let newest: QuotaReading | undefined;
   const contexts: CodexConversationContext[] = [];
   let unreadable = false;
+  let code: string | undefined;
 
   try {
     for (const path of await recentCodexRollouts(join(home, 'sessions'))) {
@@ -18,16 +19,21 @@ export async function readCodexQuotas(home = codexHome()): Promise<CodexQuotaSna
         if (quota && (!newest || quota.observedAt >= newest.observedAt)) newest = quota;
         if (context) contexts.push(context);
       } catch (error) {
-        unreadable ||= errorCode(error) !== 'ENOENT';
+        const errno = errorCode(error);
+        unreadable ||= errno !== 'ENOENT';
+        code ??= quotaReadErrorCode(errno);
       }
     }
-  } catch {
+  } catch (error) {
     unreadable = true;
+    code ??= quotaReadErrorCode(errorCode(error));
   }
 
   const ranked = contexts.sort((left, right) => right.observedAt.localeCompare(left.observedAt));
   const active = ranked[0];
-  if (!active) return newest ?? { provider: 'codex', status: unreadable ? 'unreadable' : 'no-data' };
+  if (!active) return newest ?? (unreadable
+    ? { provider: 'codex', status: 'unreadable', ...(code && { code }) }
+    : { provider: 'codex', status: 'no-data' });
   const seen = new Set<string>();
   const conversations = ranked.filter(context => {
     if (seen.has(context.sessionId)) return false;

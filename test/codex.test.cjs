@@ -225,10 +225,14 @@ test('selects the latest valid quota event and normalizes both reset formats', a
 
 test('distinguishes missing session data from a directory read error', async t => {
   const home = await temporaryHome(t);
+  const { parseCodexSnapshot } = require('../dist/runtime/quota-cache');
   assert.deepEqual(await readCodexQuotas(home), { provider: 'codex', status: 'no-data' });
 
   await writeFile(join(home, 'sessions'), 'this should be a directory');
-  assert.deepEqual(await readCodexQuotas(home), { provider: 'codex', status: 'unreadable' });
+  const unreadable = { provider: 'codex', status: 'unreadable', code: 'ENOTDIR' };
+  assert.deepEqual(await readCodexQuotas(home), unreadable);
+  assert.deepEqual(parseCodexSnapshot(unreadable), unreadable);
+  assert.deepEqual(parseCodexSnapshot({ ...unreadable, code: 'PRIVATE_TOKEN' }), { provider: 'codex', status: 'unreadable' });
 });
 
 test('empty day directories do not displace a Codex quota reading', async t => {

@@ -191,10 +191,12 @@ test('quota opt-ins hide cached grants immediately and unreadable cards offer re
   assert.equal(claude.querySelector('button').textContent, 'Status line setup');
   claude.querySelector('button').click();
   assert.deepEqual(requests.at(-1), { type: 'ui:openHookSetup' });
-  send({ type: 'quotas:profile', snapshot: { provider: 'claude', status: 'unreadable' } });
-  assert.match(claude.textContent, /Could not read Claude Code usage data/);
+  send({ type: 'quotas:profile', snapshot: { provider: 'claude', status: 'unreadable', code: 'EACCES' } });
+  assert.match(claude.textContent, /Could not read Claude Code usage data\. \(EACCES\)/);
   claude.querySelector('button').click();
   assert.deepEqual(requests.at(-1), { type: 'ui:showDiagnostics' });
+  send({ type: 'quotas:profile', snapshot: { provider: 'claude', status: 'unreadable', code: 'PRIVATE_TOKEN' } });
+  assert.doesNotMatch(claude.textContent, /PRIVATE_TOKEN/);
   assert.equal(document.getElementById('refresh-claude-quota').disabled, false);
   document.getElementById('refresh-claude-quota').focus();
   const claudeSection = document.getElementById('claude-quota');

@@ -1,6 +1,7 @@
-import { AccountQuotaCardSnapshot, QuotaProvider, QuotaProviderSnapshot, QuotaRefreshResult, QuotaSample, QuotaSnapshots,
+import { AccountQuotaCardSnapshot, QuotaProvider, QuotaProviderSnapshot, quotaReadErrorCode, QuotaRefreshResult, QuotaSample, QuotaSnapshots,
   UsageQuotaSnapshot } from '../../shared/quotas';
 import { AccountVaultRegistry, createAccountVaultRegistry } from '../accounts/registry';
+import { errorCode } from '../files';
 import { AntigravityQuotaCollector } from './antigravity';
 import type { ProfileQuotaReading, QuotaCollector } from './base';
 import { ClaudeQuotaCollector } from './claude';
@@ -12,6 +13,11 @@ type QuotaCollectors = { [P in QuotaProvider]: Pick<QuotaCollector<P>, 'collect'
 
 function disabledSnapshot<P extends QuotaProvider>(provider: P): QuotaProviderSnapshot<P> {
   return { provider, status: 'unavailable', disabled: true } as QuotaProviderSnapshot<P>;
+}
+
+function unreadableSnapshot<P extends QuotaProvider>(provider: P, error: unknown): QuotaProviderSnapshot<P> {
+  const code = quotaReadErrorCode(errorCode(error));
+  return { provider, status: 'unreadable', ...(code && { code }) } as QuotaProviderSnapshot<P>;
 }
 
 export class QuotaCollectorRegistry {
@@ -30,9 +36,9 @@ export class QuotaCollectorRegistry {
     if (!this.enabled(provider)) return disabledSnapshot(provider);
     try {
       return await this.collectors[provider].collect(force, savedActive);
-    } catch {
+    } catch (error) {
       this.onFailure(provider);
-      return { provider, status: 'unreadable' } as QuotaProviderSnapshot<P>;
+      return unreadableSnapshot(provider, error);
     }
   }
 
@@ -109,9 +115,9 @@ export class QuotaCollectorRegistry {
     if (!this.enabled(provider)) return { snapshot: disabledSnapshot(provider), history: [] };
     try {
       return await this.collectors[provider].collectWithHistory(force, active);
-    } catch {
+    } catch (error) {
       this.onFailure(provider);
-      return { snapshot: { provider, status: 'unreadable' } as QuotaProviderSnapshot<P>, history: [] };
+      return { snapshot: unreadableSnapshot(provider, error), history: [] };
     }
   }
 }
