@@ -490,7 +490,7 @@ function renderSavedQuota(card: SavedQuotaCard) {
       preview.append(renderWindow(quota, scope, pace, name, undefined, false));
     }
   } else {
-    const message = noData[card.status] ?? 'No quota reading.';
+    const message = quotaReadFeedback(card, noData[card.status] ?? 'No quota reading.');
     const note = document.createElement('p');
     note.className = 'muted';
     note.textContent = message;
@@ -571,7 +571,7 @@ function quotaRecoveryButton(label: string, type: 'ui:showDiagnostics' | 'ui:ope
   return button;
 }
 
-function quotaReadFeedback(snapshot: Exclude<DashboardQuota, { status: 'available' }>, message: string) {
+function quotaReadFeedback(snapshot: { status: DashboardQuota['status']; code?: unknown }, message: string) {
   const code = snapshot.status === 'unreadable' ? quotaReadErrorCode(snapshot.code) : undefined;
   return code ? feedbackText({ message, code }) : message;
 }

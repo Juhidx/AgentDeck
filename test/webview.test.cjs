@@ -206,6 +206,17 @@ test('quota opt-ins hide cached grants immediately and unreadable cards offer re
   assert.equal(document.activeElement.id, 'open-accounts');
   send({ type: 'quotas:profile', snapshot: { ...available, provider: 'claude' } });
   assert.equal(claudeSection.hidden, false);
+
+  const unreadableAccount = { ...savedAccount, status: 'unreadable', windows: [], code: 'EBUSY' };
+  send({ type: 'quotas:update', updatedAt: observedAt, cards: [unreadableAccount] });
+  assert.match(saved.querySelector('.saved-quota-preview').textContent, /Could not read quota data\. \(EBUSY\)/);
+  saved.querySelector('.saved-quota-toggle').click();
+  const details = saved.querySelector('[data-patch-key="details"]');
+  assert.match(details.textContent, /Could not read quota data\. \(EBUSY\)/);
+  details.querySelector('button').click();
+  assert.deepEqual(requests.at(-1), { type: 'ui:showDiagnostics' });
+  send({ type: 'quotas:update', updatedAt: observedAt, cards: [{ ...unreadableAccount, code: 'PRIVATE_TOKEN' }] });
+  assert.doesNotMatch(saved.textContent, /EBUSY|PRIVATE_TOKEN/);
 });
 
 test('hook cards distinguish registration health from observed sessions and open setup', async t => {

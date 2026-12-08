@@ -164,6 +164,7 @@ export interface AccountQuotaCardSnapshot {
   observedAt?: string;
   resetGrants?: UsageResetGrant[];
   hint?: string;
+  code?: string;
 }
 
 export function activeQuotaAccount(accounts: readonly AccountQuotaCardSnapshot[], provider: QuotaProvider) {

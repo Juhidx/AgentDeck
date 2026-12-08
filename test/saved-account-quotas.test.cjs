@@ -13,6 +13,7 @@ const { AccountVaultRegistry } = require('../dist/runtime/accounts/registry');
 const { hash } = require('../dist/runtime/files');
 const { CodexQuotaCollector } = require('../dist/runtime/quotas/codex-grants');
 const { QuotaCollectorRegistry, createQuotaCollectorRegistry } = require('../dist/runtime/quotas/registry');
+const { SavedAccountQuotas } = require('../dist/runtime/quotas/saved-accounts');
 
 const cli = join(__dirname, '../dist/runtime/cli.js');
 const hour = 3600_000;
@@ -71,6 +72,37 @@ test('saved quota history follows the configured profile, runtime home, and cloc
   assert.equal((await registry.readAccountHistory(card))[0]?.usedPercent, 42);
   assert.equal((await readdir(join(home, 'quotas', 'history'))).length, 1);
   await assert.rejects(readdir(ambient), { code: 'ENOENT' });
+});
+
+test('saved quota refresh preserves recognized read codes and clears them after a retry', async t => {
+  const home = await tempDirectory(t, 'AgentDeck saved quota read failure ');
+  const accountId = 'fixture-account';
+  const accounts = [{ accountId, label: 'Fixture', isActive: false }];
+  const vault = {
+    list: async () => ({ accounts }),
+    readQuotaCredential: async () => { throw Object.assign(new Error('Cannot read private/workspace'), { code: 'EBUSY' }); },
+  };
+  const reader = {
+    provider: 'claude',
+    collectionOptions: { home },
+    historyProfile: () => join(home, 'claude'),
+    readSaved: async (_accountId, credential) => {
+      await credential();
+      return { snapshot: { provider: 'claude', status: 'auth-required' }, source: 'oauth-api' };
+    },
+  };
+  const quotas = new SavedAccountQuotas(vault, reader);
+  const [unreadable] = await quotas.collectAll(true);
+  assert.equal(unreadable.status, 'unreadable');
+  assert.deepEqual(unreadable.windows, []);
+  assert.equal(unreadable.code, 'EBUSY');
+  assert.equal(unreadable.hint, undefined);
+  assert.doesNotMatch(JSON.stringify(unreadable), /private\/workspace/);
+
+  t.mock.method(vault, 'readQuotaCredential', async () => undefined);
+  const afterRetry = await quotas.collect(accountId, true);
+  assert.equal(afterRetry.status, 'auth-required');
+  assert.equal(afterRetry.code, undefined);
 });
 
 async function fixture(t) {

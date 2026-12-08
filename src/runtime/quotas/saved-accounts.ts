@@ -1,6 +1,6 @@
 import { AccountSummary, FileAccountProvider } from '../../shared/accounts';
-import { AccountQuotaCardSnapshot, ClaudeQuotaSnapshot, CodexQuotaSnapshot, QuotaSample } from '../../shared/quotas';
-import { hash, RuntimeError } from '../files';
+import { AccountQuotaCardSnapshot, ClaudeQuotaSnapshot, CodexQuotaSnapshot, quotaReadErrorCode, QuotaSample } from '../../shared/quotas';
+import { errorCode, hash, RuntimeError } from '../files';
 import type { QuotaCredential, QuotaCredentialVault } from '../quota-credentials';
 import { QuotaCollectionOptions, QuotaObservations } from './base';
 
@@ -126,18 +126,23 @@ export class SavedAccountQuotas extends SavedAccountQuotaCollectorBase {
   private async read(account: AccountSummary, profile: string, force: boolean): Promise<AccountQuotaCardSnapshot> {
     const { accountId, label, isActive, planTier } = account;
     const { snapshot, source, hint } = await this.reader.readSaved(accountId, () => this.vault.readQuotaCredential(account), force)
-      .catch((): SavedQuotaReading => ({
-        snapshot: { provider: this.reader.provider, status: 'unreadable' },
-        source: 'oauth-api', hint: 'Check the saved credential or import the account again.',
-      }));
+      .catch((error: unknown): SavedQuotaReading => {
+        const code = quotaReadErrorCode(errorCode(error));
+        return {
+          snapshot: { provider: this.reader.provider, status: 'unreadable', ...(code && { code }) },
+          source: 'oauth-api',
+          ...(!code && { hint: 'Check the saved credential or import the account again.' }),
+        };
+      });
     if (source === 'oauth-api' && snapshot.status === 'available') {
       await this.observations.recordHistory(snapshot, profile, accountId);
     }
+    const code = snapshot.status === 'unreadable' ? quotaReadErrorCode(snapshot.code) : undefined;
     return {
       schemaVersion: 1, provider: snapshot.provider, accountId, accountLabel: label, isActive, profileHash: hash(profile),
       status: snapshot.status, source, windows: snapshot.status === 'available' ? snapshot.windows : [],
       ...(snapshot.status === 'available' && { observedAt: snapshot.observedAt, ...(snapshot.resetGrants && { resetGrants: snapshot.resetGrants }) }),
-      ...(planTier && { planTier }), ...(hint && { hint }),
+      ...(planTier && { planTier }), ...(hint && { hint }), ...(code && { code }),
     };
   }
 }
