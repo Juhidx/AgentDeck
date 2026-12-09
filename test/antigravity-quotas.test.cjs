@@ -321,6 +321,29 @@ test('Antigravity context resolves model, effort, and known context capacity per
   });
 });
 
+test('Antigravity hub discovery finds the newest live hub past 64 stale hub files', async t => {
+  const home = await temporaryFixture(t);
+  const daemon = join(home, 'daemon');
+  await mkdir(daemon, { recursive: true });
+  for (let i = 0; i < 70; i++) {
+    const port = 10000 + i;
+    const file = join(daemon, `hub_${port}.json`);
+    await writeFile(file, JSON.stringify({ pid: 999999999, httpPort: port, csrfToken: 'stale-token' }));
+    const staleTime = new Date(now - (70 - i) * 60_000);
+    await utimes(file, staleTime, staleTime);
+  }
+  const livePort = 62189;
+  const liveFile = join(daemon, `hub_${livePort}.json`);
+  await writeFile(liveFile, JSON.stringify({ pid: process.pid, httpPort: livePort, csrfToken: 'live-token' }));
+  const liveTime = new Date(now + 60_000);
+  await utimes(liveFile, liveTime, liveTime);
+
+  const hubs = await new AntigravityHubSource().discoverAll([home]);
+  assert.equal(hubs.length, 1);
+  assert.equal(hubs[0].port, livePort);
+  assert.equal(hubs[0].pid, process.pid);
+});
+
 test('Antigravity adds the IDE transcript root and binds Stop evidence to the callback path', async t => {
   const quotaRoots = antigravityHomes('');
   assert.equal(quotaRoots.length, 2);
