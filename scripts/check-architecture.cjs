@@ -14,6 +14,7 @@ const DEFAULT_ENTRYPOINTS = [
   'src/runtime/launcher.ts',
   // H1 exposes a standalone library before H2 wires it into the CLI.
   'src/runtime/analytics/index.ts',
+  'src/runtime/analytics/worker.ts',
 ];
 
 function toPosix(projectRoot, filePath) {

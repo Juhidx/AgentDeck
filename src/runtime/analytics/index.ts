@@ -1,4 +1,5 @@
-export type { AnalyticsRefresh, UsageAnalyticsCollector } from './collector';
+export type { AnalyticsLogRoot, AnalyticsRefresh, UsageAnalyticsCollector } from './collector';
+export { HookActivityAnalyticsCollector, IncrementalLogAnalyticsCollector } from './collector';
 export { UsageAnalyticsCoordinator } from './coordinator';
 export { UsageAnalyticsRegistry } from './registry';
 export { AnalyticsStateStore } from './state';
@@ -11,3 +12,5 @@ export { AnalyticsIndexStore } from './index-store';
 export { AnalyticsMaintenance } from './maintenance';
 export type { AnalyticsIndexTarget, AnalyticsFileCheckpoint } from './index-schema';
 export type { AnalyticsClearScope } from './maintenance';
+export { AnalyticsWorkerClient } from './worker-client';
+export type { AnalyticsScanRequest, AnalyticsScanResult, AnalyticsScannedFile, ScanCursor } from './worker-contract';

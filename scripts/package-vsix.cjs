@@ -7,7 +7,9 @@ const { cleanupOptions } = require('../test/helpers/fixture.cjs');
 const manifest = require('../package.json');
 
 const root = resolve(__dirname, '..');
+const analyticsWorker = 'dist/runtime/analytics/worker.js';
 const entryPoints = [
+  { input: analyticsWorker, output: analyticsWorker },
   { input: manifest.main, output: manifest.main },
   { input: manifest.bin.agentdeck, output: manifest.bin.agentdeck },
   { input: 'dist/runtime/hooks/dispatch.js', output: 'dist/runtime/hook-dispatch.js' },
@@ -29,7 +31,7 @@ async function main() {
       await cp(join(root, relativePath), target, { recursive: true });
     }
 
-    // Keep every entry bundle one level below dist so runtime paths resolve
+    // Keep consumer bundles one level below dist so runtime paths resolve
     // consistently in the extension and after the companion is installed.
     await Promise.all(entryPoints.map(({ input, output }) => build({
       absWorkingDir: root,
