@@ -85,6 +85,21 @@ export class AccountManager implements vscode.Disposable {
           await this.refreshAfterChange();
           break;
         }
+        case 'rename': {
+          const current = (await vault.list()).accounts.find(account => account.accountId === request.accountId);
+          if (!current) throw new RuntimeError('No saved account matches that ID.');
+          const label = await this.dialogs.showInputBox({
+            title: `Rename ${name} Account`,
+            prompt: 'Enter a new label for this account (email addresses are redacted).',
+            value: current.label,
+            validateInput: input => input.trim() ? validateAccountLabel(input) : 'Enter an account label.',
+          });
+          if (label === undefined) return;
+          const account = await vault.rename(request.accountId, label);
+          void this.dialogs.showInformationMessage(`Renamed ${name} account to “${account.label}”.`);
+          await this.refreshAfterChange();
+          break;
+        }
         case 'backup':
           await requireAccountCapability(this.vaults.capability(request.provider, 'backup')).backupCurrent();
           void this.dialogs.showInformationMessage(`Backed up the current ${name} sign-in.`);

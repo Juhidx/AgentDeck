@@ -302,6 +302,16 @@ export class AccountPanel {
         this.wireAction(button, () => ({ type: 'accounts:action', action: 'switch', provider: account.provider, accountId: account.accountId }));
         row.append(button);
       }
+      const rename = document.createElement('button');
+      rename.type = 'button';
+      rename.className = 'account-control';
+      rename.textContent = 'Rename';
+      rename.dataset.focusId = `account-rename:${key}`;
+      rename.setAttribute('aria-label', `Rename ${account.label}`);
+      this.wireAction(rename, () => ({
+        type: 'accounts:action', action: 'rename', provider: account.provider, accountId: account.accountId,
+      }));
+      row.append(rename);
       const card = this.#quotaCards.get(key);
       const preview = card && this.renderQuotaPreview(card, account.label);
       if (preview) row.append(preview);
