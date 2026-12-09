@@ -448,10 +448,14 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
 }
 
 function dashboardHtml(source: string, script: string, style: string): string {
-  const quotaHeading = (provider: UsageQuotaSnapshot['provider']) => `<header>
+  const refreshIcon = '<svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.5v2.8h-2.8"/></svg>';
+  const eyeIcon = '<svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4-6.5-4-6.5-4Z"/><circle cx="8" cy="8" r="2"/></svg>';
+  const gearIcon = '<svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M12.9 9.7a1.1 1.1 0 0 0 .2 1.2l.04.04a1.3 1.3 0 1 1-1.84 1.84l-.04-.04a1.1 1.1 0 0 0-1.2-.2 1.1 1.1 0 0 0-.66 1v.12a1.3 1.3 0 1 1-2.6 0v-.06a1.1 1.1 0 0 0-.72-1 1.1 1.1 0 0 0-1.2.2l-.04.04a1.3 1.3 0 1 1-1.84-1.84l.04-.04a1.1 1.1 0 0 0 .2-1.2 1.1 1.1 0 0 0-1-.66H2.2a1.3 1.3 0 1 1 0-2.6h.06a1.1 1.1 0 0 0 1-.72 1.1 1.1 0 0 0-.2-1.2l-.04-.04a1.3 1.3 0 1 1 1.84-1.84l.04.04a1.1 1.1 0 0 0 1.2.2h.05a1.1 1.1 0 0 0 .66-1V2.2a1.3 1.3 0 1 1 2.6 0v.06a1.1 1.1 0 0 0 .66 1 1.1 1.1 0 0 0 1.2-.2l.04-.04a1.3 1.3 0 1 1 1.84 1.84l-.04.04a1.1 1.1 0 0 0-.2 1.2v.05a1.1 1.1 0 0 0 1 .66h.12a1.3 1.3 0 1 1 0 2.6h-.06a1.1 1.1 0 0 0-1 .66Z"/></svg>';
+  const quotaHeading = (provider: UsageQuotaSnapshot['provider']) => `<header class="provider-header">
     <h3 id="${provider}-heading">${PROVIDER_CATALOG[provider].name}</h3>
-    <button id="refresh-${provider}-quota" type="button" class="dashboard-button"
-      aria-label="Refresh ${PROVIDER_CATALOG[provider].name} quotas" disabled>Refresh</button>
+    <button id="refresh-${provider}-quota" type="button" class="icon-button card-refresh"
+      title="Refresh ${PROVIDER_CATALOG[provider].name} quotas"
+      aria-label="Refresh ${PROVIDER_CATALOG[provider].name} quotas" disabled>${refreshIcon}</button>
   </header>`;
   const accountButtons = multiAccountProviders.map((provider, index) =>
     `<button type="button" data-provider="${provider}" aria-pressed="${index === 0}">${PROVIDER_CATALOG[provider].name}</button>`).join('\n');
@@ -474,18 +478,21 @@ function dashboardHtml(source: string, script: string, style: string): string {
 <body>
   <div class="dashboard-content">
   <header id="dashboard-toolbar" class="dashboard-actions dashboard-toolbar" aria-label="AgentDeck controls">
-    <button id="refresh" class="dashboard-button" type="button" aria-label="Refresh all providers and accounts">Refresh All</button>
-    <select id="alert-quick-control" aria-label="Mute or snooze alerts">
-      <option value="" selected disabled>Alerts</option>
-      <option value="toggle">Mute alerts</option>
-      <option value="15">Snooze for 15 minutes</option>
-      <option value="30">Snooze for 30 minutes</option>
-      <option value="60">Snooze for 1 hour</option>
-      <option value="indefinite">Snooze until resumed</option>
-    </select>
-    <button id="mask-emails" class="dashboard-button" type="button" aria-pressed="false"
-      title="Mask email addresses in conversation titles" disabled>Mask Emails</button>
-    <button id="open-settings" class="dashboard-button" type="button" aria-label="Open AgentDeck settings">Settings</button>
+    <span class="brand-title">AGENTDECK</span>
+    <div class="toolbar-icons">
+      <button id="refresh" class="icon-button" type="button" title="Refresh all providers and accounts" aria-label="Refresh all providers and accounts">${refreshIcon}</button>
+      <select id="alert-quick-control" class="toolbar-select" aria-label="Mute or snooze alerts">
+        <option value="" selected disabled>Alerts</option>
+        <option value="toggle">Mute alerts</option>
+        <option value="15">Snooze for 15 minutes</option>
+        <option value="30">Snooze for 30 minutes</option>
+        <option value="60">Snooze for 1 hour</option>
+        <option value="indefinite">Snooze until resumed</option>
+      </select>
+      <button id="mask-emails" class="icon-button" type="button" aria-pressed="false"
+        title="Mask email addresses in conversation titles" aria-label="Mask email addresses in conversation titles" disabled>${eyeIcon}</button>
+      <button id="open-settings" class="icon-button" type="button" title="Open AgentDeck settings" aria-label="Open AgentDeck settings">${gearIcon}</button>
+    </div>
     <p id="refresh-feedback" class="muted feedback" role="status"></p>
     <p id="settings-feedback" class="muted feedback" role="status"></p>
     <p id="privacy-feedback" class="muted feedback" role="status"></p>
@@ -505,7 +512,7 @@ function dashboardHtml(source: string, script: string, style: string): string {
         </div></header>
         <p id="quota-display-feedback" class="muted feedback" role="status"></p>
         <p id="quota-card-refresh-feedback" class="muted feedback" role="status"></p>
-        <section id="codex-quota" aria-labelledby="codex-heading">
+        <section id="codex-quota" class="provider-section" aria-labelledby="codex-heading">
           ${quotaHeading('codex')}
           <p id="codex-opt-in" class="muted" hidden>
             ChatGPT reset grants are off. AgentDeck still reads local Codex session logs.
@@ -515,7 +522,7 @@ function dashboardHtml(source: string, script: string, style: string): string {
           <h4 id="codex-profile-heading" hidden>Local profile</h4>
           <div id="quota-reading">Reading local session logs…</div>
         </section>
-        <section id="claude-quota" aria-labelledby="claude-heading">
+        <section id="claude-quota" class="provider-section" aria-labelledby="claude-heading">
           ${quotaHeading('claude')}
           <p id="claude-opt-in" class="muted" hidden>
             OAuth usage-limit requests are off. AgentDeck can still read the local Claude Code status line.
@@ -525,21 +532,22 @@ function dashboardHtml(source: string, script: string, style: string): string {
           <h4 id="claude-profile-heading" hidden>Local profile</h4>
           <div id="claude-quota-reading">Reading local status line data…</div>
         </section>
-        <section id="copilot-quota" aria-labelledby="copilot-heading" hidden>
+        <section id="copilot-quota" class="provider-section" aria-labelledby="copilot-heading" hidden>
           ${quotaHeading('copilot')}
           <div id="copilot-quota-reading"></div>
         </section>
-        <section id="antigravity-quota" aria-labelledby="antigravity-heading" hidden>
+        <section id="antigravity-quota" class="provider-section" aria-labelledby="antigravity-heading" hidden>
           ${quotaHeading('antigravity')}
           <div id="antigravity-saved-quotas" class="saved-quotas"></div>
           <h4 id="antigravity-profile-heading" hidden>Local profile</h4>
           <div id="antigravity-quota-reading"></div>
         </section>
         ${(['cursor', 'kimi'] as const).map(provider => `
-          <section aria-labelledby="${provider}-hooks-heading">
-            <h3 id="${provider}-hooks-heading">${PROVIDER_CATALOG[provider].name}</h3>
-            <div class="account-toolbar">
-              <span id="${provider}-activity" class="muted" role="status">Checking user hooks…</span>
+          <section class="provider-section hook-provider-section" aria-labelledby="${provider}-hooks-heading">
+            <div class="hook-provider-row">
+              <span class="provider-badge" data-provider="${provider}" aria-hidden="true">${PROVIDER_CATALOG[provider].monogram}</span>
+              <h3 id="${provider}-hooks-heading">${PROVIDER_CATALOG[provider].name}</h3>
+              <span id="${provider}-activity" class="muted hook-provider-status" role="status">Checking user hooks…</span>
               <button id="${provider}-hook-setup" class="dashboard-button" type="button" aria-label="Open ${PROVIDER_CATALOG[provider].name} hook setup guide" hidden>Setup</button>
             </div>
           </section>`).join('')}
@@ -649,8 +657,8 @@ function dashboardHtml(source: string, script: string, style: string): string {
   </main>
   <footer class="dashboard-actions dashboard-footer">
     <time id="quota-updated" class="muted" hidden></time>
-    <button id="copy-summary" class="dashboard-button" type="button">Copy summary</button>
-    <button id="open-diagnostics" class="dashboard-button" type="button">Diagnostics</button>
+    <button id="copy-summary" class="footer-link" type="button">Copy summary</button>
+    <button id="open-diagnostics" class="footer-link" type="button">Diagnostics</button>
     <p id="summary-feedback" class="muted feedback" role="status"></p>
     <p id="diagnostics-feedback" class="muted feedback" role="status"></p>
   </footer>

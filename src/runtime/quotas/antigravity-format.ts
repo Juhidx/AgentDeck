@@ -53,15 +53,28 @@ export function normalizeVerifiedAntigravityQuota(payload: unknown, account: Ant
 
   // Some hubs omit the summary's owner. Check each reported pool against the signed-in
   // account's model limits because a hub can temporarily serve its previous summary.
-  const pools = new Set(snapshot.windows.map(window => window.pool));
-  const corroborated = [...pools].every(pool => account.quotaEvidence.some(evidence =>
-    quotaPool(evidence.model) === pool && snapshot.windows.some(window => {
-      if (window.pool !== pool || !window.resetsAt) return false;
+  // An untouched pool can report 0% used with resetsAt: null; accept it as long as it
+  // does not contradict the account's model evidence and at least one pool matches.
+  const pools = [...new Set(snapshot.windows.map(window => window.pool))];
+  let positiveMatches = 0;
+  for (const pool of pools) {
+    const poolWindows = snapshot.windows.filter(window => window.pool === pool);
+    const poolEvidence = account.quotaEvidence.filter(evidence => quotaPool(evidence.model) === pool);
+    const matched = poolEvidence.some(evidence => poolWindows.some(window => {
+      if (!window.resetsAt) return false;
       const observedReset = Date.parse(evidence.resetsAt);
-      return Math.abs(Date.parse(window.resetsAt) - observedReset) <= 3000 &&
-        Math.abs(window.usedPercent - (1 - evidence.remaining) * 100) <= 0.5;
-    })));
-  return corroborated ? snapshot : unavailable;
+      const delta = window.usedPercent - (1 - evidence.remaining) * 100;
+      // RetrieveUserQuotaSummary uses forceRefresh while GetUserStatus can lag slightly during an active turn.
+      return Math.abs(Date.parse(window.resetsAt) - observedReset) <= 3000 && delta >= -0.5 && delta <= 5;
+    }));
+    if (matched) {
+      positiveMatches++;
+      continue;
+    }
+    const untouched = poolWindows.every(window => window.usedPercent === 0 && window.resetsAt === null);
+    if (!untouched || poolEvidence.some(evidence => evidence.remaining < 0.995)) return unavailable;
+  }
+  return positiveMatches > 0 ? snapshot : unavailable;
 }
 
 function quotaPool(name: unknown): AntigravityQuotaPool | undefined {
