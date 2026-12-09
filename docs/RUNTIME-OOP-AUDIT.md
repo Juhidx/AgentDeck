@@ -142,11 +142,164 @@ on a new turn, and detachment from hidden or finished parents.
 [Live source tests](../test/live-sources.test.cjs) ·
 [Session store tests](../test/session-store.test.cjs)
 
+### 6. Share the saved-account refresh scheduler
+
+**Finding.** The two subclasses of `SavedAccountQuotaCollectorBase`
+independently start the active read and batch the remaining accounts. The
+file-backed subclass reserves a slot for its active read. The Antigravity
+subclass batches by positions in the full account list. With four inactive
+accounts before a still-running active account, Antigravity starts five
+reads against a batch size of four. A fixture with delayed reads measured
+peaks of four and five respectively.
+[File-backed refresh](../src/runtime/quotas/saved-accounts.ts#L80) ·
+[Antigravity refresh](../src/runtime/quotas/antigravity-saved.ts#L33) ·
+[Antigravity batching](../src/runtime/quotas/antigravity-saved.ts#L73)
+
+**Proposed fix.** Put active-read reuse, concurrency, ordering, and the
+check before starting a new batch in one scheduler shared by the existing
+subclasses. Keep credential reads, hub discovery, live-versus-cached
+selection, and active account verification with their respective strategies.
+
+**Acceptance.** Use delayed fake readers for an active account in the first
+and last positions, and for a list with no active account. Assert at most
+four simultaneous reads, one read per account, stable card order, early
+availability of the active result, and no new batches after collection is
+disabled. Keep the existing profile mirroring and reset tests.
+[Saved-account tests](../test/saved-account-quotas.test.cjs) ·
+[Antigravity tests](../test/antigravity-quotas.test.cjs)
+
+### 7. Use one Relay staged-write availability policy
+
+**Finding.** Health reporting and stdio tool registration calculate staged
+write availability separately. Health uses a Windows-platform default
+and catches rejected asynchronous write probes. Stdio asks its selected
+supervisor about staged writes and lets a rejected provider write probe fail
+server startup. An injected adapter with a rejecting write probe reproduced
+degraded health and a rejected stdio initialization for the same provider.
+[Health probe](../src/runtime/relay/health.ts#L33) ·
+[Stdio tool registration](../src/runtime/relay/stdio.ts#L145) ·
+[Process supervisor](../src/runtime/relay/process-supervisor.ts#L59)
+
+**Proposed fix.** Resolve availability from the provider's write capability
+and the selected supervisor in one policy used by discovery and tool
+registration. Treat a failed optional write probe as read-only availability
+when read execution is available. Keep execution-time checks for
+environment changes, scope verification, and supervisor enforcement.
+
+**Acceptance.** Compare health results with stdio tool listings for adapters
+with no write support, a disabled write path, and a throwing probe. Verify
+that the read tools remain available on write-probe failure and that
+staged writes still require the existing containment and approval checks.
+[Health tests](../test/relay-health.test.cjs) ·
+[Claude Relay tests](../test/relay-claude.test.cjs)
+
+### 8. Register account actions with the provider that implements them
+
+**Finding.** The vault registry exposes shared capabilities, but the
+account CLI selects Codex by name and constructs the sign-in and legacy
+import workflows directly. It also checks a generic desktop restart
+capability and always invokes Codex's restart implementation on a match.
+The credential import capability only describes persistence. It cannot
+establish which provider supports a browser login or accepts a particular
+legacy format.
+[Account command](../src/runtime/commands/accounts.ts#L14) ·
+[Vault capability contract](../src/runtime/accounts/capabilities.ts) ·
+[Vault registry](../src/runtime/accounts/registry.ts#L20)
+
+**Proposed fix.** Register browser sign-in, legacy import, and post-switch
+actions as separately typed optional operations. Register the existing
+Codex implementations in one composition root. Keep signal handling,
+argument parsing, and prompting with the CLI. Preserve the existing
+vault API for reading and importing credentials.
+
+**Acceptance.** Run the current Codex sign-in, legacy import, switch, and
+restore tests. Exercise an injected provider that supports an operation
+and one that lacks it. Verify the supported operation dispatches through
+the registry and that providers without a post-switch action never
+receive a Codex restart check.
+[Account tests](../test/accounts.test.cjs) ·
+[Desktop restart tests](../test/codex-desktop.test.cjs)
+
+### 9. Put desktop delivery behavior behind platform senders
+
+**Finding.** Desktop command construction branches by platform, but Linux
+retry behavior lives in the common delivery path and is selected by the
+literal executable name `notify-send`. The Windows builder reads
+`SystemRoot` directly even when the caller provides a platform. Platform
+selection alone therefore cannot isolate the backend in tests or carry
+its own retry policy.
+[Delivery and platform commands](../src/runtime/alerts/desktop.ts#L38) ·
+[Windows builder](../src/runtime/alerts/desktop.ts#L75)
+
+**Proposed fix.** Select a sender strategy at the composition boundary.
+Keep command arguments and fallbacks with the platform sender, with an
+injected command runner and environment where used. Keep claim and
+completion in the delivery service so all platforms use the same
+delivery-state rules.
+
+**Acceptance.** Verify Windows sound flags and XML escaping with a
+fixture environment, macOS argument passing, and Linux fallback on a
+missing executable. Use a failing fake runner to confirm a failed
+delivery is recorded. Keep the existing packaged delivery test.
+[Alert tests](../test/alerts.test.cjs)
+
+### 10. Share detached companion startup between alerts and reset watching
+
+**Finding.** Alert delivery and reset watching each resolve the installed
+Node executable and launcher, check the launcher, and repeat the same
+detached spawn options, sanitized environment, spawn acknowledgement,
+and unref sequence. Both must honor the same standalone companion
+contract, but changes to that contract require edits in both callers.
+Their failure handling serves different purposes and should stay with
+the callers.
+[Alert launch](../src/runtime/alerts/desktop.ts#L19) ·
+[Reset watcher launch](../src/runtime/quota-reset-watcher.ts#L26) ·
+[Child environment](../src/runtime/child-environment.ts)
+
+**Proposed fix.** Share an injectable detached launcher for these two
+background entry points. Let it own process startup through spawn
+acknowledgement. Keep the caller's decision to spawn and its failure
+reporting outside the launcher. Pass this collaborator into the watcher
+from item 3.
+
+**Acceptance.** With fixture runtime metadata, verify both routes use
+the installed Node and the stable launcher, propagate the selected
+AgentDeck home, handle paths with spaces, and retain their distinct
+behaviors for a missing launcher and a spawn error.
+[Alert tests](../test/alerts.test.cjs) ·
+[Reset watcher tests](../test/quota-resets.test.cjs)
+
+### 11. Own file lease policy in an injectable lock service
+
+**Finding.** The file lock module owns process-wide mutable sweep state
+alongside retry timing, owner identity probes, and lease renewal. An
+instance cannot supply its own monotonic clock, wall clock, or process
+probe. The Windows stale-owner test replaces Node's `execFile` on the
+shared module to drive the PID-identity case.
+[Lock acquisition](../src/runtime/locks.ts#L18) ·
+[Owner recovery](../src/runtime/locks.ts#L151) ·
+[Stale-owner test](../test/runtime-files.test.cjs#L165)
+
+**Proposed fix.** Give a lock service ownership of the sweep cache and
+lease policy. Inject time, wait, randomness, and the process identity probe.
+Keep the existing exported lock functions as wrappers around a default
+instance. Preserve directory layout, legacy PID-file recovery, and
+cross-process ownership checks.
+
+**Acceptance.** Exercise retry and lease expiry with a fake clock and
+process probe. Preserve existing tests for atomic publication, PID reuse,
+live owners, newer heartbeats, and Windows sharing errors. Keep a
+multi-process fixture to verify mutual exclusion on real storage.
+[Runtime file tests](../test/runtime-files.test.cjs)
+
 ## Implementation order and review
 
-Start with the MCP catalog and hook response fixes in separate PRs. Take
-the reset watcher next. Keep Relay execution and live-session projection
-in separate changes and preserve the shared job record format in both.
+Start with the reproduced quota concurrency and Relay availability gaps.
+Follow with the MCP catalog and hook response fixes in separate PRs.
+Land the shared detached launcher before the watcher extraction, and keep
+the lock service change independent. Scope account actions, platform
+senders, Relay execution, and live-session projection to their own PRs.
+Preserve the shared job record format across the Relay and session work.
 
 Each implementation PR should verify its normal entry point with fixture
 homes and run the relevant existing tests plus the architecture check.
