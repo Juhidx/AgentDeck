@@ -47,12 +47,6 @@ export class CursorHookAdapter extends JsonHookAdapter {
     }
   }
 
-  override stdoutResponse(event: string): string | undefined {
-    // Leave beforeSubmitPrompt output empty so Cursor can retain another handler's decision.
-    if (event === 'subagentStart') return '{"permission":"allow"}';
-    if (event === 'stop' || event === 'subagentStop') return '{}';
-  }
-
   override normalizeEvent(
     name: string,
     input: unknown,

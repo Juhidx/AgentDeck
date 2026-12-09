@@ -29,11 +29,6 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
     super();
   }
 
-  override stdoutResponse(eventName: string): string | undefined {
-    // Antigravity expects an empty JSON object after a tool call.
-    if (eventName === 'PostToolUse') return '{}';
-  }
-
   override async resolveEvent(event: AgentEvent, input: unknown): Promise<AgentEvent> {
     if (event.sourceEvent !== 'Stop' || event.turnId) return event;
     const payload = object(input);

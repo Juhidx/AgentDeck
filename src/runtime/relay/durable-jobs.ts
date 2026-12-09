@@ -19,9 +19,11 @@ import { agentDeckHome, fleetDir, runtimeDistributionDirectory } from '../paths'
 import { processStartedAt } from '../processes';
 import { readRelayOverrides, recoverableFailureFinishedAt, relayJobOwner, relayRunParts } from '../relay-metadata';
 import { formatWorkerOutput } from './job-output';
-import type { NoWorkerEvidence, ProcessSupervisor, WorkerActivity, WorkerExitProof, WorkerResult } from './process-supervisor';
+import type { NoWorkerEvidence, ProcessSupervisor, WorkerExitProof, WorkerResult } from './process-supervisor';
 import type { RelayProviderAdapter } from './providers/adapter';
 import { defaultRelayAdapters } from './providers/registry';
+import { RelayRunLifecycle, runFilePublication, writeRunnerLog, type RunIdentity, type RunnerLogEvent,
+  type RunOutputIssue } from './run-lifecycle';
 import { launchSpecConsumed, readOwnedRun, recordedRunnerExited } from './run-record';
 import { StageStopVerifier } from './stage-quiescence';
 import { normalizeStageScope, StagedRelayWorkspaces } from './staged-workspaces';
@@ -63,8 +65,6 @@ interface PreparedJob {
   requestedOverrides: RelayModelOverrides | undefined;
 }
 
-type JobStatus = 'queued' | 'running' | WorkerResult['status'];
-
 type RecoveryResult = { job_id: string } & (
   { outcome: 'unchanged' } |
   { outcome: 'blocked'; reason: 'runner_exit_unverified' | 'worker_exit_unverified' | 'runner_lock_held' } |
@@ -80,15 +80,6 @@ export const relayIdempotencyKeyPattern = /^[\w.-]{1,128}$/;
 function maxSilenceSeconds(timeoutSeconds: number): number {
   // Fleet uses this to assess silence. Only an explicit timeout stops a worker.
   return timeoutSeconds === 0 ? 86_400 : timeoutSeconds + 60;
-}
-
-type RunnerLogEvent = readonly [at: number, event: string];
-
-function writeRunnerLog(directory: string, events: readonly RunnerLogEvent[]): Promise<void> {
-  // Keep the log bounded to lifecycle transitions. Never include worker input,
-  // output, or exception messages, which can contain secrets and local paths.
-  const contents = events.map(([at, event]) => `${new Date(at).toISOString()} ${event}\n`).join('');
-  return writeAtomically(join(directory, 'runner.log'), contents).catch(() => undefined);
 }
 
 /** Publishes a Fleet pointer and hands a prepared worker to a detached runtime. */
@@ -344,66 +335,30 @@ export class DurableRelayJobs {
       }
       // Consuming the one-shot private spec before spawn prevents a second runner from launching the same job.
       await unlink(specPath);
-      const record = {
+      const record: RunIdentity = {
         id: jobId, agent: spec.provider, owner: relayJobOwner, created_at: spec.createdAt,
         timeout_seconds: command.timeoutSeconds, max_silence_s: maxSilenceSeconds(command.timeoutSeconds),
         request_hash: spec.requestHash, stage_id: stageId,
         requested_overrides: readRelayOverrides(saved.requested_overrides),
       };
-      const meta = join(directory, 'meta.json');
       const runner = { pid: process.pid, started_at: await processStartedAt(process.pid) };
       const handoffTokenHash = this.supervisor.recoverNeverLaunched ? hash(token) : undefined;
-      const log: RunnerLogEvent[] = [[spec.createdAt, 'queued'], [Date.now(), 'runner_started']];
-      await writeRunnerLog(directory, log);
-      let status: JobStatus = 'queued';
-      let outputIssue: 'unusable_provider_answer' | undefined;
-      let heartbeatAt = 0;
-      let activity: WorkerActivity | undefined;
-      let handedToSupervisor = false;
-      const publish = (next: JobStatus, result?: WorkerResult, starting = handedToSupervisor) => {
-        status = next;
-        heartbeatAt = Date.now();
-        return writeAtomically(meta, json({
-          ...record, status, runner: { ...runner, heartbeat_at: heartbeatAt },
-          worker: activity,
-          worker_launch: starting ? 'starting' : 'pending',
-          ...(starting && handoffTokenHash && { worker_launch_token_hash: handoffTokenHash }),
-          ...(!result && status === 'running' && {
-            quiescence: { state: 'active', containment: this.supervisor.exitProof.containment },
-          }),
-          ...(result && {
-            finished_at: heartbeatAt, exit_code: result.exitCode, result_issue: outputIssue,
-            quiescence: {
-              state: result.quiescence, containment: result.containment,
-              scope: result.quiescence === 'verified_stopped' ?
-                (result.containment ? this.supervisor.exitProof.scope : 'not_launched') : undefined,
-              no_worker: result.noWorker,
-            },
-          }),
-        }));
-      };
+      const run = new RelayRunLifecycle({ record, runner, exitProof: this.supervisor.exitProof, handoffTokenHash },
+        runFilePublication(directory));
       let result: WorkerResult;
       try {
-        await publish('queued');
+        await run.begin();
         const workingDirectory = stageId ? await this.stages.workerDirectory(workspace, stageId, jobId) : workspace;
         const env = workerEnvironment(this.home, this.env, spec, jobId, stageId ? workingDirectory : undefined);
-        // Publish the handoff and token digest before any worker can launch.
-        await publish('queued', undefined, true);
-        handedToSupervisor = true;
-        result = await this.supervisor.run({ ...command, jobId, token, workspace: workingDirectory, directory, env }, async worker => {
-          activity = worker ?? activity;
-          const next = activity ? 'running' : status;
-          if (next !== status) {
-            log.push([Date.now(), 'worker_running']);
-            await writeRunnerLog(directory, log);
-          }
-          if (next !== status || Date.now() - heartbeatAt >= 5000) await publish(next);
-        });
+        await run.prepareHandoff();
+        result = await this.supervisor.run({ ...command, jobId, token, workspace: workingDirectory, directory, env },
+          worker => run.recordActivity(worker));
       } catch {
-        result = { status: 'failed', quiescence: handedToSupervisor ? 'unknown' : 'verified_stopped' };
+        result = run.failedResult();
       } finally {
         await unlink(join(directory, 'stdin')).catch(() => undefined);
       }
+      let outputIssue: RunOutputIssue | undefined;
       const adapter = this.adapters.get(spec.provider);
       if (result.status === 'completed' && adapter?.completedAnswer) {
         try {
@@ -414,12 +369,10 @@ export class DurableRelayJobs {
         }
       }
       if (result.quiescence === 'verified_stopped' && !await this.cleanupRun(spec.provider, directory, jobId)) {
-        log.push([Date.now(), 'cleanup_failed']);
+        run.recordCleanupFailure();
       }
-      log.push([Date.now(), `outcome=${result.status} quiescence=${result.quiescence}${outputIssue ? ` issue=${outputIssue}` : ''}`]);
-      await writeRunnerLog(directory, log);
-      await publish(result.status, result);
-      return { provider: spec.provider, status: result.status, finishedAt: heartbeatAt };
+      const finishedAt = await run.finish(result, outputIssue);
+      return { provider: spec.provider, status: result.status, finishedAt };
     });
     await this.alertOutcome(jobId, outcome.provider, outcome.status, outcome.finishedAt);
   }

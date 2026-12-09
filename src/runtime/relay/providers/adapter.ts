@@ -32,6 +32,18 @@ export abstract class RelayProviderAdapter {
   }
 }
 
+export async function stagedWriteAvailability(adapter: Pick<RelayProviderAdapter, 'prepareWrite' | 'supportsWrite'>,
+  supervisorSupportsWrites: boolean): Promise<'unsupported' | 'unavailable' | 'available'> {
+  if (typeof adapter.prepareWrite !== 'function') return 'unsupported';
+  if (!supervisorSupportsWrites) return 'unavailable';
+  try {
+    return await adapter.supportsWrite?.() === false ? 'unavailable' : 'available';
+  } catch {
+    // A provider write probe can fail while its read tools are still usable.
+    return 'unavailable';
+  }
+}
+
 export function readRelayOverrides(model: unknown, effort: unknown, efforts: readonly string[]): RelayModelOverrides {
   if ((model !== undefined && (typeof model !== 'string' || !relayModelPattern.test(model))) ||
       (effort !== undefined && (typeof effort !== 'string' || !efforts.includes(effort)))) {

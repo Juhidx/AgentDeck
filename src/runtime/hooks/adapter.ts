@@ -3,6 +3,7 @@ import { AgentEvent, eventIdentifier } from '../../shared/events';
 import { NativeHookProvider } from '../../shared/providers';
 import { FileSnapshot, json, object, RuntimeError } from '../files';
 import { workspaceLabel } from '../project-label';
+import { hookStdoutResponse } from './responses';
 
 export type GroupedHookProvider = 'codex' | 'claude';
 export type HookProvider = NativeHookProvider;
@@ -59,7 +60,7 @@ export const COMMON_GROUPED_EVENT_KINDS = {
 /**
  * Abstract base class for provider hook adapters.
  * Concrete subclasses isolate provider-specific config paths, config formats,
- * stdout contracts, legacy ownership detection, and event normalization.
+ * legacy ownership detection, and event normalization.
  */
 export abstract class HookProviderAdapter {
   abstract readonly provider: HookProvider;
@@ -71,8 +72,8 @@ export abstract class HookProviderAdapter {
     this.assertWorkspaceSupported(workspace);
   }
 
-  stdoutResponse(_eventName: string): string | undefined {
-    return undefined;
+  stdoutResponse(eventName: string): string | undefined {
+    return hookStdoutResponse(this.provider, eventName);
   }
 
   inputTimeoutMs(_eventName: string): number {

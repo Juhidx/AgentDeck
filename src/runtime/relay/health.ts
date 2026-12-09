@@ -1,6 +1,8 @@
 import { providerForRoute, relayRouteNames, type McpAdapterStatus, type RelayRoute } from '../../shared/relay';
 import { inspectCompanion } from '../install';
+import { stagedWriteAvailability } from './providers/adapter';
 import { defaultRelayAdapters, type RelayAdapterRegistry } from './providers/registry';
+import { createProcessSupervisor } from './supervisor-factory';
 
 const probeLifetimeMs = 60_000;
 const companionRetryMs = 5000;
@@ -13,7 +15,7 @@ export class RelayHealthCache {
     private readonly adapters: Pick<RelayAdapterRegistry, 'get'> = defaultRelayAdapters,
     private readonly companion = inspectCompanion,
     private readonly clock = Date.now,
-    private readonly supportsStagedWrites = process.platform === 'win32',
+    private readonly supportsStagedWrites = createProcessSupervisor().supportsStagedWrites,
   ) {}
 
   read(): Promise<McpAdapterStatus[]> {
@@ -36,9 +38,7 @@ export class RelayHealthCache {
     const adapter = this.adapters.get(provider);
     if (!companionAvailable || !adapter || !await adapter.readyForRead().catch(() => false)) return unavailable;
 
-    const offersWrite = typeof adapter.prepareWrite === 'function';
-    const supportsWrite = offersWrite && this.supportsStagedWrites &&
-      await Promise.resolve(adapter.supportsWrite?.() ?? true).catch(() => false);
-    return { route, provider, supportsWrite, state: offersWrite && !supportsWrite ? 'degraded' : 'ready' };
+    const write = await stagedWriteAvailability(adapter, this.supportsStagedWrites);
+    return { route, provider, supportsWrite: write === 'available', state: write === 'unavailable' ? 'degraded' : 'ready' };
   }
 }

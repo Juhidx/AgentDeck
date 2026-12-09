@@ -7,6 +7,9 @@ const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { promisify } = require('node:util');
 const { FileAccountVault } = require('../dist/runtime/accounts/vault');
+const { AccountActionRegistry } = require('../dist/runtime/accounts/actions');
+const { AccountVaultRegistry } = require('../dist/runtime/accounts/registry');
+const { runAccounts } = require('../dist/runtime/commands/accounts');
 const { accountLabel } = require('../dist/runtime/accounts/index-store');
 const { accountDiagnostics } = require('../dist/runtime/accounts/diagnostics');
 const { CodexAccountSignIn } = require('../dist/runtime/accounts/codex-sign-in');
@@ -23,6 +26,49 @@ const providerUser = 'fixture-provider-user';
 const fakeCodexToken = 'fixture-codex-access-token';
 const fakeClaudeToken = 'fixture-claude-access-token';
 const fakeClaudeRefresh = 'fixture-claude-refresh-token';
+
+test('account CLI dispatches registered actions and skips providers without a post-switch action', async t => {
+  const printed = t.mock.method(require('../dist/runtime/commands/output'), 'print', () => undefined);
+  const calls = [];
+  const vaults = new AccountVaultRegistry(['claude', 'antigravity'].map(provider => ({
+    provider,
+    async switchTo(id) { return { changed: id === 'changed' }; },
+    async listBackups() { assert.fail('Unexpected backup list'); },
+    async backupCurrent() { assert.fail('Unexpected backup'); },
+    async restoreBackup() { return { changed: true }; },
+    async desktopRestartMode() { assert.fail('A vault capability cannot opt into a post-switch action'); },
+  })));
+  const actions = new AccountActionRegistry([{
+    provider: 'claude',
+    async importLegacy(path) {
+      calls.push(path);
+      return { accounts: [], skippedDuplicates: 0, skippedInvalid: 0 };
+    },
+    async afterSwitch() { calls.push('post-switch'); },
+  }, {
+    provider: 'antigravity',
+    async signIn(label, signal) {
+      assert.equal(label, 'Fixture account');
+      assert.ok(signal instanceof AbortSignal);
+      assert.equal(signal.aborted, false);
+      calls.push('sign-in');
+      return { status: 'already-saved' };
+    },
+  }]);
+
+  assert.equal(await runAccounts(['import-legacy', 'claude', 'fixture.json'], vaults, actions), undefined);
+  assert.equal(await runAccounts(['import-legacy', 'antigravity', 'fixture.json'], vaults, actions), false);
+  assert.equal(await runAccounts(['sign-in', 'claude'], vaults, actions), false);
+  assert.equal(await runAccounts(['sign-in', 'antigravity', '--label', 'Fixture account'], vaults, actions), undefined);
+  assert.deepEqual(printed.mock.calls.at(-1).arguments, [{ status: 'already-saved' }]);
+  await runAccounts(['switch', 'claude', 'same'], vaults, actions);
+  await runAccounts(['switch', 'claude', 'changed'], vaults, actions);
+  await runAccounts(['restore', 'claude', 'backup'], vaults, actions);
+  await runAccounts(['switch', 'antigravity', 'changed'], vaults, actions);
+  await runAccounts(['switch', 'antigravity', 'changed'], vaults);
+  assert.deepEqual(calls, ['fixture.json', 'sign-in', 'post-switch', 'post-switch']);
+  assert.equal(printed.mock.callCount(), 7);
+});
 
 async function fixture(t) {
   const root = await tempDirectory(t, 'AgentDeck account vault ');

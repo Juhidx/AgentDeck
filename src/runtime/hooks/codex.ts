@@ -26,11 +26,6 @@ export class CodexHookAdapter extends GroupedJsonHookAdapter {
     return join(codexHome(), 'hooks.json');
   }
 
-  override stdoutResponse(eventName: string): string | undefined {
-    // Codex's stop hooks require neutral JSON even when the event could not be recorded.
-    if (eventName === 'Stop' || eventName === 'SubagentStop') return '{}';
-  }
-
   override inputTimeoutMs(eventName: string): number {
     return eventName === 'SessionEnd' || eventName === 'Interrupt' ? 1000 : super.inputTimeoutMs(eventName);
   }

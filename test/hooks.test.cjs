@@ -46,6 +46,36 @@ test('ordinary beats and Antigravity Stop without a prompt skip transcript and H
   assert.equal(result.status, 0, result.stderr);
 });
 
+test('the installed and standalone launchers agree on exact hook stdout', async t => {
+  const { env, launcher } = await temporaryHomes(t);
+  success(run(env, 'runtime', 'install'));
+  const standaloneHome = join(env.AGENTDECK_HOME, 'standalone');
+  await fs.mkdir(standaloneHome);
+  const standalone = join(standaloneHome, 'launcher.cjs');
+  await fs.copyFile(launcher, standalone);
+
+  const contracts = [
+    ['codex', 'Stop', '{}\n'],
+    ['codex', 'SubagentStop', '{}\n'],
+    ['antigravity', 'PostToolUse', '{}\n'],
+    ['cursor', 'subagentStart', '{"permission":"allow"}\n'],
+    ['cursor', 'stop', '{}\n'],
+    ['cursor', 'subagentStop', '{}\n'],
+    ['cursor', 'beforeSubmitPrompt', ''],
+  ];
+  for (const [provider, event, stdout] of contracts) {
+    for (const executable of [launcher, standalone]) {
+      const result = spawnSync(process.execPath, [executable, 'hook', provider, event], {
+        env, input: '{}', encoding: 'utf8', timeout: 8000,
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stderr, '');
+      assert.equal(result.stdout, stdout, `${provider} ${event} through ${executable}`);
+    }
+  }
+});
+
 test('the installed Antigravity hooks observe activity and deduplicate callbacks with stable identities', async t => {
   const { env, launcher } = await temporaryHomes(t);
   success(run(env, 'runtime', 'install'));

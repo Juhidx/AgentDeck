@@ -1,7 +1,7 @@
 import { access, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { providerForRoute, type RelayRoute } from '../../shared/relay';
+import { providerForRoute, relayRouteNames, type RelayRoute } from '../../shared/relay';
 import { ConfigFileMigrator } from '../config-migrator';
 import { errorCode, type FileSnapshot, object, readSnapshot, RuntimeError } from '../files';
 import { installedRuntime, launcherPath } from '../install';
@@ -40,7 +40,6 @@ const configs: ReadonlyMap<RelayRoute, McpConfigAdapter> = new Map<RelayRoute, M
   ['copilot', new JsonMcpConfig(() => join(copilotHome(), 'mcp-config.json'), { type: 'local', tools: ['*'] })],
   ['kimi', new JsonMcpConfig(() => join(kimiHome(), 'mcp.json'))],
 ]);
-const routes: readonly RelayRoute[] = ['codex', 'claude', 'agy', 'copilot', 'kimi'];
 
 export class McpMigrationService {
   constructor(
@@ -63,7 +62,7 @@ export class McpMigrationService {
     }
 
     const execution = new Map(await Promise.all(
-      routes.filter(route => mode !== 'remove' && route !== driver)
+      relayRouteNames.filter(route => mode !== 'remove' && route !== driver)
         .map(async route => [route, await this.adapters.forExecution(providerForRoute(route))] as const),
     ));
     const plan = (snapshot: FileSnapshot) => {
@@ -73,7 +72,7 @@ export class McpMigrationService {
       const conflicts: RelayRoute[] = [];
       const unavailable: RelayRoute[] = [];
       const content = adapter.edit(snapshot, servers => {
-        for (const route of routes) {
+        for (const route of relayRouteNames) {
           const entry = servers[route];
           const owned = ownedServer(entry, launcherPaths, route);
           if (mode === 'remove') {
@@ -135,7 +134,7 @@ export class McpMigrationService {
     const launcherPaths = [launcherPath(canonicalHome), launcherPath(home)].map(normalizePath);
     const registrations = { owned: 0, legacy: 0, conflicts: 0 };
     adapter.edit(await readSnapshot(adapter.path()), servers => {
-      for (const route of routes) {
+      for (const route of relayRouteNames) {
         if (route === driver || !Object.hasOwn(servers, route)) continue;
         const entry = servers[route];
         if (ownedServer(entry, launcherPaths, route)) registrations.owned++;
