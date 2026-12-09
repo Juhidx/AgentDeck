@@ -1,5 +1,6 @@
 export type { AnalyticsLogRoot, AnalyticsRefresh, UsageAnalyticsCollector } from './collector';
 export { HookActivityAnalyticsCollector, IncrementalLogAnalyticsCollector } from './collector';
+export { StoredHookActivityCollector } from './hook-activity';
 export { UsageAnalyticsCoordinator } from './coordinator';
 export { UsageAnalyticsRegistry } from './registry';
 export { AnalyticsStateStore } from './state';

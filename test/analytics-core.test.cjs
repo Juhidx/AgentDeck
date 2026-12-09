@@ -3,8 +3,9 @@ const { mkdir, readFile, readdir, stat, writeFile } = require('node:fs/promises'
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { AnalyticsStateStore, HookActivityAnalyticsCollector, IncrementalLogAnalyticsCollector,
-  UsageAnalyticsCoordinator, UsageAnalyticsRegistry } =
+  StoredHookActivityCollector, UsageAnalyticsCoordinator, UsageAnalyticsRegistry } =
   require('../dist/runtime/analytics');
+const { storeEvent } = require('../dist/runtime/event-store');
 const { tempDirectory } = require('./helpers/fixture.cjs');
 
 test('analytics handles are stable, separated by purpose, and backed by one private salt', async t => {
@@ -153,4 +154,40 @@ test('analytics collectors pass checkpoints through the store and keep hook acti
   assert.equal(snapshot.capabilities.tokens, false);
   assert.equal(snapshot.capabilities.costs, false);
   await assert.rejects(collector.refresh({ ...request, signal: AbortSignal.abort() }), { name: 'AbortError' });
+});
+
+test('Cursor and Kimi analytics count only observed sessions and prompt starts from stored hooks', async t => {
+  const home = await tempDirectory(t, 'AgentDeck hook analytics ');
+  let time = Date.now() - 10_000;
+  async function hook(provider, sessionId, sourceEvent, fields = {}) {
+    await storeEvent({
+      provider, sessionId, sourceEvent, kind: 'agent.active',
+      occurredAt: new Date(time += 100).toISOString(), ...fields,
+    }, home);
+  }
+
+  await hook('cursor', 'shared-fixture-id', 'beforeSubmitPrompt', { turnId: 'generation' });
+  await hook('cursor', 'shared-fixture-id', 'beforeSubmitPrompt', { turnId: 'generation' });
+  await hook('cursor', 'shared-fixture-id', 'postToolUse', { turnId: 'generation' });
+  await hook('cursor', 'cursor-new-session', 'sessionStart', { kind: 'session.started' });
+  await hook('kimi', 'shared-fixture-id', 'UserPromptSubmit');
+  await hook('kimi', 'shared-fixture-id', 'TurnStarted', { turnId: 'turn-one' });
+  await hook('kimi', 'shared-fixture-id', 'TurnStarted', { turnId: 'turn-two' });
+  await hook('kimi', 'kimi-legacy-session', 'UserPromptSubmit');
+  await hook('codex', 'another-provider', 'UserPromptSubmit');
+
+  const coordinator = new UsageAnalyticsCoordinator(new UsageAnalyticsRegistry([
+    new StoredHookActivityCollector('cursor', home), new StoredHookActivityCollector('kimi', home),
+  ]));
+  t.after(() => coordinator.dispose());
+  const [cursor, kimi] = await Promise.all([coordinator.refresh('cursor'), coordinator.refresh('kimi')]);
+  assert.deepEqual(cursor.activity, { sessions: 2, turns: 1 });
+  assert.deepEqual(kimi.activity, { sessions: 2, turns: 3 });
+  for (const snapshot of [cursor, kimi]) {
+    assert.equal(snapshot.capabilities.tokens, false);
+    assert.equal(snapshot.capabilities.costs, false);
+    assert.equal(snapshot.buckets, undefined);
+    assert.equal(JSON.stringify(snapshot).includes('shared-fixture-id'), false);
+  }
+  await assert.rejects(stat(join(home, 'analytics')), { code: 'ENOENT' });
 });
