@@ -13,6 +13,7 @@ export interface UtcBucketAggregate {
   cacheReadTokens: number;
   cacheWrite5mTokens?: number;        // Claude 5-minute TTL cache writes
   cacheWrite1hTokens?: number;        // Claude 1-hour TTL cache writes
+  cacheWriteUnknownTokens?: number;  // Claude cache writes without a reported TTL
   reasoningTokens?: number;           // Codex reasoning subset of outputTokens
   toolCalls?: number;
   patchCalls?: number;
@@ -22,7 +23,7 @@ export interface UtcBucketAggregate {
   totalTokens: number;
   costUsd: number;                    // USD storage invariant; display currencies multiply at render time
   byModel: Record<string, { tokens: number; costUsd: number; turns: number; effort?: string;
-    pricingTokens?: { freshInput: number; cacheRead: number; output: number } }>;
+    pricingTokens?: { freshInput: number; cacheRead: number; output: number; cacheWrite5m?: number; cacheWrite1h?: number } }>;
   byProjectHandle?: Record<string, { label: string; tokens: number; costUsd: number; turns: number }>; // HMAC handle -> basename label only
 }
 
@@ -41,12 +42,23 @@ export interface AnalyticsUtcHourIndexV1 {
     archived?: true;
     content?: CodexRolloutFingerprint;
     codex?: CodexAnalyticsResume;
+    claudeUsage?: readonly ClaudeIndexedUsage[];
     inheritedUsage?: Record<string, UtcBucketAggregate>;
     codexProofs?: CodexLineageProofs;
     zstdHeaderHex?: string;           // <= 18 bytes validated RFC 8878 header (Codex .zst)
     bucketGranularity: 'utc-hour' | 'utc-day'; // Spills to utc-day if >720 distinct hours
     buckets: Record<string, UtcBucketAggregate>; // 'YYYY-MM-DDTHH' or 'YYYY-MM-DD'
   }>;
+}
+
+export interface ClaudeIndexedUsage {
+  message: string;
+  request?: string;
+  session?: string;
+  observedAt: string;
+  model?: string;
+  tokens: readonly [freshInput: number, cacheRead: number, output: number, cacheWrite5m: number,
+    cacheWrite1h: number, cacheWriteUnknown: number];
 }
 
 export interface CodexRolloutFingerprint {

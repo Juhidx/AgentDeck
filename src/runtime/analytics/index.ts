@@ -11,6 +11,7 @@ export { formatAnalyticsCost, PricingOverrides } from './pricing-rates';
 export type { TokenPrice } from './pricing-rates';
 export { AnalyticsIndexStore } from './index-store';
 export { CodexAnalyticsCollector } from './codex';
+export { ClaudeAnalyticsCollector } from './claude';
 export { CopilotAnalyticsCollector } from './copilot';
 export { AnalyticsMaintenance } from './maintenance';
 export type { AnalyticsIndexTarget, AnalyticsFileCheckpoint } from './index-schema';

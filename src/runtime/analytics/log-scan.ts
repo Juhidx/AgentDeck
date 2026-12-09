@@ -3,7 +3,8 @@ import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { IndexingProgress } from '../../shared/analytics';
 import { errorCode, FileReplacedError, openRegularFile, RuntimeError } from '../files';
-import { CodexUsageDecoder, type CodexAnalyticsRecord } from './codex-usage';
+import { ClaudeUsageDecoder } from './claude-usage';
+import { CodexUsageDecoder } from './codex-usage';
 import { RolloutFingerprint } from './rollout-fingerprint';
 import type { AnalyticsScanFile, AnalyticsScanRequest, AnalyticsScanResult, AnalyticsScannedFile, ScanCursor } from './worker-contract';
 
@@ -82,13 +83,13 @@ class BoundedUsageLine {
   private buffer: Buffer | undefined;
   private length = 0;
 
-  constructor(private readonly decoder: CodexUsageDecoder, private discarding: boolean) {}
+  constructor(private readonly decode: (line: Buffer) => void, private discarding: boolean) {}
 
   get discardingLine(): boolean {
     return this.discarding;
   }
 
-  accept(segment: Buffer, complete: boolean): CodexAnalyticsRecord | undefined {
+  accept(segment: Buffer, complete: boolean): void {
     this.discarding ||= this.length + segment.length > maxDecodedLineBytes;
     if (this.discarding) {
       if (complete) {
@@ -97,7 +98,7 @@ class BoundedUsageLine {
       }
       return;
     }
-    if (complete && this.length === 0) return this.decoder.decode(segment);
+    if (complete && this.length === 0) return this.decode(segment);
 
     const requiredLength = this.length + segment.length;
     if (!this.buffer || this.buffer.length < requiredLength) {
@@ -111,7 +112,7 @@ class BoundedUsageLine {
     if (complete) {
       const line = buffer.subarray(0, this.length);
       this.length = 0;
-      return this.decoder.decode(line);
+      this.decode(line);
     }
   }
 }
@@ -121,26 +122,57 @@ interface ScanLimits {
   records: number;
 }
 
+type DecodedUsage = Pick<AnalyticsScannedFile, 'codex' | 'claude'>;
+
+class UsageScan<Record> {
+  private readonly records: Record[] = [];
+
+  constructor(private readonly decode: (line: Buffer) => Record | undefined,
+    private readonly result: (records: readonly Record[]) => DecodedUsage,
+    private readonly isComplete = () => false) {}
+
+  accept(line: Buffer): void {
+    const record = this.decode(line);
+    if (record) this.records.push(record);
+  }
+
+  needsRecords(limit: number): boolean {
+    return this.records.length < limit && !this.isComplete();
+  }
+
+  checkpoint(): DecodedUsage {
+    return this.result(this.records);
+  }
+}
+
+function usageScan(request: AnalyticsScanRequest, handle: string, resume: boolean) {
+  if (request.codex) {
+    const { previous, proofTargets, sessionNamespace } = request.codex;
+    const decoder = new CodexUsageDecoder(resume ? previous[handle] : undefined, proofTargets?.[handle], sessionNamespace);
+    return new UsageScan(line => decoder.decode(line), records => {
+      const proofs = decoder.proofs();
+      return { codex: { state: decoder.state(), records, ...(proofs && { proofs }) } };
+    }, () => decoder.proofsComplete);
+  }
+  if (request.claude) {
+    const decoder = new ClaudeUsageDecoder(request.claude.identityNamespace);
+    return new UsageScan(line => decoder.decode(line), records => ({ claude: records }));
+  }
+}
+
 async function scanFile(source: ManifestFile, request: AnalyticsScanRequest, limits: ScanLimits,
   signal: AbortSignal, readProgress: (bytes: number) => void): Promise<AnalyticsScannedFile | undefined> {
   const previous = request.previous[source.handle];
   const { resume, usageStart, content, hashing, readStart } = scanOffsets(source.info, previous, !!request.codex?.verifyCopies);
   const reset = !!previous && !resume;
   const discardingLine = !!resume?.discardingLine;
-  const decoder = request.codex && new CodexUsageDecoder(resume ? request.codex.previous[source.handle] : undefined,
-    request.codex.proofTargets?.[source.handle], request.codex.sessionNamespace);
-  const records: CodexAnalyticsRecord[] = [];
-  const decoded = () => {
-    if (!decoder) return;
-    const proofs = decoder.proofs();
-    return { codex: { state: decoder.state(), records, ...(proofs && { proofs }) } };
-  };
+  const usage = usageScan(request, source.handle, !!resume);
   const fingerprint = hashing ? new RolloutFingerprint(content) : undefined;
   const contentCheckpoint = () => fingerprint?.checkpoint(source.info.size) ?? content;
   if (readStart === source.info.size) {
     const identity = contentCheckpoint();
     return { cursor: { ...cursor(source.info, usageStart, discardingLine), ...(identity && { content: identity }) }, completeLines: 0, reset,
-      ...decoded() };
+      ...usage?.checkpoint() };
   }
   try {
     const { file, info } = await openRegularFile(source.path);
@@ -151,11 +183,11 @@ async function scanFile(source: ManifestFile, request: AnalyticsScanRequest, lim
 
       const buffer = Buffer.alloc(Math.min(chunkBytes, limits.bytes, source.info.size - readStart));
       const end = readStart + Math.min(limits.bytes, source.info.size - readStart);
-      const line = decoder && new BoundedUsageLine(decoder, discardingLine);
+      const line = usage && new BoundedUsageLine(segment => usage.accept(segment), discardingLine);
       let position = readStart;
       let checkpoint = usageStart;
       let completeLines = 0;
-      const needsRecords = () => records.length < limits.records && !decoder?.proofsComplete;
+      const needsRecords = () => usage?.needsRecords(limits.records) ?? limits.records > 0;
       while (position < end && needsRecords()) {
         signal.throwIfAborted();
         const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, end - position), position);
@@ -167,8 +199,7 @@ async function scanFile(source: ManifestFile, request: AnalyticsScanRequest, lim
         while (newline >= 0) {
           checkpoint = position + newline + 1;
           completeLines++;
-          const record = line?.accept(chunk.subarray(lineStart, newline), true);
-          if (record) records.push(record);
+          line?.accept(chunk.subarray(lineStart, newline), true);
           lineStart = newline + 1;
           if (!needsRecords()) break;
           newline = chunk.indexOf(10, lineStart);
@@ -189,7 +220,7 @@ async function scanFile(source: ManifestFile, request: AnalyticsScanRequest, lim
       const identity = contentCheckpoint();
       return { cursor: { ...cursor(source.info, skipping ? Math.max(position, checkpoint) : checkpoint, skipping),
         ...(identity && { content: identity }) }, completeLines, reset,
-        ...decoded() };
+        ...usage?.checkpoint() };
     } finally {
       await file.close();
     }
@@ -204,6 +235,9 @@ export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: A
   const cap = request.maxBytes ?? defaultBudget;
   if (!isAbsolute(request.root) || !Number.isSafeInteger(cap) || cap < 1 || cap > maxBudget || request.files.length > maxFiles) {
     throw new RuntimeError('Invalid analytics scan budget or root.');
+  }
+  if (request.claude && (request.codex || !handlePattern.test(request.claude.identityNamespace))) {
+    throw new RuntimeError('Invalid analytics decoder configuration.');
   }
   const handles = new Set<string>();
   for (const file of request.files) {
@@ -250,7 +284,7 @@ export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: A
     });
     if (scanned) {
       files[source.handle] = scanned;
-      remainingRecords -= scanned.codex?.records.length ?? 0;
+      remainingRecords -= (scanned.codex?.records.length ?? 0) + (scanned.claude?.length ?? 0);
       if (scanned.cursor.byteOffset < source.info.size && remainingRecords === 0) budgetExhausted = true;
     }
     filesCompleted++;

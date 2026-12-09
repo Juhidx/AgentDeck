@@ -1,4 +1,4 @@
-import type { CodexAnalyticsResume, IndexingProgress } from '../../shared/analytics';
+import type { ClaudeIndexedUsage, CodexAnalyticsResume, IndexingProgress } from '../../shared/analytics';
 import type { CodexAnalyticsRecord } from './codex-usage';
 import type { AnalyticsFileCheckpoint } from './index-schema';
 
@@ -19,6 +19,7 @@ export interface AnalyticsScanRequest {
     verifyCopies?: true;
     proofTargets?: Readonly<Record<string, readonly number[]>>;
   };
+  claude?: { identityNamespace: string };
   maxBytes?: number;
 }
 
@@ -27,6 +28,7 @@ export interface AnalyticsScannedFile {
   completeLines: number;
   reset: boolean;
   codex?: { state: CodexAnalyticsResume; records: readonly CodexAnalyticsRecord[]; proofs?: Record<string, string> };
+  claude?: readonly ClaudeIndexedUsage[];
 }
 
 export interface AnalyticsScanResult {

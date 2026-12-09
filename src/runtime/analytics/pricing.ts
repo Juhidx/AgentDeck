@@ -27,11 +27,13 @@ export function projectUsagePrices(buckets: Iterable<UtcBucketAggregate>, catalo
       if (!usage.pricingTokens) continue;
       const resolution = catalog.resolve(model, policy);
       if (!('price' in resolution)) continue;
-      const { freshInput, cacheRead, output } = usage.pricingTokens;
-      const { input, cacheRead: cacheRate, output: outputRate } = resolution.price;
-      usage.costUsd = (freshInput * input + cacheRead * (cacheRate ?? 0) + output * outputRate) / 1_000_000;
+      const { freshInput, cacheRead, output, cacheWrite5m = 0, cacheWrite1h = 0 } = usage.pricingTokens;
+      const rates = resolution.price;
+      usage.costUsd = (freshInput * rates.input + cacheRead * (rates.cacheRead ?? 0) + output * rates.output +
+        cacheWrite5m * (rates.cacheWrite5m ?? 0) + cacheWrite1h * (rates.cacheWrite1h ?? 0)) / 1_000_000;
       bucket.costUsd += usage.costUsd;
-      bucket.pricedTokens += freshInput + output + (cacheRate === undefined ? 0 : cacheRead);
+      bucket.pricedTokens += freshInput + output + (rates.cacheRead === undefined ? 0 : cacheRead) +
+        (rates.cacheWrite5m === undefined ? 0 : cacheWrite5m) + (rates.cacheWrite1h === undefined ? 0 : cacheWrite1h);
     }
     usd += bucket.costUsd;
     pricedTokens += bucket.pricedTokens;

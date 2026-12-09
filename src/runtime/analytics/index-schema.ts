@@ -54,9 +54,12 @@ function modelUsage(value: unknown): boolean {
       (row.effort !== undefined && (typeof row.effort !== 'string' || !/^[a-z\d_-]{1,32}$/i.test(row.effort)))) return false;
   if (row.pricingTokens === undefined) return true;
   const pricing = object(row.pricingTokens);
-  return !!pricing && onlyKeys(pricing, ['freshInput', 'cacheRead', 'output']) &&
+  return !!pricing && onlyKeys(pricing, ['freshInput', 'cacheRead', 'output', 'cacheWrite5m', 'cacheWrite1h']) &&
     count(pricing.freshInput) && count(pricing.cacheRead) && count(pricing.output) &&
-    count(row.tokens) && pricing.freshInput + pricing.cacheRead + pricing.output <= row.tokens;
+    (pricing.cacheWrite5m === undefined || count(pricing.cacheWrite5m)) &&
+    (pricing.cacheWrite1h === undefined || count(pricing.cacheWrite1h)) &&
+    count(row.tokens) && pricing.freshInput + pricing.cacheRead + pricing.output +
+      (pricing.cacheWrite5m ?? 0) + (pricing.cacheWrite1h ?? 0) <= row.tokens;
 }
 
 function projectUsage(value: unknown): boolean {
@@ -84,19 +87,32 @@ function utcKey(key: string, granularity: 'utc-hour' | 'utc-day'): boolean {
 function checkpoint(value: unknown, provider: IndexedAnalyticsProvider): value is AnalyticsFileCheckpoint {
   const row = object(value);
   if (!row || !onlyKeys(row, ['dev', 'ino', 'size', 'mtimeMs', 'byteOffset', 'bucketGranularity', 'buckets',
-    'zstdHeaderHex', 'codex', 'discardingLine', 'archived', 'content', 'inheritedUsage', 'codexProofs'])) return false;
+    'zstdHeaderHex', 'codex', 'claudeUsage', 'discardingLine', 'archived', 'content', 'inheritedUsage', 'codexProofs'])) return false;
   const { dev, ino, size, mtimeMs, byteOffset, bucketGranularity, zstdHeaderHex } = row;
   if (!amount(dev) || !Number.isInteger(dev) || !amount(ino) || !Number.isInteger(ino) || !count(size) || typeof mtimeMs !== 'number' || !Number.isFinite(mtimeMs) ||
       !count(byteOffset) || byteOffset > size || (bucketGranularity !== 'utc-hour' && bucketGranularity !== 'utc-day')) return false;
   if (zstdHeaderHex !== undefined && (provider !== 'codex' || typeof zstdHeaderHex !== 'string' ||
       !/^28b52ffd(?:[a-f0-9]{2}){2,14}$/.test(zstdHeaderHex))) return false;
   if (row.codex !== undefined && (provider !== 'codex' || !codexResume(row.codex))) return false;
+  if (row.claudeUsage !== undefined && (provider !== 'claude' || !Array.isArray(row.claudeUsage) ||
+      !row.claudeUsage.every(claudeUsage))) return false;
   if (row.archived !== undefined && (provider !== 'codex' || row.archived !== true)) return false;
   if (row.content !== undefined && (provider !== 'codex' || !rolloutFingerprint(row.content, size))) return false;
   if (row.codexProofs !== undefined && (provider !== 'codex' || !lineageProofs(row.codexProofs, byteOffset))) return false;
   if (row.inheritedUsage !== undefined && (provider !== 'codex' || !usageBuckets(row.inheritedUsage, bucketGranularity))) return false;
   if (row.discardingLine !== undefined && row.discardingLine !== true) return false;
   return usageBuckets(row.buckets, bucketGranularity);
+}
+
+function claudeUsage(value: unknown): boolean {
+  const row = object(value);
+  return !!row && onlyKeys(row, ['message', 'request', 'session', 'observedAt', 'model', 'tokens']) &&
+    fingerprint(row.message) && (row.request === undefined || fingerprint(row.request)) &&
+    (row.session === undefined || fingerprint(row.session)) && typeof row.observedAt === 'string' &&
+    isoTimestamp(row.observedAt) === row.observedAt &&
+    (row.model === undefined || (typeof row.model === 'string' && modelId(row.model))) &&
+    Array.isArray(row.tokens) && row.tokens.length === 6 && row.tokens.every(count) &&
+    count(row.tokens.reduce((total, entry) => total + entry, 0));
 }
 
 function usageBuckets(value: unknown, bucketGranularity: 'utc-hour' | 'utc-day'): boolean {

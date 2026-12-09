@@ -1,7 +1,7 @@
 import type { UtcBucketAggregate } from '../../shared/analytics';
 
 const counts = ['turns', 'sessions', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'pricedTokens', 'totalTokens'] as const;
-export const optionalUsageCounts = ['cacheWrite5mTokens', 'cacheWrite1hTokens', 'reasoningTokens',
+export const optionalUsageCounts = ['cacheWrite5mTokens', 'cacheWrite1hTokens', 'cacheWriteUnknownTokens', 'reasoningTokens',
   'toolCalls', 'patchCalls', 'postPatchToolCalls', 'compactions'] as const;
 
 export function emptyUsageBucket(): UtcBucketAggregate {
@@ -35,6 +35,12 @@ export function addModelUsage(bucket: UtcBucketAggregate, model: string, usage: 
     pricing.freshInput += usage.pricingTokens.freshInput;
     pricing.cacheRead += usage.pricingTokens.cacheRead;
     pricing.output += usage.pricingTokens.output;
+    if (usage.pricingTokens.cacheWrite5m !== undefined) {
+      pricing.cacheWrite5m = (pricing.cacheWrite5m ?? 0) + usage.pricingTokens.cacheWrite5m;
+    }
+    if (usage.pricingTokens.cacheWrite1h !== undefined) {
+      pricing.cacheWrite1h = (pricing.cacheWrite1h ?? 0) + usage.pricingTokens.cacheWrite1h;
+    }
   }
   if (previous.effort !== usage.effort) delete previous.effort;
 }

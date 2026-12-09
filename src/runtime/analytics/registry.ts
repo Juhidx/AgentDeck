@@ -1,5 +1,6 @@
 import type { Provider } from '../../shared/providers';
 import type { UsageAnalyticsCollector } from './collector';
+import { ClaudeAnalyticsCollector } from './claude';
 import { CodexAnalyticsCollector } from './codex';
 import { CopilotAnalyticsCollector } from './copilot';
 import { StoredHookActivityCollector } from './hook-activity';
@@ -21,7 +22,7 @@ export class UsageAnalyticsRegistry {
 
 export function createUsageAnalyticsRegistry(): UsageAnalyticsRegistry {
   return new UsageAnalyticsRegistry([
-    new CodexAnalyticsCollector(), new CopilotAnalyticsCollector(),
+    new ClaudeAnalyticsCollector(), new CodexAnalyticsCollector(), new CopilotAnalyticsCollector(),
     new StoredHookActivityCollector('cursor'), new StoredHookActivityCollector('kimi'),
   ]);
 }
