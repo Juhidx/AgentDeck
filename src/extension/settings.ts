@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { normalizeProviderOrder, type Provider } from '../shared/providers';
 import type { QuotaPercentMode, QuotaProvider } from '../shared/quotas';
 import type { QuotaRefreshSettings } from './quota-refresh';
 
@@ -14,6 +15,7 @@ export interface StatusBarSettings {
   format: 'descriptive' | 'compact' | 'minimal';
   percentMode: QuotaPercentMode;
   contextDisplay: 'auto' | 'antigravity' | 'claudeCode' | 'codex' | 'all' | 'off';
+  providerOrder?: readonly Provider[];
 }
 
 export interface SettingsChange {
@@ -41,7 +43,7 @@ export class ExtensionSettingsService implements vscode.Disposable {
           event.affectsConfiguration('agentDeck.antigravity') || event.affectsConfiguration('agentDeck.codex.fetchResetGrants'),
         chatTitles: event.affectsConfiguration('agentDeck.live') || event.affectsConfiguration('agentDeck.privacy.maskEmails'),
         antigravityData: event.affectsConfiguration('agentDeck.antigravity.dataDirectory'),
-        quotaDisplay: event.affectsConfiguration('agentDeck.display.percentMode') ||
+        quotaDisplay: event.affectsConfiguration('agentDeck.display') ||
           event.affectsConfiguration('agentDeck.statusBar') || event.affectsConfiguration('agentDeck.contextWindow.display'),
       };
       if (Object.values(changes).some(Boolean)) this.changes.fire(changes);
@@ -83,6 +85,16 @@ export class ExtensionSettingsService implements vscode.Disposable {
     return mode;
   }
 
+  get providerOrder(): Provider[] {
+    return normalizeProviderOrder(this.workspace.getConfiguration('agentDeck.display').get<unknown>('providerOrder'));
+  }
+
+  async setProviderOrder(order: readonly Provider[]): Promise<Provider[]> {
+    const normalized = normalizeProviderOrder(order);
+    await this.workspace.getConfiguration('agentDeck.display').update('providerOrder', normalized, vscode.ConfigurationTarget.Global);
+    return normalized;
+  }
+
   get statusBar(): StatusBarSettings {
     const config = this.workspace.getConfiguration('agentDeck.statusBar');
     const format = config.get<string>('format');
@@ -93,6 +105,7 @@ export class ExtensionSettingsService implements vscode.Disposable {
       percentMode: this.percentMode,
       contextDisplay: contextDisplay === 'antigravity' || contextDisplay === 'claudeCode' ||
         contextDisplay === 'codex' || contextDisplay === 'all' || contextDisplay === 'off' ? contextDisplay : 'auto',
+      providerOrder: this.providerOrder,
     };
   }
 

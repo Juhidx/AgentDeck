@@ -12,7 +12,7 @@ import { HookChange, HookConfigUpdate, HookPlanContext, JsonHookAdapter } from '
 import { legacyHookMatcher, LegacyHookMatcher } from './legacy';
 
 const managedEvents = ['PreInvocation', 'PostToolUse', 'Stop'] as const;
-const legacyEvents = ['PreToolUse', 'PostToolUse', 'Stop'] as const;
+const legacyEvents = ['PreInvocation', 'PreToolUse', 'PostToolUse', 'Stop'] as const;
 const groupedEvents = new Set<string>(['PreToolUse', 'PostToolUse']);
 const disabledNamespace = 'The Antigravity agentdeck hook namespace is disabled. Enable it before applying this cutover.';
 type HookEntry = Record<string, unknown>;
@@ -160,7 +160,8 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
     else delete document.agentdeck;
 
     // Notifier used a flat layout in older releases. Check both shapes without
-    // claiming the whole namespace or deleting Frenemy's PreInvocation handler.
+    // claiming the whole namespace, and remove Frenemy's PreInvocation beat
+    // handler alongside Stop so cutover does not leave orphaned running fleet jobs.
     for (const namespace of ['snitch', 'notifier', 'Notifier', undefined]) {
       const originalScope = namespace === undefined ? original : object(original[namespace]);
       if (!originalScope) continue;

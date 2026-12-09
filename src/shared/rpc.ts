@@ -1,13 +1,12 @@
 import type { AdviceRecommendation, AnalyticsCapabilities, AnalyticsPreferences, AnalyticsViewTab,
   CompareAnalyticsSnapshot, ExportOptions, IndexingProgress, LocalDataInventoryEntry, ProviderAnalyticsSnapshot } from './analytics';
-import type { Provider } from './providers';
 import { AccountBackupSummary, AccountSummary, AccountSwitchRequest, AutoSwitchPolicy, AutoSwitchSettings,
   FileAccountProvider, isAccountBackupId, isSavedAccountId, MultiAccountProvider, multiAccountProviders,
   readAutoSwitchSettings } from './accounts';
 import { AlertQuietSettings, AlertSettings, AlertSnapshot, isSnoozeMinutes, parseAlertSettingsPatch } from './alerts';
 import { eventIdentifier, relayJobIdentifier } from './events';
 import { LiveTreeNode } from './live-tree';
-import { isLiveProvider, isQuotaProvider, LiveProvider } from './providers';
+import { isLiveProvider, isProvider, isQuotaProvider, LiveProvider, normalizeProviderOrder, type Provider } from './providers';
 import { AccountQuotaCardSnapshot, QuotaPace, type QuotaPercentMode, type QuotaRefreshTarget, UsageQuotaSnapshot } from './quotas';
 import type { DurableJobSummary, McpAdapterStatus, QuotaAdvisory, RelayLogStream } from './relay';
 import { LiveSession } from './sessions';
@@ -52,6 +51,7 @@ export type WebviewToExtension =
   | { type: 'live:titleSettings' }
   | { type: 'ui:toggleMaskEmails' }
   | { type: 'ui:togglePercentMode' }
+  | { type: 'ui:setProviderOrder'; order: Provider[] }
   | { type: 'ui:openSettings'; query?: string }
   | { type: 'ui:copySummary' }
   | { type: 'ui:showDiagnostics' }
@@ -195,6 +195,7 @@ export type ExtensionToWebview =
   | { type: 'ui:maskEmails'; enabled: boolean }
   | { type: 'ui:maskEmailsSaved' }
   | { type: 'ui:percentModeSaved' }
+  | { type: 'ui:providerOrder'; order: Provider[] }
   | UiFeedback<'quotas' | 'copilot' | 'diagnostics' | 'hookSetup' | 'settings' | 'privacy' | 'summary' | 'quotaDisplay'>;
 
 export function parseWebviewMessage(input: unknown): WebviewToExtension | undefined {
@@ -226,6 +227,10 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
       if (typeof value.query !== 'string' || value.query.includes('@')) return;
       const query = value.query.trim();
       return { type: value.type, ...(query && { query }) };
+    }
+    case 'ui:setProviderOrder': {
+      if (!Array.isArray(value.order) || !value.order.length || !value.order.every(isProvider)) return;
+      return { type: value.type, order: normalizeProviderOrder(value.order) };
     }
     case 'tab:select':
       if (isSidebarTab(value.tab)) return { type: value.type, tab: value.tab };

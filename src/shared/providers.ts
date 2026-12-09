@@ -37,6 +37,25 @@ export type NativeHookProvider = Extract<ProviderDetails, { hooks: true }>['id']
 export type QuotaProvider = Extract<ProviderDetails, { quotas: true }>['id'];
 export type AntigravityQuotaPool = keyof typeof PROVIDER_CATALOG.antigravity.pools;
 
+export const DEFAULT_PROVIDER_ORDER: readonly Provider[] = ['codex', 'claude', 'antigravity', 'copilot', 'cursor', 'kimi'];
+
+export function normalizeProviderOrder(value: unknown): Provider[] {
+  const seen = new Set<Provider>();
+  const ordered: Provider[] = [];
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (isProvider(item) && !seen.has(item)) {
+        seen.add(item);
+        ordered.push(item);
+      }
+    }
+  }
+  for (const provider of DEFAULT_PROVIDER_ORDER) {
+    if (!seen.has(provider)) ordered.push(provider);
+  }
+  return ordered;
+}
+
 export function isLiveProvider(value: unknown): value is LiveProvider {
   return typeof value === 'string' && Object.hasOwn(PROVIDER_CATALOG, value);
 }

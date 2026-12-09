@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { safeAccountLabel } from '../runtime/private-text';
 import { activeAlertSnooze } from '../shared/alerts';
-import { PROVIDER_CATALOG } from '../shared/providers';
+import { normalizeProviderOrder, PROVIDER_CATALOG } from '../shared/providers';
 import { activeQuotaAccount, contextModelLabel, contextTokenDetails, displayedQuotaPercent, localQuotaWindows,
   quotaPaceDetails, quotaSeriesKey, summarizeQuotaWindows, type AccountQuotaCardSnapshot,
   type QuotaPercentMode, type QuotaRefreshResult, type QuotaWindow, type UsageQuotaSnapshot } from '../shared/quotas';
@@ -77,7 +77,9 @@ export class StatusBarController implements vscode.Disposable {
     const tooltip = new vscode.MarkdownString();
     tooltip.isTrusted = { enabledCommands: ['agentDeck.open', 'agentDeck.refresh', 'agentDeck.togglePercentMode', 'agentDeck.snoozeAlerts'] };
     const { profiles, accounts } = this.result;
-    const providers = Object.values(PROVIDER_CATALOG).filter(provider => provider.quotas);
+    const providers = normalizeProviderOrder(this.settings.providerOrder)
+      .map(id => PROVIDER_CATALOG[id])
+      .filter(provider => provider.quotas);
     for (const { id, shortName, monogram } of providers) {
       const snapshot = profiles[id];
       if (!snapshot) continue;
