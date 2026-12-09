@@ -53,6 +53,7 @@ export interface AnalyticsUtcHourIndexV1 {
     claudeUsage?: readonly ClaudeIndexedUsage[];
     claudeProjects?: Record<string, ClaudeProjectAttribution>;
     claudeAttribution?: true;
+    claudeInputs?: readonly ClaudeIndexedInput[];
     inheritedUsage?: Record<string, UtcBucketAggregate>;
     codexProofs?: CodexLineageProofs;
     zstdHeaderHex?: string;           // <= 18 bytes validated RFC 8878 header (Codex .zst)
@@ -70,8 +71,35 @@ export interface ClaudeIndexedUsage {
   project?: string;
   branch?: ClaudeBranchIdentity;
   workflow?: { run: string; agent: string };
+  outputContent?: ClaudeOutputContent;
   tokens: readonly [freshInput: number, cacheRead: number, output: number, cacheWrite5m: number,
     cacheWrite1h: number, cacheWriteUnknown: number];
+}
+
+export type ClaudeOutputContent = readonly [assistantText: number, thinking: number, toolCalls: number, skills: number];
+
+export interface ClaudeIndexedInput {
+  event: string;
+  observedAt: string;
+  tokens: readonly [prompts: number, toolResults: number];
+}
+
+export interface ClaudeContentBucket {
+  prompts: number;
+  toolResults: number;
+  assistantText: number;
+  thinking: number;
+  toolCalls: number;
+  skills: number;
+  billedInput: number;
+  billedOutput: number;
+}
+
+export interface ClaudeContentAttribution {
+  buckets: Readonly<Record<string, ClaudeContentBucket>>;
+  calibrated: boolean;
+  totalTokens: number;
+  categories: Omit<ClaudeContentBucket, 'billedInput' | 'billedOutput'> & { frameworkOverhead: number };
 }
 
 export interface ClaudeProjectAttribution {
@@ -225,6 +253,7 @@ export interface ProviderAnalyticsSnapshot {
   sessionRows?: readonly SessionAnalyticsRow[];
   branchRows?: readonly ClaudeBranchUsage[];
   workflowRows?: readonly ClaudeWorkflowUsage[];
+  contentAttribution?: ClaudeContentAttribution;
 }
 
 export type CopilotPremiumObservation = Extract<CopilotQuotaSnapshot, { status: 'available' }>['premium'] & {

@@ -1,17 +1,22 @@
 import { createHmac } from 'node:crypto';
-import type { ClaudeIndexedUsage, ClaudeProjectAttribution } from '../../shared/analytics';
+import type { ClaudeIndexedInput, ClaudeIndexedUsage, ClaudeProjectAttribution } from '../../shared/analytics';
 import { eventIdentifier } from '../../shared/events';
 import { object, zonedIsoTimestamp } from '../../shared/validation';
 import { claudeWorkflowSource } from '../sources/claude-source';
 import { claudeBranchLabel } from './claude-branch';
+import { claudeInputContent, claudeOutputContent } from './claude-content';
 import { modelId } from './pricing-rates';
 import type { ClaudeProjectResolver } from './claude-projects';
+import type { AnalyticsScannedFile } from './worker-contract';
+
+type ClaudeDecodedRecord = ClaudeIndexedUsage | ClaudeIndexedInput;
 
 export class ClaudeUsageDecoder {
   private readonly projects: Record<string, ClaudeProjectAttribution> = {};
   private readonly workflow?: ClaudeIndexedUsage['workflow'];
 
-  constructor(private readonly namespace: string, private readonly resolver: ClaudeProjectResolver, relativePath: string) {
+  constructor(private readonly namespace: string, private readonly resolver: ClaudeProjectResolver, relativePath: string,
+    private readonly analyzeContent = false) {
     const source = claudeWorkflowSource(relativePath);
     if (source) {
       // Copies of the same session in another Claude home share the workflow identity.
@@ -20,11 +25,17 @@ export class ClaudeUsageDecoder {
     }
   }
 
-  projectAttribution(): Readonly<Record<string, ClaudeProjectAttribution>> {
-    return this.projects;
+  checkpoint(decoded: readonly ClaudeDecodedRecord[]): NonNullable<AnalyticsScannedFile['claude']> {
+    const records: ClaudeIndexedUsage[] = [];
+    const inputs: ClaudeIndexedInput[] = [];
+    for (const row of decoded) {
+      if ('event' in row) inputs.push(row);
+      else records.push(row);
+    }
+    return { records, projects: this.projects, ...(this.analyzeContent && { inputs }) };
   }
 
-  decode(line: Buffer): ClaudeIndexedUsage | undefined {
+  decode(line: Buffer): ClaudeDecodedRecord | undefined {
     let value: unknown;
     try {
       value = JSON.parse(line.toString('utf8'));
@@ -34,12 +45,14 @@ export class ClaudeUsageDecoder {
     }
 
     const record = object(value);
-    if (record?.type !== 'assistant') return;
+    if (!record || (record.type !== 'assistant' && !(this.analyzeContent && record.type === 'user'))) return;
     const message = object(record.message);
-    const id = eventIdentifier(message?.id);
     const observedAt = zonedIsoTimestamp(record.timestamp);
+    if (!observedAt) return;
+    if (record.type === 'user') return this.decodeInput(record, message?.content, observedAt);
+    const id = eventIdentifier(message?.id);
     const usage = object(message?.usage);
-    if (!id || !observedAt || !usage) return;
+    if (!id || !usage) return;
 
     const breakdown = object(usage.cache_creation);
     const write5m = tokenCount(breakdown?.ephemeral_5m_input_tokens);
@@ -52,6 +65,7 @@ export class ClaudeUsageDecoder {
     const request = eventIdentifier(record.requestId);
     const session = eventIdentifier(record.sessionId);
     const model = message?.model;
+    const outputContent = this.analyzeContent && claudeOutputContent(message?.content);
     const project = this.resolver.resolve(record.cwd);
     const branchLabel = project && claudeBranchLabel(record.gitBranch);
     const branch = project && branchLabel && {
@@ -66,8 +80,16 @@ export class ClaudeUsageDecoder {
       ...(project && { project: project.handle }),
       ...(branch && { branch }),
       ...(this.workflow && { workflow: this.workflow }),
+      ...(outputContent && { outputContent }),
       ...(typeof model === 'string' && modelId(model) && !/^[a-z]:\//i.test(model) && { model }),
     };
+  }
+
+  private decodeInput(record: Record<string, unknown>, content: unknown, observedAt: string): ClaudeIndexedInput | undefined {
+    const id = eventIdentifier(record.uuid);
+    if (!id || record.isMeta || record.isCompactSummary) return;
+    const tokens = claudeInputContent(content);
+    if (tokens[0] || tokens[1]) return { event: this.handle('input-event', id), observedAt, tokens };
   }
 
   private handle(kind: string, value: string): string {

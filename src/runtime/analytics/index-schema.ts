@@ -91,7 +91,7 @@ function checkpoint(value: unknown, provider: IndexedAnalyticsProvider): value i
   const row = object(value);
   if (!row || !onlyKeys(row, ['dev', 'ino', 'size', 'mtimeMs', 'byteOffset', 'bucketGranularity', 'buckets',
     'zstdHeaderHex', 'codex', 'claudeUsage', 'claudeProjects', 'claudeAttribution', 'discardingLine', 'archived', 'content',
-    'inheritedUsage', 'codexProofs'])) return false;
+    'inheritedUsage', 'codexProofs', 'claudeInputs'])) return false;
   const { dev, ino, size, mtimeMs, byteOffset, bucketGranularity, zstdHeaderHex } = row;
   if (!amount(dev) || !Number.isInteger(dev) || !amount(ino) || !Number.isInteger(ino) || !count(size) || typeof mtimeMs !== 'number' || !Number.isFinite(mtimeMs) ||
       !count(byteOffset) || byteOffset > size || (bucketGranularity !== 'utc-hour' && bucketGranularity !== 'utc-day')) return false;
@@ -103,6 +103,8 @@ function checkpoint(value: unknown, provider: IndexedAnalyticsProvider): value i
   if (row.claudeProjects !== undefined && (provider !== 'claude' ||
       !rows(row.claudeProjects, key => digest.test(key), claudeProject))) return false;
   if (row.claudeAttribution !== undefined && (provider !== 'claude' || row.claudeAttribution !== true)) return false;
+  if (row.claudeInputs !== undefined && (provider !== 'claude' || !Array.isArray(row.claudeInputs) ||
+      !row.claudeInputs.every(claudeInput))) return false;
   if (row.archived !== undefined && (provider !== 'codex' || row.archived !== true)) return false;
   if (row.content !== undefined && (provider !== 'codex' || !rolloutFingerprint(row.content, size))) return false;
   if (row.codexProofs !== undefined && (provider !== 'codex' || !lineageProofs(row.codexProofs, byteOffset))) return false;
@@ -115,7 +117,8 @@ function claudeUsage(value: unknown): boolean {
   const row = object(value);
   const branch = object(row?.branch);
   const workflow = object(row?.workflow);
-  return !!row && onlyKeys(row, ['message', 'request', 'session', 'observedAt', 'model', 'tokens', 'project', 'branch', 'workflow']) &&
+  return !!row && onlyKeys(row, ['message', 'request', 'session', 'observedAt', 'model', 'tokens', 'project', 'branch', 'workflow',
+    'outputContent']) &&
     fingerprint(row.message) && (row.request === undefined || fingerprint(row.request)) &&
     (row.session === undefined || fingerprint(row.session)) && typeof row.observedAt === 'string' &&
     isoTimestamp(row.observedAt) === row.observedAt &&
@@ -125,8 +128,18 @@ function claudeUsage(value: unknown): boolean {
       fingerprint(branch.handle) && !!claudeBranchLabel(branch.label) && row.project !== undefined)) &&
     (row.workflow === undefined || (!!workflow && onlyKeys(workflow, ['run', 'agent']) &&
       fingerprint(workflow.run) && fingerprint(workflow.agent))) &&
-    Array.isArray(row.tokens) && row.tokens.length === 6 && row.tokens.every(count) &&
-    count(row.tokens.reduce((total, entry) => total + entry, 0));
+    (row.outputContent === undefined || numericVector(row.outputContent, 4)) && numericVector(row.tokens, 6);
+}
+
+function claudeInput(value: unknown): boolean {
+  const row = object(value);
+  return !!row && onlyKeys(row, ['event', 'observedAt', 'tokens']) && fingerprint(row.event) &&
+    typeof row.observedAt === 'string' && isoTimestamp(row.observedAt) === row.observedAt && numericVector(row.tokens, 2);
+}
+
+function numericVector(value: unknown, length: number): boolean {
+  return Array.isArray(value) && value.length === length && value.every(count) &&
+    count(value.reduce((total, entry) => total + entry, 0));
 }
 
 function claudeProject(value: unknown): boolean {

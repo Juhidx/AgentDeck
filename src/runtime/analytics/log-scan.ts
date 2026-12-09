@@ -155,8 +155,8 @@ function usageScan(request: AnalyticsScanRequest, { handle, relativePath }: Mani
     }, () => decoder.proofsComplete);
   }
   if (request.claude && claudeProjects) {
-    const decoder = new ClaudeUsageDecoder(request.claude.identityNamespace, claudeProjects, relativePath);
-    return new UsageScan(line => decoder.decode(line), records => ({ claude: { records, projects: decoder.projectAttribution() } }));
+    const decoder = new ClaudeUsageDecoder(request.claude.identityNamespace, claudeProjects, relativePath, request.claude.analyzeContent);
+    return new UsageScan(line => decoder.decode(line), records => ({ claude: decoder.checkpoint(records) }));
   }
 }
 
@@ -236,7 +236,8 @@ export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: A
   if (!isAbsolute(request.root) || !Number.isSafeInteger(cap) || cap < 1 || cap > maxBudget || request.files.length > maxFiles) {
     throw new RuntimeError('Invalid analytics scan budget or root.');
   }
-  if (request.claude && (request.codex || !handlePattern.test(request.claude.identityNamespace))) {
+  if (request.claude && (request.codex || !handlePattern.test(request.claude.identityNamespace) ||
+      (request.claude.analyzeContent !== undefined && request.claude.analyzeContent !== true))) {
     throw new RuntimeError('Invalid analytics decoder configuration.');
   }
   const handles = new Set<string>();
@@ -285,7 +286,8 @@ export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: A
     }, claudeProjects);
     if (scanned) {
       files[source.handle] = scanned;
-      remainingRecords -= (scanned.codex?.records.length ?? 0) + (scanned.claude?.records.length ?? 0);
+      remainingRecords -= (scanned.codex?.records.length ?? 0) + (scanned.claude?.records.length ?? 0) +
+        (scanned.claude?.inputs?.length ?? 0);
       if (scanned.cursor.byteOffset < source.info.size && remainingRecords === 0) budgetExhausted = true;
     }
     filesCompleted++;

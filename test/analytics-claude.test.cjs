@@ -11,11 +11,12 @@ const now = Date.parse('2026-12-09T08:18:00Z');
 const bucketKey = '2026-12-09T08';
 
 function assistant(id, requestId, usage, fields = {}) {
-  const { model = 'claude-sonnet-4-6', timestamp = new Date(now).toISOString(), ...rest } = fields;
+  const { model = 'claude-sonnet-4-6', timestamp = new Date(now).toISOString(),
+    content = [{ type: 'text', text: 'private-transcript-text' }], ...rest } = fields;
   return JSON.stringify({
     type: 'assistant', timestamp, requestId, sessionId: 'private-session-id', cwd: '/private-project/path',
     gitBranch: 'feature/analytics', ...rest,
-    message: { id, model, usage, content: [{ type: 'text', text: 'private-transcript-text' }] },
+    message: { id, model, usage, content },
   }) + '\n';
 }
 
@@ -146,6 +147,99 @@ test('Claude indexes multiple transcript roots, deduplicates responses and price
   assert.equal(restored.apiEquivalentCost.totalTokens, 26);
   assert.equal(restored.buckets[bucketKey].turns, 2);
   assert.deepEqual(reads.slice(-1), [0]);
+});
+
+test('Claude content analysis backfills on opt-in, calibrates locally and persists numeric evidence only', async t => {
+  const root = await tempDirectory(t, 'AgentDeck Claude content ');
+  const home = join(root, 'claude');
+  const directory = join(root, 'analytics');
+  const transcripts = join(home, 'projects', 'private-project');
+  await mkdir(transcripts, { recursive: true });
+  const path = join(transcripts, 'original.jsonl');
+  const copy = join(transcripts, 'copied.jsonl');
+  const user = (uuid, content) => JSON.stringify({
+    uuid, type: 'user', timestamp: '2026-12-09T07:59:59Z', message: { content },
+  }) + '\n';
+  const prompt = 'private-prompt';
+  const result = 'private-tool-result';
+  const response = 'private-assistant-text';
+  const reasoning = 'private-assistant-thinking';
+  const toolInput = { arg: 'private-tool-argument' };
+  const skillInput = { skill: 'private-skill-name' };
+  const input = user('private-user-id', [{ type: 'text', text: prompt },
+    { type: 'tool_result', content: [{ type: 'text', text: result }, { type: 'image', source: 'private-image' }] }]);
+  const reply = (content, usage) => assistant('private-response-id', 'private-request-id', usage, { content });
+  const text = reply([{ type: 'text', text: response }], { input_tokens: 40, cache_read_input_tokens: 60, output_tokens: 8 });
+  const tools = reply([
+    { type: 'thinking', thinking: reasoning, signature: 'private-signature' },
+    { type: 'redacted_thinking', data: 'private-encrypted-thinking' },
+    { type: 'tool_use', name: 'private-tool-name', input: toolInput },
+    { type: 'tool_use', name: 'Skill', input: skillInput },
+  ], { input_tokens: 40, cache_read_input_tokens: 60, output_tokens: 10 });
+  await Promise.all([writeFile(path, input + text + tools), writeFile(copy, input + text)]);
+  const state = new AnalyticsStateStore(directory);
+  const worker = new AnalyticsWorkerClient();
+  const scans = [];
+  let byteBudget;
+  const collector = new ClaudeAnalyticsCollector({
+    homes: () => [home], state, store: new AnalyticsIndexStore(directory), clock: () => now,
+    createPricing: json => new PricingCatalog(new PricingOverrides(json), new LiteLlmPricingCache(directory)),
+    worker: {
+      async scan(request, ...args) {
+        const result = await worker.scan({ ...request, maxBytes: byteBudget }, ...args);
+        assert.doesNotMatch(JSON.stringify(result), /private-/);
+        scans.push({ analyze: request.claude.analyzeContent, read: result.bytesRead });
+        return result;
+      },
+    },
+  });
+  const collect = () => collector.refresh({ signal: new AbortController().signal, reportProgress() {} });
+  const initial = await collect();
+  assert.equal(initial.contentAttribution, undefined);
+  assert.equal(initial.capabilities.content, false);
+  assert.equal(scans.at(-1).analyze, undefined);
+  const indexName = (await readdir(directory)).find(name => name.endsWith('.index.json'));
+  const indexPath = join(directory, indexName);
+  assert.doesNotMatch(await readFile(indexPath, 'utf8'), /claudeInputs|outputContent|private-/);
+
+  await state.updatePreferences({ enableContentAnalysis: true });
+  byteBudget = Buffer.byteLength(input);
+  const partial = await collect();
+  assert.deepEqual(partial.buckets, initial.buckets);
+  assert.equal(scans.at(-1).read, byteBudget);
+  byteBudget = undefined;
+  const measured = await collect();
+  const estimate = value => Math.ceil(Buffer.byteLength(value) / 4);
+  const expected = {
+    prompts: estimate(prompt), toolResults: estimate(result), assistantText: estimate(response), thinking: estimate(reasoning),
+    toolCalls: estimate(JSON.stringify(toolInput)), skills: estimate(JSON.stringify(skillInput)), frameworkOverhead: 0,
+  };
+  assert.deepEqual(measured.contentAttribution.categories, expected);
+  assert.equal(measured.contentAttribution.buckets['2026-12-09T07'].prompts, expected.prompts);
+  assert.equal(measured.contentAttribution.buckets[bucketKey].billedInput, 100);
+  assert.equal(measured.contentAttribution.buckets[bucketKey].billedOutput, 10);
+  assert.deepEqual(measured.buckets, initial.buckets);
+  assert.deepEqual(scans.at(-1), { analyze: true, read: Buffer.byteLength(text + tools + input + text) });
+  assert.doesNotMatch(await readFile(indexPath, 'utf8'), /private-/);
+
+  await state.updatePreferences({ calibrateContentFigures: true });
+  const calibrated = (await collect()).contentAttribution;
+  const { prompts, toolResults, assistantText, thinking, toolCalls, skills, frameworkOverhead } = calibrated.categories;
+  assert.equal(calibrated.calibrated, true);
+  assert.equal(calibrated.totalTokens, 110);
+  assert.equal(assistantText + thinking + toolCalls + skills, 10);
+  assert.equal(prompts + toolResults + frameworkOverhead, 100);
+  assert.equal(scans.at(-1).read, 0);
+
+  await state.updatePreferences({ enableContentAnalysis: false });
+  const laterInput = user('private-next', 'private-extra-prompt');
+  await appendFile(path, laterInput);
+  assert.equal((await collect()).contentAttribution, undefined);
+  assert.deepEqual(scans.at(-1), { analyze: undefined, read: Buffer.byteLength(laterInput) });
+  await state.updatePreferences({ enableContentAnalysis: true, calibrateContentFigures: false });
+  assert.equal((await collect()).contentAttribution.categories.prompts, expected.prompts + estimate('private-extra-prompt'));
+  assert.deepEqual(scans.at(-1), { analyze: true, read: Buffer.byteLength(input + text + tools + laterInput) });
+  assert.doesNotMatch(await readFile(indexPath, 'utf8'), /private-/);
 });
 
 test('Claude attributes deduplicated usage to native workflow runs and agents', async t => {
