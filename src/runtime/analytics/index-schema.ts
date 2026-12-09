@@ -1,0 +1,94 @@
+import type { AnalyticsUtcHourIndexV1, IndexedAnalyticsProvider, UtcBucketAggregate } from '../../shared/analytics';
+import { isoTimestamp, object } from '../../shared/validation';
+import { modelId } from './pricing-rates';
+
+export interface AnalyticsIndexTarget {
+  provider: IndexedAnalyticsProvider;
+  homeHash: string;
+}
+
+export type AnalyticsFileCheckpoint = AnalyticsUtcHourIndexV1['files'][string];
+
+const providers = ['claude', 'codex', 'antigravity'] as const;
+const digest = /^[a-f0-9]{64}$/;
+const day = /^\d{4}-\d{2}-\d{2}$/;
+const hour = /^\d{4}-\d{2}-\d{2}T\d{2}$/;
+const quantities = ['turns', 'sessions', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'pricedTokens', 'totalTokens'] as const;
+const optionalQuantities = ['cacheWrite5mTokens', 'cacheWrite1hTokens', 'reasoningTokens'] as const;
+
+export function isIndexProvider(value: unknown): value is IndexedAnalyticsProvider {
+  return typeof value === 'string' && providers.some(provider => provider === value);
+}
+
+export function isIndexTarget(value: AnalyticsIndexTarget): boolean {
+  return isIndexProvider(value.provider) && typeof value.homeHash === 'string' && digest.test(value.homeHash);
+}
+
+function amount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function count(value: unknown): value is number {
+  return amount(value) && Number.isSafeInteger(value);
+}
+
+function onlyKeys(row: Record<string, unknown>, keys: readonly string[]): boolean {
+  return Object.keys(row).every(key => keys.includes(key));
+}
+
+function rows(value: unknown, keyIsValid: (key: string) => boolean, rowIsValid: (row: unknown) => boolean): boolean {
+  const record = object(value);
+  return !!record && Object.entries(record).every(([key, row]) => keyIsValid(key) && rowIsValid(row));
+}
+
+function compactUsage(row: Record<string, unknown>): boolean {
+  return count(row.tokens) && count(row.turns) && amount(row.costUsd);
+}
+
+function modelUsage(value: unknown): boolean {
+  const row = object(value);
+  return !!row && onlyKeys(row, ['tokens', 'turns', 'costUsd', 'effort']) && compactUsage(row) &&
+    (row.effort === undefined || (typeof row.effort === 'string' && /^[a-z\d_-]{1,32}$/i.test(row.effort)));
+}
+
+function projectUsage(value: unknown): boolean {
+  const row = object(value);
+  return !!row && onlyKeys(row, ['tokens', 'turns', 'costUsd', 'label']) && compactUsage(row) &&
+    typeof row.label === 'string' && row.label.length > 0 && row.label.length <= 255 &&
+    !/[\\/:]/u.test(row.label) && !Array.from(row.label).some(char => char.charCodeAt(0) < 32) && row.label !== '.' && row.label !== '..';
+}
+
+function bucket(value: unknown): value is UtcBucketAggregate {
+  const row = object(value);
+  return !!row && onlyKeys(row, [...quantities, ...optionalQuantities, 'costUsd', 'byModel', 'byProjectHandle']) &&
+    quantities.every(key => count(row[key])) && optionalQuantities.every(key => row[key] === undefined || count(row[key])) &&
+    amount(row.costUsd) && rows(row.byModel, modelId, modelUsage) &&
+    (row.byProjectHandle === undefined || rows(row.byProjectHandle, key => digest.test(key), projectUsage));
+}
+
+function utcKey(key: string, granularity: 'utc-hour' | 'utc-day'): boolean {
+  const hourly = granularity === 'utc-hour';
+  if (!(hourly ? hour : day).test(key)) return false;
+  const stamp = hourly ? `${key}:00:00.000Z` : `${key}T00:00:00.000Z`;
+  return isoTimestamp(stamp) === stamp;
+}
+
+function checkpoint(value: unknown, provider: IndexedAnalyticsProvider): value is AnalyticsFileCheckpoint {
+  const row = object(value);
+  if (!row || !onlyKeys(row, ['dev', 'ino', 'size', 'mtimeMs', 'byteOffset', 'bucketGranularity', 'buckets', 'zstdHeaderHex'])) return false;
+  const { dev, ino, size, mtimeMs, byteOffset, bucketGranularity, zstdHeaderHex } = row;
+  if (!amount(dev) || !Number.isInteger(dev) || !amount(ino) || !Number.isInteger(ino) || !count(size) || typeof mtimeMs !== 'number' || !Number.isFinite(mtimeMs) ||
+      !count(byteOffset) || byteOffset > size || (bucketGranularity !== 'utc-hour' && bucketGranularity !== 'utc-day')) return false;
+  if (zstdHeaderHex !== undefined && (provider !== 'codex' || typeof zstdHeaderHex !== 'string' ||
+      !/^28b52ffd(?:[a-f0-9]{2}){2,14}$/.test(zstdHeaderHex))) return false;
+  const buckets = object(row.buckets);
+  return !!buckets && (bucketGranularity !== 'utc-hour' || Object.keys(buckets).length <= 720) &&
+    rows(buckets, key => utcKey(key, bucketGranularity), bucket);
+}
+
+export function isAnalyticsIndex(value: unknown, target: AnalyticsIndexTarget): value is AnalyticsUtcHourIndexV1 {
+  const row = object(value);
+  return !!row && onlyKeys(row, ['schemaVersion', 'provider', 'homeHash', 'updatedAt', 'files']) &&
+    row.schemaVersion === 1 && row.provider === target.provider && row.homeHash === target.homeHash &&
+    isoTimestamp(row.updatedAt) !== undefined && rows(row.files, key => digest.test(key), file => checkpoint(file, target.provider));
+}

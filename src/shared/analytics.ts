@@ -115,6 +115,7 @@ export interface LocalDataInventoryEntry {
   category: 'index' | 'preferences' | 'pricing' | 'salt' | 'quarantine';
   location: 'agentdeck-analytics';
   schemaVersion?: number;
+  fileModifiedRange?: { oldest: string; newest: string };
   bytes: number;
   count: number;
   provider?: IndexedAnalyticsProvider;
