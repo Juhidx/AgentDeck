@@ -78,7 +78,7 @@ function utcKey(key: string, granularity: 'utc-hour' | 'utc-day'): boolean {
 function checkpoint(value: unknown, provider: IndexedAnalyticsProvider): value is AnalyticsFileCheckpoint {
   const row = object(value);
   if (!row || !onlyKeys(row, ['dev', 'ino', 'size', 'mtimeMs', 'byteOffset', 'bucketGranularity', 'buckets',
-    'zstdHeaderHex', 'codex', 'discardingLine', 'archived', 'content'])) return false;
+    'zstdHeaderHex', 'codex', 'discardingLine', 'archived', 'content', 'inheritedUsage', 'codexProofs'])) return false;
   const { dev, ino, size, mtimeMs, byteOffset, bucketGranularity, zstdHeaderHex } = row;
   if (!amount(dev) || !Number.isInteger(dev) || !amount(ino) || !Number.isInteger(ino) || !count(size) || typeof mtimeMs !== 'number' || !Number.isFinite(mtimeMs) ||
       !count(byteOffset) || byteOffset > size || (bucketGranularity !== 'utc-hour' && bucketGranularity !== 'utc-day')) return false;
@@ -87,8 +87,14 @@ function checkpoint(value: unknown, provider: IndexedAnalyticsProvider): value i
   if (row.codex !== undefined && (provider !== 'codex' || !codexResume(row.codex))) return false;
   if (row.archived !== undefined && (provider !== 'codex' || row.archived !== true)) return false;
   if (row.content !== undefined && (provider !== 'codex' || !rolloutFingerprint(row.content, size))) return false;
+  if (row.codexProofs !== undefined && (provider !== 'codex' || !lineageProofs(row.codexProofs, byteOffset))) return false;
+  if (row.inheritedUsage !== undefined && (provider !== 'codex' || !usageBuckets(row.inheritedUsage, bucketGranularity))) return false;
   if (row.discardingLine !== undefined && row.discardingLine !== true) return false;
-  const buckets = object(row.buckets);
+  return usageBuckets(row.buckets, bucketGranularity);
+}
+
+function usageBuckets(value: unknown, bucketGranularity: 'utc-hour' | 'utc-day'): boolean {
+  const buckets = object(value);
   return !!buckets && (bucketGranularity !== 'utc-hour' || Object.keys(buckets).length <= 720) &&
     rows(buckets, key => utcKey(key, bucketGranularity), bucket);
 }
@@ -108,16 +114,43 @@ function fingerprint(value: unknown): boolean {
 
 function codexResume(value: unknown): boolean {
   const resume = object(value);
-  if (!resume || !onlyKeys(resume, ['context', 'recentReplayKeys', 'countedTurn'])) return false;
+  if (!resume || !onlyKeys(resume, ['context', 'recentReplayKeys', 'countedTurn', 'lineage'])) return false;
   const keys = resume.recentReplayKeys;
   if (keys !== undefined && (!Array.isArray(keys) || keys.length > 32 || !keys.every(fingerprint))) return false;
   if (resume.countedTurn !== undefined && !fingerprint(resume.countedTurn)) return false;
+  if (resume.lineage !== undefined && !lineage(resume.lineage)) return false;
   if (resume.context === undefined) return true;
   const context = object(resume.context);
   return !!context && onlyKeys(context, ['model', 'effort', 'turnId']) &&
     (context.model === undefined || (typeof context.model === 'string' && modelId(context.model))) &&
     (context.effort === undefined || (typeof context.effort === 'string' && /^[a-z\d_-]{1,32}$/i.test(context.effort))) &&
     (context.turnId === undefined || fingerprint(context.turnId));
+}
+
+function historyProof(value: unknown): boolean {
+  const row = object(value);
+  return !!row && onlyKeys(row, ['count', 'digest']) && count(row.count) && row.count > 0 && fingerprint(row.digest);
+}
+
+function lineage(value: unknown): boolean {
+  const row = object(value);
+  if (!row || !onlyKeys(row, ['inspected', 'session', 'startedAt', 'history', 'fork']) ||
+    (row.inspected !== undefined && row.inspected !== true) ||
+    (row.session !== undefined && !fingerprint(row.session)) ||
+    (row.startedAt !== undefined && isoTimestamp(row.startedAt) !== row.startedAt) ||
+    (row.history !== undefined && !historyProof(row.history))) return false;
+  if (row.fork === undefined) return true;
+  const fork = object(row.fork);
+  return !!fork && onlyKeys(fork, ['parent', 'inherited', 'closed']) && !!row.session && !!row.startedAt && fingerprint(fork.parent) &&
+    (fork.inherited === undefined || historyProof(fork.inherited)) && (fork.closed === undefined || fork.closed === true);
+}
+
+function lineageProofs(value: unknown, maxOffset: number): boolean {
+  const row = object(value);
+  return !!row && onlyKeys(row, ['byteOffset', 'discardingLine', 'history', 'found']) && count(row.byteOffset) &&
+    row.byteOffset <= maxOffset && (row.discardingLine === undefined || row.discardingLine === true) &&
+    (row.history === undefined || historyProof(row.history)) &&
+    rows(row.found, key => /^[1-9]\d*$/.test(key) && count(Number(key)), fingerprint);
 }
 
 export function isAnalyticsIndex(value: unknown, target: AnalyticsIndexTarget): value is AnalyticsUtcHourIndexV1 {

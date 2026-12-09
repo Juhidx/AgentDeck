@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
-import type { CodexAnalyticsResume } from '../../shared/analytics';
+import type { CodexAnalyticsResume, CodexRolloutLineage } from '../../shared/analytics';
+import { eventIdentifier } from '../../shared/events';
 import { object, zonedIsoTimestamp } from '../../shared/validation';
+import { codexSubagentParent } from '../sources/codex-rollout-metadata';
 import { modelId } from './pricing-rates';
 
 export interface CodexUsageRecord {
@@ -13,6 +15,7 @@ export interface CodexUsageRecord {
   outputTokens: number;
   reasoningTokens: number;
   startsTurn?: true;
+  inherited?: true;
 }
 
 function safeCount(value: unknown): number | undefined {
@@ -44,11 +47,16 @@ export class CodexUsageDecoder {
   private context: CodexAnalyticsResume['context'];
   private readonly replayKeys: Set<string>;
   private countedTurn: string | undefined;
+  private readonly lineage: CodexRolloutLineage;
+  private readonly pendingProofs: Set<number> | undefined;
+  private readonly found: Record<string, string> = {};
 
-  constructor(previous: CodexAnalyticsResume = {}) {
+  constructor(previous: CodexAnalyticsResume = {}, proofTargets?: readonly number[]) {
     this.context = previous.context;
     this.replayKeys = new Set(previous.recentReplayKeys);
     this.countedTurn = previous.countedTurn;
+    this.lineage = structuredClone(previous.lineage ?? {});
+    this.pendingProofs = proofTargets && new Set(proofTargets);
   }
 
   state(): CodexAnalyticsResume {
@@ -56,12 +64,22 @@ export class CodexUsageDecoder {
       ...(this.context && { context: this.context }),
       ...(this.replayKeys.size > 0 && { recentReplayKeys: [...this.replayKeys] }),
       ...(this.countedTurn && { countedTurn: this.countedTurn }),
+      lineage: this.lineage,
     };
+  }
+
+  get proofsComplete(): boolean {
+    return this.pendingProofs?.size === 0;
+  }
+
+  proofs(): Record<string, string> | undefined {
+    if (this.pendingProofs) return this.found;
   }
 
   decode(line: Buffer): CodexUsageRecord | undefined {
     const record = readRecord(line);
     const payload = object(record?.payload);
+    if (record && !this.lineage.inspected) this.inspectHeader(record, payload);
     if (record?.type === 'session_meta') {
       this.context = undefined;
       this.replayKeys.clear();
@@ -95,6 +113,38 @@ export class CodexUsageDecoder {
     }
   }
 
+  private inspectHeader(record: Record<string, unknown>, payload: Record<string, unknown> | undefined): void {
+    this.lineage.inspected = true;
+    if (record.type !== 'session_meta' || (record.ordinal !== undefined && record.ordinal !== 0)) return;
+    const id = eventIdentifier(payload?.id);
+    const startedAt = zonedIsoTimestamp(payload?.timestamp) ?? zonedIsoTimestamp(record.timestamp);
+    if (!id || !startedAt) return;
+    this.lineage.session = fingerprint(['session', id]);
+    this.lineage.startedAt = startedAt;
+    const parent = codexSubagentParent(payload) ?? eventIdentifier(payload?.forked_from_id);
+    if (parent && parent !== id) this.lineage.fork = { parent: fingerprint(['session', parent]) };
+  }
+
+  private recordHistory(observedAt: string, last: readonly number[], totals: readonly number[] | undefined,
+    explicitTurn: string | undefined): boolean {
+    const previous = this.lineage.history;
+    const count = (previous?.count ?? 0) + 1;
+    const digest = fingerprint(['history', previous?.digest, observedAt, last, totals, explicitTurn]);
+    this.lineage.history = { count, digest };
+    if (this.pendingProofs?.delete(count)) this.found[String(count)] = digest;
+    const fork = this.lineage.fork;
+    if (!fork || fork.closed) return false;
+    if (this.lineage.startedAt && observedAt < this.lineage.startedAt) {
+      fork.inherited = this.lineage.history;
+      return true;
+    }
+    fork.closed = true;
+    // The local thread can restart cumulative counters at the fork boundary.
+    this.replayKeys.clear();
+    this.countedTurn = undefined;
+    return false;
+  }
+
   private readUsage(payload: Record<string, unknown>, timestamp: unknown): CodexUsageRecord | undefined {
     const observedAt = zonedIsoTimestamp(timestamp);
     const info = object(payload.info);
@@ -104,6 +154,9 @@ export class CodexUsageDecoder {
     // The rollout's total_tokens fields are not billable usage. Only use the
     // normalized cumulative counters for replay identity alongside the last delta.
     const totals = tokenVector(info?.total_token_usage);
+    const explicitTurn = turnHandle(payload.turn_id);
+    const inherited = this.recordHistory(observedAt, last, totals, explicitTurn);
+    if (this.pendingProofs) return;
     const replayKey = fingerprint([totals ?? observedAt, last]);
     if (this.replayKeys.has(replayKey)) return;
     this.replayKeys.add(replayKey);
@@ -111,7 +164,6 @@ export class CodexUsageDecoder {
     if (oldest && this.replayKeys.size > 32) this.replayKeys.delete(oldest);
 
     const [inputTokens, cacheReadTokens, outputTokens, reasoningTokens] = last;
-    const explicitTurn = turnHandle(payload.turn_id);
     const context = !explicitTurn || this.context?.turnId === explicitTurn ? this.context : undefined;
     const turn = explicitTurn ?? context?.turnId;
     const startsTurn = turn !== undefined && turn !== this.countedTurn;
@@ -120,6 +172,7 @@ export class CodexUsageDecoder {
       observedAt, inputTokens, freshInputTokens: inputTokens - cacheReadTokens, cacheReadTokens, outputTokens, reasoningTokens,
       ...(context?.model && { model: context.model }), ...(context?.effort && { effort: context.effort }),
       ...(startsTurn && { startsTurn: true }),
+      ...(inherited && { inherited: true }),
     };
   }
 }

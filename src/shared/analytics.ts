@@ -35,6 +35,8 @@ export interface AnalyticsUtcHourIndexV1 {
     archived?: true;
     content?: CodexRolloutFingerprint;
     codex?: CodexAnalyticsResume;
+    inheritedUsage?: Record<string, UtcBucketAggregate>;
+    codexProofs?: CodexLineageProofs;
     zstdHeaderHex?: string;           // <= 18 bytes validated RFC 8878 header (Codex .zst)
     bucketGranularity: 'utc-hour' | 'utc-day'; // Spills to utc-day if >720 distinct hours
     buckets: Record<string, UtcBucketAggregate>; // 'YYYY-MM-DDTHH' or 'YYYY-MM-DD'
@@ -51,6 +53,27 @@ export interface CodexAnalyticsResume {
   context?: { model?: string; effort?: string; turnId?: string };
   recentReplayKeys?: readonly string[];
   countedTurn?: string;
+  lineage?: CodexRolloutLineage;
+}
+
+export interface CodexHistoryProof {
+  count: number;
+  digest: string;
+}
+
+export interface CodexRolloutLineage {
+  inspected?: true;
+  session?: string;
+  startedAt?: string;
+  history?: CodexHistoryProof;
+  fork?: { parent: string; inherited?: CodexHistoryProof; closed?: true };
+}
+
+export interface CodexLineageProofs {
+  byteOffset: number;
+  discardingLine?: true;
+  history?: CodexHistoryProof;
+  found: Record<string, string>;
 }
 
 export interface AnalyticsPreferences {

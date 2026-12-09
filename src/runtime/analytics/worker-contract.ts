@@ -13,7 +13,11 @@ export interface AnalyticsScanRequest {
   root: string;
   files: readonly AnalyticsScanFile[];
   previous: Readonly<Record<string, ScanCursor>>;
-  codex?: { previous: Readonly<Record<string, CodexAnalyticsResume>>; verifyCopies?: true };
+  codex?: {
+    previous: Readonly<Record<string, CodexAnalyticsResume>>;
+    verifyCopies?: true;
+    proofTargets?: Readonly<Record<string, readonly number[]>>;
+  };
   maxBytes?: number;
 }
 
@@ -21,7 +25,7 @@ export interface AnalyticsScannedFile {
   cursor: ScanCursor;
   completeLines: number;
   reset: boolean;
-  codex?: { state: CodexAnalyticsResume; usage: readonly CodexUsageRecord[] };
+  codex?: { state: CodexAnalyticsResume; usage: readonly CodexUsageRecord[]; proofs?: Record<string, string> };
 }
 
 export interface AnalyticsScanResult {

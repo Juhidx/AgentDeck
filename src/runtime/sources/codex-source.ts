@@ -10,6 +10,7 @@ import { contextModelDetails } from '../private-text';
 import { workspaceLabel } from '../project-label';
 import { FileReadCache } from '../read-cache';
 import { activityRetentionMs } from '../stored-event';
+import { codexSubagentParent } from './codex-rollout-metadata';
 import { promptContent, readTranscriptPrompt } from './transcript-prompt';
 
 const maxRollouts = 16;
@@ -184,10 +185,8 @@ async function readLiveRollout(path: string, expectedParentId?: string): Promise
     if (header?.type !== 'session_meta' || (header.ordinal !== undefined && header.ordinal !== 0)) return;
     const meta = object(header.payload);
     const subagent = object(meta?.source)?.subagent;
-    const spawn = object(object(subagent)?.thread_spawn);
     const sessionId = eventIdentifier(meta?.id);
-    const parentSessionId = eventIdentifier(spawn?.parent_thread_id) ??
-      (meta?.thread_source === 'subagent' ? eventIdentifier(meta.parent_thread_id) : undefined);
+    const parentSessionId = codexSubagentParent(meta);
     const startedAt = isoTimestamp(meta?.timestamp) ?? isoTimestamp(header.timestamp);
     if (!sessionId || !startedAt) return;
     if (expectedParentId) {

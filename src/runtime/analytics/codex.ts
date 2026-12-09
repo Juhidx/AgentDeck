@@ -5,6 +5,8 @@ import { errorCode } from '../files';
 import { codexHome } from '../paths';
 import { listArchivedCodexRollouts, listCodexRollouts } from '../sources/codex-source';
 import { addModelUsage, emptyUsageBucket, mergeUsageBucket } from './buckets';
+import { collectCodexLineageProofs, verifiedForks } from './codex-lineage';
+import type { CodexUsageRecord } from './codex-usage';
 import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh } from './collector';
 import type { AnalyticsFileCheckpoint } from './index-schema';
 import { AnalyticsIndexStore } from './index-store';
@@ -71,8 +73,8 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       const checkpoint = current?.files[handle];
       if (!checkpoint) continue;
       checkpoints[handle] = checkpoint;
-      // Old count-only checkpoints have no decoded usage and need a backfill.
-      if (!checkpoint.codex) continue;
+      // Older V1 checkpoints lack the ordered prefix proof and need one backfill.
+      if (!checkpoint.codex?.lineage) continue;
       const { dev, ino, size, mtimeMs, byteOffset, discardingLine, content } = checkpoint;
       previous[handle] = { dev, ino, size, mtimeMs, byteOffset, ...(discardingLine && { discardingLine }), ...(content && { content }) };
       decoderState[handle] = checkpoint.codex;
@@ -88,6 +90,7 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
         checkpoints[handle] = updateCheckpoint(checkpoints[handle], scanned, archivedHandles.has(handle));
         changed = true;
       }
+      if (await collectCodexLineageProofs(root.directory, files, checkpoints, this.worker, signal)) changed = true;
     }
     if (!changed) return;
     return { schemaVersion: 1, provider: 'codex', homeHash: root.homeHash,
@@ -99,8 +102,10 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
     let updatedAt: string | undefined;
     for (const index of indices) {
       if (!updatedAt || index.updatedAt > updatedAt) updatedAt = index.updatedAt;
+      const verified = verifiedForks(index.files);
       for (const file of distinctRollouts(Object.values(index.files))) {
-        for (const [key, usage] of Object.entries(file.buckets)) mergeUsageBucket(buckets[key] ??= emptyUsageBucket(), usage);
+        addBuckets(buckets, file.buckets);
+        if (file.inheritedUsage && !verified.has(file)) addBuckets(buckets, file.inheritedUsage);
       }
     }
     return {
@@ -108,6 +113,10 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       capabilities: { tokens: true, costs: false, sessions: true, projects: false, content: false, branches: false, quotaHistory: false },
     };
   }
+}
+
+function addBuckets(target: Record<string, UtcBucketAggregate>, source: Record<string, UtcBucketAggregate>): void {
+  for (const [key, usage] of Object.entries(source)) mergeUsageBucket(target[key] ??= emptyUsageBucket(), usage);
 }
 
 function* distinctRollouts(files: readonly AnalyticsFileCheckpoint[]): Iterable<AnalyticsFileCheckpoint> {
@@ -134,31 +143,44 @@ function sameCursor(previous: ScanCursor | undefined, current: ScanCursor): bool
 
 function updateCheckpoint(previous: AnalyticsFileCheckpoint | undefined, scanned: AnalyticsScannedFile,
   archived: boolean): AnalyticsFileCheckpoint {
-  const baseline = !scanned.reset && previous?.codex ? previous : undefined;
+  const baseline = !scanned.reset && previous?.codex?.lineage ? previous : undefined;
   let granularity = baseline?.bucketGranularity ?? 'utc-hour';
   let buckets: Record<string, UtcBucketAggregate> = baseline ? structuredClone(baseline.buckets) : {};
+  let inheritedUsage: Record<string, UtcBucketAggregate> = structuredClone(baseline?.inheritedUsage ?? {});
   let firstUsage = Object.keys(buckets).length === 0;
   for (const usage of scanned.codex?.usage ?? []) {
     const key = usage.observedAt.slice(0, granularity === 'utc-hour' ? 13 : 10);
-    const bucket = buckets[key] ??= emptyUsageBucket();
-    const tokens = usage.inputTokens + usage.outputTokens;
-    const turns = usage.startsTurn ? 1 : 0;
-    bucket.sessions += firstUsage ? 1 : 0;
-    bucket.turns += turns;
-    bucket.inputTokens += usage.inputTokens;
-    bucket.cacheReadTokens += usage.cacheReadTokens;
-    bucket.outputTokens += usage.outputTokens;
-    bucket.reasoningTokens = (bucket.reasoningTokens ?? 0) + usage.reasoningTokens;
-    bucket.totalTokens += tokens;
-    if (usage.model) addModelUsage(bucket, usage.model,
-      { tokens, turns, costUsd: 0, ...(usage.effort && { effort: usage.effort }) });
-    firstUsage = false;
+    const target = usage.inherited ? inheritedUsage : buckets;
+    addUsage(target[key] ??= emptyUsageBucket(), usage);
+    if (!usage.inherited && firstUsage) {
+      target[key].sessions++;
+      firstUsage = false;
+    }
   }
-  if (granularity === 'utc-hour' && Object.keys(buckets).length > maxHours) {
-    const daily: Record<string, UtcBucketAggregate> = {};
-    for (const [hour, usage] of Object.entries(buckets)) mergeUsageBucket(daily[hour.slice(0, 10)] ??= emptyUsageBucket(), usage);
-    buckets = daily;
+  if (granularity === 'utc-hour' && new Set([...Object.keys(buckets), ...Object.keys(inheritedUsage)]).size > maxHours) {
+    buckets = dailyBuckets(buckets);
+    inheritedUsage = dailyBuckets(inheritedUsage);
     granularity = 'utc-day';
   }
-  return { ...scanned.cursor, ...(archived && { archived: true }), codex: scanned.codex?.state ?? {}, bucketGranularity: granularity, buckets };
+  return { ...scanned.cursor, ...(archived && { archived: true }), codex: scanned.codex?.state ?? {}, bucketGranularity: granularity, buckets,
+    ...(Object.keys(inheritedUsage).length > 0 && { inheritedUsage }), ...(baseline?.codexProofs && { codexProofs: baseline.codexProofs }) };
+}
+
+function addUsage(bucket: UtcBucketAggregate, usage: CodexUsageRecord): void {
+  const tokens = usage.inputTokens + usage.outputTokens;
+  const turns = usage.startsTurn ? 1 : 0;
+  bucket.turns += turns;
+  bucket.inputTokens += usage.inputTokens;
+  bucket.cacheReadTokens += usage.cacheReadTokens;
+  bucket.outputTokens += usage.outputTokens;
+  bucket.reasoningTokens = (bucket.reasoningTokens ?? 0) + usage.reasoningTokens;
+  bucket.totalTokens += tokens;
+  if (usage.model) addModelUsage(bucket, usage.model,
+    { tokens, turns, costUsd: 0, ...(usage.effort && { effort: usage.effort }) });
+}
+
+function dailyBuckets(hourly: Record<string, UtcBucketAggregate>): Record<string, UtcBucketAggregate> {
+  const daily: Record<string, UtcBucketAggregate> = {};
+  for (const [hour, usage] of Object.entries(hourly)) mergeUsageBucket(daily[hour.slice(0, 10)] ??= emptyUsageBucket(), usage);
+  return daily;
 }
