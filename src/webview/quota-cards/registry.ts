@@ -1,3 +1,4 @@
+import { isQuotaProvider } from '../../shared/providers.js';
 import { patch } from '../patch.js';
 import { buildAntigravityCards } from './antigravity.js';
 import { QuotaBarRenderer } from './bars.js';
@@ -43,8 +44,9 @@ export class QuotaCardRegistry {
     fallbackFocus: (id: string) => HTMLElement | null | undefined,
     now = Date.now(),
   ): void {
+    if (!isQuotaProvider(provider)) return;
     const build = this.#builders.get(provider);
-    if (!build) return;
+    if (typeof build !== 'function') return;
     const cards = build(savedCards, profile, this.host, this.bars, this.contextRenderer, now);
     patch(container, cards.map(card => card.render(now)), fallbackFocus);
   }
