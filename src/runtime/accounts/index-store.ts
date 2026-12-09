@@ -61,6 +61,24 @@ export class AccountIndexStore {
     await writeAtomically(this.path, data);
   }
 
+  async rename(accountId: string, label: string): Promise<AccountSummary> {
+    if (!isSavedAccountId(accountId)) throw new RuntimeError('No saved account matches that ID.');
+    const displayLabel = accountLabel(label);
+    return this.withWriteLock(async () => {
+      const state = await this.loadForWrite();
+      const existing = state.accounts.find(account => account.accountId === accountId);
+      if (!existing) throw new RuntimeError('No saved account matches that ID.');
+      const updated: AccountSummary = { ...existing, label: displayLabel };
+      if (existing.label !== displayLabel) {
+        await this.save({
+          ...state,
+          accounts: state.accounts.map(account => account.accountId === accountId ? updated : account),
+        });
+      }
+      return updated;
+    });
+  }
+
   async readIdentityKey(): Promise<Buffer | undefined> {
     const key = await readAccountFile(join(this.directory, 'identity.key'), keySize, true);
     return key?.length === keySize ? key : undefined;

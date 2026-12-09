@@ -870,3 +870,36 @@ test('retry reconciles an interrupted restore to a sign-in outside the saved acc
   assert.equal(JSON.parse(await readFile(index, 'utf8')).activeAccountId, undefined);
   await assert.rejects(lstat(pending), { code: 'ENOENT' });
 });
+
+test('rename updates saved account labels for file-backed and Antigravity vaults and validates RPC payloads', async t => {
+  const { AntigravityAccountVault } = require('../dist/runtime/accounts/antigravity');
+  const { parseAccountPanelRequest } = require('../dist/shared/rpc');
+  const { home, codex, codexAuth } = await fixture(t);
+  await writeFile(codexAuth, codexCredentials());
+  const codexVault = new FileAccountVault(new CodexCredentialFile(() => codex), home);
+  const saved = await codexVault.importCurrent();
+  assert.equal(saved.label, 'Codex account 1');
+
+  const renamed = await codexVault.rename(saved.accountId, 'Work Codex');
+  assert.equal(renamed.label, 'Work Codex');
+  assert.equal((await codexVault.list()).accounts[0].label, 'Work Codex');
+  await assert.rejects(codexVault.rename('acct_0000000000000000', 'Other'), /No saved account/);
+  await assert.rejects(codexVault.rename(saved.accountId, '   '), /account label/);
+
+  const agyVault = new AntigravityAccountVault(home);
+  const { state } = await agyVault.observe([{ identity: 'agy-fixture-id', plan: 'pro' }]);
+  const agyId = state.accounts[0].accountId;
+  assert.equal(state.accounts[0].label, 'Antigravity account 1');
+  const renamedAgy = await agyVault.rename(agyId, 'Personal AGY');
+  assert.equal(renamedAgy.label, 'Personal AGY');
+  assert.equal((await agyVault.list()).accounts[0].label, 'Personal AGY');
+
+  assert.deepEqual(
+    parseAccountPanelRequest({ type: 'accounts:action', action: 'rename', provider: 'antigravity', accountId: agyId }),
+    { type: 'accounts:action', action: 'rename', provider: 'antigravity', accountId: agyId },
+  );
+  assert.equal(
+    parseAccountPanelRequest({ type: 'accounts:action', action: 'rename', provider: 'codex', accountId: 'bad-id' }),
+    undefined,
+  );
+});

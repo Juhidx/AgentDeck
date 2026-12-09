@@ -89,6 +89,10 @@ export class FileAccountVault implements AccountVault, AutoSwitchCapableVault, B
     return { accessToken, authState, ...(workspaceId && { workspaceId }) };
   }
 
+  rename(accountId: string, label: string): Promise<AccountSummary> {
+    return this.index.rename(accountId, label);
+  }
+
   async importCurrent(label?: string): Promise<AccountSummary> {
     const displayLabel = label === undefined ? undefined : accountLabel(label);
     return this.index.withWriteLock(async () => {

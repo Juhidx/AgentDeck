@@ -304,7 +304,7 @@ test('busy tool activity preserves another session and its turn duration', async
   const { readSessionEvents } = require('../dist/runtime/session-store');
   const now = Date.now();
   const prompt = { provider: 'codex', sessionId: 'quiet', turnId: 'quiet-turn', kind: 'agent.active',
-    sourceEvent: 'UserPromptSubmit', occurredAt: new Date(now - 86_400_000).toISOString() };
+    sourceEvent: 'UserPromptSubmit', occurredAt: new Date(now - 60_000).toISOString() };
   await storeEvent(prompt, home);
   for (let index = 0; index < 350; index++) {
     await storeEvent({ provider: 'codex', sessionId: 'busy', kind: 'agent.active', sourceEvent: 'PostToolUse',
@@ -316,7 +316,7 @@ test('busy tool activity preserves another session and its turn duration', async
   assert.ok((await readSessionEvents({ provider: 'codex', sessionId: 'busy' }, home)).length < 25);
 
   runCli(env, 'alerts', 'settings', 'desktopEnabled=true', 'minimumDurationSeconds=10');
-  const completion = { ...prompt, kind: 'agent.finished', sourceEvent: 'Stop', occurredAt: new Date(now - 86_399_000).toISOString() };
+  const completion = { ...prompt, kind: 'agent.finished', sourceEvent: 'Stop', occurredAt: new Date(now - 59_000).toISOString() };
   await storeEvent(completion, home);
   assert.equal((await routeAgentEvent(completion, home)).delivery, 'short-turn');
 });

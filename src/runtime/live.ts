@@ -1,4 +1,4 @@
-import { LiveSession, sessionRows } from '../shared/sessions';
+import { compareLiveSessions, LiveSession, sessionRows } from '../shared/sessions';
 import { publishActivityChange, SessionEventFallback } from './event-store';
 import { agentDeckHome, antigravityTranscriptHomes } from './paths';
 import { clearSessionDismissal, readStoredSessions, storeSessionDismissal } from './session-store';
@@ -6,6 +6,7 @@ import { AntigravitySubagentReader } from './sources/antigravity-transcripts';
 import { CodexSubagentReader } from './sources/codex-source';
 import { FleetJobReader } from './sources/fleet';
 
+const staleActiveMs = 30 * 60 * 1000;
 const fileSessionStore = { readStoredSessions, clearSessionDismissal, storeSessionDismissal, publishActivityChange };
 
 export class LiveSessionService {
@@ -14,6 +15,7 @@ export class LiveSessionService {
     private readonly supplemental: LiveSessionSource = new SupplementalSessionReader(),
     private readonly eventFallback: Pick<SessionEventFallback, 'read'> = new SessionEventFallback(home),
     private readonly store: typeof fileSessionStore = fileSessionStore,
+    private readonly clock = Date.now,
   ) {}
 
   readSupplemental(): Promise<readonly LiveSession[]> {
@@ -39,7 +41,7 @@ export class LiveSessionService {
       }
     }
     await Promise.all(clearing);
-    return visibleSessionRows(rows, hidden);
+    return visibleSessionRows(rows, hidden, this.clock());
   }
 
   async dismiss(row: LiveSession): Promise<void> {
@@ -49,8 +51,8 @@ export class LiveSessionService {
 }
 
 export function readSessions(home = agentDeckHome(), supplementalRows?: readonly LiveSession[],
-  eventFallback?: SessionEventFallback): Promise<LiveSession[]> {
-  return new LiveSessionService(home, undefined, eventFallback).read(supplementalRows);
+  eventFallback?: SessionEventFallback, clock = Date.now): Promise<LiveSession[]> {
+  return new LiveSessionService(home, undefined, eventFallback, undefined, clock).read(supplementalRows);
 }
 
 export function dismissSession(row: LiveSession, home: string): Promise<void> {
@@ -88,9 +90,10 @@ function mergeSessionRows(native: readonly LiveSession[], supplemental: readonly
   return rows;
 }
 
-function visibleSessionRows(rows: ReadonlyMap<string, LiveSession>, hidden: ReadonlySet<string>): LiveSession[] {
-  const visible = [...rows].flatMap(([key, row]) => {
+function visibleSessionRows(rows: ReadonlyMap<string, LiveSession>, hidden: ReadonlySet<string>, now: number): LiveSession[] {
+  const visible = [...rows].flatMap(([key, rawRow]) => {
     if (hidden.has(key)) return [];
+    const row = expireStaleActive(rawRow, now);
     if (!row.parentSessionId || (row.status !== 'active' && row.status !== 'waiting')) return [row];
     const parentKey = sessionKey({ provider: row.parentProvider ?? row.provider, sessionId: row.parentSessionId });
     const parent = rows.get(parentKey);
@@ -100,7 +103,16 @@ function visibleSessionRows(rows: ReadonlyMap<string, LiveSession>, hidden: Read
       ? [{ ...row, detachedFromParent: true as const }]
       : [row];
   });
-  return visible.sort((a, b) => b.last.occurredAt.localeCompare(a.last.occurredAt));
+  return visible.sort(compareLiveSessions);
+}
+
+function expireStaleActive(row: LiveSession, now: number): LiveSession {
+  if (row.status !== 'active') return row;
+  const lastAt = Date.parse(row.last.occurredAt);
+  const heartbeatAt = row.heartbeatAt ? Date.parse(row.heartbeatAt) : Number.NaN;
+  const latest = Number.isFinite(heartbeatAt) ? Math.max(lastAt, heartbeatAt) : lastAt;
+  if (!Number.isFinite(latest) || now - latest <= staleActiveMs) return row;
+  return { ...row, status: 'ended' };
 }
 
 function reconcileRelayJobs(rows: Map<string, LiveSession>): void {
