@@ -8,7 +8,7 @@ import { listArchivedCodexRollouts, listCodexRollouts } from '../sources/codex-s
 import { addModelUsage, emptyUsageBucket, mergeUsageBucket } from './buckets';
 import { collectCodexLineageProofs, verifiedForks } from './codex-lineage';
 import type { CodexAnalyticsRecord } from './codex-usage';
-import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh } from './collector';
+import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh, type AnalyticsRootScan } from './collector';
 import type { AnalyticsFileCheckpoint } from './index-schema';
 import { AnalyticsIndexStore } from './index-store';
 import { PricingCatalog, projectUsagePrices } from './pricing';
@@ -60,7 +60,7 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
   }
 
   protected async scanRoot(root: AnalyticsLogRoot, current: AnalyticsUtcHourIndexV1 | undefined,
-    refresh: AnalyticsRefresh): Promise<AnalyticsUtcHourIndexV1 | undefined> {
+    refresh: AnalyticsRefresh): Promise<AnalyticsRootScan> {
     const { signal } = refresh;
     const [active, archived] = await Promise.all([
       listCodexRollouts(join(root.directory, 'sessions'), maxFiles + 1),
@@ -68,6 +68,7 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
     ]);
     signal.throwIfAborted();
     const bounded = active.length + archived.length > maxFiles;
+    this.requireCompleteManifest(refresh, bounded);
     const files = await Promise.all(active.concat(archived).slice(0, maxFiles).map(async path => {
       const relativePath = relative(root.directory, path).replaceAll('\\', '/');
       return { relativePath, handle: await this.state.handle('file', `${root.homeHash}\0${relativePath}`) };
@@ -88,10 +89,12 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
     }
 
     let changed = Object.keys(checkpoints).length !== Object.keys(current?.files ?? {}).length;
+    let budgetExhausted = false;
     if (files.length > 0) {
       const result = await this.worker.scan({ root: root.directory, files, previous,
         codex: { previous: decoderState, sessionNamespace: root.homeHash, ...(archivedHandles.size > 0 && { verifyCopies: true }) } },
         signal, progress => refresh.reportProgress(progress));
+      budgetExhausted = result.budgetExhausted;
       for (const [handle, scanned] of Object.entries(result.files)) {
         if (!scanned.codex || (!scanned.reset && sameCursor(previous[handle], scanned.cursor))) continue;
         checkpoints[handle] = updateCheckpoint(checkpoints[handle], scanned, archivedHandles.has(handle));
@@ -99,9 +102,9 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       }
       if (await collectCodexLineageProofs(root.directory, files, checkpoints, this.worker, signal)) changed = true;
     }
-    if (!changed) return;
-    return { schemaVersion: 1, provider: 'codex', homeHash: root.homeHash,
-      updatedAt: new Date(this.clock()).toISOString(), files: checkpoints };
+    const checkpoint: AnalyticsUtcHourIndexV1 | undefined = changed ? { schemaVersion: 1, provider: 'codex', homeHash: root.homeHash,
+      updatedAt: new Date(this.clock()).toISOString(), files: checkpoints } : undefined;
+    return { checkpoint, budgetExhausted };
   }
 
   protected async project(indices: readonly AnalyticsUtcHourIndexV1[]): Promise<ProviderAnalyticsSnapshot> {

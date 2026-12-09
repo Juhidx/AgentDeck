@@ -8,7 +8,7 @@ import { claudeTranscriptPaths } from '../sources/claude-source';
 import { addModelUsage, addProjectUsage, emptyUsageBucket } from './buckets';
 import { ClaudeAttribution } from './claude-attribution';
 import { ClaudeContentProjection, mergeClaudeOutput, preferredClaudeInput } from './claude-content';
-import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh } from './collector';
+import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh, type AnalyticsRootScan } from './collector';
 import type { AnalyticsFileCheckpoint } from './index-schema';
 import type { AnalyticsIndexStore } from './index-store';
 import { PricingCatalog, type PricingResolution, priceUsageTokens, projectUsagePrices } from './pricing';
@@ -55,7 +55,7 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
   }
 
   protected async scanRoot(root: AnalyticsLogRoot, current: AnalyticsUtcHourIndexV1 | undefined,
-    refresh: AnalyticsRefresh): Promise<AnalyticsUtcHourIndexV1 | undefined> {
+    refresh: AnalyticsRefresh): Promise<AnalyticsRootScan> {
     const { signal } = refresh;
     const { enableContentAnalysis } = await this.state.preferences();
     const files: AnalyticsScanFile[] = [];
@@ -70,6 +70,7 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       const handle = await this.state.handle('file', `${root.homeHash}\0${relativePath}`);
       files.push({ relativePath, handle });
     }
+    this.requireCompleteManifest(refresh, bounded);
     const checkpoints: AnalyticsUtcHourIndexV1['files'] = bounded ? { ...current?.files } : {};
     const previous: Record<string, ScanCursor> = {};
     for (const { handle } of files) {
@@ -83,11 +84,13 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
     }
 
     let changed = Object.keys(checkpoints).length !== Object.keys(current?.files ?? {}).length;
+    let budgetExhausted = false;
     if (files.length) {
       const identityNamespace = await this.state.handle('home', 'Claude analytics usage identities');
       const result = await this.worker.scan({ root: root.directory, files, previous,
         claude: { identityNamespace, ...(enableContentAnalysis && { analyzeContent: true }) } },
         signal, progress => refresh.reportProgress(progress));
+      budgetExhausted = result.budgetExhausted;
       for (const [handle, scanned] of Object.entries(result.files)) {
         if (!scanned.claude) continue;
         const before = previous[handle];
@@ -100,9 +103,9 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
         changed = true;
       }
     }
-    if (!changed) return;
-    return { schemaVersion: 1, provider: this.provider, homeHash: root.homeHash,
-      updatedAt: new Date((this.options.clock ?? Date.now)()).toISOString(), files: checkpoints };
+    const checkpoint: AnalyticsUtcHourIndexV1 | undefined = changed ? { schemaVersion: 1, provider: this.provider, homeHash: root.homeHash,
+      updatedAt: new Date((this.options.clock ?? Date.now)()).toISOString(), files: checkpoints } : undefined;
+    return { checkpoint, budgetExhausted };
   }
 
   protected async project(indices: readonly AnalyticsUtcHourIndexV1[]): Promise<ProviderAnalyticsSnapshot> {

@@ -133,7 +133,7 @@ test('analytics collectors pass checkpoints through the store and keep hook acti
       assert.equal(actualRoot, root);
       assert.equal(refresh, request);
       assert.equal(current, checkpoint);
-      return checkpoint;
+      return { checkpoint, budgetExhausted: false };
     }
     project(indices) { return { provider: this.provider, indices }; }
   }

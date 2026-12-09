@@ -49,6 +49,21 @@ export class AnalyticsTimeline {
     return Array.from({ length: count }, (_, index) => this.daySummary(dateKey(end - (count - index - 1) * dayMs)));
   }
 
+  days(period: AnalyticsTimelinePeriod): readonly AnalyticsCalendarDay[] {
+    if (period === 'today') return [this.daySummary(this.asOfDay)];
+    if (period === 'all') return [...this.indexedDays.keys()].sort().map(day => this.daySummary(day));
+    return this.recentDays(period === '7d' ? 7 : 30);
+  }
+
+  includes(timestamp: number, period: AnalyticsTimelinePeriod): boolean {
+    if (!Number.isFinite(timestamp)) return false;
+    if (period === 'all') return true;
+    const day = this.localTime(timestamp).day;
+    const duration = period === 'today' ? 1 : period === '7d' ? 7 : 30;
+    const first = dateKey(dayStart(this.asOfDay) - (duration - 1) * dayMs);
+    return first <= day && day <= this.asOfDay;
+  }
+
   day(day: string): AnalyticsDayDetail {
     dayStart(day);
     const summary = this.daySummary(day);
@@ -70,12 +85,12 @@ export class AnalyticsTimeline {
     return days;
   }
 
-  private months(): readonly AnalyticsCalendarMonth[] {
+  months(period: AnalyticsTimelinePeriod = 'all'): readonly AnalyticsCalendarMonth[] {
     const months = new Map<string, AnalyticsCalendarMonth>();
-    for (const day of [...this.indexedDays.keys()].sort()) {
-      const source = this.indexedDays.get(day);
-      if (!source) continue;
-      const key = day.slice(0, 7);
+    const days = period === 'all' ? [...this.indexedDays.values()].sort((left, right) => left.day.localeCompare(right.day))
+      : this.days(period);
+    for (const source of days) {
+      const key = source.day.slice(0, 7);
       const month = months.get(key) ?? { month: key, approximate: false, usage: emptyUsageBucket() };
       month.approximate ||= source.approximate;
       mergeUsageBucket(month.usage, source.usage);

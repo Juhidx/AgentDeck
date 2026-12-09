@@ -10,7 +10,7 @@ import { validProjectLabel } from '../project-label';
 import { readStoredSessions } from '../session-store';
 import { scanAntigravityTranscriptRoot } from '../sources/antigravity-transcripts';
 import { addModelUsage, addProjectUsage, emptyUsageBucket } from './buckets';
-import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh } from './collector';
+import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh, type AnalyticsRootScan } from './collector';
 import type { AnalyticsFileCheckpoint } from './index-schema';
 import type { AnalyticsIndexStore } from './index-store';
 import { priceUsageTokens, PricingCatalog, type PricingResolution, type PricingTokens } from './pricing';
@@ -71,9 +71,10 @@ export class AntigravityAnalyticsCollector extends IncrementalLogAnalyticsCollec
   }
 
   protected async scanRoot(root: AnalyticsLogRoot, current: AnalyticsUtcHourIndexV1 | undefined,
-    refresh: AnalyticsRefresh): Promise<AnalyticsUtcHourIndexV1 | undefined> {
+    refresh: AnalyticsRefresh): Promise<AnalyticsRootScan> {
     const { signal } = refresh;
     const { files, bounded } = await scanAntigravityTranscriptRoot(root.directory);
+    this.requireCompleteManifest(refresh, bounded);
     const checkpoints: AnalyticsUtcHourIndexV1['files'] = bounded ? { ...current?.files } : {};
     const manifest: AnalyticsScanFile[] = [];
     const sessions = new Map<string, string>();
@@ -92,9 +93,11 @@ export class AntigravityAnalyticsCollector extends IncrementalLogAnalyticsCollec
     }
 
     let changed = Object.keys(checkpoints).length !== Object.keys(current?.files ?? {}).length;
+    let budgetExhausted = false;
     if (manifest.length) {
       const result = await this.worker.scan({ root: root.directory, files: manifest, previous, antigravity: true },
         signal, progress => refresh.reportProgress(progress));
+      budgetExhausted = result.budgetExhausted;
       for (const [handle, scanned] of Object.entries(result.files)) {
         const session = sessions.get(handle);
         if (!session || !scanned.antigravity) continue;
@@ -104,8 +107,9 @@ export class AntigravityAnalyticsCollector extends IncrementalLogAnalyticsCollec
         changed = true;
       }
     }
-    if (changed) return { schemaVersion: 1, provider: this.provider, homeHash: root.homeHash,
-      updatedAt: new Date((this.options.clock ?? Date.now)()).toISOString(), files: checkpoints };
+    const checkpoint: AnalyticsUtcHourIndexV1 | undefined = changed ? { schemaVersion: 1, provider: this.provider, homeHash: root.homeHash,
+      updatedAt: new Date((this.options.clock ?? Date.now)()).toISOString(), files: checkpoints } : undefined;
+    return { checkpoint, budgetExhausted };
   }
 
   protected async project(indices: readonly AnalyticsUtcHourIndexV1[]): Promise<ProviderAnalyticsSnapshot> {
