@@ -69,7 +69,7 @@ export class ActivityPanel {
   private titleGeneration = 0;
   private nextTitleRead = 0;
   private contextVersion = 0;
-  private readonly contexts = new Map<string, Map<string, number>>();
+  private readonly contexts = new Map<string, Map<string, { usedTokens?: number; contextWindow?: number; usedPercent?: number }>>();
   private readonly titles = new Map<string, string>();
   private status: ActivityStatus = { activeCount: 0, muted: false };
   private statusListener: ((status: ActivityStatus) => void) | undefined;
@@ -180,12 +180,25 @@ export class ActivityPanel {
     if (this.disposed) return;
     const context = snapshot.status === 'available' ? snapshot.context : undefined;
     const readings = context ? 'conversations' in context ? context.conversations : [context] : [];
-    const next = new Map<string, number>();
+    const next = new Map<string, { usedTokens?: number; contextWindow?: number; usedPercent?: number }>();
     for (const reading of readings) {
-      if (reading.sessionId && reading.usedPercent !== null) next.set(reading.sessionId, reading.usedPercent);
+      if (!reading.sessionId) continue;
+      const usedTokens = 'usedTokens' in reading && typeof reading.usedTokens === 'number' ? reading.usedTokens : undefined;
+      const contextWindow = 'contextWindow' in reading && typeof reading.contextWindow === 'number' ? reading.contextWindow : undefined;
+      const usedPercent = reading.usedPercent !== null ? reading.usedPercent : undefined;
+      if (usedTokens !== undefined || usedPercent !== undefined) {
+        next.set(reading.sessionId, {
+          ...(usedTokens !== undefined && { usedTokens }),
+          ...(contextWindow !== undefined && { contextWindow }),
+          ...(usedPercent !== undefined && { usedPercent }),
+        });
+      }
     }
     const previous = this.contexts.get(snapshot.provider);
-    if (previous?.size === next.size && [...next].every(([id, value]) => previous.get(id) === value)) return;
+    if (previous?.size === next.size && [...next].every(([id, value]) => {
+      const prev = previous.get(id);
+      return prev?.usedTokens === value.usedTokens && prev?.contextWindow === value.contextWindow && prev?.usedPercent === value.usedPercent;
+    })) return;
     this.contexts.set(snapshot.provider, next);
     this.contextVersion++;
     if (this.watching && this.showingLive) void this.poll();
@@ -444,8 +457,14 @@ export class ActivityPanel {
       if (!this.watching) return;
       const liveRows = rows.map(row => {
         const displayTitle = showTitles ? this.titles.get(titleKey(row)) : undefined;
-        const contextPercent = this.contexts.get(row.provider)?.get(row.sessionId);
-        const liveRow = { ...row, dismissibleAt: dismissibleAt(row), ...(contextPercent !== undefined && { contextPercent }) };
+        const ctx = this.contexts.get(row.provider)?.get(row.sessionId);
+        const liveRow = {
+          ...row,
+          dismissibleAt: dismissibleAt(row),
+          ...(ctx?.usedPercent !== undefined && { contextPercent: ctx.usedPercent }),
+          ...(ctx?.usedTokens !== undefined && { contextUsedTokens: ctx.usedTokens }),
+          ...(ctx?.contextWindow !== undefined && { contextWindowTokens: ctx.contextWindow }),
+        };
         return displayTitle ? { ...liveRow, displayTitle } : liveRow;
       });
       const signature = JSON.stringify(liveRows);

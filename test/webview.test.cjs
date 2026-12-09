@@ -1181,3 +1181,48 @@ test('Quotas provider reorder applies CSS order and persists moves across visibl
   assert.equal(section('codex').style.order, '0');
   assert.equal(section('antigravity').style.order, '1');
 });
+
+test('Live sorts active sessions first, expires stale active sessions, and formats actual token context', async t => {
+  const { sessionRows } = require('../dist/shared/sessions');
+  const { readSessions } = require('../dist/runtime/live');
+  const { tempDirectory } = require('./helpers/fixture.cjs');
+
+  const rows = sessionRows([
+    { schemaVersion: 1, provider: 'antigravity', sessionId: 'old-active', kind: 'agent.active', sourceEvent: 'PreInvocation', occurredAt: '2026-12-09T10:00:00Z' },
+    { schemaVersion: 1, provider: 'codex', sessionId: 'newer-finished', kind: 'agent.finished', sourceEvent: 'Stop', occurredAt: '2026-12-09T10:05:00Z' },
+  ]);
+  assert.deepEqual(rows.map(row => row.sessionId), ['old-active', 'newer-finished']);
+
+  const home = await tempDirectory(t, 'AgentDeck stale active ');
+  const staleAt = '2026-12-09T10:00:00Z';
+  const freshAt = '2026-12-09T12:20:00Z';
+  const now = Date.parse('2026-12-09T12:30:00Z');
+  const read = await readSessions(home, [
+    { provider: 'antigravity', sessionId: 'stale', status: 'active', startedAt: staleAt, last: { kind: 'agent.active', sourceEvent: 'PreInvocation', occurredAt: staleAt } },
+    { provider: 'codex', sessionId: 'fresh', status: 'active', startedAt: freshAt, last: { kind: 'agent.active', sourceEvent: 'turn_started', occurredAt: freshAt } },
+  ], { read: async () => [] }, () => now);
+  assert.equal(read.find(row => row.sessionId === 'fresh')?.status, 'active');
+  assert.equal(read.find(row => row.sessionId === 'stale')?.status, 'ended');
+  assert.deepEqual(read.map(row => row.sessionId), ['fresh', 'stale']);
+
+  const { document, send, click } = await sidebar(t);
+  click('tab-live');
+  send({
+    type: 'live:update',
+    activeCount: 2,
+    rows: [
+      { provider: 'antigravity', sessionId: 'agy-1m', status: 'active', startedAt: observedAt, dismissibleAt: Infinity, contextUsedTokens: 112_400, contextWindowTokens: 1_000_000, contextPercent: 11.2, last: { kind: 'agent.active', sourceEvent: 'PreInvocation', occurredAt: observedAt } },
+      { provider: 'codex', sessionId: 'codex-828k', status: 'active', startedAt: observedAt, dismissibleAt: Infinity, contextUsedTokens: 179_100, contextWindowTokens: 828_400, contextPercent: 21.6, last: { kind: 'agent.active', sourceEvent: 'turn_started', occurredAt: observedAt } },
+      { provider: 'claude', sessionId: 'claude-pct', status: 'finished', startedAt: observedAt, dismissibleAt: 0, contextPercent: 15.4, last: { kind: 'agent.finished', sourceEvent: 'Stop', occurredAt: observedAt } },
+    ],
+    tree: [
+      { key: 'antigravity:agy-1m', children: [] },
+      { key: 'codex:codex-828k', children: [] },
+      { key: 'claude:claude-pct', children: [] },
+    ],
+  });
+  const list = document.getElementById('live-sessions');
+  assert.match(list.querySelector('[data-session="antigravity:agy-1m"]').textContent, /Ctx 112\.4K \/ 1M/);
+  assert.match(list.querySelector('[data-session="codex:codex-828k"]').textContent, /Ctx 179\.1K \/ 828\.4K/);
+  assert.match(list.querySelector('[data-session="claude:claude-pct"]').textContent, /Ctx 15%/);
+});
