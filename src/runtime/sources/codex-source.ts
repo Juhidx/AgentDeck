@@ -13,7 +13,7 @@ import { activityRetentionMs } from '../stored-event';
 import { promptContent, readTranscriptPrompt } from './transcript-prompt';
 
 const maxRollouts = 16;
-const maxDayFolders = 7;
+const maxDayFolders = 30;
 const initialTailBytes = 256 * 1024;
 const maxTailBytes = 8 * 1024 * 1024;
 const quotaRecordTypes = /"(?:session_meta|turn_context|task_started|turn_started|task_complete|turn_complete|turn_aborted|thread_rolled_back|token_count)"/;
