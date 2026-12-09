@@ -166,3 +166,17 @@ test('Codex quota collection and the Claude statusline record history through th
   assert.deepEqual((await history.read('codex', env.CODEX_HOME)).map(sample => sample.usedPercent), [42]);
   assert.deepEqual((await history.read('claude', env.CLAUDE_CONFIG_DIR)).map(sample => sample.usedPercent), [19]);
 });
+
+test('calculateQuotaPace tolerates minor floating-point dips without dropping weekly forecast', () => {
+  const resetsAt = Date.UTC(2026, 11, 13, 12, 29, 35);
+  const observedAt = resetsAt - 3.5 * 24 * 60 * minute;
+  const history = [
+    { kind: 'secondary', durationMinutes: 10_080, usedPercent: 77.3, resetsAt, observedAt: observedAt - 240 * minute, pool: 'gemini' },
+    { kind: 'secondary', durationMinutes: 10_080, usedPercent: 93.3, resetsAt, observedAt: observedAt - 2 * minute, pool: 'gemini' },
+  ];
+  const window = { kind: 'secondary', durationMinutes: 10_080, usedPercent: 93.1, resetsAt: iso(resetsAt), pool: 'gemini' };
+  const pace = calculateQuotaPace(window, iso(observedAt), history, observedAt);
+  assert.ok(pace);
+  assert.equal(pace.forecast?.kind, 'runs-out');
+  assert.ok((pace.burnRatePerHour ?? 0) > 3);
+});

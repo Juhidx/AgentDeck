@@ -278,8 +278,9 @@ export function calculateQuotaPace(window: QuotaWindow, observedAt: string, hist
     sample.observedAt >= start && sample.observedAt < current.observedAt).sort((a, b) => a.observedAt - b.observedAt);
   let first = sameSeries[0];
   let previous = first;
+  const resetDropThreshold = 0.5;
   for (const sample of [...sameSeries.slice(1), current]) {
-    if (previous && sample.usedPercent < previous.usedPercent) first = sample;
+    if (previous && sample.usedPercent + resetDropThreshold < previous.usedPercent) first = sample;
     previous = sample;
   }
   const minimumSpan = weekly && elapsedPercent < 5 ? 60 : 5;
