@@ -1,11 +1,18 @@
 import { createHmac } from 'node:crypto';
-import type { ClaudeIndexedUsage } from '../../shared/analytics';
+import type { ClaudeIndexedUsage, ClaudeProjectAttribution } from '../../shared/analytics';
 import { eventIdentifier } from '../../shared/events';
 import { object, zonedIsoTimestamp } from '../../shared/validation';
 import { modelId } from './pricing-rates';
+import type { ClaudeProjectResolver } from './claude-projects';
 
 export class ClaudeUsageDecoder {
-  constructor(private readonly namespace: string) {}
+  private readonly projects: Record<string, ClaudeProjectAttribution> = {};
+
+  constructor(private readonly namespace: string, private readonly resolver: ClaudeProjectResolver) {}
+
+  projectAttribution(): Readonly<Record<string, ClaudeProjectAttribution>> {
+    return this.projects;
+  }
 
   decode(line: Buffer): ClaudeIndexedUsage | undefined {
     let value: unknown;
@@ -35,10 +42,13 @@ export class ClaudeUsageDecoder {
     const request = eventIdentifier(record.requestId);
     const session = eventIdentifier(record.sessionId);
     const model = message?.model;
+    const project = this.resolver.resolve(record.cwd);
+    if (project) this.projects[project.handle] = project.attribution;
     return {
       message: this.handle('message', id), observedAt, tokens,
       ...(request && { request: this.handle('request', request) }),
       ...(session && { session: this.handle('session', session) }),
+      ...(project && { project: project.handle }),
       ...(typeof model === 'string' && modelId(model) && !/^[a-z]:\//i.test(model) && { model }),
     };
   }

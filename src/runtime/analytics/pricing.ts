@@ -13,6 +13,20 @@ export type PricingResolution =
   | { source: 'built-in' | 'litellm' | 'override' | 'family'; price: TokenPrice }
   | { source: 'unpriced' | 'ignored' };
 
+export type PricingTokens = NonNullable<UtcBucketAggregate['byModel'][string]['pricingTokens']>;
+
+export function priceUsageTokens(tokens: PricingTokens, resolution: PricingResolution): { costUsd: number; pricedTokens: number } {
+  if (!('price' in resolution)) return { costUsd: 0, pricedTokens: 0 };
+  const { freshInput, cacheRead, output, cacheWrite5m = 0, cacheWrite1h = 0 } = tokens;
+  const rates = resolution.price;
+  return {
+    costUsd: (freshInput * rates.input + cacheRead * (rates.cacheRead ?? 0) + output * rates.output +
+      cacheWrite5m * (rates.cacheWrite5m ?? 0) + cacheWrite1h * (rates.cacheWrite1h ?? 0)) / 1_000_000,
+    pricedTokens: freshInput + output + (rates.cacheRead === undefined ? 0 : cacheRead) +
+      (rates.cacheWrite5m === undefined ? 0 : cacheWrite5m) + (rates.cacheWrite1h === undefined ? 0 : cacheWrite1h),
+  };
+}
+
 // Price detached projection buckets. Checkpoints retain only the token quantities.
 export function projectUsagePrices(buckets: Iterable<UtcBucketAggregate>, catalog: Pick<PricingCatalog, 'resolve'>,
   policy: PricingPolicy): NonNullable<ProviderAnalyticsSnapshot['apiEquivalentCost']> {
@@ -25,15 +39,10 @@ export function projectUsagePrices(buckets: Iterable<UtcBucketAggregate>, catalo
     for (const [model, usage] of Object.entries(bucket.byModel)) {
       usage.costUsd = 0;
       if (!usage.pricingTokens) continue;
-      const resolution = catalog.resolve(model, policy);
-      if (!('price' in resolution)) continue;
-      const { freshInput, cacheRead, output, cacheWrite5m = 0, cacheWrite1h = 0 } = usage.pricingTokens;
-      const rates = resolution.price;
-      usage.costUsd = (freshInput * rates.input + cacheRead * (rates.cacheRead ?? 0) + output * rates.output +
-        cacheWrite5m * (rates.cacheWrite5m ?? 0) + cacheWrite1h * (rates.cacheWrite1h ?? 0)) / 1_000_000;
-      bucket.costUsd += usage.costUsd;
-      bucket.pricedTokens += freshInput + output + (rates.cacheRead === undefined ? 0 : cacheRead) +
-        (rates.cacheWrite5m === undefined ? 0 : cacheWrite5m) + (rates.cacheWrite1h === undefined ? 0 : cacheWrite1h);
+      const { costUsd, pricedTokens } = priceUsageTokens(usage.pricingTokens, catalog.resolve(model, policy));
+      usage.costUsd = costUsd;
+      bucket.costUsd += costUsd;
+      bucket.pricedTokens += pricedTokens;
     }
     usd += bucket.costUsd;
     pricedTokens += bucket.pricedTokens;

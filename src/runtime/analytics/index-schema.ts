@@ -1,5 +1,6 @@
 import type { AnalyticsUtcHourIndexV1, IndexedAnalyticsProvider, UtcBucketAggregate } from '../../shared/analytics';
 import { isoTimestamp, object } from '../../shared/validation';
+import { validProjectLabel } from '../project-label';
 import { optionalUsageCounts } from './buckets';
 import { modelId } from './pricing-rates';
 import { fingerprintBlockBytes } from './rollout-fingerprint';
@@ -64,7 +65,8 @@ function modelUsage(value: unknown): boolean {
 
 function projectUsage(value: unknown): boolean {
   const row = object(value);
-  return !!row && onlyKeys(row, ['tokens', 'turns', 'costUsd', 'label']) && compactUsage(row) &&
+  return !!row && onlyKeys(row, ['tokens', 'turns', 'costUsd', 'label', 'pricedTokens']) && compactUsage(row) &&
+    (row.pricedTokens === undefined || (count(row.pricedTokens) && count(row.tokens) && row.pricedTokens <= row.tokens)) &&
     typeof row.label === 'string' && row.label.length > 0 && row.label.length <= 255 &&
     !/[\\/:]/u.test(row.label) && !Array.from(row.label).some(char => char.charCodeAt(0) < 32) && row.label !== '.' && row.label !== '..';
 }
@@ -87,7 +89,7 @@ function utcKey(key: string, granularity: 'utc-hour' | 'utc-day'): boolean {
 function checkpoint(value: unknown, provider: IndexedAnalyticsProvider): value is AnalyticsFileCheckpoint {
   const row = object(value);
   if (!row || !onlyKeys(row, ['dev', 'ino', 'size', 'mtimeMs', 'byteOffset', 'bucketGranularity', 'buckets',
-    'zstdHeaderHex', 'codex', 'claudeUsage', 'discardingLine', 'archived', 'content', 'inheritedUsage', 'codexProofs'])) return false;
+    'zstdHeaderHex', 'codex', 'claudeUsage', 'claudeProjects', 'discardingLine', 'archived', 'content', 'inheritedUsage', 'codexProofs'])) return false;
   const { dev, ino, size, mtimeMs, byteOffset, bucketGranularity, zstdHeaderHex } = row;
   if (!amount(dev) || !Number.isInteger(dev) || !amount(ino) || !Number.isInteger(ino) || !count(size) || typeof mtimeMs !== 'number' || !Number.isFinite(mtimeMs) ||
       !count(byteOffset) || byteOffset > size || (bucketGranularity !== 'utc-hour' && bucketGranularity !== 'utc-day')) return false;
@@ -96,6 +98,8 @@ function checkpoint(value: unknown, provider: IndexedAnalyticsProvider): value i
   if (row.codex !== undefined && (provider !== 'codex' || !codexResume(row.codex))) return false;
   if (row.claudeUsage !== undefined && (provider !== 'claude' || !Array.isArray(row.claudeUsage) ||
       !row.claudeUsage.every(claudeUsage))) return false;
+  if (row.claudeProjects !== undefined && (provider !== 'claude' ||
+      !rows(row.claudeProjects, key => digest.test(key), claudeProject))) return false;
   if (row.archived !== undefined && (provider !== 'codex' || row.archived !== true)) return false;
   if (row.content !== undefined && (provider !== 'codex' || !rolloutFingerprint(row.content, size))) return false;
   if (row.codexProofs !== undefined && (provider !== 'codex' || !lineageProofs(row.codexProofs, byteOffset))) return false;
@@ -106,13 +110,23 @@ function checkpoint(value: unknown, provider: IndexedAnalyticsProvider): value i
 
 function claudeUsage(value: unknown): boolean {
   const row = object(value);
-  return !!row && onlyKeys(row, ['message', 'request', 'session', 'observedAt', 'model', 'tokens']) &&
+  return !!row && onlyKeys(row, ['message', 'request', 'session', 'observedAt', 'model', 'tokens', 'project']) &&
     fingerprint(row.message) && (row.request === undefined || fingerprint(row.request)) &&
     (row.session === undefined || fingerprint(row.session)) && typeof row.observedAt === 'string' &&
     isoTimestamp(row.observedAt) === row.observedAt &&
     (row.model === undefined || (typeof row.model === 'string' && modelId(row.model))) &&
+    (row.project === undefined || (typeof row.project === 'string' && digest.test(row.project))) &&
     Array.isArray(row.tokens) && row.tokens.length === 6 && row.tokens.every(count) &&
     count(row.tokens.reduce((total, entry) => total + entry, 0));
+}
+
+function claudeProject(value: unknown): boolean {
+  const row = object(value);
+  if (!row || !onlyKeys(row, ['folderLabel', 'repository']) || !validProjectLabel(row.folderLabel)) return false;
+  if (row.repository === undefined) return true;
+  const repository = object(row.repository);
+  return !!repository && onlyKeys(repository, ['handle', 'label']) && typeof repository.handle === 'string' &&
+    digest.test(repository.handle) && validProjectLabel(repository.label);
 }
 
 function usageBuckets(value: unknown, bucketGranularity: 'utc-hour' | 'utc-day'): boolean {

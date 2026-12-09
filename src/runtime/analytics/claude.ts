@@ -1,15 +1,15 @@
 import { realpath } from 'node:fs/promises';
 import { relative } from 'node:path';
-import type { AnalyticsUtcHourIndexV1, ClaudeIndexedUsage, ProviderAnalyticsSnapshot, SessionAnalyticsRow,
-  UtcBucketAggregate } from '../../shared/analytics';
+import type { AnalyticsPreferences, AnalyticsUtcHourIndexV1, ClaudeIndexedUsage, ClaudeProjectAttribution,
+  ProviderAnalyticsSnapshot, SessionAnalyticsRow, UtcBucketAggregate } from '../../shared/analytics';
 import { errorCode } from '../files';
 import { claudeHomes } from '../paths';
 import { claudeTranscriptPaths } from '../sources/claude-source';
-import { addModelUsage, emptyUsageBucket } from './buckets';
+import { addModelUsage, addProjectUsage, emptyUsageBucket } from './buckets';
 import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh } from './collector';
 import type { AnalyticsFileCheckpoint } from './index-schema';
 import type { AnalyticsIndexStore } from './index-store';
-import { PricingCatalog, projectUsagePrices } from './pricing';
+import { PricingCatalog, type PricingResolution, priceUsageTokens, projectUsagePrices } from './pricing';
 import { PricingOverrides } from './pricing-rates';
 import { AnalyticsStateStore } from './state';
 import { AnalyticsWorkerClient } from './worker-client';
@@ -73,7 +73,7 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       const file = current?.files[handle];
       if (!file) continue;
       checkpoints[handle] = file;
-      if (file.claudeUsage) {
+      if (file.claudeUsage && file.claudeProjects) {
         const { dev, ino, size, mtimeMs, byteOffset, discardingLine } = file;
         previous[handle] = { dev, ino, size, mtimeMs, byteOffset, ...(discardingLine && { discardingLine }) };
       }
@@ -89,12 +89,8 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
         const before = previous[handle];
         const cursor = scanned.cursor;
         if (before && !scanned.reset && sameCursor(before, cursor)) continue;
-        const rows = new Map<string, ClaudeIndexedUsage>();
-        for (const row of scanned.reset ? [] : checkpoints[handle]?.claudeUsage ?? []) retainRow(rows, row);
-        for (const row of scanned.claude) retainRow(rows, row);
-        const claudeUsage = [...rows.values()];
-        const hours = new Set(claudeUsage.map(row => row.observedAt.slice(0, 13)));
-        checkpoints[handle] = { ...cursor, claudeUsage, buckets: {}, bucketGranularity: hours.size > maxHours ? 'utc-day' : 'utc-hour' };
+        const baseline = before && !scanned.reset ? checkpoints[handle] : undefined;
+        checkpoints[handle] = updateClaudeCheckpoint(cursor, scanned.claude, baseline);
         changed = true;
       }
     }
@@ -104,19 +100,48 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
   }
 
   protected async project(indices: readonly AnalyticsUtcHourIndexV1[]): Promise<ProviderAnalyticsSnapshot> {
-    const { customModelPricingJson, claudePricingBackend } = await this.state.preferences();
+    const { customModelPricingJson, claudePricingBackend, projectGrouping } = await this.state.preferences();
     const pricing = this.options.createPricing?.(customModelPricingJson) ?? new PricingCatalog(new PricingOverrides(customModelPricingJson));
     await pricing.load();
-    const { buckets, sessionRows } = projectClaudeUsage(indices);
     const policy = { mode: 'estimated', backend: claudePricingBackend } as const;
+    const [flatHandle, unattributedHandle] = await Promise.all([
+      this.state.handle('project', 'Claude analytics all projects'), this.state.handle('project', 'Claude analytics unattributed'),
+    ]);
+    const resolutions = new Map<string, PricingResolution>();
+    const resolveModel = (model: string): PricingResolution => {
+      const cached = resolutions.get(model);
+      if (cached) return cached;
+      const resolved = pricing.resolve(model, policy);
+      resolutions.set(model, resolved);
+      return resolved;
+    };
+    const { buckets, sessionRows } = projectClaudeUsage(indices, { projectGrouping, flatHandle, unattributedHandle, resolveModel });
     const apiEquivalentCost = projectUsagePrices(Object.values(buckets), pricing, policy);
     projectUsagePrices(sessionRows.map(row => row.usage), pricing, policy);
     const updatedAt = indices.map(index => index.updatedAt).sort().at(-1);
     return {
       provider: 'claude', buckets, sessionRows, apiEquivalentCost, ...(updatedAt && { updatedAt }),
-      capabilities: { tokens: true, costs: true, sessions: true, projects: false, content: false, branches: false, quotaHistory: false },
+      capabilities: { tokens: true, costs: true, sessions: true, projects: true, content: false, branches: false, quotaHistory: false },
     };
   }
+}
+
+function updateClaudeCheckpoint(cursor: ScanCursor,
+  scanned: { records: readonly ClaudeIndexedUsage[]; projects: Readonly<Record<string, ClaudeProjectAttribution>> },
+  baseline?: AnalyticsFileCheckpoint): AnalyticsFileCheckpoint {
+  const rows = new Map<string, ClaudeIndexedUsage>();
+  for (const row of baseline?.claudeUsage ?? []) retainRow(rows, row);
+  for (const row of scanned.records) retainRow(rows, row);
+  const claudeUsage = [...rows.values()];
+  const projects = { ...baseline?.claudeProjects, ...scanned.projects };
+  const claudeProjects: Record<string, ClaudeProjectAttribution> = {};
+  const hours = new Set<string>();
+  for (const row of claudeUsage) {
+    hours.add(row.observedAt.slice(0, 13));
+    const attribution = row.project && projects[row.project];
+    if (row.project && attribution) claudeProjects[row.project] = attribution;
+  }
+  return { ...cursor, claudeUsage, claudeProjects, buckets: {}, bucketGranularity: hours.size > maxHours ? 'utc-day' : 'utc-hour' };
 }
 
 function sameCursor(previous: ScanCursor, current: ScanCursor): boolean {
@@ -146,10 +171,17 @@ function* transcriptCheckpoints(indices: readonly AnalyticsUtcHourIndexV1[]): It
   for (const index of indices) yield* Object.values(index.files);
 }
 
-function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[]) {
+interface ClaudeProjectOptions {
+  projectGrouping: AnalyticsPreferences['projectGrouping'];
+  flatHandle: string;
+  unattributedHandle: string;
+  resolveModel(model: string): PricingResolution;
+}
+
+function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options: ClaudeProjectOptions) {
   const knownRequests = new Map<string, string | null>();
   const canonical = new Map<string, ClaudeIndexedUsage>();
-  const timeKeys = new Map<string, string>();
+  const locations = new Map<string, { timeKey: string; project?: ClaudeProjectAttribution }>();
   for (const file of transcriptCheckpoints(indices)) {
     for (const row of file.claudeUsage ?? []) {
       if (!row.request) continue;
@@ -162,7 +194,9 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[]) {
     for (const row of file.claudeUsage ?? []) {
       const key = rowKey(row, row.request ?? knownRequests.get(row.message) ?? undefined);
       if (retainRow(canonical, row, key)) {
-        timeKeys.set(key, row.observedAt.slice(0, file.bucketGranularity === 'utc-hour' ? 13 : 10));
+        const project = row.project ? file.claudeProjects?.[row.project] : undefined;
+        locations.set(key, { timeKey: row.observedAt.slice(0, file.bucketGranularity === 'utc-hour' ? 13 : 10),
+          ...(project && { project }) });
       }
     }
   }
@@ -170,9 +204,14 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[]) {
   const buckets: Record<string, UtcBucketAggregate> = {};
   const sessions = new Map<string, { row: SessionAnalyticsRow; firstBucket: UtcBucketAggregate }>();
   for (const [key, usage] of canonical) {
-    const timeKey = timeKeys.get(key) ?? usage.observedAt.slice(0, 13);
+    const location = locations.get(key);
+    const timeKey = location?.timeKey ?? usage.observedAt.slice(0, 13);
     const bucket = buckets[timeKey] ??= emptyUsageBucket();
+    const { handle, label } = projectIdentity(usage.project, location?.project, options);
+    const resolution = usage.model ? options.resolveModel(usage.model) : { source: 'unpriced' } as const;
+    const projectUsage = { label, tokens: usageTotal(usage), turns: 1, ...priceUsageTokens(pricingTokens(usage), resolution) };
     addUsage(bucket, usage);
+    addProjectUsage(bucket, handle, projectUsage);
     if (!usage.session) continue;
     const current = sessions.get(usage.session) ?? {
       row: { sessionKey: usage.session, role: 'unknown', startedAt: usage.observedAt, lastActiveAt: usage.observedAt, usage: emptyUsageBucket() },
@@ -184,6 +223,7 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[]) {
     }
     if (usage.observedAt > current.row.lastActiveAt) current.row.lastActiveAt = usage.observedAt;
     addUsage(current.row.usage, usage);
+    addProjectUsage(current.row.usage, handle, projectUsage);
     sessions.set(usage.session, current);
   }
   const sessionRows: SessionAnalyticsRow[] = [];
@@ -194,6 +234,18 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[]) {
   }
   sessionRows.sort((left, right) => right.lastActiveAt.localeCompare(left.lastActiveAt) || left.sessionKey.localeCompare(right.sessionKey));
   return { buckets, sessionRows };
+}
+
+function projectIdentity(handle: string | undefined, project: ClaudeProjectAttribution | undefined, options: ClaudeProjectOptions) {
+  if (!handle || !project) return { handle: options.unattributedHandle, label: 'Unattributed' };
+  if (options.projectGrouping === 'flat') return { handle: options.flatHandle, label: 'All projects' };
+  if (options.projectGrouping === 'repo' && project.repository) return project.repository;
+  return { handle, label: project.folderLabel };
+}
+
+function pricingTokens(usage: ClaudeIndexedUsage) {
+  const [freshInput, cacheRead, output, cacheWrite5m, cacheWrite1h] = usage.tokens;
+  return { freshInput, cacheRead, output, cacheWrite5m, cacheWrite1h };
 }
 
 function addUsage(bucket: UtcBucketAggregate, usage: ClaudeIndexedUsage): void {
@@ -208,5 +260,5 @@ function addUsage(bucket: UtcBucketAggregate, usage: ClaudeIndexedUsage): void {
   if (unknownWrite) bucket.cacheWriteUnknownTokens = (bucket.cacheWriteUnknownTokens ?? 0) + unknownWrite;
   bucket.totalTokens += tokens;
   if (usage.model) addModelUsage(bucket, usage.model,
-    { tokens, turns: 1, costUsd: 0, pricingTokens: { freshInput, cacheRead, output, cacheWrite5m, cacheWrite1h } });
+    { tokens, turns: 1, costUsd: 0, pricingTokens: pricingTokens(usage) });
 }

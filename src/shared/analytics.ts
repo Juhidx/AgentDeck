@@ -24,7 +24,15 @@ export interface UtcBucketAggregate {
   costUsd: number;                    // USD storage invariant; display currencies multiply at render time
   byModel: Record<string, { tokens: number; costUsd: number; turns: number; effort?: string;
     pricingTokens?: { freshInput: number; cacheRead: number; output: number; cacheWrite5m?: number; cacheWrite1h?: number } }>;
-  byProjectHandle?: Record<string, { label: string; tokens: number; costUsd: number; turns: number }>; // HMAC handle -> basename label only
+  byProjectHandle?: Record<string, ProjectUsageAggregate>; // HMAC handle -> basename label only
+}
+
+export interface ProjectUsageAggregate {
+  label: string;
+  tokens: number;
+  costUsd: number;
+  turns: number;
+  pricedTokens?: number;
 }
 
 export interface AnalyticsUtcHourIndexV1 {
@@ -43,6 +51,7 @@ export interface AnalyticsUtcHourIndexV1 {
     content?: CodexRolloutFingerprint;
     codex?: CodexAnalyticsResume;
     claudeUsage?: readonly ClaudeIndexedUsage[];
+    claudeProjects?: Record<string, ClaudeProjectAttribution>;
     inheritedUsage?: Record<string, UtcBucketAggregate>;
     codexProofs?: CodexLineageProofs;
     zstdHeaderHex?: string;           // <= 18 bytes validated RFC 8878 header (Codex .zst)
@@ -57,8 +66,14 @@ export interface ClaudeIndexedUsage {
   session?: string;
   observedAt: string;
   model?: string;
+  project?: string;
   tokens: readonly [freshInput: number, cacheRead: number, output: number, cacheWrite5m: number,
     cacheWrite1h: number, cacheWriteUnknown: number];
+}
+
+export interface ClaudeProjectAttribution {
+  folderLabel: string;
+  repository?: { handle: string; label: string };
 }
 
 export interface CodexRolloutFingerprint {

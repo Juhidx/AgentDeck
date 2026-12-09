@@ -3,6 +3,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { IndexingProgress } from '../../shared/analytics';
 import { errorCode, FileReplacedError, openRegularFile, RuntimeError } from '../files';
+import { ClaudeProjectResolver } from './claude-projects';
 import { ClaudeUsageDecoder } from './claude-usage';
 import { CodexUsageDecoder } from './codex-usage';
 import { RolloutFingerprint } from './rollout-fingerprint';
@@ -145,7 +146,7 @@ class UsageScan<Record> {
   }
 }
 
-function usageScan(request: AnalyticsScanRequest, handle: string, resume: boolean) {
+function usageScan(request: AnalyticsScanRequest, handle: string, resume: boolean, claudeProjects?: ClaudeProjectResolver) {
   if (request.codex) {
     const { previous, proofTargets, sessionNamespace } = request.codex;
     const decoder = new CodexUsageDecoder(resume ? previous[handle] : undefined, proofTargets?.[handle], sessionNamespace);
@@ -154,19 +155,19 @@ function usageScan(request: AnalyticsScanRequest, handle: string, resume: boolea
       return { codex: { state: decoder.state(), records, ...(proofs && { proofs }) } };
     }, () => decoder.proofsComplete);
   }
-  if (request.claude) {
-    const decoder = new ClaudeUsageDecoder(request.claude.identityNamespace);
-    return new UsageScan(line => decoder.decode(line), records => ({ claude: records }));
+  if (request.claude && claudeProjects) {
+    const decoder = new ClaudeUsageDecoder(request.claude.identityNamespace, claudeProjects);
+    return new UsageScan(line => decoder.decode(line), records => ({ claude: { records, projects: decoder.projectAttribution() } }));
   }
 }
 
 async function scanFile(source: ManifestFile, request: AnalyticsScanRequest, limits: ScanLimits,
-  signal: AbortSignal, readProgress: (bytes: number) => void): Promise<AnalyticsScannedFile | undefined> {
+  signal: AbortSignal, readProgress: (bytes: number) => void, claudeProjects?: ClaudeProjectResolver): Promise<AnalyticsScannedFile | undefined> {
   const previous = request.previous[source.handle];
   const { resume, usageStart, content, hashing, readStart } = scanOffsets(source.info, previous, !!request.codex?.verifyCopies);
   const reset = !!previous && !resume;
   const discardingLine = !!resume?.discardingLine;
-  const usage = usageScan(request, source.handle, !!resume);
+  const usage = usageScan(request, source.handle, !!resume, claudeProjects);
   const fingerprint = hashing ? new RolloutFingerprint(content) : undefined;
   const contentCheckpoint = () => fingerprint?.checkpoint(source.info.size) ?? content;
   if (readStart === source.info.size) {
@@ -255,6 +256,7 @@ export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: A
     throw new RuntimeError('The analytics source root changed during discovery.');
   }
   const manifest = await listSources(canonicalRoot, request.files, signal);
+  const claudeProjects = request.claude && new ClaudeProjectResolver(request.claude.identityNamespace);
   const files: Record<string, AnalyticsScannedFile> = {};
   let filesCompleted = 0;
   let bytesRead = 0;
@@ -281,10 +283,10 @@ export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: A
     const scanned = await scanFile(source, request, { bytes: available, records: remainingRecords }, signal, bytes => {
       bytesRead += bytes;
       progress('indexing');
-    });
+    }, claudeProjects);
     if (scanned) {
       files[source.handle] = scanned;
-      remainingRecords -= (scanned.codex?.records.length ?? 0) + (scanned.claude?.length ?? 0);
+      remainingRecords -= (scanned.codex?.records.length ?? 0) + (scanned.claude?.records.length ?? 0);
       if (scanned.cursor.byteOffset < source.info.size && remainingRecords === 0) budgetExhausted = true;
     }
     filesCompleted++;

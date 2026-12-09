@@ -1,4 +1,4 @@
-import type { UtcBucketAggregate } from '../../shared/analytics';
+import type { ProjectUsageAggregate, UtcBucketAggregate } from '../../shared/analytics';
 
 const counts = ['turns', 'sessions', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'pricedTokens', 'totalTokens'] as const;
 export const optionalUsageCounts = ['cacheWrite5mTokens', 'cacheWrite1hTokens', 'cacheWriteUnknownTokens', 'reasoningTokens',
@@ -19,6 +19,20 @@ export function mergeUsageBucket(target: UtcBucketAggregate, source: UtcBucketAg
   }
   target.costUsd += source.costUsd;
   for (const [model, usage] of Object.entries(source.byModel)) addModelUsage(target, model, usage);
+  for (const [handle, usage] of Object.entries(source.byProjectHandle ?? {})) addProjectUsage(target, handle, usage);
+}
+
+export function addProjectUsage(bucket: UtcBucketAggregate, handle: string, usage: ProjectUsageAggregate): void {
+  const projects = bucket.byProjectHandle ??= {};
+  const previous = projects[handle];
+  if (!previous) {
+    projects[handle] = { ...usage };
+    return;
+  }
+  previous.tokens += usage.tokens;
+  previous.turns += usage.turns;
+  previous.costUsd += usage.costUsd;
+  if (usage.pricedTokens !== undefined) previous.pricedTokens = (previous.pricedTokens ?? 0) + usage.pricedTokens;
 }
 
 export function addModelUsage(bucket: UtcBucketAggregate, model: string, usage: UtcBucketAggregate['byModel'][string]): void {
