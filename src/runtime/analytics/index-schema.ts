@@ -50,8 +50,13 @@ function compactUsage(row: Record<string, unknown>): boolean {
 
 function modelUsage(value: unknown): boolean {
   const row = object(value);
-  return !!row && onlyKeys(row, ['tokens', 'turns', 'costUsd', 'effort']) && compactUsage(row) &&
-    (row.effort === undefined || (typeof row.effort === 'string' && /^[a-z\d_-]{1,32}$/i.test(row.effort)));
+  if (!row || !onlyKeys(row, ['tokens', 'turns', 'costUsd', 'effort', 'pricingTokens']) || !compactUsage(row) ||
+      (row.effort !== undefined && (typeof row.effort !== 'string' || !/^[a-z\d_-]{1,32}$/i.test(row.effort)))) return false;
+  if (row.pricingTokens === undefined) return true;
+  const pricing = object(row.pricingTokens);
+  return !!pricing && onlyKeys(pricing, ['freshInput', 'cacheRead', 'output']) &&
+    count(pricing.freshInput) && count(pricing.cacheRead) && count(pricing.output) &&
+    count(row.tokens) && pricing.freshInput + pricing.cacheRead + pricing.output <= row.tokens;
 }
 
 function projectUsage(value: unknown): boolean {
@@ -115,12 +120,13 @@ function fingerprint(value: unknown): boolean {
 
 function codexResume(value: unknown): boolean {
   const resume = object(value);
-  if (!resume || !onlyKeys(resume, ['context', 'recentReplayKeys', 'countedTurn', 'lineage', 'structure'])) return false;
+  if (!resume || !onlyKeys(resume, ['context', 'recentReplayKeys', 'countedTurn', 'lineage', 'structure', 'pricingInputs'])) return false;
   const keys = resume.recentReplayKeys;
   if (keys !== undefined && (!Array.isArray(keys) || keys.length > 32 || !keys.every(fingerprint))) return false;
   if (resume.countedTurn !== undefined && !fingerprint(resume.countedTurn)) return false;
   if (resume.lineage !== undefined && !lineage(resume.lineage)) return false;
   if (resume.structure !== undefined && !structure(resume.structure)) return false;
+  if (resume.pricingInputs !== undefined && resume.pricingInputs !== true) return false;
   if (resume.context === undefined) return true;
   const context = object(resume.context);
   return !!context && onlyKeys(context, ['model', 'effort', 'turnId']) &&

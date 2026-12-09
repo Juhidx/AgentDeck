@@ -20,7 +20,8 @@ export interface UtcBucketAggregate {
   pricedTokens: number;
   totalTokens: number;
   costUsd: number;                    // USD storage invariant; display currencies multiply at render time
-  byModel: Record<string, { tokens: number; costUsd: number; turns: number; effort?: string }>;
+  byModel: Record<string, { tokens: number; costUsd: number; turns: number; effort?: string;
+    pricingTokens?: { freshInput: number; cacheRead: number; output: number } }>;
   byProjectHandle?: Record<string, { label: string; tokens: number; costUsd: number; turns: number }>; // HMAC handle -> basename label only
 }
 
@@ -59,6 +60,7 @@ export interface CodexAnalyticsResume {
   countedTurn?: string;
   lineage?: CodexRolloutLineage;
   structure?: CodexStructureResume;
+  pricingInputs?: true;
 }
 
 export type AnalyticsSessionRole = 'root' | 'subagent' | 'approval-reviewer' | 'unknown';
@@ -163,6 +165,7 @@ export interface ProviderAnalyticsSnapshot {
   // Degraded providers can supply activity counts without creating token or cost buckets.
   activity?: { sessions: number; turns: number };
   buckets?: Readonly<Record<string, UtcBucketAggregate>>;
+  apiEquivalentCost?: { usd: number; pricedTokens: number; totalTokens: number; pricingCoverage: number };
   sessionRows?: readonly SessionAnalyticsRow[];
 }
 

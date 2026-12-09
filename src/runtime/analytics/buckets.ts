@@ -24,11 +24,17 @@ export function mergeUsageBucket(target: UtcBucketAggregate, source: UtcBucketAg
 export function addModelUsage(bucket: UtcBucketAggregate, model: string, usage: UtcBucketAggregate['byModel'][string]): void {
   const previous = Object.hasOwn(bucket.byModel, model) ? bucket.byModel[model] : undefined;
   if (!previous) {
-    bucket.byModel[model] = { ...usage };
+    bucket.byModel[model] = { ...usage, ...(usage.pricingTokens && { pricingTokens: { ...usage.pricingTokens } }) };
     return;
   }
   previous.tokens += usage.tokens;
   previous.turns += usage.turns;
   previous.costUsd += usage.costUsd;
+  if (usage.pricingTokens) {
+    const pricing = previous.pricingTokens ??= { freshInput: 0, cacheRead: 0, output: 0 };
+    pricing.freshInput += usage.pricingTokens.freshInput;
+    pricing.cacheRead += usage.pricingTokens.cacheRead;
+    pricing.output += usage.pricingTokens.output;
+  }
   if (previous.effort !== usage.effort) delete previous.effort;
 }

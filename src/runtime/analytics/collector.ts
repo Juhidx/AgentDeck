@@ -27,13 +27,15 @@ export abstract class IncrementalLogAnalyticsCollector implements UsageAnalytics
       if (index) indices.push(index);
     }
     request.signal.throwIfAborted();
-    return this.project(indices);
+    const snapshot = await this.project(indices);
+    request.signal.throwIfAborted();
+    return snapshot;
   }
 
   protected abstract roots(signal: AbortSignal): Promise<readonly AnalyticsLogRoot[]>;
   protected abstract scanRoot(root: AnalyticsLogRoot, current: AnalyticsUtcHourIndexV1 | undefined,
     request: AnalyticsRefresh): Promise<AnalyticsUtcHourIndexV1 | undefined>;
-  protected abstract project(indices: readonly AnalyticsUtcHourIndexV1[]): ProviderAnalyticsSnapshot;
+  protected abstract project(indices: readonly AnalyticsUtcHourIndexV1[]): ProviderAnalyticsSnapshot | Promise<ProviderAnalyticsSnapshot>;
 }
 
 export interface AnalyticsLogRoot extends Pick<AnalyticsIndexTarget, 'homeHash'> {

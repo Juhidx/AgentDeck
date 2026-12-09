@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import type { AnalyticsPreferences, IndexedAnalyticsProvider } from '../../shared/analytics';
+import type { AnalyticsPreferences, IndexedAnalyticsProvider, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics';
 import { agentDeckHome } from '../paths';
 import { LiteLlmPricingCache, type PricingCache } from './pricing-cache';
 import { builtInPrices, estimatedClaudePrice, PricingOverrides, type TokenPrice } from './pricing-rates';
@@ -12,6 +12,33 @@ export type PricingPolicy =
 export type PricingResolution =
   | { source: 'built-in' | 'litellm' | 'override' | 'family'; price: TokenPrice }
   | { source: 'unpriced' | 'ignored' };
+
+// Price detached projection buckets. Checkpoints retain only the token quantities.
+export function projectUsagePrices(buckets: Iterable<UtcBucketAggregate>, catalog: Pick<PricingCatalog, 'resolve'>,
+  policy: PricingPolicy): NonNullable<ProviderAnalyticsSnapshot['apiEquivalentCost']> {
+  let usd = 0;
+  let pricedTokens = 0;
+  let totalTokens = 0;
+  for (const bucket of buckets) {
+    bucket.costUsd = 0;
+    bucket.pricedTokens = 0;
+    for (const [model, usage] of Object.entries(bucket.byModel)) {
+      usage.costUsd = 0;
+      if (!usage.pricingTokens) continue;
+      const resolution = catalog.resolve(model, policy);
+      if (!('price' in resolution)) continue;
+      const { freshInput, cacheRead, output } = usage.pricingTokens;
+      const { input, cacheRead: cacheRate, output: outputRate } = resolution.price;
+      usage.costUsd = (freshInput * input + cacheRead * (cacheRate ?? 0) + output * outputRate) / 1_000_000;
+      bucket.costUsd += usage.costUsd;
+      bucket.pricedTokens += freshInput + output + (cacheRate === undefined ? 0 : cacheRead);
+    }
+    usd += bucket.costUsd;
+    pricedTokens += bucket.pricedTokens;
+    totalTokens += bucket.totalTokens;
+  }
+  return { usd, pricedTokens, totalTokens, pricingCoverage: totalTokens === 0 ? 0 : pricedTokens / totalTokens };
+}
 
 function bedrockPrice(price: TokenPrice): TokenPrice {
   return {

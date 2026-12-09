@@ -3,7 +3,8 @@ const { appendFile, copyFile, mkdir, readFile, readdir, rename, unlink, writeFil
 const { basename, dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { AnalyticsIndexStore, AnalyticsStateStore, AnalyticsWorkerClient, CodexAnalyticsCollector,
-  UsageAnalyticsCoordinator, UsageAnalyticsRegistry } = require('../dist/runtime/analytics');
+  LiteLlmPricingCache, PricingCatalog, PricingOverrides, UsageAnalyticsCoordinator,
+  UsageAnalyticsRegistry } = require('../dist/runtime/analytics');
 const { tempDirectory } = require('./helpers/fixture.cjs');
 
 const hour = 60 * 60 * 1000;
@@ -27,10 +28,13 @@ async function fixture(t, proofBudget) {
   const filename = 'rollout-2026-12-09T08-00-00-private-session.jsonl';
   await mkdir(day, { recursive: true });
   const worker = new AnalyticsWorkerClient();
+  const state = new AnalyticsStateStore(directory);
+  const cache = new LiteLlmPricingCache(directory, () => assert.fail('refresh must not fetch pricing'));
   const reads = [];
   let now = startedAt;
   const createCoordinator = () => {
-    const collector = new CodexAnalyticsCollector({ home, state: new AnalyticsStateStore(directory),
+    const collector = new CodexAnalyticsCollector({ home, state,
+      createPricing: json => new PricingCatalog(new PricingOverrides(json), cache),
       store: new AnalyticsIndexStore(directory), clock: () => now++, worker: {
         async scan(request, ...args) {
           if (proofBudget && request.codex?.proofTargets) request = { ...request, maxBytes: proofBudget };
@@ -44,7 +48,7 @@ async function fixture(t, proofBudget) {
     t.after(() => coordinator.dispose());
     return coordinator;
   };
-  return { home, directory, path: join(day, filename), createCoordinator, reads };
+  return { home, directory, path: join(day, filename), createCoordinator, reads, state };
 }
 
 test('Codex analytics publish resumable checkpoints and reuse them across collector instances', async t => {
@@ -55,10 +59,11 @@ test('Codex analytics publish resumable checkpoints and reuse them across collec
   const key = '2026-12-09T08';
   assert.deepEqual(first.buckets[key], {
     turns: 1, sessions: 1, inputTokens: 12, outputTokens: 2, cacheReadTokens: 4, reasoningTokens: 2,
-    totalTokens: 14, pricedTokens: 0, costUsd: 0,
-    byModel: { 'gpt-5.3-codex': { turns: 1, tokens: 14, costUsd: 0, effort: 'high' } },
+    totalTokens: 14, pricedTokens: 14, costUsd: 0.0000427,
+    byModel: { 'gpt-5.3-codex': { turns: 1, tokens: 14, costUsd: 0.0000427, effort: 'high',
+      pricingTokens: { freshInput: 8, cacheRead: 4, output: 2 } } },
   });
-  assert.equal(first.capabilities.costs, false);
+  assert.equal(first.capabilities.costs, true);
 
   const [indexFile] = (await readdir(directory)).filter(entry => entry.endsWith('.index.json'));
   assert.match(indexFile, /^codex-[a-f0-9]{64}\.index\.json$/);
@@ -70,7 +75,12 @@ test('Codex analytics publish resumable checkpoints and reuse them across collec
   assert.equal(await readFile(indexPath, 'utf8'), initial);
 
   const legacy = JSON.parse(initial);
-  for (const file of Object.values(legacy.files)) delete file.codex.structure;
+  for (const file of Object.values(legacy.files)) {
+    delete file.codex.pricingInputs;
+    for (const bucket of Object.values(file.buckets)) {
+      for (const usage of Object.values(bucket.byModel)) delete usage.pricingTokens;
+    }
+  }
   await writeFile(indexPath, JSON.stringify(legacy));
   const migrated = await createCoordinator().refresh('codex');
   assert.deepEqual(migrated.buckets, first.buckets);
@@ -95,6 +105,45 @@ test('Codex analytics publish resumable checkpoints and reuse them across collec
 
   await unlink(path);
   assert.deepEqual((await createCoordinator().refresh('codex')).buckets, {});
+});
+
+test('Codex reprices saved token categories and reports partial coverage without reading rollout bytes', async t => {
+  const { directory, path, createCoordinator, reads, state } = await fixture(t);
+  const models = ['gpt-5.3-codex', 'local-cache-model', 'claude-sonnet-unknown', 'free-model'];
+  const lines = models.map((model, index) => {
+    const turnId = `turn-${index}`;
+    const context = JSON.stringify({ type: 'turn_context', payload: { model, turn_id: turnId } });
+    return `${context}\n${usage(12, 24 + index * 12, turnId, startedAt + index + 2)}`;
+  });
+  await writeFile(path, session('private-session', startedAt - 1000, { source: 'vscode' }) + usage(12, 12) + lines.join(''));
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, 'pricing-cache.json'), JSON.stringify({
+    schemaVersion: 1, fetchedAt: new Date(startedAt).toISOString(), entryCount: 1,
+    rates: { 'local-cache-model': { input: 1, output: 2, cacheRead: 0.25 } },
+  }));
+  const coordinator = createCoordinator();
+  const first = await coordinator.refresh('codex');
+  assert.equal(first.apiEquivalentCost.pricedTokens, 28);
+  assert.equal(first.apiEquivalentCost.totalTokens, 70);
+  assert.equal(first.apiEquivalentCost.pricingCoverage, 28 / 70);
+  assert.equal(first.buckets['2026-12-09T08'].byModel['local-cache-model'].costUsd, 0.000013);
+
+  const indexPath = join(directory, (await readdir(directory)).find(name => name.endsWith('.index.json')));
+  const initial = await readFile(indexPath, 'utf8');
+  const [file] = Object.values(JSON.parse(initial).files);
+  assert.equal(file.buckets['2026-12-09T08'].costUsd, 0);
+  assert.equal(file.buckets['2026-12-09T08'].pricedTokens, 0);
+  await state.updatePreferences({ customModelPricingJson: JSON.stringify({
+    'gpt-5.3-codex': 'ignore', 'local-cache-model': { input: 2, output: 3 }, 'free-model': 0,
+  }) });
+  const repriced = await coordinator.refresh('codex');
+  assert.deepEqual(repriced.apiEquivalentCost, {
+    usd: 0.000022, pricedTokens: 24, totalTokens: 70, pricingCoverage: 24 / 70,
+  });
+  assert.equal(repriced.sessionRows[0].usage.costUsd, 0.000022);
+  assert.equal(repriced.sessionRows[0].usage.pricedTokens, 24);
+  assert.equal(reads.at(-1), 0);
+  assert.equal(await readFile(indexPath, 'utf8'), initial);
 });
 
 function session(id, at, metadata = {}, ordinal = 0) {
@@ -243,17 +292,20 @@ test('Codex removes nested fork copies even when the oldest rollout disappears',
   assert.equal(reads.at(-1), 0);
 });
 
-test('Codex converts a long rollout to UTC-day buckets without losing counts or rereading it', async t => {
+test('Codex converts a long rollout to UTC-day buckets without losing counts or pricing inputs', async t => {
   const { path, createCoordinator, reads } = await fixture(t);
   const lines = Array.from({ length: 721 }, (_, position) => usage(10, (position + 1) * 10,
     `turn-${position}`, startedAt + position * hour));
-  await writeFile(path, lines.join(''));
+  const context = JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-5.3-codex' } }) + '\n';
+  await writeFile(path, context + lines.join(''));
   const index = await createCoordinator().refresh('codex');
   const entries = Object.entries(index.buckets);
   assert.ok(entries.every(([day]) => /^\d{4}-\d{2}-\d{2}$/.test(day)));
   assert.equal(entries.reduce((sum, [, bucket]) => sum + bucket.totalTokens, 0), 721 * 12);
   assert.equal(entries.reduce((sum, [, bucket]) => sum + bucket.turns, 0), 721);
   assert.equal(entries.reduce((sum, [, bucket]) => sum + bucket.sessions, 0), 1);
+  assert.equal(index.apiEquivalentCost.pricedTokens, 721 * 12);
+  assert.ok(Math.abs(index.apiEquivalentCost.usd - 721 * 0.0000392) < 1e-12);
   assert.deepEqual(await createCoordinator().refresh('codex'), index);
   assert.equal(reads.at(-1), 0);
 });
