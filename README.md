@@ -25,5 +25,5 @@ alerts, install Node.js 20 or later. Open the
 configuration, and rollback commands.
 
 The [product requirements](https://github.com/Juhidx/AgentDeck/blob/main/REQUIREMENTS.md)
-track the remaining Milestone F UI/status-bar parity, Milestone G hardening,
-and Milestone H Deep Usage Analytics milestones.
+track the remaining Milestone H Deep Usage Analytics work (Milestones A–G are
+complete on `main`).

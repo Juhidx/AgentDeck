@@ -313,7 +313,7 @@ into separate tabs. The implementation should actively merge overlapping layers:
   quota/auto-switch warnings, and **durable relay job completion/failure
   alerts** under one mute/snooze/sound/focus-suppression/history system (with
   per-category controls).
-- **Cross-domain UI correlation**: Show context % and active account badges on
+- **Cross-domain UI correlation**: Show context usage (`Ctx <used> / <capacity>`) and active account badges on
   `Live` session cards where available; show live log tails, quiescence state,
   and cancel actions on `Relay` durable jobs; surface provider quota/account
   health alongside delegation so users avoid delegating to exhausted accounts.
@@ -331,7 +331,7 @@ into separate tabs. The implementation should actively merge overlapping layers:
 | --- | --- |
 | Codex | Use `~/.codex/hooks.json` or the config under `CODEX_HOME`. Preserve Notifier's `Stop`, `SubagentStop`, and `PermissionRequest` coverage alongside Snitch's activity events (`UserPromptSubmit`, `PostToolUse`, `SessionStart`, `SessionEnd`, `Interrupt`). Respect Codex's 3s timeout cap on `SessionEnd` and `Interrupt`, preserve `commandWindows` compatibility on Windows, verify the JSON stdout contract for `Stop` and `SubagentStop`, and warn/guide users about `[hooks.state]` SHA-256 trust hashes in `~/.codex/config.toml` when hooks change. |
 | Claude Code | Use `~/.claude/settings.json` or the config under `CLAUDE_CONFIG_DIR`. Preserve all live Notifier events (`Stop`, `SubagentStop`, `PermissionRequest`, `Notification` with `permission_prompt` and `idle_prompt` matchers, `StopFailure`, `PostToolUseFailure`) alongside Snitch's `SubagentStart` and activity hooks. Preserve unrelated handlers, including third-party `claude-notifications` on both `PreToolUse` (`AskUserQuestion`) and `UserPromptSubmit` (`hook-user-prompt.cjs`). |
-| Antigravity | Inspect `~/.gemini/config/hooks.json` and the selected workspace's `.agents/hooks.json`. Frenemy uses the global `snitch` namespace and Notifier can use global or workspace scope. Both register `PostToolUse` and `Stop`. Preserve existing namespaces and `PreInvocation` where present. Verify how both scopes fire before choosing a default. |
+| Antigravity | Inspect `~/.gemini/config/hooks.json` and the selected workspace's `.agents/hooks.json`. Frenemy uses the global `snitch` namespace and Notifier can use global or workspace scope. Both register `PostToolUse` and `Stop`. Preserve existing sibling namespaces and unrelated `PreInvocation` handlers where present. Verify how both scopes fire before choosing a default. |
 | Cursor and Kimi | Keep Cursor's own `hooks.json` schema and Kimi's separate config format in their respective adapters as first-class targets. |
 
 - **Hook latency budget**: Keep the hook dispatcher entrypoint minimal (zero

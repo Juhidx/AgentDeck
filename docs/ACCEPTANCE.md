@@ -1,12 +1,12 @@
 # AgentDeck Verification & Acceptance Contract
 
-This document tracks completed milestones on `main`, retains completed milestone invariants as permanent regression gates, and defines objective **pass/fail acceptance gates** for each remaining milestone (Milestones F–H).
+This document tracks completed milestones on `main` (Milestones A–G), retains completed milestone invariants as permanent regression gates, and defines objective **pass/fail acceptance gates** for the remaining Milestone H (Deep Usage Analytics) sub-phases.
 
 ---
 
 ## 1. Current Implementation Audit Snapshot
 
-**Already completed & well-tested on `main`** (Milestones A `1c78858`, B `fff1aaf`, C `fe41606`, D `594ef0d`, Debt Paydown Waves 1–3 `34bd056` / `7f90411` / `050b274` / `ec61e31`, Milestone E `80bbae3`, and Neutral Status Bar spec `1adc23d`):
+**Already completed & well-tested on `main`** (Milestones A `1c78858`, B `fff1aaf`, C `fe41606`, D `594ef0d`, Debt Paydown Waves 1–3 `34bd056` / `7f90411` / `050b274` / `ec61e31`, Milestone E `80bbae3`, Neutral Status Bar spec `1adc23d`, Pre-Milestone G hardening `1218bf6`, Milestone F `0243721` + UI/account/Live refinements `a90ea18` / `3dd8a80` / `32157ca` / `eb2e3c9`, and Milestone G `5859bf4`):
 - Strict TypeScript dual-entry scaffold (`src/shared/`, `src/runtime/`, `src/extension/`, `src/webview/` → `media/modules/`), clean `dist/` builds (`scripts/clean-build.cjs`), ESLint (`--max-warnings 0`), AST boundary/cycle verification (`scripts/check-architecture.cjs`), VSIX + runtime tarball packaging (`scripts/verify-packages.cjs`), and bundled `THIRD-PARTY-NOTICES.md`.
 - Stable per-user launcher (`~/.agentdeck/launcher.cjs`), VSIX standalone-Node runtime bootstrap & `agentdeck uninstall`, hashed immutable releases, 7-day release pruning, version-downgrade guard.
 - Resilient Windows file primitives (`files.ts`: `fs.link` fallback on restricted FS, `renameWithRetry` on `EPERM`/`EACCES`/`EBUSY`, optional `tempDir` for watched dirs) and directory-rename locks (`locks.ts` always throwing `LockBusyError` with dead-PID recovery).
@@ -63,7 +63,7 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
 - **Pass criteria**: Fixture tests cover import, atomic switch, corrupted-target abort, failed-write rollback, non-active account refresh & Claude opt-in-off degradation, auto-switch threshold ranking, lock suppression, backup retention cap, and zero-token-leakage grep assertions.
 
 ### Milestone D `[DONE]` (`594ef0d`) — Antigravity Hooks, `~/.fleet` Interop & Unified Live Correlation
-- **Antigravity Hooks**: `agentdeck hooks plan|apply|remove|rollback antigravity` writes into the owned **`"agentdeck"`** namespace in `~/.gemini/config/hooks.json` (and workspace `.agents/hooks.json` when selected), `--replace-legacy` cleans legacy `"snitch"` / Notifier handlers while preserving `PreInvocation` and unrelated namespaces, and deduplicates when both scopes fire.
+- **Antigravity Hooks**: `agentdeck hooks plan|apply|remove|rollback antigravity` writes into the owned **`"agentdeck"`** namespace in `~/.gemini/config/hooks.json` (and workspace `.agents/hooks.json` when selected), `--replace-legacy` cleans legacy `"snitch"` (including legacy `snitch.PreInvocation` beat handlers) and Notifier handlers while preserving unrelated `PreInvocation` handlers and sibling namespaces, and deduplicates when both scopes fire.
 - **Log Readers & `~/.fleet`**: Reads existing `~/.fleet/jobs/` (`FLEET_DIR`), Antigravity `AgyFeed` subagents (without duplicating hook rows), and Codex forked-rollout subagents (preserving `ordinal: 0` subagent `session_meta` against `ordinal: 1` parent `session_meta`).
 - **Correlation & Multi-Agent Worker Tree**: Live session rows surface `last` + `trail` (up to 5 prior actions = 6 total), `projectLabel` (basename only), `contextPercent`, masked `accountLabel`, `Remove this row` dismissal, and unified parent→child `children[]` nesting for both same-provider subagents/swarms (`SubagentStart`, Codex forked rollouts, `AgyFeed`) and cross-provider AgentDeck Relay jobs (`parentProvider`, `parentSessionId`, `parentJobId`, `relayJobId` dedupe). Active children are promoted to top-level (`detachedFromParent: true`) if their parent ends or is dismissed, while independent peer sessions without verified parent lineage remain sibling top-level cards.
 - **Pass criteria**: Fixture tests verify zero duplicate subagent or Relay+hook rows across Antigravity, Codex forked rollouts, and `~/.fleet/jobs/`, deterministic parent-child and 2-level depth-cap lineage, detached survivor promotion, preserved `~/.fleet` compatibility, and real chat titles across Antigravity, Codex, and Claude Code.
@@ -347,25 +347,21 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
     of the other files. Keep backup IDs available for rollback.
 - **Pass criteria**: Automated tests verify a silent detached worker survives parent MCP exit and VS Code host shutdown, `cancel` terminates the entire child process tree, `crew_job_recover` handles orphaned runs, `crew_job_apply` rejects active workers / out-of-scope edits / drifted files, Copilot `notify` routes cleanly, cross-workspace discovery finds the job, and completion fires exactly one `relayJob` alert.
 
----
-
-## 4. Remaining Work & Acceptance Gates
-
-### Milestone F — Option B UI Parity, Status Bar & First-Run Import
+### Milestone F `[DONE]` (`0243721`, refined in `a90ea18`, `3dd8a80`, `32157ca`, `eb2e3c9`) — Option B UI Parity, Status Bar & First-Run Import
 - Implements all visual components, tokens, interactions, and states specified in `docs/UI-DESIGN.md` and `docs/mockups/*.jpg`:
-  - Immediate non-blocking `init` RPC flush followed by incremental `*:update` messages.
-  - All 6 providers in `Quotas` rendering **one independent, collapsible card per saved account** (e.g., 2x Codex cards, 2x Antigravity cards, 2x Claude Code cards — zero account-hiding dropdowns!) with live 5h/weekly bars, vertical pace ticks, hover tooltips, Usage Limit Reset Grants dropdown, 10-conv Context dropdown on active cards, one-click `Switch` on non-active cards, and `Accounts` drawer for Add/Import/Lock/Auto-Switch/Backup.
+  - Immediate non-blocking `init` RPC flush followed by incremental `*:update` messages, with `body { padding: 0; }` matching Quota Nexus's compact outer gutters.
+  - All 6 providers in `Quotas` rendering **one independent, collapsible card per saved account** via the OOP `QuotaCard` hierarchy (`src/webview/quota-cards/`) with live 5h/weekly bars, vertical pace ticks, hover tooltips, dropdown-style Usage Limit Reset Grants, 10-conv Context dropdown on verified active cards (including Antigravity Context `%` + model/effort/capacity and cached-reset active fallback), one-click `Switch` on non-active cards, drag/button provider reordering, and `Accounts` drawer for Add/Import/Rename/Lock/Auto-Switch/Backup.
   - Background refresh attempts to update **all saved accounts** under the provider's refresh and opt-in rules. Quotas and the status bar hover identify cached readings when only a previous observation is available, such as when a saved Antigravity account's hub disconnects or Claude usage-limit fetching is off. Accounts without a reading remain visible with an unavailable state.
-  - All 6 providers in `Live` (chips, real chat titles, context/account badges, collapsed 1-line `↳` worker summary strip, expanded `WORKERS` multi-agent/subagent/cross-provider box with running-first sorting + >3 completed folding + `<=2` inline depth cap + detached survivor promotion, action trail drawer, `Remove this row`).
+  - All 6 providers in `Live` (chips, real chat titles, actual token context `Ctx <used> / <capacity>` reading `capacityTokens`, account badges, active/waiting-first sorting, 30-minute stale-active expiry across native and Fleet/shell rows, collapsed 1-line `↳` worker summary strip, expanded `WORKERS` multi-agent/subagent/cross-provider box with running-first sorting + >3 completed folding + `<=2` inline depth cap + detached survivor promotion, action trail drawer, `Remove this row`).
   - Instant-save `Alerts` toggles (all 7 categories) + filterable history + pinned bottom alert strip.
   - `Relay` tab (5-CLI MCP health pills, quota-aware advisory banner, durable job cards with log tail / quiescence / Cancel / Diff / Apply).
   - Unified Status Bar (`agentDeck.quotas`, neutral default background with **no** yellow/red `backgroundColor` tinting when an individual provider runs low or hits 0%, scoped `MarkdownString.isTrusted = { enabledCommands: [...] }` hover tooltip with escaped labels, live count, mute icon) + adjacent optional Context Window item (`agentDeck.contextWindow`).
   - One-shot non-destructive first-run import of `quotaNexus.*` settings & history (guarded by `globalState` migration marker so user-edited `agentDeck.*` values are never overwritten) + Diagnostics view reporting missing/unsupported capabilities and active legacy/coexisting extensions (`kamalpulaparthi.notifier`, `quota-nexus.quota-nexus`, `local.snitch`, `wannanbigpig.codex-accounts-manager`, and `growthjack.claude-code-usage` — specifically flagging duplicate log scanning & Claude OAuth token write-back conflicts, matched defensively by extension ID or `packageJSON.name`). Reserve the compact `Deep Usage` sidebar header button & card-footer link hook cleanly for Milestone H.
 - **Pass criteria**: Webview DOM/RPC tests cover all 4 tabs, unified OOP `QuotaCard` rendering across Codex/Antigravity/Claude/Copilot (including collapsible Copilot, dedicated action rows, tight collapsed Context, and independent local/CLI fallback cards with zero duplicated bars), every error/empty/opt-in-off/reset-due state, instant alert toggle revert-on-error, Markdown escaping on untrusted account labels, ARIA/keyboard navigation, rendered visual layout verification against `docs/mockups/tab-quotas.jpg` & `docs/mockups/analytics-overview.jpg`, and VS Code extension-host smoke test (`test/vscode-smoke.cjs`) passes.
 
-### Milestone G — CI, Hook Latency, Reliability & Release Verification
+### Milestone G `[DONE]` (`5859bf4`, Pre-G hardening `1218bf6`) — CI, Hook Latency, Reliability & Release Verification
 
-*(Pre-Milestone G runtime debt — shared `workspace-paths.ts` / `worker-support.ts`, cross-platform `processStartedAt` PID-reuse recovery, bounded internal reads, `kimi-kap.test.cjs` skip guards, and `npm run test:native` — is tracked separately so Milestone G focuses directly on release hardening and cutover.)*
+*(Pre-Milestone G runtime debt — shared `workspace-paths.ts` / `worker-support.ts`, cross-platform `processStartedAt` PID-reuse recovery, bounded internal reads, `kimi-kap.test.cjs` skip guards, and `npm run test:native` — completed in `1218bf6`.)*
 
 - **VSIX Bundling & Packaging Hygiene**: Bundle the extension and webview entry points (eliminating the ~190-file `vsce` warning) while preserving standalone runtime packaging (`package:runtime`), `verify:packages`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, vendored parser licenses, and `windows-job-supervisor.cs` + license across both archives and staged `~/.agentdeck/runtime/releases/{sha256}/`.
 - **Cross-OS Relay Auth & Supervision Verification**:
@@ -391,6 +387,10 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
   - On Windows, an interactive run from PowerShell started with zero VS Code processes. The native notification executable returned success for the Claude completion and both Codex reset alerts after the isolated host exited. The operator confirmed that each alert displayed a popup and played a sound. Zero VS Code processes remained after the run.
   - Run the packaged smoke scenario `upgrade` to verify that VS Code activation moves the installed release pointer behind `launcher.cjs` and preserves all five pre-existing provider hook configs byte-for-byte. The scenario also checks attribution and the native supervisor source in the new staged release.
   - Verify zero mutations to real `~/.agentdeck`, `~/.codex`, `~/.claude`, `~/.gemini`, `~/.cursor`, `~/.kimi-code`, `~/.fleet`, or `~/.vscode` during test runs.
+
+---
+
+## 4. Remaining Work & Acceptance Gates
 
 ### Pre-Milestone H Preparation (Complete Before Starting H1)
 Before implementing `src/runtime/analytics/` and the Main Editor Explorer, complete these focused prerequisites so Milestone H starts cleanly:
