@@ -482,12 +482,6 @@ function dashboardHtml(source: string, script: string, style: string): string {
     <button type="button" class="icon-button reorder-move" data-move-provider="${provider}" data-direction="-1" aria-label="Move ${PROVIDER_CATALOG[provider].name} up" title="Move up">↑</button>
     <button type="button" class="icon-button reorder-move" data-move-provider="${provider}" data-direction="1" aria-label="Move ${PROVIDER_CATALOG[provider].name} down" title="Move down">↓</button>
   </div>`;
-  const quotaHeading = (provider: UsageQuotaSnapshot['provider']) => `<header class="provider-header">
-    <h3 id="${provider}-heading">${PROVIDER_CATALOG[provider].name}</h3>
-    <button id="refresh-${provider}-quota" type="button" class="icon-button card-refresh"
-      title="Refresh ${PROVIDER_CATALOG[provider].name} quotas"
-      aria-label="Refresh ${PROVIDER_CATALOG[provider].name} quotas" disabled>${refreshIcon}</button>
-  </header>`;
   const accountButtons = multiAccountProviders.map((provider, index) =>
     `<button type="button" data-provider="${provider}" aria-pressed="${index === 0}">${PROVIDER_CATALOG[provider].name}</button>`).join('\n');
   const liveButtons = Object.values(PROVIDER_CATALOG).map(({ id, name, shortName, monogram }) =>
@@ -545,39 +539,33 @@ function dashboardHtml(source: string, script: string, style: string): string {
         <p id="quota-display-feedback" class="muted feedback" role="status"></p>
         <p id="quota-card-refresh-feedback" class="muted feedback" role="status"></p>
         <div id="quota-cards" class="quota-cards">
-        <section id="codex-quota" class="provider-section" data-provider-section="codex" aria-labelledby="codex-heading">
+        <section id="codex-quota" class="provider-group" data-provider-section="codex" aria-label="${PROVIDER_CATALOG.codex.name}">
           ${reorderBar('codex')}
-          ${quotaHeading('codex')}
-          <p id="codex-opt-in" class="muted" hidden>
-            ChatGPT reset grants are off. AgentDeck still reads local Codex session logs.
-            <button id="codex-grant-settings" type="button" class="dashboard-button">Codex grant settings</button>
-          </p>
-          <div id="codex-saved-quotas" class="saved-quotas"></div>
-          <h4 id="codex-profile-heading" hidden>Local profile</h4>
-          <div id="quota-reading">Reading local session logs…</div>
+          <div id="codex-opt-in" class="opt-in-notice" hidden>
+            <p class="muted">ChatGPT reset grants are off. AgentDeck still reads local Codex session logs.</p>
+            <div class="quota-card-actions">
+              <button id="codex-grant-settings" type="button" class="dashboard-button">Codex grant settings</button>
+            </div>
+          </div>
+          <div id="codex-cards" class="quota-card-list"></div>
         </section>
-        <section id="claude-quota" class="provider-section" data-provider-section="claude" aria-labelledby="claude-heading">
+        <section id="claude-quota" class="provider-group" data-provider-section="claude" aria-label="${PROVIDER_CATALOG.claude.name}">
           ${reorderBar('claude')}
-          ${quotaHeading('claude')}
-          <p id="claude-opt-in" class="muted" hidden>
-            OAuth usage-limit requests are off. AgentDeck can still read the local Claude Code status line.
-            <button id="claude-usage-settings" type="button" class="dashboard-button">Claude usage settings</button>
-          </p>
-          <div id="claude-saved-quotas" class="saved-quotas"></div>
-          <h4 id="claude-profile-heading" hidden>Local profile</h4>
-          <div id="claude-quota-reading">Reading local status line data…</div>
+          <div id="claude-opt-in" class="opt-in-notice" hidden>
+            <p class="muted">OAuth usage-limit requests are off. AgentDeck can still read the local Claude Code status line.</p>
+            <div class="quota-card-actions">
+              <button id="claude-usage-settings" type="button" class="dashboard-button">Claude usage settings</button>
+            </div>
+          </div>
+          <div id="claude-cards" class="quota-card-list"></div>
         </section>
-        <section id="copilot-quota" class="provider-section" data-provider-section="copilot" aria-labelledby="copilot-heading" hidden>
+        <section id="copilot-quota" class="provider-group" data-provider-section="copilot" aria-label="${PROVIDER_CATALOG.copilot.name}" hidden>
           ${reorderBar('copilot')}
-          ${quotaHeading('copilot')}
-          <div id="copilot-quota-reading"></div>
+          <div id="copilot-cards" class="quota-card-list"></div>
         </section>
-        <section id="antigravity-quota" class="provider-section" data-provider-section="antigravity" aria-labelledby="antigravity-heading" hidden>
+        <section id="antigravity-quota" class="provider-group" data-provider-section="antigravity" aria-label="${PROVIDER_CATALOG.antigravity.name}" hidden>
           ${reorderBar('antigravity')}
-          ${quotaHeading('antigravity')}
-          <div id="antigravity-saved-quotas" class="saved-quotas"></div>
-          <h4 id="antigravity-profile-heading" hidden>Local profile</h4>
-          <div id="antigravity-quota-reading"></div>
+          <div id="antigravity-cards" class="quota-card-list"></div>
         </section>
         ${(['cursor', 'kimi'] as const).map(provider => `
           <section class="provider-section hook-provider-section" data-provider-section="${provider}" aria-labelledby="${provider}-hooks-heading">

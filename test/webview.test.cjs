@@ -63,66 +63,76 @@ const observedAt = now.toISOString();
 const resetsAt = new Date(now.getTime() + 60 * 60_000).toISOString();
 const quotaWindow = { kind: 'primary', usedPercent: 42, durationMinutes: 300, resetsAt };
 
-test('local profile context and fallback windows stay separate from saved limits', async t => {
+test('verified active cards integrate local context while cached/unattributed readings stay in independent QuotaCards', async t => {
   const { document, send } = await sidebar(t);
   const account = { accountId: 'acct_active', accountLabel: 'Work', isActive: true, status: 'available', observedAt };
   const weekly = { ...quotaWindow, kind: 'secondary', durationMinutes: 10_080, usedPercent: 22 };
   const localContext = { sessionId: 'local', observedAt, usedPercent: 38, usedTokens: 38, capacityTokens: 100 };
   send({ type: 'quotas:profile', snapshot: { provider: 'claude', status: 'available', observedAt,
     windows: [quotaWindow, weekly], context: localContext } });
-  const profile = document.getElementById('claude-quota-reading');
-  const heading = document.getElementById('claude-profile-heading');
-  const barLabels = container => [...container.querySelectorAll('progress')].map(bar => bar.getAttribute('aria-label'));
+  const claudeCards = document.getElementById('claude-cards');
+  const expandedBars = card => [...card.querySelectorAll('.quota-card-expanded progress')].map(bar => bar.getAttribute('aria-label'));
   const saved = { ...account, provider: 'claude', source: 'oauth-api', windows: [quotaWindow] };
   const update = (...cards) => send({ type: 'quotas:update', updatedAt: observedAt, cards });
   update(saved);
-  assert.equal(heading.hidden, false);
-  assert.deepEqual(barLabels(profile), ['Claude Code 1 week usage', 'Claude Code context usage']);
-  assert.equal(profile.querySelector('footer.quota-card-footer time').dateTime, observedAt);
-  assert.ok(barLabels(document.getElementById('claude-saved-quotas')).every(label => label === 'Claude Code Work 5 hours usage'));
+  assert.equal(claudeCards.querySelectorAll('.quota-card').length, 1);
+  const activeCard = claudeCards.querySelector('[data-patch-key="claude:acct_active"]');
+  assert.deepEqual(expandedBars(activeCard), ['Claude Code Work 5-hour usage', 'Claude Code Work Weekly usage', 'Claude Code context usage']);
+  assert.equal(activeCard.querySelectorAll('footer.quota-card-footer').length, 1);
+  assert.equal(activeCard.querySelector('footer.quota-card-footer time').dateTime, observedAt);
+
+  // Cached-inactive saved account cannot claim live local readings; local profile renders as its own QuotaCard (Option A).
   update({ ...saved, source: 'cached-inactive' });
-  assert.deepEqual(barLabels(profile), ['Claude Code 5 hours usage', 'Claude Code 1 week usage', 'Claude Code context usage']);
-  const savedFooter = document.querySelector('#claude-saved-quotas footer.quota-card-footer');
+  assert.equal(claudeCards.querySelectorAll('.quota-card').length, 2);
+  const localCard = claudeCards.querySelector('[data-patch-key="claude:local"]');
+  assert.deepEqual(expandedBars(localCard), ['Claude Code 5-hour usage', 'Claude Code Weekly usage', 'Claude Code context usage']);
+  const cachedCard = claudeCards.querySelector('[data-patch-key="claude:acct_active"]');
+  const savedFooter = cachedCard.querySelector('footer.quota-card-footer');
   assert.match(savedFooter.textContent, /^Last received /);
   assert.equal(savedFooter.querySelector('time').dateTime, observedAt);
-  const savedToggle = document.querySelector('#claude-saved-quotas .saved-quota-toggle');
+  const savedToggle = cachedCard.querySelector('.quota-card-toggle');
   assert.match(savedToggle.textContent, /Cached/);
   savedToggle.click();
   assert.equal(savedFooter.parentElement.hidden, true);
   assert.match(savedToggle.textContent, /Cached/);
   update({ ...saved, source: 'cached-inactive', status: 'no-data', observedAt: undefined, windows: [] });
   assert.doesNotMatch(savedToggle.textContent, /Cached/);
-  assert.equal(document.querySelector('#claude-saved-quotas .saved-quota-preview > p.muted:only-child').textContent,
-    'No quota reading.');
-  update({ ...saved, windows: [{ ...quotaWindow, resetsAt: observedAt }, weekly] });
-  assert.doesNotMatch(savedToggle.textContent, /Cached/);
-  assert.deepEqual(barLabels(profile), ['Claude Code 5 hours usage', 'Claude Code context usage']);
+  assert.equal(cachedCard.querySelector('.quota-card-collapsed .quota-collapsed-empty').textContent, 'No quota reading.');
 
+  // Expired saved 5-hour window falls back to fresh local 5-hour window inside active card.
+  update({ ...saved, windows: [{ ...quotaWindow, resetsAt: observedAt }, weekly] });
+  assert.equal(claudeCards.querySelectorAll('.quota-card').length, 1);
+  assert.doesNotMatch(savedToggle.textContent, /Cached/);
+  assert.deepEqual(expandedBars(claudeCards.querySelector('[data-patch-key="claude:acct_active"]')),
+    ['Claude Code Work Weekly usage', 'Claude Code Work 5-hour usage', 'Claude Code context usage']);
+
+  const codexCards = document.getElementById('codex-cards');
   send({ type: 'quotas:profile', snapshot: { provider: 'codex', status: 'available', observedAt, windows: [quotaWindow] } });
   update({ ...saved, provider: 'codex' });
-  assert.equal(document.getElementById('quota-reading').hidden, true);
-  assert.equal(document.getElementById('codex-profile-heading').hidden, true);
+  assert.equal(codexCards.querySelectorAll('.quota-card').length, 1);
+  assert.equal(codexCards.querySelector('[data-patch-key="codex:local"]'), null);
   update({ ...saved, provider: 'codex', status: 'unavailable', windows: [] });
-  assert.equal(document.getElementById('quota-reading').hidden, false);
-  assert.equal(document.getElementById('codex-profile-heading').hidden, false);
+  assert.equal(codexCards.querySelectorAll('.quota-card').length, 2);
+  assert.ok(codexCards.querySelector('[data-patch-key="codex:local"]'));
 
-  send({ type: 'quotas:profile', snapshot: { provider: 'codex', status: 'unreadable' } });
-  const recovery = document.querySelector('#quota-reading button');
-  recovery.focus();
-  assert.equal(document.activeElement, recovery);
-  update({ ...saved, provider: 'codex' });
-  assert.equal(document.getElementById('quota-reading').hidden, true);
-  assert.equal(document.activeElement, document.querySelector('#codex-saved-quotas .saved-quota-toggle'));
-
+  // Option A for Antigravity: cached saved account + live CLI reading produce 2 separate collapsible QuotaCards with zero duplication.
   const gemini = { ...quotaWindow, pool: 'gemini' };
   const claudeGpt = { ...quotaWindow, pool: 'claude-gpt' };
-  const antigravity = { ...saved, provider: 'antigravity', source: 'local-hub', windows: [gemini] };
-  send({ type: 'quotas:profile', snapshot: { provider: 'antigravity', status: 'available', observedAt, windows: [gemini, claudeGpt] } });
-  update(antigravity);
-  const pools = document.getElementById('antigravity-quota-reading');
-  assert.deepEqual(barLabels(pools), ['Antigravity Claude and GPT 5 hours usage']);
-  update({ ...antigravity, windows: [] });
-  assert.deepEqual(barLabels(pools), ['Antigravity Gemini 5 hours usage', 'Antigravity Claude and GPT 5 hours usage']);
+  const agySaved = { ...saved, provider: 'antigravity', source: 'local-hub', windows: [gemini] };
+  send({ type: 'quotas:profile', snapshot: { provider: 'antigravity', status: 'available', source: 'cli', observedAt, windows: [gemini, claudeGpt] } });
+  update(agySaved);
+  const agyCards = document.getElementById('antigravity-cards');
+  assert.equal(agyCards.querySelectorAll('.quota-card').length, 1);
+  assert.deepEqual(expandedBars(agyCards.querySelector('[data-patch-key="antigravity:acct_active"]')),
+    ['Antigravity Work Gemini 5-hour usage', 'Antigravity Work Claude and GPT 5-hour usage']);
+  update({ ...agySaved, isActive: false, source: 'cached-inactive', windows: [gemini, claudeGpt] });
+  assert.equal(agyCards.querySelectorAll('.quota-card').length, 2);
+  const cliCard = agyCards.querySelector('[data-patch-key="antigravity:local"]');
+  const cachedAgyCard = agyCards.querySelector('[data-patch-key="antigravity:acct_active"]');
+  assert.match(cliCard.querySelector('.quota-card-title').textContent, /Antigravity · CLI/);
+  assert.equal(cliCard.querySelector('.quota-card-toggle').getAttribute('aria-expanded'), 'true');
+  assert.equal(cachedAgyCard.querySelector('.quota-card-toggle').getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(expandedBars(cliCard), ['Antigravity Gemini 5-hour usage', 'Antigravity Claude and GPT 5-hour usage']);
 });
 
 test('provider and account refresh feedback is independent of Refresh All', async t => {
@@ -131,18 +141,17 @@ test('provider and account refresh feedback is independent of Refresh All', asyn
   const account = { ...provider, accountId: 'acct_work' };
   const cards = [{ ...account, accountLabel: 'Work', isActive: true, status: 'available', windows: [quotaWindow] }];
   const update = { type: 'quotas:update', updatedAt: observedAt, cards };
-  const providerButton = document.getElementById('refresh-codex-quota');
-  assert.equal(providerButton.disabled, true);
   send({ type: 'quotas:profile', snapshot: { ...provider, status: 'no-data' } });
+  const providerButton = document.querySelector('[data-quota-refresh="codex"]');
+  providerButton.click();
   send(update);
   const accountButton = document.querySelector('[data-quota-refresh="codex:acct_work"]');
   click('refresh');
-  click('refresh-codex-quota');
   accountButton.focus();
   accountButton.click();
   accountButton.click();
   assert.deepEqual(requests.slice(-3), [
-    { type: 'quotas:refresh' }, { type: 'quotas:refresh', ...provider }, { type: 'quotas:refresh', ...account },
+    { type: 'quotas:refresh', ...provider }, { type: 'quotas:refresh' }, { type: 'quotas:refresh', ...account },
   ]);
   send({ type: 'quotas:update', cards: [{ ...cards[0], accountLabel: 'Updated Work' }] });
   assert.match(document.querySelector('[data-focus-id="quota:codex:acct_work"]').textContent, /Updated Work/);
@@ -154,9 +163,7 @@ test('provider and account refresh feedback is independent of Refresh All', asyn
   assert.equal(accountButton.getAttribute('aria-busy'), 'true');
   send({ type: 'quotas:refreshResult', target: account });
   assert.equal(accountButton.hasAttribute('aria-busy'), false);
-  assert.equal(providerButton.getAttribute('aria-busy'), 'true');
   send({ type: 'quotas:refreshResult', target: provider, error: 'Could not refresh this quota card.', code: 'EACCES' });
-  assert.equal(providerButton.hasAttribute('aria-busy'), false);
   const feedback = document.getElementById('quota-card-refresh-feedback');
   assert.match(feedback.textContent, /Could not refresh this quota card\. \(EACCES\)/);
   feedback.querySelector('button').click();
@@ -168,17 +175,16 @@ test('provider and account refresh feedback is independent of Refresh All', asyn
 test('quota opt-ins hide cached grants immediately and unreadable cards offer recovery', async t => {
   const { click, document, requests, send } = await sidebar(t);
   const optIns = (codexResetGrants, claudeUsageLimits) => send({ type: 'quotas:optIns', codexResetGrants, claudeUsageLimits });
-  const codex = document.getElementById('quota-reading');
-  const claude = document.getElementById('claude-quota-reading');
+  const codex = document.getElementById('codex-cards');
+  const claude = document.getElementById('claude-cards');
   const grant = { kind: 'weekly', count: 1, expiresAt: resetsAt };
   const available = { status: 'available', observedAt, windows: [quotaWindow], resetGrants: [grant] };
-  const saved = document.getElementById('claude-saved-quotas');
   const savedAccount = { ...available, provider: 'claude', accountId: 'claude-work', accountLabel: 'Work', isActive: false };
   optIns(true, true);
   send({ type: 'quotas:profile', snapshot: { ...available, provider: 'codex' } });
   send({ type: 'quotas:update', updatedAt: observedAt, cards: [savedAccount] });
   assert.ok(codex.querySelector('details'));
-  assert.equal(saved.querySelector('.quota-reset-count').textContent, '1 reset');
+  assert.equal(claude.querySelector('.quota-reset-count').textContent, '1 reset');
 
   const codexHint = document.getElementById('codex-opt-in');
   const claudeHint = document.getElementById('claude-opt-in');
@@ -187,28 +193,38 @@ test('quota opt-ins hide cached grants immediately and unreadable cards offer re
   assert.equal(claudeHint.hidden, true);
   assert.equal(codex.querySelector('details'), null);
   assert.ok(codex.querySelector('progress'));
-  assert.ok(saved.querySelector('.quota-reset-count'));
+  assert.ok(claude.querySelector('.quota-reset-count'));
   optIns(false, false);
   assert.equal(claudeHint.hidden, false);
-  assert.equal(saved.querySelector('.quota-reset-count'), null);
+  assert.equal(claude.querySelector('.quota-reset-count'), null);
   click('codex-grant-settings');
   click('claude-usage-settings');
   assert.deepEqual(requests.slice(-2), [
     { type: 'ui:openSettings', query: 'agentDeck.codex.fetchResetGrants' },
     { type: 'ui:openSettings', query: 'agentDeck.claudeCode.fetchUsageLimits' },
   ]);
+
+  // Claude Code no-data renders a full collapsible QuotaCard with CC badge and dedicated action row (not inline button).
+  send({ type: 'quotas:update', updatedAt: observedAt, cards: [] });
   send({ type: 'quotas:profile', snapshot: { provider: 'claude', status: 'no-data' } });
-  assert.equal(claude.querySelector('button').textContent, 'Status line setup');
-  claude.querySelector('button').click();
+  const claudeCard = claude.querySelector('.quota-card');
+  assert.equal(claudeCard.querySelector('.provider-badge').textContent, 'CC');
+  const setupButton = claudeCard.querySelector('.quota-card-actions button');
+  assert.equal(setupButton.textContent, 'Status line setup');
+  setupButton.click();
   assert.deepEqual(requests.at(-1), { type: 'ui:openHookSetup' });
+  claudeCard.querySelector('.quota-card-toggle').click();
+  assert.equal(claudeCard.querySelector('.quota-card-collapsed').textContent, 'Status line setup required');
+  claudeCard.querySelector('.quota-card-toggle').click();
+
   send({ type: 'quotas:profile', snapshot: { provider: 'claude', status: 'unreadable', code: 'EACCES' } });
   assert.match(claude.textContent, /Could not read Claude Code usage data\. \(EACCES\)/);
-  claude.querySelector('button').click();
+  claude.querySelector('.quota-card-actions button').click();
   assert.deepEqual(requests.at(-1), { type: 'ui:showDiagnostics' });
   send({ type: 'quotas:profile', snapshot: { provider: 'claude', status: 'unreadable', code: 'PRIVATE_TOKEN' } });
   assert.doesNotMatch(claude.textContent, /PRIVATE_TOKEN/);
-  assert.equal(document.getElementById('refresh-claude-quota').disabled, false);
-  document.getElementById('refresh-claude-quota').focus();
+  const claudeRefresh = claude.querySelector('[data-quota-refresh="claude"]');
+  claudeRefresh.focus();
   const claudeSection = document.getElementById('claude-quota');
   send({ type: 'quotas:profile', snapshot: { provider: 'claude', status: 'unavailable', disabled: true } });
   assert.equal(claudeSection.hidden, true);
@@ -219,14 +235,15 @@ test('quota opt-ins hide cached grants immediately and unreadable cards offer re
 
   const unreadableAccount = { ...savedAccount, status: 'unreadable', windows: [], code: 'EBUSY' };
   send({ type: 'quotas:update', updatedAt: observedAt, cards: [unreadableAccount] });
-  assert.match(saved.querySelector('.saved-quota-preview').textContent, /Could not read quota data\. \(EBUSY\)/);
-  saved.querySelector('.saved-quota-toggle').click();
-  const details = saved.querySelector('[data-patch-key="details"]');
+  const savedCard = claude.querySelector('[data-patch-key="claude:claude-work"]');
+  assert.match(savedCard.querySelector('.quota-card-collapsed').textContent, /Could not read quota data\. \(EBUSY\)/);
+  savedCard.querySelector('.quota-card-toggle').click();
+  const details = savedCard.querySelector('[data-patch-key="details"]');
   assert.match(details.textContent, /Could not read quota data\. \(EBUSY\)/);
-  details.querySelector('button').click();
+  details.querySelector('.quota-card-actions button').click();
   assert.deepEqual(requests.at(-1), { type: 'ui:showDiagnostics' });
   send({ type: 'quotas:update', updatedAt: observedAt, cards: [{ ...unreadableAccount, code: 'PRIVATE_TOKEN' }] });
-  assert.doesNotMatch(saved.textContent, /EBUSY|PRIVATE_TOKEN/);
+  assert.doesNotMatch(savedCard.textContent, /EBUSY|PRIVATE_TOKEN/);
 });
 
 test('Quotas moves keyboard focus before hiding a provider or opt-in control', async t => {
@@ -249,7 +266,7 @@ test('Quotas moves keyboard focus before hiding a provider or opt-in control', a
     control.focus();
     assert.equal(document.activeElement, control);
     send({ type: 'quotas:optIns', codexResetGrants: provider === 'codex', claudeUsageLimits: provider === 'claude' });
-    assert.equal(control.parentElement.hidden, true);
+    assert.equal(control.closest('.opt-in-notice').hidden, true);
     assert.equal(document.activeElement, accounts);
   }
 });
@@ -298,8 +315,8 @@ test('quota cards render text safely and survive refresh and switch-button remov
     resetGrants: [timelessGrant, expiredGrant, laterGrant, nextGrant] };
   const update = fields => send({ type: 'quotas:update', updatedAt: observedAt, cards: [{ ...card, ...fields }] });
   update({});
-  const panel = document.querySelector('.saved-quota-card');
-  const toggle = panel.querySelector('.saved-quota-toggle');
+  const panel = document.querySelector('#codex-cards .quota-card');
+  const toggle = panel.querySelector('.quota-card-toggle');
   const switchButton = panel.querySelector('.saved-quota-switch');
   const tick = panel.querySelector('.quota-pace-tick');
   assert.equal(panel.querySelector('img'), null);
@@ -308,14 +325,14 @@ test('quota cards render text safely and survive refresh and switch-button remov
   assert.equal(providerBadge.textContent, 'CX');
   assert.equal(providerBadge.getAttribute('aria-label'), 'Codex');
   assert.equal(panel.hasAttribute('data-active'), false);
-  assert.equal(toggle.nextElementSibling, switchButton);
-  assert.equal(panel.querySelector('progress').getAttribute('aria-label'), `Codex ${card.accountLabel} 5 hours usage`);
+  assert.ok(switchButton);
+  assert.equal(panel.querySelector('progress').getAttribute('aria-label'), `Codex ${card.accountLabel} 5-hour usage`);
   assert.equal(toggle.getAttribute('aria-expanded'), 'false');
   assert.equal(panel.querySelector('footer.quota-card-footer').parentElement.hidden, true);
-  const preview = panel.querySelector('.saved-quota-preview .quota');
+  const preview = panel.querySelector('.quota-card-collapsed .quota-mini');
   assert.equal(panel.querySelector('.quota-bar').hasAttribute('data-level'), false);
   assert.equal(preview.querySelector('.quota-bar').hasAttribute('data-level'), false);
-  assert.match(preview.title, /5 hours: 42% used · Resets in .+ · 20% of the window elapsed/);
+  assert.match(preview.title, /5-hour: 42% used · Resets in .+ · 20% of the window elapsed/);
   assert.doesNotMatch(preview.title, /%\/hr|At this pace/);
   const count = toggle.querySelector('.quota-reset-count');
   assert.equal(count.textContent, '6 resets');
@@ -345,7 +362,7 @@ test('quota cards render text safely and survive refresh and switch-button remov
   assert.equal(toggle.querySelector('.quota-reset-count').hidden, true);
   const grants = panel.querySelector('details');
   const grantSummary = grants.querySelector('summary');
-  assert.match(grantSummary.textContent, /Weekly reset/);
+  assert.match(grantSummary.textContent, /Weekly limit reset/);
   assert.equal(grantSummary.querySelector('time').dateTime, resetsAt);
   assert.deepEqual([...grants.querySelectorAll('li')].map(row => row.querySelector('time')?.dateTime),
     [nextGrant.expiresAt, laterGrant.expiresAt, undefined]);
@@ -357,8 +374,9 @@ test('quota cards render text safely and survive refresh and switch-button remov
   assert.equal(panel.querySelector('.quota-bar').dataset.level, 'warning');
   assert.equal(preview.querySelector('.quota-bar').dataset.level, 'warning');
   update({ planTier: 'Plus', windows: [{ ...quotaWindow, usedPercent: 97 }], pace: undefined });
-  assert.match(panel.querySelector('.quota-label').textContent, /97% used · Critically low quota/);
-  const quota = panel.querySelector('.quota');
+  const quota = panel.querySelector('.quota-row');
+  assert.equal(quota.querySelector('.quota-pct').textContent, '97%');
+  assert.match(quota.title, /97% used · Critically low quota/);
   assert.equal(quota.querySelector('time').dateTime, resetsAt);
   assert.match(quota.title, /Resets in .+/);
   assert.doesNotMatch(quota.title, /window elapsed/);
@@ -378,11 +396,12 @@ test('quota cards render text safely and survive refresh and switch-button remov
   send({ type: 'ui:percentModeSaved' });
   assert.equal(percentToggle.textContent, 'Show used instead');
   assert.equal(percentToggle.hasAttribute('aria-busy'), false);
-  assert.match(panel.querySelector('.quota-label').textContent, /3% left · Critically low quota/);
+  assert.equal(quota.querySelector('.quota-pct').textContent, '3%');
+  assert.match(quota.title, /3% left · Critically low quota/);
   assert.equal(quota.querySelector('progress').value, 3);
   assert.equal(quota.querySelector('.quota-bar').dataset.level, 'critical');
   assert.equal(preview.querySelector('.quota-bar').dataset.level, 'critical');
-  assert.equal(quota.querySelector('progress').getAttribute('aria-label'), `Codex ${card.accountLabel} 5 hours remaining`);
+  assert.equal(quota.querySelector('progress').getAttribute('aria-label'), `Codex ${card.accountLabel} 5-hour remaining`);
   assert.equal(preview.querySelector('progress').value, 3);
   assert.equal(document.activeElement, currentSwitch);
   assert.equal(grants.isConnected && grants.open, true);
@@ -401,8 +420,51 @@ test('quota cards render text safely and survive refresh and switch-button remov
   assert.doesNotMatch(quota.title, /window elapsed|42%/);
   assert.equal(quota.querySelector('progress'), null);
   update({ windows: [{ ...quotaWindow, resetsAt: null }], pace: undefined });
-  assert.equal(quota.title, '5 hours: 58% left');
+  assert.equal(quota.title, '5-hour: 58% left');
   assert.equal(quota.querySelector('time'), null);
+});
+
+test('collapsed cards show tight Context bar and Copilot collapses to an inline summary', async t => {
+  const { document, send } = await sidebar(t);
+  const first = { sessionId: 's1', observedAt, usedPercent: 22, capacityTokens: 1_000_000, usedTokens: 220_000,
+    model: 'gpt-6.2-sol', reasoningEffort: 'medium' };
+  send({ type: 'quotas:profile', snapshot: {
+    provider: 'codex', status: 'available', observedAt, windows: [quotaWindow],
+    context: { active: first, conversations: [first] },
+  } });
+  send({ type: 'quotas:update', updatedAt: observedAt, cards: [{
+    schemaVersion: 1, provider: 'codex', accountId: 'acct-1', accountLabel: 'Codex account 1',
+    profileHash: 'f', isActive: true, status: 'available', source: 'oauth-api', observedAt, windows: [quotaWindow],
+  }] });
+  const codexCard = document.querySelector('#codex-cards .quota-card');
+  assert.equal(codexCard.querySelector('.quota-card-expanded').hidden, false);
+  assert.match(codexCard.querySelector('.quota-card-subtitle').textContent, /Active.*gpt-6\.2-sol \(Medium\)/);
+  assert.match(codexCard.querySelector('.quota-context-expanded').textContent, /22% · 220K \/ 1M/);
+  assert.equal(codexCard.querySelector('.quota-context-left').textContent, '780K left');
+  codexCard.querySelector('.quota-card-toggle').click();
+  assert.equal(codexCard.querySelector('.quota-card-expanded').hidden, true);
+  assert.match(codexCard.querySelector('.quota-card-subtitle').textContent, /Active.*gpt-6\.2-sol \(Medium\)/);
+  const collapsed = codexCard.querySelector('.quota-card-collapsed');
+  assert.equal(collapsed.hidden, false);
+  assert.equal(collapsed.querySelector('select'), null);
+  assert.equal(collapsed.querySelector('footer'), null);
+  assert.match(collapsed.querySelector('.quota-context-collapsed').textContent, /Context22% used/);
+  assert.equal(collapsed.querySelector('.quota-context-collapsed progress').value, 22);
+
+  send({ type: 'quotas:profile', snapshot: {
+    provider: 'copilot', status: 'available', observedAt,
+    windows: [{ kind: 'primary', usedPercent: 88, durationMinutes: null, resetsAt }],
+    premium: { used: 1318, limit: 1500, unit: 'credits', resetDate: '2027-01-01' },
+  } });
+  const copilotCard = document.querySelector('#copilot-cards .quota-card');
+  assert.equal(copilotCard.querySelector('.provider-badge').textContent, 'CP');
+  const inlineSummary = copilotCard.querySelector('.quota-inline-summary');
+  assert.equal(inlineSummary.hidden, true);
+  assert.equal(copilotCard.querySelector('.quota-card-expanded').hidden, false);
+  copilotCard.querySelector('.quota-card-toggle').click();
+  assert.equal(copilotCard.querySelector('.quota-card-expanded').hidden, true);
+  assert.equal(inlineSummary.hidden, false);
+  assert.match(inlineSummary.textContent, /Credits 88% used/);
 });
 
 test('conversation changes that revert to the starting option take precedence over a deferred default', async t => {
@@ -415,7 +477,7 @@ test('conversation changes that revert to the starting option take precedence ov
     context: { active: conversations[0], conversations },
   } });
   update([first, second]);
-  const select = document.querySelector('#quota-reading select');
+  const select = document.querySelector('#codex-cards select');
   select.focus();
   update([latest, first, second]);
   select.value = 'second';
@@ -425,7 +487,7 @@ test('conversation changes that revert to the starting option take precedence ov
   select.blur();
   assert.equal(select.options.length, 3);
   assert.equal(select.value, 'first');
-  assert.equal(select.previousElementSibling.querySelector('progress').value, 10);
+  assert.equal(document.querySelector('#codex-cards [data-patch-key="context-readout"] progress').value, 10);
   assert.equal(persisted().conversations.codex, 'first');
 });
 
@@ -534,10 +596,11 @@ test('conversation changes and sidebar filters persist through refresh while foc
     context: { active: conversations[0], conversations },
   } });
   sendContext([latest, selected]);
-  const select = document.querySelector('#quota-reading select');
+  const select = document.querySelector('#codex-cards select');
   const originalOption = select.options[1];
   assert.equal(select.value, 'selected');
-  assert.match(document.getElementById('quota-reading').textContent, /30 \/ 100 tokens used · 70 left in model window/);
+  assert.match(document.getElementById('codex-cards').textContent, /30% · 30 \/ 100/);
+  assert.match(document.getElementById('codex-cards').textContent, /70 left/);
   select.focus();
   sendContext([{ ...latest, sessionId: 'newest' }, latest, selected]);
   assert.equal(document.activeElement, select);
@@ -549,17 +612,18 @@ test('conversation changes and sidebar filters persist through refresh while foc
   assert.equal(select.options[2], originalOption);
   assert.equal(select.value, 'latest');
   assert.equal(persisted().conversations.codex, 'latest');
-  assert.match(document.getElementById('quota-reading').textContent, /10 \/ 100 tokens used · 90 left in model window/);
+  assert.match(document.getElementById('codex-cards').textContent, /10% · 10 \/ 100/);
+  assert.match(document.getElementById('codex-cards').textContent, /90 left/);
 
-  const claude = document.getElementById('claude-quota-reading');
+  const claude = document.getElementById('claude-cards');
   const claudeSnapshot = { provider: 'claude', status: 'available', observedAt, windows: [quotaWindow],
     context: { usedPercent: 95, usedTokens: 105, capacityTokens: 100, model: 'Sonnet 4.6', reasoningEffort: 'high' } };
   send({ type: 'quotas:profile', snapshot: claudeSnapshot });
-  assert.match(claude.textContent, /Context · Sonnet 4\.6 · high effort95% used/);
-  assert.match(claude.textContent, /105 \/ 100 tokens used · 0 left in model window/);
+  assert.match(claude.textContent, /Context Sonnet 4\.6 \(High\)95% · 105 \/ 100/);
+  assert.match(claude.textContent, /0 left/);
   send({ type: 'quotas:profile', snapshot: { ...claudeSnapshot, context: { usedPercent: 15, capacityTokens: 100 } } });
-  assert.match(claude.textContent, /100 token context window/);
-  assert.doesNotMatch(claude.textContent, /left in model window/);
+  assert.match(claude.textContent, /15% · 100 window/);
+  assert.doesNotMatch(claude.textContent, /left/);
 });
 
 test('RPC error replies unblock refresh, alert and account actions without losing the account request identity', async t => {
@@ -722,7 +786,7 @@ test('Accounts drawer follows saved quota readings without moving focus or fetch
   const preview = workRow.querySelector('.account-quota-preview');
   const bars = () => [...preview.querySelectorAll('progress')];
   assert.deepEqual(bars().map(bar => bar.value), [42, 70]);
-  assert.equal(bars()[0].getAttribute('aria-label'), 'Codex Work account 5 hours usage');
+  assert.equal(bars()[0].getAttribute('aria-label'), 'Codex Work account 5-hour usage');
   assert.match(preview.textContent, /Cached reading · 2 resets/);
   assert.equal(personalRow.querySelector('.account-quota-preview'), null);
 

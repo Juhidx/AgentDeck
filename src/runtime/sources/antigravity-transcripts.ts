@@ -7,6 +7,7 @@ import { LiveSession, LiveWorkerOrigin } from '../../shared/sessions';
 import { numericField, timestampMillis } from '../../shared/validation';
 import { hash, object, readBoundedFile, statStamp } from '../files';
 import { antigravityTranscriptHomes } from '../paths';
+import { contextModelDetails } from '../private-text';
 import { FileReadCache } from '../read-cache';
 import { activityRetentionMs } from '../stored-event';
 
@@ -238,14 +239,35 @@ async function readConversationContext(file: TranscriptFile): Promise<Antigravit
     if (fresh === undefined && cached === undefined) continue;
     const usedTokens = (fresh ?? 0) + (cached ?? 0);
     if (!Number.isSafeInteger(usedTokens)) continue;
+    const rawModel = typeof data.model === 'string' ? data.model : typeof data.model_name === 'string' ? data.model_name : undefined;
+    const parsedModel = parseAntigravityModel(rawModel);
     const reportedCapacity = data.model_context_window ?? data.context_window_size ?? object(data.context_window)?.max_tokens;
-    const capacityTokens = tokenCount(reportedCapacity) || null;
+    const capacityTokens = tokenCount(reportedCapacity) || knownAntigravityContextCapacity(parsedModel?.model) || null;
     const observed = typeof data.created_at === 'string' ? Date.parse(data.created_at) : NaN;
     return {
       sessionId: file.sessionId, observedAt: new Date(Number.isFinite(observed) ? observed : file.modifiedAt).toISOString(),
       usedTokens, capacityTokens, usedPercent: capacityTokens === null ? null : Math.min(100, usedTokens / capacityTokens * 100),
+      ...(parsedModel && contextModelDetails(parsedModel.model, parsedModel.effort)),
     };
   }
+}
+
+function parseAntigravityModel(raw: string | undefined): { model: string; effort?: string } | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return;
+  const suffix = /-(minimal|low|medium|high|xhigh)$/i.exec(trimmed);
+  if (!suffix?.[1]) return { model: trimmed };
+  const base = trimmed.slice(0, -suffix[0].length);
+  return base ? { model: base, effort: suffix[1].toLowerCase() } : { model: trimmed };
+}
+
+function knownAntigravityContextCapacity(model: string | undefined): number | undefined {
+  if (!model) return;
+  if (/^gemini-/i.test(model)) return 1_000_000;
+  if (/^claude-.*(?:1m|4[-.]6)/i.test(model)) return 1_000_000;
+  if (/^claude-/i.test(model)) return 200_000;
+  if (/^gpt-oss-/i.test(model)) return 128_000;
+  if (/^(?:gpt-5|gpt-6|o[134])/i.test(model)) return 200_000;
 }
 
 function tokenCount(value: unknown): number | undefined {
