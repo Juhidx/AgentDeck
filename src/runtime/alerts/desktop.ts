@@ -1,13 +1,9 @@
-import { execFile, spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { access } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { execFile } from 'node:child_process';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { alertText, AlertRecord } from '../../shared/alerts';
-import { runtimeChildEnv } from '../child-environment';
+import { detachedCompanion } from '../detached-companion';
 import { errorCode } from '../files';
-import { installedRuntime, launcherPath } from '../install';
 import { agentDeckHome } from '../paths';
 import { claimAlert, finishAlert } from './router';
 
@@ -18,19 +14,9 @@ interface DesktopCommand {
 
 export async function queueDesktopAlert(id: string, home = agentDeckHome()): Promise<void> {
   try {
-    const runtime = await installedRuntime(home);
-    if (runtime) {
-      const launcher = launcherPath(home);
-      await access(launcher);
-      const child = spawn(runtime.node, [launcher, 'deliver-alert', id], {
-        detached: true, stdio: 'ignore', windowsHide: true, cwd: tmpdir(), env: runtimeChildEnv(home),
-      });
-      await once(child, 'spawn');
-      child.unref();
-      return;
-    }
+    if (await detachedCompanion.launch(home, ['deliver-alert', id])) return;
   } catch {
-    // Missing or unreadable runtime metadata prevents desktop delivery.
+    // Missing runtime files or a failed spawn prevent desktop delivery.
   }
   await finishAlert(id, 'failed', home);
 }

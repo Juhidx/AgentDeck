@@ -1,11 +1,12 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { readFile, readdir, stat, writeFile } = require('node:fs/promises');
+const { mkdir, readFile, readdir, stat, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { readAlerts, toggleAlertSnooze, updateAlertSettings } = require('../dist/runtime/alerts/store');
 const { claimAlert, routeAgentEvent, routeRelayJob } = require('../dist/runtime/alerts/router');
+const { queueDesktopAlert } = require('../dist/runtime/alerts/desktop');
 const { EditorFocusLease, hasFocusedEditor } = require('../dist/runtime/focus');
 const { recentEvents, storeEvent } = require('../dist/runtime/event-store');
 const { eventually, preloadLauncher } = require('./helpers/fixture.cjs');
@@ -95,6 +96,24 @@ test('Relay outcomes deduplicate by job and status and can be claimed only once'
   await updateAlertSettings({ relayJob: false }, home);
   assert.equal((await routeRelayJob({ ...event, status: 'completed' }, home)).delivery, 'filtered');
   assert.equal((await readAlerts(home)).history.length, 2);
+});
+
+test('desktop queue records failed delivery when the launcher or its Node executable is missing', async t => {
+  const { home } = await tempHome(t);
+  await updateAlertSettings({ desktopEnabled: true }, home);
+  const runtime = join(home, 'runtime');
+  await mkdir(runtime);
+  await writeFile(join(runtime, 'current.json'), JSON.stringify({
+    release: 'a'.repeat(64), version: '0.1.0', node: join(home, 'missing', 'node.exe'),
+  }));
+  for (const [index, launcherExists] of [false, true].entries()) {
+    if (launcherExists) await writeFile(join(home, 'launcher.cjs'), '');
+    const alert = await routeRelayJob({ kind: 'relay.job', provider: 'codex', route: 'codex',
+      jobId: `0123456789abcde${index}`, status: 'failed', occurredAt: new Date().toISOString() }, home);
+    assert.equal(alert.delivery, 'queued');
+    await queueDesktopAlert(alert.id, home);
+    assert.equal((await readAlerts(home)).history.find(entry => entry.id === alert.id).delivery, 'failed');
+  }
 });
 
 test('hook alerts coalesce overlapping Claude signals while separate sessions and tools stay independent', async t => {

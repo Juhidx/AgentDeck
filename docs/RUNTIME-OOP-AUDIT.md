@@ -77,6 +77,10 @@ existing hook benchmark to check startup cost.
 
 ### 3. Encapsulate the quota-reset watcher's lifecycle
 
+**Status.** Implemented in this draft. `QuotaResetWatcher` owns the
+leased run and accepts a clock, wait function, and storage and startup
+collaborators.
+
 **Finding.** The quota-reset watcher manages renewal deadlines, retry
 counts, and the watched release inside a lock callback. The same module
 spawns the detached worker and routes due alerts. The loop binds directly
@@ -261,6 +265,9 @@ delivery is recorded. Keep the existing packaged delivery test.
 
 ### 10. Share detached companion startup between alerts and reset watching
 
+**Status.** Implemented in this draft. Both callers use
+`DetachedCompanionLauncher` and retain their own failure handling.
+
 **Finding.** Alert delivery and reset watching each resolve the installed
 Node executable and launcher, check the launcher, and repeat the same
 detached spawn options, sanitized environment, spawn acknowledgement,
@@ -311,10 +318,10 @@ multi-process fixture to verify mutual exclusion on real storage.
 ## Implementation order and review
 
 This draft implements quota concurrency, Relay write availability,
-MCP route enumeration, and hook response parity.
-Land the shared detached launcher before the watcher extraction, and keep
-the lock service change independent. Scope account actions, platform
-senders, Relay execution, and live-session projection to their own PRs.
+MCP route enumeration, hook response parity, detached startup, and reset
+watcher orchestration. Keep the lock service change independent. Scope
+account actions, platform senders, Relay execution, and live-session
+projection to their own changes.
 Preserve the shared job record format across the Relay and session work.
 
 Each implementation PR should verify its normal entry point with fixture
