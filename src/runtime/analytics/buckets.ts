@@ -1,0 +1,33 @@
+import type { UtcBucketAggregate } from '../../shared/analytics';
+
+const counts = ['turns', 'sessions', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'pricedTokens', 'totalTokens'] as const;
+const optionalCounts = ['cacheWrite5mTokens', 'cacheWrite1hTokens', 'reasoningTokens'] as const;
+
+export function emptyUsageBucket(): UtcBucketAggregate {
+  return {
+    turns: 0, sessions: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
+    pricedTokens: 0, totalTokens: 0, costUsd: 0, byModel: {},
+  };
+}
+
+export function mergeUsageBucket(target: UtcBucketAggregate, source: UtcBucketAggregate): void {
+  for (const key of counts) target[key] += source[key];
+  for (const key of optionalCounts) {
+    const count = source[key];
+    if (count !== undefined) target[key] = (target[key] ?? 0) + count;
+  }
+  target.costUsd += source.costUsd;
+  for (const [model, usage] of Object.entries(source.byModel)) addModelUsage(target, model, usage);
+}
+
+export function addModelUsage(bucket: UtcBucketAggregate, model: string, usage: UtcBucketAggregate['byModel'][string]): void {
+  const previous = Object.hasOwn(bucket.byModel, model) ? bucket.byModel[model] : undefined;
+  if (!previous) {
+    bucket.byModel[model] = { ...usage };
+    return;
+  }
+  previous.tokens += usage.tokens;
+  previous.turns += usage.turns;
+  previous.costUsd += usage.costUsd;
+  if (previous.effort !== usage.effort) delete previous.effort;
+}

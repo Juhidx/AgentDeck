@@ -66,7 +66,7 @@ test('Codex worker projects per-request usage and resumes replay detection acros
   const request = { root, files: [candidate], previous: {}, codex: { previous: {} } };
   const first = (await client.scan(request)).files[handle];
   assert.deepEqual(first.codex.usage, [{ observedAt: '2026-12-09T08:15:00.000Z', model: 'gpt-5.3-codex', effort: 'high',
-    inputTokens: 90, freshInputTokens: 70, cacheReadTokens: 20, outputTokens: 12, reasoningTokens: 12 }]);
+    inputTokens: 90, freshInputTokens: 70, cacheReadTokens: 20, outputTokens: 12, reasoningTokens: 12, startsTurn: true }]);
   assert.doesNotMatch(JSON.stringify(first), /private-turn|private transcript|888888|999999/);
 
   const newer = count({ ...last, cached_input_tokens: 200 }, { ...total, input_tokens: 990 }, 'different-turn');

@@ -11,6 +11,7 @@ export type AnalyticsFileCheckpoint = AnalyticsUtcHourIndexV1['files'][string];
 
 const providers = ['claude', 'codex', 'antigravity'] as const;
 const digest = /^[a-f0-9]{64}$/;
+const codexFingerprint = /^[a-f0-9]{32}$/;
 const day = /^\d{4}-\d{2}-\d{2}$/;
 const hour = /^\d{4}-\d{2}-\d{2}T\d{2}$/;
 const quantities = ['turns', 'sessions', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'pricedTokens', 'totalTokens'] as const;
@@ -75,15 +76,36 @@ function utcKey(key: string, granularity: 'utc-hour' | 'utc-day'): boolean {
 
 function checkpoint(value: unknown, provider: IndexedAnalyticsProvider): value is AnalyticsFileCheckpoint {
   const row = object(value);
-  if (!row || !onlyKeys(row, ['dev', 'ino', 'size', 'mtimeMs', 'byteOffset', 'bucketGranularity', 'buckets', 'zstdHeaderHex'])) return false;
+  if (!row || !onlyKeys(row, ['dev', 'ino', 'size', 'mtimeMs', 'byteOffset', 'bucketGranularity', 'buckets',
+    'zstdHeaderHex', 'codex', 'discardingLine'])) return false;
   const { dev, ino, size, mtimeMs, byteOffset, bucketGranularity, zstdHeaderHex } = row;
   if (!amount(dev) || !Number.isInteger(dev) || !amount(ino) || !Number.isInteger(ino) || !count(size) || typeof mtimeMs !== 'number' || !Number.isFinite(mtimeMs) ||
       !count(byteOffset) || byteOffset > size || (bucketGranularity !== 'utc-hour' && bucketGranularity !== 'utc-day')) return false;
   if (zstdHeaderHex !== undefined && (provider !== 'codex' || typeof zstdHeaderHex !== 'string' ||
       !/^28b52ffd(?:[a-f0-9]{2}){2,14}$/.test(zstdHeaderHex))) return false;
+  if (row.codex !== undefined && (provider !== 'codex' || !codexResume(row.codex))) return false;
+  if (row.discardingLine !== undefined && row.discardingLine !== true) return false;
   const buckets = object(row.buckets);
   return !!buckets && (bucketGranularity !== 'utc-hour' || Object.keys(buckets).length <= 720) &&
     rows(buckets, key => utcKey(key, bucketGranularity), bucket);
+}
+
+function fingerprint(value: unknown): boolean {
+  return typeof value === 'string' && codexFingerprint.test(value);
+}
+
+function codexResume(value: unknown): boolean {
+  const resume = object(value);
+  if (!resume || !onlyKeys(resume, ['context', 'recentReplayKeys', 'countedTurn'])) return false;
+  const keys = resume.recentReplayKeys;
+  if (keys !== undefined && (!Array.isArray(keys) || keys.length > 32 || !keys.every(fingerprint))) return false;
+  if (resume.countedTurn !== undefined && !fingerprint(resume.countedTurn)) return false;
+  if (resume.context === undefined) return true;
+  const context = object(resume.context);
+  return !!context && onlyKeys(context, ['model', 'effort', 'turnId']) &&
+    (context.model === undefined || (typeof context.model === 'string' && modelId(context.model))) &&
+    (context.effort === undefined || (typeof context.effort === 'string' && /^[a-z\d_-]{1,32}$/i.test(context.effort))) &&
+    (context.turnId === undefined || fingerprint(context.turnId));
 }
 
 export function isAnalyticsIndex(value: unknown, target: AnalyticsIndexTarget): value is AnalyticsUtcHourIndexV1 {

@@ -1,10 +1,7 @@
 import { createHash } from 'node:crypto';
+import type { CodexAnalyticsResume } from '../../shared/analytics';
 import { object, zonedIsoTimestamp } from '../../shared/validation';
-
-export interface CodexUsageState {
-  context?: { model?: string; effort?: string; turnId?: string };
-  recentReplayKeys?: readonly string[];
-}
+import { modelId } from './pricing-rates';
 
 export interface CodexUsageRecord {
   observedAt: string;
@@ -15,6 +12,7 @@ export interface CodexUsageRecord {
   cacheReadTokens: number;
   outputTokens: number;
   reasoningTokens: number;
+  startsTurn?: true;
 }
 
 function safeCount(value: unknown): number | undefined {
@@ -43,18 +41,21 @@ function readRecord(line: Buffer) {
 }
 
 export class CodexUsageDecoder {
-  private context: CodexUsageState['context'];
+  private context: CodexAnalyticsResume['context'];
   private readonly replayKeys: Set<string>;
+  private countedTurn: string | undefined;
 
-  constructor(previous: CodexUsageState = {}) {
+  constructor(previous: CodexAnalyticsResume = {}) {
     this.context = previous.context;
     this.replayKeys = new Set(previous.recentReplayKeys);
+    this.countedTurn = previous.countedTurn;
   }
 
-  state(): CodexUsageState {
+  state(): CodexAnalyticsResume {
     return {
       ...(this.context && { context: this.context }),
       ...(this.replayKeys.size > 0 && { recentReplayKeys: [...this.replayKeys] }),
+      ...(this.countedTurn && { countedTurn: this.countedTurn }),
     };
   }
 
@@ -64,6 +65,7 @@ export class CodexUsageDecoder {
     if (record?.type === 'session_meta') {
       this.context = undefined;
       this.replayKeys.clear();
+      this.countedTurn = undefined;
     }
     if (!payload) return;
     if (record?.type === 'turn_context') {
@@ -71,7 +73,7 @@ export class CodexUsageDecoder {
       const effort = tag(payload.effort, /^[a-z\d_-]{1,32}$/i);
       // Match the following usage record without retaining the provider's raw ID.
       const turnId = turnHandle(payload.turn_id);
-      this.context = { ...(model && { model }), ...(effort && { effort }), ...(turnId && { turnId }) };
+      this.context = { ...(model && modelId(model) && { model }), ...(effort && { effort }), ...(turnId && { turnId }) };
       return;
     }
     if (record?.type !== 'event_msg') return;
@@ -86,6 +88,7 @@ export class CodexUsageDecoder {
       case 'thread_rolled_back':
         this.context = undefined;
         this.replayKeys.clear();
+        this.countedTurn = undefined;
         return;
       case 'token_count':
         return this.readUsage(payload, record.timestamp);
@@ -108,11 +111,15 @@ export class CodexUsageDecoder {
     if (oldest && this.replayKeys.size > 32) this.replayKeys.delete(oldest);
 
     const [inputTokens, cacheReadTokens, outputTokens, reasoningTokens] = last;
-    const turnId = turnHandle(payload.turn_id);
-    const context = !turnId || this.context?.turnId === turnId ? this.context : undefined;
+    const explicitTurn = turnHandle(payload.turn_id);
+    const context = !explicitTurn || this.context?.turnId === explicitTurn ? this.context : undefined;
+    const turn = explicitTurn ?? context?.turnId;
+    const startsTurn = turn !== undefined && turn !== this.countedTurn;
+    if (startsTurn) this.countedTurn = turn;
     return {
       observedAt, inputTokens, freshInputTokens: inputTokens - cacheReadTokens, cacheReadTokens, outputTokens, reasoningTokens,
       ...(context?.model && { model: context.model }), ...(context?.effort && { effort: context.effort }),
+      ...(startsTurn && { startsTurn: true }),
     };
   }
 }
