@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { copyFileSync, cpSync, existsSync, mkdirSync } = require('node:fs');
+const { copyFileSync, existsSync, mkdirSync, rmSync } = require('node:fs');
 const { dirname, join, resolve } = require('node:path');
 const { buildSync } = require('esbuild');
 
@@ -19,13 +19,25 @@ copyFileSync(parser, vendorIndex);
 copyFileSync(join(packageRoot, 'LICENSE'), join(vendor, 'LICENSE'));
 assert.equal(require(vendorIndex).parse('a = 1').a, 1);
 
-const jsonParser = dirname(require.resolve('jsonc-parser'));
+const jsonParserRoot = dirname(require.resolve('jsonc-parser/package.json'));
 const jsonVendor = join(dirname(vendor), 'jsonc-parser');
+const jsonVendorMain = join(jsonVendor, 'main.js');
 mkdirSync(jsonVendor, { recursive: true });
-copyFileSync(join(jsonParser, 'main.js'), join(jsonVendor, 'main.js'));
-cpSync(join(jsonParser, 'impl'), join(jsonVendor, 'impl'), { recursive: true });
-copyFileSync(resolve(jsonParser, '..', '..', 'LICENSE.md'), join(jsonVendor, 'LICENSE'));
-assert.equal(require(join(jsonVendor, 'main.js')).parse('{"a":1}').a, 1);
+rmSync(join(jsonVendor, 'impl'), { recursive: true, force: true });
+// Bundle the static ESM entry into one self-contained CJS module so downstream
+// VSIX esbuild bundling never leaves UMD relative ./impl/* requires unresolved.
+buildSync({
+  entryPoints: [join(jsonParserRoot, 'lib', 'esm', 'main.js')],
+  outfile: jsonVendorMain,
+  bundle: true,
+  platform: 'node',
+  target: 'node20',
+  format: 'cjs',
+});
+copyFileSync(join(jsonParserRoot, 'LICENSE.md'), join(jsonVendor, 'LICENSE'));
+const jsonc = require(jsonVendorMain);
+assert.equal(jsonc.parse('{"a":1}').a, 1);
+assert.equal(jsonc.applyEdits('{}', jsonc.modify('{}', ['a'], 1, {})), '{"a": 1}');
 
 const relayNative = resolve(__dirname, '..', 'dist', 'runtime', 'relay', 'native');
 mkdirSync(relayNative, { recursive: true });
