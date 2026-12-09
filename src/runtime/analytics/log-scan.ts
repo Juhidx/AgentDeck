@@ -3,6 +3,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { IndexingProgress } from '../../shared/analytics';
 import { errorCode, FileReplacedError, openRegularFile, RuntimeError } from '../files';
+import { CodexUsageDecoder, type CodexUsageRecord } from './codex-usage';
 import type { AnalyticsScanFile, AnalyticsScanRequest, AnalyticsScanResult, AnalyticsScannedFile, ScanCursor } from './worker-contract';
 
 const scanConcurrency = 8;
@@ -10,6 +11,8 @@ const chunkBytes = 64 * 1024;
 const defaultBudget = 32 * 1024 * 1024;
 const maxBudget = 256 * 1024 * 1024;
 const maxFiles = 16_384;
+const maxUsageRecords = 16_384;
+const maxDecodedLineBytes = 1024 * 1024;
 const handlePattern = /^[a-f0-9]{64}$/;
 
 interface ManifestFile {
@@ -53,8 +56,9 @@ function missingSource(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP';
 }
 
-function cursor(info: Stats, byteOffset: number): ScanCursor {
-  return { dev: info.dev, ino: info.ino, size: info.size, mtimeMs: info.mtimeMs, byteOffset };
+function cursor(info: Stats, byteOffset: number, discardingLine = false): ScanCursor {
+  return { dev: info.dev, ino: info.ino, size: info.size, mtimeMs: info.mtimeMs, byteOffset,
+    ...(discardingLine && { discardingLine: true }) };
 }
 
 function canResume(info: Stats, previous: ScanCursor | undefined): previous is ScanCursor {
@@ -63,13 +67,61 @@ function canResume(info: Stats, previous: ScanCursor | undefined): previous is S
     (previous.size < info.size || previous.mtimeMs === info.mtimeMs);
 }
 
-async function scanFile(source: ManifestFile, previous: ScanCursor | undefined, maxBytes: number,
+class BoundedUsageLine {
+  private buffer: Buffer | undefined;
+  private length = 0;
+
+  constructor(private readonly decoder: CodexUsageDecoder, private discarding: boolean) {}
+
+  get discardingLine(): boolean {
+    return this.discarding;
+  }
+
+  accept(segment: Buffer, complete: boolean): CodexUsageRecord | undefined {
+    this.discarding ||= this.length + segment.length > maxDecodedLineBytes;
+    if (this.discarding) {
+      if (complete) {
+        this.discarding = false;
+        this.length = 0;
+      }
+      return;
+    }
+    if (complete && this.length === 0) return this.decoder.decode(segment);
+
+    const requiredLength = this.length + segment.length;
+    if (!this.buffer || this.buffer.length < requiredLength) {
+      const buffer = Buffer.alloc(Math.max(chunkBytes, requiredLength, (this.buffer?.length ?? 0) * 2));
+      this.buffer?.copy(buffer, 0, 0, this.length);
+      this.buffer = buffer;
+    }
+    const buffer = this.buffer;
+    segment.copy(buffer, this.length);
+    this.length += segment.length;
+    if (complete) {
+      const line = buffer.subarray(0, this.length);
+      this.length = 0;
+      return this.decoder.decode(line);
+    }
+  }
+}
+
+interface ScanLimits {
+  bytes: number;
+  usageRecords: number;
+}
+
+async function scanFile(source: ManifestFile, request: AnalyticsScanRequest, limits: ScanLimits,
   signal: AbortSignal, readProgress: (bytes: number) => void): Promise<AnalyticsScannedFile | undefined> {
+  const previous = request.previous[source.handle];
   const resume = canResume(source.info, previous);
   const start = resume ? previous.byteOffset : 0;
   const reset = !!previous && !resume;
-  if (start === source.info.size || maxBytes === 0) {
-    return { cursor: cursor(source.info, start), completeLines: 0, reset };
+  const discardingLine = !!(resume && previous.discardingLine);
+  const decoder = request.codex && new CodexUsageDecoder(resume ? request.codex.previous[source.handle] : undefined);
+  const usage: CodexUsageRecord[] = [];
+  if (start === source.info.size) {
+    return { cursor: cursor(source.info, start, discardingLine), completeLines: 0, reset,
+      ...(decoder && { codex: { state: decoder.state(), usage } }) };
   }
   try {
     const { file, info } = await openRegularFile(source.path);
@@ -78,21 +130,30 @@ async function scanFile(source: ManifestFile, previous: ScanCursor | undefined, 
           (info.size === source.info.size && info.mtimeMs !== source.info.mtimeMs) ||
           relative(source.path, await realpath(source.path)) !== '') return undefined;
 
-      const buffer = Buffer.alloc(Math.min(chunkBytes, maxBytes, source.info.size - start));
-      const end = start + Math.min(maxBytes, source.info.size - start);
+      const buffer = Buffer.alloc(Math.min(chunkBytes, limits.bytes, source.info.size - start));
+      const end = start + Math.min(limits.bytes, source.info.size - start);
+      const line = decoder && new BoundedUsageLine(decoder, discardingLine);
       let position = start;
       let checkpoint = start;
       let completeLines = 0;
-      while (position < end) {
+      while (position < end && usage.length < limits.usageRecords) {
         signal.throwIfAborted();
         const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, end - position), position);
         if (bytesRead === 0) break;
         const chunk = buffer.subarray(0, bytesRead);
+        let lineStart = 0;
         let newline = chunk.indexOf(10);
         while (newline >= 0) {
           checkpoint = position + newline + 1;
           completeLines++;
-          newline = chunk.indexOf(10, newline + 1);
+          const record = line?.accept(chunk.subarray(lineStart, newline), true);
+          if (record) usage.push(record);
+          lineStart = newline + 1;
+          if (usage.length >= limits.usageRecords) break;
+          newline = chunk.indexOf(10, lineStart);
+        }
+        if (line && usage.length < limits.usageRecords && lineStart < bytesRead) {
+          line.accept(chunk.subarray(lineStart), false);
         }
         position += bytesRead;
         readProgress(bytesRead);
@@ -103,7 +164,9 @@ async function scanFile(source: ManifestFile, previous: ScanCursor | undefined, 
       if (!listed.isFile() || listed.dev !== info.dev || listed.ino !== info.ino ||
           after.size < info.size || (after.size === info.size && after.mtimeMs !== info.mtimeMs) ||
           relative(source.path, await realpath(source.path)) !== '') return undefined;
-      return { cursor: cursor(source.info, checkpoint), completeLines, reset };
+      const skipping = line?.discardingLine ?? false;
+      return { cursor: cursor(source.info, skipping ? position : checkpoint, skipping), completeLines, reset,
+        ...(decoder && { codex: { state: decoder.state(), usage } }) };
     } finally {
       await file.close();
     }
@@ -140,6 +203,7 @@ export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: A
   let bytesRead = 0;
   let lastReport = -Infinity;
   let budgetExhausted = false;
+  let remainingUsage = maxUsageRecords;
   const progress = (state: IndexingProgress['state']) => {
     const now = performance.now();
     if (state === 'indexing' && now - lastReport < 250) return;
@@ -153,12 +217,19 @@ export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: A
     const previous = request.previous[source.handle];
     const start = canResume(source.info, previous) ? previous.byteOffset : 0;
     if (source.info.size - start > available) budgetExhausted = true;
-    if (available === 0 && source.info.size !== start) continue;
-    const scanned = await scanFile(source, previous, available, signal, bytes => {
+    if ((available === 0 || remainingUsage === 0) && source.info.size !== start) {
+      budgetExhausted = true;
+      continue;
+    }
+    const scanned = await scanFile(source, request, { bytes: available, usageRecords: remainingUsage }, signal, bytes => {
       bytesRead += bytes;
       progress('indexing');
     });
-    if (scanned) files[source.handle] = scanned;
+    if (scanned) {
+      files[source.handle] = scanned;
+      remainingUsage -= scanned.codex?.usage.length ?? 0;
+      if (scanned.cursor.byteOffset < source.info.size && remainingUsage === 0) budgetExhausted = true;
+    }
     filesCompleted++;
     progress('indexing');
   }

@@ -89,13 +89,18 @@ async function verifyVsixAnalyticsWorker(bytes) {
   try {
     const worker = join(scratch, 'worker.js');
     const handle = 'a'.repeat(64);
+    const line = JSON.stringify({ type: 'event_msg', timestamp: '2026-12-09T08:15:00Z', payload: {
+      type: 'token_count', info: { last_token_usage: { input_tokens: 10, cached_input_tokens: 4, output_tokens: 2 } },
+    } }) + '\n';
     await writeFile(worker, bytes);
-    await writeFile(join(scratch, 'fixture.jsonl'), '{}\n');
+    await writeFile(join(scratch, 'fixture.jsonl'), line);
     const result = await new AnalyticsWorkerClient(worker).scan({
-      root: scratch, files: [{ relativePath: 'fixture.jsonl', handle }], previous: {},
+      root: scratch, files: [{ relativePath: 'fixture.jsonl', handle }], previous: {}, codex: { previous: {} },
     });
-    assert.equal(result.bytesRead, 3);
-    assert.equal(result.files[handle].cursor.byteOffset, 3);
+    assert.equal(result.bytesRead, Buffer.byteLength(line));
+    assert.equal(result.files[handle].cursor.byteOffset, Buffer.byteLength(line));
+    assert.deepEqual(result.files[handle].codex.usage, [{ observedAt: '2026-12-09T08:15:00.000Z',
+      inputTokens: 10, freshInputTokens: 6, cacheReadTokens: 4, outputTokens: 2, reasoningTokens: 0 }]);
   } finally {
     await rm(scratch, cleanupOptions);
   }

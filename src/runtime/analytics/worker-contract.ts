@@ -1,4 +1,5 @@
 import type { IndexingProgress } from '../../shared/analytics';
+import type { CodexUsageRecord, CodexUsageState } from './codex-usage';
 import type { AnalyticsFileCheckpoint } from './index-schema';
 
 export interface AnalyticsScanFile {
@@ -6,12 +7,15 @@ export interface AnalyticsScanFile {
   handle: string;
 }
 
-export type ScanCursor = Pick<AnalyticsFileCheckpoint, 'dev' | 'ino' | 'size' | 'mtimeMs' | 'byteOffset'>;
+export type ScanCursor = Pick<AnalyticsFileCheckpoint, 'dev' | 'ino' | 'size' | 'mtimeMs' | 'byteOffset'> & {
+  discardingLine?: true;
+};
 
 export interface AnalyticsScanRequest {
   root: string;
   files: readonly AnalyticsScanFile[];
   previous: Readonly<Record<string, ScanCursor>>;
+  codex?: { previous: Readonly<Record<string, CodexUsageState>> };
   maxBytes?: number;
 }
 
@@ -19,6 +23,7 @@ export interface AnalyticsScannedFile {
   cursor: ScanCursor;
   completeLines: number;
   reset: boolean;
+  codex?: { state: CodexUsageState; usage: readonly CodexUsageRecord[] };
 }
 
 export interface AnalyticsScanResult {
