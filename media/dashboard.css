@@ -270,6 +270,45 @@ h4 {
   margin-bottom: 0.55rem;
 }
 
+.quota-cards {
+  display: flex;
+  flex-direction: column;
+}
+
+.provider-reorder-bar {
+  display: none;
+  align-items: center;
+  gap: 0.25rem;
+  padding-bottom: 0.4rem;
+  margin-bottom: 0.4rem;
+  border-bottom: 1px solid var(--ad-border);
+}
+
+.quota-cards.is-reordering .provider-reorder-bar {
+  display: flex;
+}
+
+.provider-reorder-label {
+  font-size: 0.8em;
+  font-weight: 600;
+  color: var(--vscode-descriptionForeground);
+  margin-inline-end: auto;
+}
+
+.reorder-move {
+  width: 24px;
+  height: 22px;
+  font-size: 0.9em;
+  border: 1px solid var(--ad-border-strong);
+  background: var(--ad-pill-bg);
+  color: var(--vscode-foreground);
+}
+
+#toggle-reorder-providers[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--vscode-focusBorder, #3b82f6) 20%, transparent);
+  border-color: color-mix(in srgb, var(--vscode-focusBorder, #3b82f6) 45%, transparent);
+}
+
 /* Elevated provider sections */
 .provider-section {
   background: var(--ad-surface);

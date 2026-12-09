@@ -1091,3 +1091,29 @@ test('Relay renders empty and unavailable states and updates a job card in place
   assert.equal(status.hidden, false);
   assert.equal(status.textContent, 'Could not read local Relay jobs.');
 });
+
+test('Quotas provider reorder applies CSS order and persists moves across visible providers', async t => {
+  const { document, requests, send } = await sidebar(t);
+  send({ type: 'ui:providerOrder', order: ['antigravity', 'codex', 'claude', 'copilot', 'cursor', 'kimi'] });
+  const cards = document.getElementById('quota-cards');
+  const section = provider => cards.querySelector(`[data-provider-section="${provider}"]`);
+  assert.equal(section('antigravity').style.order, '0');
+  assert.equal(section('codex').style.order, '1');
+
+  // Copilot and Antigravity start hidden until available; make Antigravity visible.
+  send({ type: 'quotas:profile', snapshot: { provider: 'antigravity', status: 'available', observedAt: '2026-12-09T12:00:00Z', windows: [] } });
+  const toggle = document.getElementById('toggle-reorder-providers');
+  toggle.click();
+  assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(cards.classList.contains('is-reordering'), true);
+  assert.equal(section('antigravity').querySelector('[data-direction="-1"]').disabled, true);
+  assert.equal(section('codex').querySelector('[data-direction="-1"]').disabled, false);
+
+  section('codex').querySelector('[data-direction="-1"]').click();
+  assert.deepEqual(requests.at(-1), {
+    type: 'ui:setProviderOrder',
+    order: ['codex', 'antigravity', 'claude', 'copilot', 'cursor', 'kimi'],
+  });
+  assert.equal(section('codex').style.order, '0');
+  assert.equal(section('antigravity').style.order, '1');
+});

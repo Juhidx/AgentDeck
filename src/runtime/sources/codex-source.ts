@@ -13,7 +13,7 @@ import { activityRetentionMs } from '../stored-event';
 import { promptContent, readTranscriptPrompt } from './transcript-prompt';
 
 const maxRollouts = 16;
-const maxDayFolders = 30;
+const maxDiscoveredRollouts = 2000;
 const initialTailBytes = 256 * 1024;
 const maxTailBytes = 8 * 1024 * 1024;
 const quotaRecordTypes = /"(?:session_meta|turn_context|task_started|turn_started|task_complete|turn_complete|turn_aborted|thread_rolled_back|token_count)"/;
@@ -67,7 +67,7 @@ async function readThreadIndex(path: string): Promise<Map<string, string>> {
 export async function findCodexTranscripts(ids: ReadonlySet<string>, home = codexHome()): Promise<Map<string, string>> {
   const matches = new Map<string, string>();
   const remaining = new Set(ids);
-  for (const path of await listCodexRollouts(join(home, 'sessions'), 30)) {
+  for (const path of await listCodexRollouts(join(home, 'sessions'))) {
     const id = rolloutSessionId(path);
     if (id && remaining.delete(id)) matches.set(id, path);
     if (!remaining.size) break;
@@ -85,20 +85,20 @@ export function readCodexTranscriptPrompt(path: string): Promise<string | undefi
   });
 }
 
-export async function listCodexRollouts(sessionsDirectory: string, dayLimit: number): Promise<string[]> {
+export async function listCodexRollouts(sessionsDirectory: string, fileLimit = maxDiscoveredRollouts): Promise<string[]> {
   const paths: string[] = [];
-  let days = 0;
   for (const year of await datedFolders(sessionsDirectory, /^\d{4}$/)) {
     const yearPath = join(sessionsDirectory, year);
     for (const month of await datedFolders(yearPath, /^\d{2}$/)) {
       const monthPath = join(yearPath, month);
       for (const day of await datedFolders(monthPath, /^\d{2}$/)) {
         const dayPath = join(monthPath, day);
-        const previousCount = paths.length;
         for (const entry of await localDirectory(dayPath)) {
-          if (entry.isFile() && /^rollout-.+\.jsonl$/.test(entry.name)) paths.push(join(dayPath, entry.name));
+          if (entry.isFile() && /^rollout-.+\.jsonl$/.test(entry.name)) {
+            paths.push(join(dayPath, entry.name));
+            if (paths.length >= fileLimit) return paths;
+          }
         }
-        if (paths.length > previousCount && ++days === dayLimit) return paths;
       }
     }
   }
@@ -115,7 +115,7 @@ export async function recentCodexRollouts(sessions: string, limit = maxRollouts)
 }
 
 async function recentRolloutFiles(sessions: string, limit: number) {
-  const paths = await listCodexRollouts(sessions, maxDayFolders);
+  const paths = await listCodexRollouts(sessions);
   const candidates: Array<{ path: string; modifiedAt: number; stamp: string }> = [];
   for (let index = 0; index < paths.length; index += 32) {
     const batch = await Promise.all(paths.slice(index, index + 32).map(async path => {

@@ -1,4 +1,4 @@
-import { PROVIDER_CATALOG, type LiveProvider } from '../shared/providers.js';
+import { DEFAULT_PROVIDER_ORDER, normalizeProviderOrder, PROVIDER_CATALOG, type LiveProvider, type Provider } from '../shared/providers.js';
 import { activeQuotaAccount, availableResetGrants, contextModelLabel, contextTokenDetails, displayedQuotaPercent, localQuotaWindows,
   quotaPaceDetails, quotaReadErrorCode, quotaRefreshKey, quotaResetTiming, quotaWarning, type AntigravityContextSnapshot,
   type AntigravityConversationContext, type ClaudeContextReading, type QuotaPace, type QuotaPercentMode, type QuotaRefreshTarget,
@@ -56,7 +56,61 @@ const providerRefreshButtons = new Map((['codex', 'claude', 'copilot', 'antigrav
   return [provider, control];
 }));
 const togglePercentMode = element('toggle-percent-mode', HTMLButtonElement);
+const toggleReorderProviders = element('toggle-reorder-providers', HTMLButtonElement);
+const quotaCards = element('quota-cards', HTMLElement);
 const quotaDisplayFeedback = element('quota-display-feedback', HTMLElement);
+let providerOrder: Provider[] = [...DEFAULT_PROVIDER_ORDER];
+const providerSections = new Map<Provider, HTMLElement>(
+  DEFAULT_PROVIDER_ORDER.map(provider => {
+    const section = quotaCards.querySelector<HTMLElement>(`[data-provider-section="${provider}"]`);
+    if (!section) throw new Error(`Missing provider section ${provider}`);
+    return [provider, section];
+  }),
+);
+function applyProviderOrder(order: readonly Provider[]) {
+  providerOrder = normalizeProviderOrder(order);
+  const visible = providerOrder.filter(provider => !providerSections.get(provider)?.hidden);
+  for (const [index, provider] of providerOrder.entries()) {
+    const section = providerSections.get(provider);
+    if (!section) continue;
+    section.style.order = String(index);
+    const up = section.querySelector<HTMLButtonElement>('[data-direction="-1"]');
+    const down = section.querySelector<HTMLButtonElement>('[data-direction="1"]');
+    const visibleIndex = visible.indexOf(provider);
+    if (up) up.disabled = visibleIndex <= 0;
+    if (down) down.disabled = visibleIndex === -1 || visibleIndex >= visible.length - 1;
+  }
+}
+function moveProvider(provider: Provider, direction: -1 | 1) {
+  const visible = providerOrder.filter(id => !providerSections.get(id)?.hidden);
+  const current = visible.indexOf(provider);
+  const neighbor = visible[current + direction];
+  if (current === -1 || !neighbor) return;
+  const next = [...providerOrder];
+  const from = next.indexOf(provider);
+  const to = next.indexOf(neighbor);
+  if (from === -1 || to === -1) return;
+  next[from] = neighbor;
+  next[to] = provider;
+  applyProviderOrder(next);
+  quotaDisplayFeedback.textContent = '';
+  postMessage({ type: 'ui:setProviderOrder', order: next });
+}
+toggleReorderProviders.addEventListener('click', () => {
+  const reordering = !quotaCards.classList.toggle('is-reordering');
+  toggleReorderProviders.setAttribute('aria-pressed', String(!reordering));
+  toggleReorderProviders.textContent = reordering ? 'Reorder' : 'Done';
+  applyProviderOrder(providerOrder);
+});
+quotaCards.addEventListener('click', event => {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const button = target.closest<HTMLButtonElement>('[data-move-provider]');
+  if (!button || button.disabled) return;
+  const provider = button.dataset.moveProvider as Provider | undefined;
+  const direction = button.dataset.direction === '-1' ? -1 : button.dataset.direction === '1' ? 1 : undefined;
+  if (provider && direction) moveProvider(provider, direction);
+});
 togglePercentMode.addEventListener('click', () => {
   if (togglePercentMode.disabled || togglePercentMode.hasAttribute('aria-busy')) return;
   quotaDisplayFeedback.textContent = '';
@@ -264,6 +318,9 @@ window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToW
     }
     case 'ui:percentModeSaved':
       togglePercentMode.removeAttribute('aria-busy');
+      break;
+    case 'ui:providerOrder':
+      applyProviderOrder(message.order);
       break;
     case 'quotas:update':
       savedQuotaCards = message.cards;
@@ -701,7 +758,9 @@ function quotaReadFeedback(snapshot: { status: DashboardQuota['status']; code?: 
 
 function setQuotaSectionHidden(section: HTMLElement, hidden: boolean): void {
   if (hidden && section.contains(document.activeElement)) openAccounts.focus();
+  if (section.hidden === hidden) return;
   section.hidden = hidden;
+  applyProviderOrder(providerOrder);
 }
 
 function renderCopilotQuota(snapshot: QuotaFor<'copilot'>) {
