@@ -241,16 +241,16 @@ test('Live correlates titles, projects, and context by session and keeps sensiti
   const codexLine = message => ({ type: 'event_msg', payload: { type: 'user_message', message } });
   await writeFile(join(codexDirectory, 'rollout-2026-11-30T10-00-00-codex-title.jsonl'), [
     codexLine('<environment_context>private fixture</environment_context>'),
+    codexLine('First Codex prompt'),
     { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text',
       text: '<ide_opened_file>private fixture</ide_opened_file>\n<USER_REQUEST>Review the build for person@example.com\nand summarize the differences</USER_REQUEST>' }] } },
-    codexLine('Second Codex prompt'),
   ].map(line => JSON.stringify(line)).join('\n'));
   const fakeCredential = 'AKIA' + 'A'.repeat(16);
   await writeFile(join(claudeDirectory, 'claude-title.jsonl'), [
     { type: 'user', message: { role: 'user', content: '<system-reminder>private fixture</system-reminder>' } },
+    { type: 'user', content: 'First Claude prompt' },
     { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'tool output' }] } },
     { type: 'user', message: { role: 'user', content: [{ type: 'text', text: `Investigate ${fakeCredential} ${'a'.repeat(100)}` }] } },
-    { type: 'user', content: 'Second Claude prompt' },
   ].map(line => JSON.stringify(line)).join('\n'));
   await hook(cli, env, 'codex', { hook_event_name: 'UserPromptSubmit', session_id: 'codex-title', turn_id: 'turn-1',
     cwd: 'D:\\private-parent\\Fixture project\\' });

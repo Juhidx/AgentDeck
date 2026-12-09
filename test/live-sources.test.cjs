@@ -511,3 +511,23 @@ test('Antigravity transcript subagents reconcile with hooks and existing Snitch 
   await rename(replacement, transcript);
   assert.equal((await readChild()).last.occurredAt, time(4000), 'Detect a replacement with unchanged size and mtime');
 });
+
+test('Active top-level Codex hook session reconciles against rollout task_complete without a Stop hook', async t => {
+  const { home, env } = await tempHome(t);
+  const sessionId = '01a22b81-8181-7bd3-8e38-0e46793bbd02';
+  const rolloutDir = join(env.CODEX_HOME, 'sessions', '2026', '12', '09');
+  await mkdir(rolloutDir, { recursive: true });
+  await hook(cli, env, 'codex', { hook_event_name: 'UserPromptSubmit', session_id: sessionId, turn_id: 'turn-1' });
+  const finishedAt = new Date(Date.now() + 5000).toISOString();
+  await writeFile(join(rolloutDir, `rollout-2026-12-09T21-40-00-${sessionId}.jsonl`), [
+    { timestamp: new Date(Date.now() - 5000).toISOString(), type: 'session_meta', payload: { id: sessionId, timestamp: new Date(Date.now() - 5000).toISOString() } },
+    { timestamp: finishedAt, type: 'event_msg', payload: { type: 'task_complete' } },
+  ].map(record => JSON.stringify(record)).join('\n') + '\n');
+
+  const rows = runCli(env, 'sessions');
+  const codex = rows.find(row => row.provider === 'codex' && row.sessionId === sessionId);
+  assert.ok(codex);
+  assert.equal(codex.status, 'finished');
+  assert.equal(codex.last.occurredAt, finishedAt);
+  assert.ok(home);
+});

@@ -149,7 +149,7 @@ export class CodexSubagentReader {
 
   constructor(private readonly sessions?: string, private readonly clock = Date.now) {}
 
-  async read(): Promise<LiveSession[]> {
+  async read(activeCodexIds?: ReadonlySet<string>): Promise<LiveSession[]> {
     const cutoff = this.clock() - activityRetentionMs;
     const paths = (await recentRolloutFiles(this.sessions ?? join(codexHome(), 'sessions'), 64).catch(() => []))
       .filter(file => file.modifiedAt >= cutoff);
@@ -166,6 +166,9 @@ export class CodexSubagentReader {
     const parents = new Map<string, LiveSession>();
     const parentIds = new Set([...subagents.values()].flatMap(row =>
       row.parentSessionId && !subagents.has(row.parentSessionId) ? [row.parentSessionId] : []));
+    for (const id of activeCodexIds ?? []) {
+      if (!subagents.has(id)) parentIds.add(id);
+    }
     // A copied parent header inside a fork does not establish a parent card.
     // Read a parent only from its own rollout, within the same bounded scan.
     for (const { path, stamp } of paths) {
