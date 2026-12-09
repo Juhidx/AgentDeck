@@ -1,11 +1,9 @@
 import type { AnalyticsCalendarDay, AnalyticsCalendarMonth, AnalyticsDayDetail, AnalyticsTimelinePeriod,
   AnalyticsTimelineProjection, UtcBucketAggregate } from '../../shared/analytics';
 import { emptyUsageBucket, mergeUsageBucket } from './buckets';
+import { utcBucketRange, utcDayMs as dayMs } from './utc-buckets';
 
-const hourMs = 60 * 60 * 1000;
-const dayMs = 24 * hourMs;
 const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
-const hourPattern = /^\d{4}-\d{2}-\d{2}T\d{2}$/;
 const monthPattern = /^\d{4}-\d{2}$/;
 
 interface LocalTime {
@@ -87,14 +85,13 @@ export class AnalyticsTimeline {
   }
 
   private add(key: string, usage: UtcBucketAggregate): void {
-    const daily = dayPattern.test(key);
-    if (!daily && !hourPattern.test(key)) return;
-    const stamp = daily ? `${key}T00:00:00.000Z` : `${key}:00:00.000Z`;
-    const start = Date.parse(stamp);
-    if (!Number.isFinite(start) || new Date(start).toISOString() !== stamp) return;
-    const duration = daily ? dayMs : hourMs;
+    const range = utcBucketRange(key);
+    if (!range) return;
+    const { start, end } = range;
+    const duration = end - start;
+    const daily = duration === dayMs;
     const first = this.localTime(start);
-    const last = this.localTime(start + duration - 1);
+    const last = this.localTime(end - 1);
     const split = first.day !== last.day || (!daily && first.hour !== last.hour);
     // A UTC bucket is indivisible. The midpoint assigns it once when it spans local boundaries.
     const destination = split ? this.localTime(start + duration / 2) : first;

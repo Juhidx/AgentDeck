@@ -258,13 +258,37 @@ export interface ProviderAnalyticsSnapshot {
   activity?: { sessions: number; turns?: number };
   quotaHistory?: { kind: 'copilot-premium'; series: readonly (readonly CopilotPremiumObservation[])[] };
   buckets?: Readonly<Record<string, UtcBucketAggregate>>;
-  apiEquivalentCost?: { usd: number; pricedTokens: number; totalTokens: number; pricingCoverage: number };
+  apiEquivalentCost?: ApiEquivalentCost;
   sessionRows?: readonly SessionAnalyticsRow[];
   branchRows?: readonly ClaudeBranchUsage[];
   workflowRows?: readonly ClaudeWorkflowUsage[];
   contentAttribution?: ClaudeContentAttribution;
   antigravityPoolUsage?: Readonly<Record<AntigravityQuotaPool, Readonly<Record<string, UtcBucketAggregate>>>>;
 }
+
+export interface ApiEquivalentCost {
+  usd: number;
+  pricedTokens: number;
+  totalTokens: number;
+  pricingCoverage: number;
+}
+
+export interface WeeklyEquivalentPeriod {
+  startsAt: string;
+  endsAt: string;
+  alignment: 'quota-reset' | 'monday-utc';
+  pool?: AntigravityQuotaPool;
+  usedCost: ApiEquivalentCost;
+  boundaryApproximate: boolean;
+  allowance:
+    | { status: 'usage-only' | 'overage-excluded' }
+    | { status: 'estimated'; totalUsd: number; unusedUsd: number; evidenceCount: number };
+}
+
+export type WeeklyEquivalentValue =
+  | { provider: Provider; status: 'unavailable'; reason: 'unsupported-provider' | 'unverified-account' }
+  | { provider: IndexedAnalyticsProvider; status: 'available'; scope: 'home' | 'verified-account';
+    periods: readonly WeeklyEquivalentPeriod[] };
 
 export type CopilotPremiumObservation = Extract<CopilotQuotaSnapshot, { status: 'available' }>['premium'] & {
   observedAt: string;
