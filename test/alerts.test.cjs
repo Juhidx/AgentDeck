@@ -141,7 +141,7 @@ test('Windows desktop sender requires an absolute system root and escapes conten
 test('macOS desktop sender passes notification content as arguments in both sound modes', async () => {
   const calls = [];
   const sender = new MacDesktopSender(async (executable, args) => calls.push({ executable, args }));
-  const title = 'Quota "reset"';
+  const title = '-Quota "reset"';
   const body = 'Ready\nfor work';
   await sender.send(title, body, true);
   await sender.send(title, body, false);
@@ -149,7 +149,7 @@ test('macOS desktop sender passes notification content as arguments in both soun
     assert.equal(executable, '/usr/bin/osascript');
     assert.equal(args[0], '-e');
     assert.match(args[1], /display notification \(item 2 of argv\) with title \(item 1 of argv\)/);
-    assert.deepEqual(args.slice(2), [title, body]);
+    assert.deepEqual(args.slice(2), ['--', title, body]);
   }
   assert.match(calls[0].args[1], /sound name "Glass"/);
   assert.doesNotMatch(calls[1].args[1], /sound name/);
@@ -161,9 +161,9 @@ test('Linux desktop sender falls back only for a missing PATH executable and rec
     calls.push({ executable, args });
     if (executable === 'notify-send') throw Object.assign(new Error('missing command'), { code: 'ENOENT' });
   });
-  assert.equal(await sender.send('Quota', 'Reset', false), true);
+  assert.equal(await sender.send('--Quota', '-Reset', false), true);
   assert.deepEqual(calls.map(call => call.executable), ['notify-send', '/usr/bin/notify-send']);
-  const args = ['--app-name=AgentDeck', '--hint', 'bool:suppress-sound:true', 'Quota', 'Reset'];
+  const args = ['--app-name=AgentDeck', '--hint', 'bool:suppress-sound:true', '--', '--Quota', '-Reset'];
   assert.deepEqual(calls.map(call => call.args), [args, args]);
 
   const { home } = await tempHome(t);

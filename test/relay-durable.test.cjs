@@ -36,11 +36,18 @@ test('Relay run lifecycle publishes handoff, throttles heartbeats, and commits t
   const exitProof = { containment: 'windows_job_object_no_breakaway', scope: 'job_object' };
   const publications = [];
   let now = 1000;
+  let rejectNextWrite = false;
   const run = new RelayRunLifecycle({
     record, runner: { pid: 123, started_at: 100 }, exitProof, handoffTokenHash: 'fixture-digest',
   }, {
     async writeLog(events) { publications.push(['log', events.at(-1)[1]]); },
-    async writeMetadata(meta) { publications.push(['metadata', meta]); },
+    async writeMetadata(meta) {
+      if (rejectNextWrite) {
+        rejectNextWrite = false;
+        throw new Error('fixture metadata write failure');
+      }
+      publications.push(['metadata', meta]);
+    },
   }, () => now);
   assert.equal(run.failedResult().quiescence, 'verified_stopped');
   await run.begin();
@@ -54,10 +61,19 @@ test('Relay run lifecycle publishes handoff, throttles heartbeats, and commits t
   await run.recordActivity();
   assert.equal(publications.length, 5);
   now++;
+  rejectNextWrite = true;
+  await assert.rejects(run.recordActivity(), /fixture metadata write failure/);
   await run.recordActivity();
   now += 10;
-  const finishedAt = await run.finish({ status: 'cancelled', quiescence: 'verified_stopped',
-    containment: exitProof.containment });
+  const result = { status: 'cancelled', quiescence: 'verified_stopped', containment: exitProof.containment };
+  const finish = run.finish(result);
+  const lateActivity = run.recordActivity({ pid: 789 });
+  const duplicate = run.finish(result);
+  const finishedAt = await finish;
+  await lateActivity;
+  assert.equal(await duplicate, finishedAt);
+  now += 5000;
+  await run.recordActivity(worker);
   assert.deepEqual(publications.map(([type, value]) => type === 'log' ? value : value.status),
     ['runner_started', 'queued', 'queued', 'worker_running', 'running', 'running', 'outcome=cancelled quiescence=verified_stopped', 'cancelled']);
   const records = publications.filter(([type]) => type === 'metadata').map(([, value]) => value);

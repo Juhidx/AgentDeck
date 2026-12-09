@@ -1,7 +1,7 @@
-# Runtime OOP audit and proposed fixes
+# Runtime OOP audit and implementation
 
-This is a draft implementation backlog for the shipped runtime. It was
-rechecked against `main` at `a90ea18`. PR #30 added webview OOP and visual
+This audit records eleven runtime findings and their implementations in
+PR #31. The findings were rechecked against `main` at `a90ea18`. PR #30 added webview OOP and visual
 verification guidance. PR #32 applied the card hierarchy and improved
 Antigravity transcript context. Those changes address sidebar rendering
 and transcript presentation. All 11 runtime findings remained actionable
@@ -16,24 +16,24 @@ boundary is needed. Keep pure parsers and projections as functions.
 [Accounts](../src/runtime/accounts/registry.ts) ·
 [Relay](../src/runtime/relay/providers/registry.ts)
 
-## Proposed backlog
+## Audit findings and fixes
 
 ### 1. Derive MCP migration targets from the shared Relay routes
 
-**Status.** Implemented in this draft. Plan, apply, inspection, and
+**Status.** Implemented. Plan, apply, inspection, and
 removal use the Relay route catalog. Uninstall still opens only
 driver configurations with a registered config adapter.
 
-**Finding.** `configure` and `inspect` use a local route array.
+**Original finding.** `configure` and `inspect` use a local route array.
 `removeAll` takes its driver list from the injected config registry. The
 local array duplicates the shared route catalog. A new route can be accepted
 by Relay and have a config adapter while its registrations are skipped by
 planning, inspection, and removal. The config adapter registry already
 owns config syntax, paths, and registration defaults.
-[MCP migration](../src/runtime/relay/mcp-migration.ts#L30) ·
-[Relay routes](../src/shared/relay.ts#L14)
+[MCP migration](../src/runtime/relay/mcp-migration.ts) ·
+[Relay routes](../src/shared/relay.ts)
 
-**Proposed fix.** Derive target enumeration from the shared catalog and
+**Design.** Derive target enumeration from the shared catalog and
 keep the set of writable driver configs in the config adapter registry.
 Make that distinction explicit in the service. Reuse the same target
 enumeration for plan, apply, inspect, and removal. Preserve the current
@@ -47,21 +47,21 @@ repeated apply is a no-op, and rollback restores the original file.
 
 ### 2. Give hook response payloads one source of truth
 
-**Status.** Implemented in this draft. The hook adapters and the
+**Status.** Implemented. The hook adapters and the
 standalone launcher use the same response policy.
 
-**Finding.** The stable launcher repeats the response payload rules for
+**Original finding.** The stable launcher repeats the response payload rules for
 Codex, Antigravity, and Cursor that the hook adapters own during normal
 dispatch. A provider change can update the adapter and leave the installed
 launcher's response behind when a release cannot load. The launcher
 needs to be able to answer before any release code is available.
-[Launcher](../src/runtime/launcher.ts#L26) ·
-[Codex](../src/runtime/hooks/codex.ts#L30) ·
-[Antigravity](../src/runtime/hooks/antigravity.ts#L33) ·
-[Cursor](../src/runtime/hooks/cursor.ts#L51) ·
-[Installer](../src/runtime/install.ts#L78)
+[Launcher](../src/runtime/launcher.ts) ·
+[Codex](../src/runtime/hooks/codex.ts) ·
+[Antigravity](../src/runtime/hooks/antigravity.ts) ·
+[Cursor](../src/runtime/hooks/cursor.ts) ·
+[Installer](../src/runtime/install.ts)
 
-**Proposed fix.** Give the affected adapters a small shared response
+**Design.** Give the affected adapters a small shared response
 policy keyed by provider and event. Inline the matching data in the
 packaged launcher at build time so `launcher.cjs` stays standalone.
 Keep parsing, dispatch, and provider I/O in the adapters.
@@ -77,19 +77,19 @@ existing hook benchmark to check startup cost.
 
 ### 3. Encapsulate the quota-reset watcher's lifecycle
 
-**Status.** Implemented in this draft. `QuotaResetWatcher` owns the
+**Status.** Implemented. `QuotaResetWatcher` owns the
 leased run and accepts a clock, wait function, and storage and startup
 collaborators.
 
-**Finding.** The quota-reset watcher manages renewal deadlines, retry
+**Original finding.** The quota-reset watcher manages renewal deadlines, retry
 counts, and the watched release inside a lock callback. The same module
 spawns the detached worker and routes due alerts. The loop binds directly
 to the clock, timer, lease, and persistence functions, so the lifecycle
 is hard to exercise without real timing or replacing module functions.
-[Quota-reset watcher](../src/runtime/quota-reset-watcher.ts#L26) ·
+[Quota-reset watcher](../src/runtime/quota-reset-watcher.ts) ·
 [Quota reset storage](../src/runtime/quota-resets.ts)
 
-**Proposed fix.** Introduce a watcher service with injectable clock,
+**Design.** Introduce a watcher service with injectable clock,
 wait, lease, and schedule collaborators, with production defaults.
 Give the service ownership of a watch run and keep persistence and
 alert delivery behind existing collaborators. Keep
@@ -105,12 +105,13 @@ and alert deduplication.
 
 ### 4. Give each durable Relay run its own state owner
 
-**Status.** Implemented in this draft. `RelayRunLifecycle` owns the
+**Status.** Implemented. `RelayRunLifecycle` owns the
 handoff, worker activity, heartbeat cadence, and terminal publication.
-`DurableRelayJobs` keeps runner locking, supervisor execution, and alert
+It serializes heartbeats with terminal writes and commits lifecycle state
+after metadata publication. `DurableRelayJobs` keeps runner locking, supervisor execution, and alert
 routing after publication.
 
-**Finding.** The Relay registry and platform supervisors already provide
+**Original finding.** The Relay registry and platform supervisors already provide
 dispatch strategies. Inside `DurableRelayJobs.run`, a closure owns
 handoff status, heartbeat timestamps, worker activity, and the metadata
 it publishes. The same lock callback reads the one-shot launch record,
@@ -121,7 +122,7 @@ runner.
 [Run lifecycle](../src/runtime/relay/run-lifecycle.ts) ·
 [Supervisor contract](../src/runtime/relay/process-supervisor.ts)
 
-**Proposed fix.** Extract a per-run object for starting, recording worker
+**Design.** Extract a per-run object for starting, recording worker
 activity, and finishing. Inject a clock and a publication interface for
 run metadata. Keep validation, runner lock ownership, and supervisor selection
 in the existing coordinator. Keep durable filenames and record formats.
@@ -138,11 +139,12 @@ terminal publication.
 
 ### 5. Separate live-session composition from storage and projection
 
-**Status.** Implemented in this draft. `LiveSessionService` takes the
-supplemental source, fallback, and session store. The extension retains its
-refresh cadence and the CLI uses the default service.
+**Status.** Implemented. `LiveSessionService` takes the
+supplemental source, fallback, session store, and clock. The extension
+shares its clock with the service for stale-session expiry. The CLI uses
+the same projection and keeps its clock override.
 
-**Finding.** The supplemental readers already implement
+**Original finding.** The supplemental readers already implement
 `LiveSessionSource`. The top-level `readSessions` function constructs
 default collaborators, loads the stored projection, merges supplemental
 activity, reconciles Relay ownership, and clears stored dismissals. Its
@@ -150,9 +152,9 @@ callers can pass supplemental rows and a fallback reader, while storage
 reads and dismissal writes remain bound to concrete module functions.
 [Live sessions](../src/runtime/live.ts) ·
 [Session store](../src/runtime/session-store.ts) ·
-[Extension caller](../src/extension/activity.ts#L437)
+[Extension caller](../src/extension/activity.ts)
 
-**Proposed fix.** Define a small live-session service that receives a
+**Design.** Define a small live-session service that receives a
 supplemental source, an event fallback, and a session store through its
 constructor. Keep row comparison and Relay reconciliation as pure
 functions. Route the existing CLI and extension-host calls through the
@@ -168,21 +170,21 @@ on a new turn, and detachment from hidden or finished parents.
 
 ### 6. Share the saved-account refresh scheduler
 
-**Status.** Implemented in this draft. Both collectors now use
+**Status.** Implemented. Both collectors now use
 `SavedAccountQuotaCollectorBase.refreshAccounts`.
 
-**Finding.** The two subclasses of `SavedAccountQuotaCollectorBase`
+**Original finding.** The two subclasses of `SavedAccountQuotaCollectorBase`
 independently start the active read and batch the remaining accounts. The
 file-backed subclass reserves a slot for its active read. The Antigravity
 subclass batches by positions in the full account list. With four inactive
 accounts before a still-running active account, Antigravity starts five
 reads against a batch size of four. A fixture with delayed reads measured
 peaks of four and five respectively.
-[File-backed refresh](../src/runtime/quotas/saved-accounts.ts#L80) ·
-[Antigravity refresh](../src/runtime/quotas/antigravity-saved.ts#L33) ·
-[Antigravity batching](../src/runtime/quotas/antigravity-saved.ts#L73)
+[File-backed refresh](../src/runtime/quotas/saved-accounts.ts) ·
+[Antigravity refresh](../src/runtime/quotas/antigravity-saved.ts) ·
+[Antigravity batching](../src/runtime/quotas/antigravity-saved.ts)
 
-**Proposed fix.** Put active-read reuse, concurrency, ordering, and the
+**Design.** Put active-read reuse, concurrency, ordering, and the
 check before starting a new batch in one scheduler shared by the existing
 subclasses. Keep credential reads, hub discovery, live-versus-cached
 selection, and active account verification with their respective strategies.
@@ -197,20 +199,20 @@ disabled. Keep the existing profile mirroring and reset tests.
 
 ### 7. Use one Relay staged-write availability policy
 
-**Status.** Implemented in this draft. Relay health and the stdio tool
+**Status.** Implemented. Relay health and the stdio tool
 registry use the same staged-write availability policy.
 
-**Finding.** Health reporting and stdio tool registration calculate staged
+**Original finding.** Health reporting and stdio tool registration calculate staged
 write availability separately. Health uses a Windows-platform default
 and catches rejected asynchronous write probes. Stdio asks its selected
 supervisor about staged writes and lets a rejected provider write probe fail
 server startup. An injected adapter with a rejecting write probe reproduced
 degraded health and a rejected stdio initialization for the same provider.
-[Health probe](../src/runtime/relay/health.ts#L33) ·
-[Stdio tool registration](../src/runtime/relay/stdio.ts#L145) ·
-[Process supervisor](../src/runtime/relay/process-supervisor.ts#L59)
+[Health probe](../src/runtime/relay/health.ts) ·
+[Stdio tool registration](../src/runtime/relay/stdio.ts) ·
+[Process supervisor](../src/runtime/relay/process-supervisor.ts)
 
-**Proposed fix.** Resolve availability from the provider's write capability
+**Design.** Resolve availability from the provider's write capability
 and the selected supervisor in one policy used by discovery and tool
 registration. Treat a failed optional write probe as read-only availability
 when read execution is available. Keep execution-time checks for
@@ -225,11 +227,11 @@ staged writes still require the existing containment and approval checks.
 
 ### 8. Register account actions with the provider that implements them
 
-**Status.** Implemented in this draft. The account CLI resolves optional
+**Status.** Implemented. The account CLI resolves optional
 sign-in, legacy import, and post-switch actions from `AccountActionRegistry`.
 The Codex registrations compose the existing implementations with the vault.
 
-**Finding.** The vault registry exposes shared capabilities, but the
+**Original finding.** The vault registry exposes shared capabilities, but the
 account CLI selects Codex by name and constructs the sign-in and legacy
 import workflows directly. It also checks a generic desktop restart
 capability and always invokes Codex's restart implementation on a match.
@@ -239,9 +241,9 @@ legacy format.
 [Account command](../src/runtime/commands/accounts.ts) ·
 [Account actions](../src/runtime/accounts/actions.ts) ·
 [Vault capability contract](../src/runtime/accounts/capabilities.ts) ·
-[Vault registry](../src/runtime/accounts/registry.ts#L20)
+[Vault registry](../src/runtime/accounts/registry.ts)
 
-**Proposed fix.** Register browser sign-in, legacy import, and post-switch
+**Design.** Register browser sign-in, legacy import, and post-switch
 actions as separately typed optional operations. Register the existing
 Codex implementations in one composition root. Keep signal handling,
 argument parsing, and prompting with the CLI. Preserve the existing
@@ -257,11 +259,11 @@ receive a Codex restart check.
 
 ### 9. Put desktop delivery behavior behind platform senders
 
-**Status.** Implemented in this draft. A typed registry selects the sender.
+**Status.** Implemented. A typed registry selects the sender.
 Platform senders own command arguments and fallbacks, and desktop delivery
 still owns the alert claim and final state.
 
-**Finding.** Desktop command construction branches by platform, but Linux
+**Original finding.** Desktop command construction branches by platform, but Linux
 retry behavior lives in the common delivery path and is selected by the
 literal executable name `notify-send`. The Windows builder reads
 `SystemRoot` directly even when the caller provides a platform. Platform
@@ -270,7 +272,7 @@ its own retry policy.
 [Delivery lifecycle](../src/runtime/alerts/desktop.ts) ·
 [Platform senders](../src/runtime/alerts/desktop-senders.ts)
 
-**Proposed fix.** Select a sender strategy at the composition boundary.
+**Design.** Select a sender strategy at the composition boundary.
 Keep command arguments and fallbacks with the platform sender, with an
 injected command runner and environment where used. Keep claim and
 completion in the delivery service so all platforms use the same
@@ -284,21 +286,21 @@ delivery is recorded. Keep the existing packaged delivery test.
 
 ### 10. Share detached companion startup between alerts and reset watching
 
-**Status.** Implemented in this draft. Both callers use
+**Status.** Implemented. Both callers use
 `DetachedCompanionLauncher` and retain their own failure handling.
 
-**Finding.** Alert delivery and reset watching each resolve the installed
+**Original finding.** Alert delivery and reset watching each resolve the installed
 Node executable and launcher, check the launcher, and repeat the same
 detached spawn options, sanitized environment, spawn acknowledgement,
 and unref sequence. Both must honor the same standalone companion
 contract, but changes to that contract require edits in both callers.
 Their failure handling serves different purposes and should stay with
 the callers.
-[Alert launch](../src/runtime/alerts/desktop.ts#L19) ·
-[Reset watcher launch](../src/runtime/quota-reset-watcher.ts#L26) ·
+[Alert launch](../src/runtime/alerts/desktop.ts) ·
+[Reset watcher launch](../src/runtime/quota-reset-watcher.ts) ·
 [Child environment](../src/runtime/child-environment.ts)
 
-**Proposed fix.** Share an injectable detached launcher for these two
+**Design.** Share an injectable detached launcher for these two
 background entry points. Let it own process startup through spawn
 acknowledgement. Keep the caller's decision to spawn and its failure
 reporting outside the launcher. Pass this collaborator into the watcher
@@ -313,11 +315,11 @@ behaviors for a missing launcher and a spawn error.
 
 ### 11. Own file lease policy in an injectable lock service
 
-**Status.** Implemented in this draft. `FileLockService` owns the staging
+**Status.** Implemented. `FileLockService` owns the staging
 sweep cache and uses injectable clocks, wait, randomness, and process
 probes. Existing callers use the default service through the same exports.
 
-**Finding.** The file lock module owns process-wide mutable sweep state
+**Original finding.** The file lock module owns process-wide mutable sweep state
 alongside retry timing, owner identity probes, and lease renewal. An
 instance cannot supply its own monotonic clock, wall clock, or process
 probe. The Windows stale-owner test replaces Node's `execFile` on the
@@ -325,7 +327,7 @@ shared module to drive the PID-identity case.
 [Lock service](../src/runtime/locks.ts) ·
 [Lock tests](../test/runtime-files.test.cjs)
 
-**Proposed fix.** Give a lock service ownership of the sweep cache and
+**Design.** Give a lock service ownership of the sweep cache and
 lease policy. Inject time, wait, randomness, and the process identity probe.
 Keep the existing exported lock functions as wrappers around a default
 instance. Preserve directory layout, legacy PID-file recovery, and
@@ -339,7 +341,7 @@ multi-process fixture to verify mutual exclusion on real storage.
 
 ## Implementation order and review
 
-This draft implements all eleven audit items. Account actions, durable Relay
+PR #31 implements all eleven audit items. Account actions, durable Relay
 execution, and live-session projection each have a dedicated implementation
 commit. The Relay and session changes preserve the shared job record format.
 

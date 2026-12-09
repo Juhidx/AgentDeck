@@ -29,7 +29,7 @@ export class MacDesktopSender implements DesktopSender {
 
   async send(title: string, body: string, sound: boolean): Promise<boolean> {
     const script = `on run argv\n  display notification (item 2 of argv) with title (item 1 of argv)${sound ? ' sound name "Glass"' : ''}\nend run`;
-    await this.run('/usr/bin/osascript', ['-e', script, title, body]);
+    await this.run('/usr/bin/osascript', ['-e', script, '--', title, body]);
     return true;
   }
 }
@@ -39,7 +39,7 @@ export class LinuxDesktopSender implements DesktopSender {
 
   async send(title: string, body: string, sound: boolean): Promise<boolean> {
     const hint = sound ? 'string:sound-name:message-new-instant' : 'bool:suppress-sound:true';
-    const args = ['--app-name=AgentDeck', '--hint', hint, title, body];
+    const args = ['--app-name=AgentDeck', '--hint', hint, '--', title, body];
     try {
       await this.run('notify-send', args);
     } catch (error) {

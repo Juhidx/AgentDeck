@@ -53,9 +53,10 @@ test('Live session service handles both dismissal identities and leaves ambiguou
       assert.equal(path, home);
       writes.push('published');
     },
-  });
+  }, () => Date.parse(startedAt));
   const [worker] = await service.read();
   assert.equal(worker.sessionId, nativeId);
+  assert.equal(worker.status, 'active');
   await service.dismiss(worker);
   assert.deepEqual(writes, [nativeId, fleetId, 'published']);
   assert.deepEqual(await service.read(), []);

@@ -83,7 +83,8 @@ export class ActivityPanel {
     private readonly relayHealth = new RelayHealthCache(),
   ) {
     this.sessions = new LiveSessionService(this.home,
-      supplemental ?? new SupplementalSessionReader(supplementalSessionSources(antigravityRoots, fleet)));
+      supplemental ?? new SupplementalSessionReader(supplementalSessionSources(antigravityRoots, fleet)),
+      undefined, undefined, () => clock.now());
     this.titleReader = new SessionTitleReader(true, antigravityRoots);
   }
 

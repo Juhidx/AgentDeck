@@ -10,7 +10,7 @@ interface LegacyImportResult {
   skippedInvalid: number;
 }
 
-interface AccountActions {
+export interface AccountActions {
   provider: MultiAccountProvider;
   signIn?: (label: string | undefined, signal: AbortSignal) => Promise<SignInResult | undefined>;
   importLegacy?: (path: string) => Promise<LegacyImportResult>;

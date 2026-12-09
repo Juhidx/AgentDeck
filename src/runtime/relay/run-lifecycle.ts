@@ -74,6 +74,8 @@ export class RelayRunLifecycle {
   private heartbeatAt = 0;
   private activity: WorkerActivity | undefined;
   private handedToSupervisor = false;
+  private finished = false;
+  private pendingPublication = Promise.resolve();
 
   constructor(
     private readonly setup: RunSetup,
@@ -95,14 +97,19 @@ export class RelayRunLifecycle {
     this.handedToSupervisor = true;
   }
 
-  async recordActivity(worker?: WorkerActivity): Promise<void> {
-    this.activity = worker ?? this.activity;
-    const next = this.activity ? 'running' : this.status;
-    if (next !== this.status) {
-      this.appendLog('worker_running');
-      await this.publication.writeLog(this.log);
-    }
-    if (next !== this.status || this.clock() - this.heartbeatAt >= 5000) await this.publish(next);
+  recordActivity(worker?: WorkerActivity): Promise<void> {
+    return this.serializePublication(async () => {
+      if (this.finished) return;
+      this.activity = worker ?? this.activity;
+      const next = this.activity ? 'running' : this.status;
+      if (next !== this.status) {
+        const event = await this.writeTransitionLog('worker_running');
+        await this.publish(next);
+        this.log.push(event);
+      } else if (this.clock() - this.heartbeatAt >= 5000) {
+        await this.publish(next);
+      }
+    });
   }
 
   failedResult(): WorkerResult {
@@ -113,24 +120,41 @@ export class RelayRunLifecycle {
     this.appendLog('cleanup_failed');
   }
 
-  async finish(result: WorkerResult, outputIssue?: RunOutputIssue): Promise<number> {
-    this.appendLog(`outcome=${result.status} quiescence=${result.quiescence}${outputIssue ? ` issue=${outputIssue}` : ''}`);
-    await this.publication.writeLog(this.log);
-    await this.publish(result.status, this.handedToSupervisor, result, outputIssue);
-    return this.heartbeatAt;
+  finish(result: WorkerResult, outputIssue?: RunOutputIssue): Promise<number> {
+    return this.serializePublication(async () => {
+      if (this.finished) return this.heartbeatAt;
+      const event = await this.writeTransitionLog(
+        `outcome=${result.status} quiescence=${result.quiescence}${outputIssue ? ` issue=${outputIssue}` : ''}`);
+      await this.publish(result.status, this.handedToSupervisor, result, outputIssue);
+      this.log.push(event);
+      this.finished = true;
+      return this.heartbeatAt;
+    });
+  }
+
+  private serializePublication<T>(write: () => Promise<T>): Promise<T> {
+    // An in-flight heartbeat must settle before the terminal metadata is written.
+    const publication = this.pendingPublication.then(write);
+    this.pendingPublication = publication.then(() => undefined, () => undefined);
+    return publication;
+  }
+
+  private async writeTransitionLog(message: string): Promise<RunnerLogEvent> {
+    const event: RunnerLogEvent = [this.clock(), message];
+    await this.publication.writeLog([...this.log, event]);
+    return event;
   }
 
   private appendLog(event: string): void {
     this.log.push([this.clock(), event]);
   }
 
-  private publish(status: JobStatus, starting = this.handedToSupervisor, result?: WorkerResult,
+  private async publish(status: JobStatus, starting = this.handedToSupervisor, result?: WorkerResult,
     outputIssue?: RunOutputIssue): Promise<void> {
     const { record, runner, exitProof, handoffTokenHash } = this.setup;
-    this.status = status;
-    this.heartbeatAt = this.clock();
-    return this.publication.writeMetadata({
-      ...record, status, runner: { ...runner, heartbeat_at: this.heartbeatAt },
+    const heartbeatAt = this.clock();
+    await this.publication.writeMetadata({
+      ...record, status, runner: { ...runner, heartbeat_at: heartbeatAt },
       worker: this.activity,
       worker_launch: starting ? 'starting' : 'pending',
       ...(starting && handoffTokenHash && { worker_launch_token_hash: handoffTokenHash }),
@@ -138,7 +162,7 @@ export class RelayRunLifecycle {
         quiescence: { state: 'active', containment: exitProof.containment },
       }),
       ...(result && {
-        finished_at: this.heartbeatAt, exit_code: result.exitCode, result_issue: outputIssue,
+        finished_at: heartbeatAt, exit_code: result.exitCode, result_issue: outputIssue,
         quiescence: {
           state: result.quiescence, containment: result.containment,
           scope: result.quiescence === 'verified_stopped' ?
@@ -147,5 +171,7 @@ export class RelayRunLifecycle {
         },
       }),
     });
+    this.status = status;
+    this.heartbeatAt = heartbeatAt;
   }
 }
