@@ -63,6 +63,23 @@ test('analytics quarantines corrupt checkpoints and preserves future versions on
 
   await index.rebuild(target, async () => indexFor(target));
   assert.deepEqual(await index.read(target), indexFor(target));
+  if (process.platform === 'win32') {
+    const files = require('../dist/runtime/files');
+    const readBoundedFile = files.readBoundedFile;
+    for (const code of ['EPERM', 'EACCES', 'EBUSY']) {
+      let attempts = 0;
+      const read = t.mock.method(files, 'readBoundedFile', async (...args) => {
+        if (args[0] === path && ++attempts === 1) throw Object.assign(new Error('Fixture sharing error'), { code });
+        return readBoundedFile(...args);
+      });
+      try {
+        assert.deepEqual(await index.read(target), indexFor(target));
+        assert.equal(attempts, 2);
+      } finally {
+        read.mock.restore();
+      }
+    }
+  }
   await writeFile(path, '{"schemaVersion":2}');
   await assert.rejects(index.read(target), /newer AgentDeck/);
   await assert.rejects(index.rebuild(target, async () => indexFor(target)), /newer AgentDeck/);
