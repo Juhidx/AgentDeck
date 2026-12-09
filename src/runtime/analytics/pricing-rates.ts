@@ -37,6 +37,7 @@ export function estimatedClaudePrice(model: string): TokenPrice | undefined {
     case 'haiku': return claudeHaiku;
     case 'sonnet': return claudeSonnet;
     case 'opus': return claudeOpus;
+    case undefined: return undefined;
   }
 }
 

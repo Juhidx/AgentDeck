@@ -109,8 +109,10 @@ export class LiteLlmPricingCache {
       }
       while (true) {
         signal.throwIfAborted();
-        const { done, value } = await reader.read();
+        const chunk: { done: boolean; value?: unknown } = await reader.read();
+        const { done, value } = chunk;
         if (done) return Buffer.concat(chunks, length);
+        if (!(value instanceof Uint8Array)) throw new RuntimeError('LiteLLM returned an invalid response body.');
         length += value.byteLength;
         if (length > maxBytes) throw new RuntimeError('The LiteLLM pricing catalog exceeds 5 MiB.');
         chunks.push(value);
