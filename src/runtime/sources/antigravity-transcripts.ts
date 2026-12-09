@@ -276,15 +276,19 @@ function tokenCount(value: unknown): number | undefined {
 }
 
 export async function readAntigravityTranscriptPrompt(path: string): Promise<string | undefined> {
-  for (const line of await readTranscriptLines(path, maxTitleBytes, false)) {
-    if (!line.includes('"USER_INPUT"')) continue;
-    const data = parseTranscriptLine(line);
-    if (data?.type !== 'USER_INPUT') continue;
-    if (isNonUserInput(data)) return;
-    if (typeof data.content !== 'string') continue;
-    const content = transcriptPrompt(data.content);
-    if (content) return content;
-  }
+  const findLast = (lines: readonly string[]): string | undefined => {
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const line = lines[index]!;
+      if (!line.includes('"USER_INPUT"')) continue;
+      const data = parseTranscriptLine(line);
+      if (data?.type !== 'USER_INPUT' || isNonUserInput(data) || typeof data.content !== 'string') continue;
+      const content = transcriptPrompt(data.content);
+      if (content) return content;
+    }
+  };
+  const fromTail = findLast(await readTranscriptLines(path, maxContextBytes, true));
+  if (fromTail) return fromTail;
+  return findLast(await readTranscriptLines(path, maxTitleBytes, false));
 }
 
 export async function readAntigravityStopIdentity(

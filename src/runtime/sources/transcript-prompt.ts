@@ -5,16 +5,24 @@ const maxTranscriptBytes = 512 * 1024;
 export async function readTranscriptPrompt(
   path: string, extract: (record: Record<string, unknown> | undefined) => string | undefined,
 ): Promise<string | undefined> {
-  const { bytes } = await readBoundedFile(path, { maxBytes: maxTranscriptBytes });
-  for (const line of bytes.toString('utf8').split('\n')) {
-    if (!line.includes('"user"') && !line.includes('"user_message"')) continue;
-    try {
-      const prompt = extract(object(JSON.parse(line)));
-      if (prompt && userText(prompt)) return prompt;
-    } catch {
-      // A live writer can leave an incomplete JSON line at the end of the file.
+  const findLast = (bytes: Buffer): string | undefined => {
+    const lines = bytes.toString('utf8').split('\n');
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const line = lines[index]!;
+      if (!line.includes('"user"') && !line.includes('"user_message"')) continue;
+      try {
+        const prompt = extract(object(JSON.parse(line)));
+        if (prompt && userText(prompt)) return prompt;
+      } catch {
+        // A live writer can leave an incomplete JSON line at the end of the file.
+      }
     }
-  }
+  };
+  const tail = await readBoundedFile(path, { maxBytes: maxTranscriptBytes, tail: true });
+  const fromTail = findLast(tail.bytes);
+  if (fromTail || tail.offset === 0) return fromTail;
+  const head = await readBoundedFile(path, { maxBytes: maxTranscriptBytes });
+  return findLast(head.bytes);
 }
 
 export function promptContent(content: unknown, textType: string): string | undefined {
