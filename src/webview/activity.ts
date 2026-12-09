@@ -286,8 +286,9 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
       const parent = row.parentProvider ?? row.provider;
       badges.append(textElement('span', `Detached from ${providerDisplayName(parent)}`, 'session-badge'));
     }
-    if (row.contextPercent !== undefined) {
-      const context = textElement('span', `Ctx ${Math.round(row.contextPercent)}%`, 'session-badge');
+    const contextText = formatLiveContext(row);
+    if (contextText) {
+      const context = textElement('span', contextText, 'session-badge');
       context.title = 'Context window used';
       badges.append(context);
     }
@@ -580,4 +581,29 @@ export function createActivityPanel(postMessage: PostMessage, state: DashboardSt
       }
     },
   };
+}
+
+function formatCompactTokens(tokens: number): string {
+  if (tokens >= 1_000_000) {
+    const millions = tokens / 1_000_000;
+    return `${Number.isInteger(millions) ? millions : millions.toFixed(1).replace(/\.0$/, '')}M`;
+  }
+  if (tokens >= 1_000) {
+    const thousands = tokens / 1_000;
+    return `${Number.isInteger(thousands) ? thousands : thousands.toFixed(1).replace(/\.0$/, '')}K`;
+  }
+  return String(Math.round(tokens));
+}
+
+function formatLiveContext(row: LiveRow): string | undefined {
+  if (row.contextUsedTokens !== undefined && row.contextWindowTokens !== undefined && row.contextWindowTokens > 0) {
+    return `Ctx ${formatCompactTokens(row.contextUsedTokens)} / ${formatCompactTokens(row.contextWindowTokens)}`;
+  }
+  if (row.contextUsedTokens !== undefined) {
+    return `Ctx ${formatCompactTokens(row.contextUsedTokens)}`;
+  }
+  if (row.contextPercent !== undefined) {
+    return `Ctx ${Math.round(row.contextPercent)}%`;
+  }
+  return undefined;
 }

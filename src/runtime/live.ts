@@ -1,4 +1,4 @@
-import { LiveSession, sessionRows } from '../shared/sessions';
+import { compareLiveSessions, LiveSession, sessionRows } from '../shared/sessions';
 import { publishActivityChange, SessionEventFallback } from './event-store';
 import { agentDeckHome, antigravityTranscriptHomes } from './paths';
 import { clearSessionDismissal, readStoredSessions, storeSessionDismissal } from './session-store';
@@ -6,8 +6,10 @@ import { AntigravitySubagentReader } from './sources/antigravity-transcripts';
 import { CodexSubagentReader } from './sources/codex-source';
 import { FleetJobReader } from './sources/fleet';
 
+const staleActiveMs = 30 * 60 * 1000;
+
 export async function readSessions(home = agentDeckHome(), supplementalRows?: readonly LiveSession[],
-  eventFallback = new SessionEventFallback(home)): Promise<LiveSession[]> {
+  eventFallback = new SessionEventFallback(home), clock = Date.now): Promise<LiveSession[]> {
   const [stored, supplemental] = await Promise.all([
     readStoredSessions(home), supplementalRows ?? new SupplementalSessionReader().read(),
   ]);
@@ -52,8 +54,10 @@ export async function readSessions(home = agentDeckHome(), supplementalRows?: re
     }
   }
   await Promise.all(clearing);
-  const visible = [...rows].flatMap(([key, row]) => {
+  const now = clock();
+  const visible = [...rows].flatMap(([key, rawRow]) => {
     if (hidden.has(key)) return [];
+    const row = expireStaleActive(rawRow, now);
     if (!row.parentSessionId || (row.status !== 'active' && row.status !== 'waiting')) return [row];
     const parentKey = sessionKey({ provider: row.parentProvider ?? row.provider, sessionId: row.parentSessionId });
     const parent = rows.get(parentKey);
@@ -63,7 +67,17 @@ export async function readSessions(home = agentDeckHome(), supplementalRows?: re
       ? [{ ...row, detachedFromParent: true as const }]
       : [row];
   });
-  return visible.sort((a, b) => b.last.occurredAt.localeCompare(a.last.occurredAt));
+  return visible.sort(compareLiveSessions);
+}
+
+function expireStaleActive(row: LiveSession, now: number): LiveSession {
+  if (row.status !== 'active') return row;
+  if (row.source === 'fleet' || row.source === 'shell' || row.relayJobId) return row;
+  const lastAt = Date.parse(row.last.occurredAt);
+  const heartbeatAt = row.heartbeatAt ? Date.parse(row.heartbeatAt) : Number.NaN;
+  const latest = Number.isFinite(heartbeatAt) ? Math.max(lastAt, heartbeatAt) : lastAt;
+  if (!Number.isFinite(latest) || now - latest <= staleActiveMs) return row;
+  return { ...row, status: 'ended' };
 }
 
 export async function dismissSession(row: LiveSession, home: string): Promise<void> {

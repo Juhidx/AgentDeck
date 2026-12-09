@@ -26,6 +26,10 @@ export class AntigravityAccountVault implements AccountVault, HubAccountVault {
     return markActive(state, key && active && identityFor(key, active.identity));
   }
 
+  rename(accountId: string, label: string): Promise<AccountSummary> {
+    return this.index.rename(accountId, label);
+  }
+
   async importCurrent(label?: string): Promise<AccountSummary> {
     if (!this.enabled()) throw new RuntimeError('Enable Antigravity quota reads before checking the local sign-in.');
     const displayLabel = label === undefined ? undefined : accountLabel(label);

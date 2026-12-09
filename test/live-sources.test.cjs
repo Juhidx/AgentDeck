@@ -414,7 +414,7 @@ test('Codex forks preserve child identity, recover verified parents and reconcil
     .map(record => JSON.stringify(record)).join('\n') + '\n');
   const completed = runCli(env, 'sessions');
   assert.deepEqual(completed.map(row => [row.sessionId, row.parentSessionId, row.status]), [
-    ['child', 'parent', 'finished'], ['parent', undefined, 'active'],
+    ['parent', undefined, 'active'], ['child', 'parent', 'finished'],
   ]);
   assert.doesNotMatch(JSON.stringify(completed), /private/);
 });
@@ -479,21 +479,21 @@ test('Antigravity transcript subagents reconcile with hooks and existing Snitch 
   );
   assert.deepEqual([...titles], [[`antigravity:${parent}`, 'private fixture prompt']]);
   const fallback = runCli(env, 'sessions');
-  assert.deepEqual(fallback.map(row => row.sessionId), [child, standalone, parent]);
-  assert.equal(fallback[2].source, 'agyfeed');
-  assert.equal(fallback[2].last.sourceEvent, 'PostInvocation');
-  assert.equal(fallback[1].parentSessionId, undefined);
+  assert.deepEqual(fallback.map(row => row.sessionId), [standalone, parent, child]);
+  assert.equal(fallback[1].source, 'agyfeed');
+  assert.equal(fallback[1].last.sourceEvent, 'PostInvocation');
+  assert.equal(fallback[0].parentSessionId, undefined);
   const parentNode = liveWorkerTree(fallback).find(row => row.key === `antigravity:${parent}`);
   assert.deepEqual(parentNode.children.map(row => row.key), [`antigravity:${child}`]);
   await storeEvent({ ...common, sessionId: parent, occurredAt: time(1500) }, home);
   const result = runCli(env, 'sessions');
   assert.deepEqual(result.map(row => [row.sessionId, row.parentSessionId, row.status, row.isSubagent]), [
-    [child, parent, 'finished', true], [standalone, undefined, 'active', true], [parent, undefined, 'active', undefined],
+    [standalone, undefined, 'active', true], [parent, undefined, 'active', undefined], [child, parent, 'finished', true],
   ]);
-  assert.equal(result[0].source, 'agyfeed');
-  assert.equal(result[0].origin, 'swarm');
-  assert.equal(result[1].origin, 'subagent');
-  assert.equal(result[2].last.sourceEvent, 'PostToolUse');
+  assert.equal(result[2].source, 'agyfeed');
+  assert.equal(result[2].origin, 'swarm');
+  assert.equal(result[0].origin, 'subagent');
+  assert.equal(result[1].last.sourceEvent, 'PostToolUse');
   assert.doesNotMatch(JSON.stringify(result), /private fixture/);
   assert.equal(await readFile(join(jobs, `${snitchId}.json`), 'utf8'), snitch);
 

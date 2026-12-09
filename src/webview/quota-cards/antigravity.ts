@@ -209,12 +209,15 @@ export function buildAntigravityCards(
   if (!accounts.length) {
     return profile ? [new AntigravityQuotaCard({ kind: 'local', profile, hasSavedCards: false }, host, bars, contextRenderer)] : [];
   }
-  const active = activeQuotaAccount(accounts, 'antigravity');
+  // A saved account with isActive: true has already matched the live hub's identity, so local
+  // context belongs to it even if the hub's quota endpoint temporarily falls back to cached data
+  // (e.g. during a 5-hour window reset).
+  const active = activeQuotaAccount(accounts, 'antigravity') ?? accounts.find(card => card.isActive);
   const cards: QuotaCard[] = accounts.map(card => new AntigravityQuotaCard(
     { kind: 'saved', card, profile, mergeLocal: card.accountId === active?.accountId },
     host, bars, contextRenderer,
   ));
-  // Option A (strict attribution): when saved accounts are cached/inactive and the local CLI or
+  // Option A (strict attribution): when no saved account is active and the local CLI or
   // transcript reader has live data, render it as its own independent collapsible QuotaCard.
   if (!active && profile?.status === 'available' && (profile.windows.length > 0 || Boolean(profile.context))) {
     cards.unshift(new AntigravityQuotaCard({ kind: 'local', profile, hasSavedCards: true }, host, bars, contextRenderer));

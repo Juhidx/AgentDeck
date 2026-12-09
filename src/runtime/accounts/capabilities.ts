@@ -18,6 +18,7 @@ export interface AccountVault {
   readonly provider: MultiAccountProvider;
   list(): Promise<ProviderAccountsState>;
   importCurrent(label?: string): Promise<AccountSummary>;
+  rename(accountId: string, label: string): Promise<AccountSummary>;
   switchTo(accountId: string): Promise<AccountSwitchResult>;
   credentialStore(context: CredentialStoreContext): Promise<CredentialStore>;
 }

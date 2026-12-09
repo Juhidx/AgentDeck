@@ -35,6 +35,7 @@ export interface LiveDismissRequest {
 export type AccountPanelRequest =
   | { type: 'accounts:read'; provider: MultiAccountProvider; requestId: string }
   | ({ type: 'accounts:action'; action: 'switch' } & AccountSwitchRequest)
+  | { type: 'accounts:action'; action: 'rename'; provider: MultiAccountProvider; accountId: string }
   | { type: 'accounts:action'; action: 'importCurrent'; provider: MultiAccountProvider }
   | { type: 'accounts:action'; action: 'backup' | 'lock' | 'unlock'; provider: FileAccountProvider }
   | { type: 'accounts:action'; action: 'signIn' | 'importLegacy'; provider: 'codex' }
@@ -312,7 +313,9 @@ export function parseAccountPanelRequest(input: unknown): AccountPanelRequest | 
   }
   if (value.type !== 'accounts:action') return;
   const { action } = value;
-  if (action === 'switch' && isSavedAccountId(value.accountId)) return { type: value.type, action, provider, accountId: value.accountId };
+  if ((action === 'switch' || action === 'rename') && isSavedAccountId(value.accountId)) {
+    return { type: value.type, action, provider, accountId: value.accountId };
+  }
   if (action === 'importCurrent') return { type: value.type, action, provider };
   if (provider === 'antigravity') {
     if (action === 'signInAntigravity') return { type: value.type, action, provider };
