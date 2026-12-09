@@ -529,6 +529,7 @@ account change intact.
 | Setting Key | Status | Type | Default | Scope | Purpose |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `agentDeck.display.percentMode` | `[DONE]` | `'used' \| 'left'` | `'used'` | application | Display quota as % used or % left. |
+| `agentDeck.display.providerOrder` | `[DONE]` | `Provider[]` | `['codex','claude','antigravity','copilot','cursor','kimi']` | application | Display order for providers in the Quotas sidebar and status bar. |
 | `agentDeck.privacy.maskEmails` | `[DONE]` | `boolean` | `true` | application | Mask email addresses in Live and Quotas conversation titles. Saved account labels and diagnostics keep their built-in redaction. |
 | `agentDeck.live.showChatTitles` | `[DONE]` | `boolean` | **`true`** | application | Show sanitized first-prompt titles in Live (opt-out; default `true` shipped in Milestone A). |
 | `agentDeck.live.maskChatTitleEmails` | `[DONE]` | `boolean` | `true` | application | Legacy fallback until `agentDeck.privacy.maskEmails` has an explicit global value. |

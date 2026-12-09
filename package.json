@@ -44,6 +44,16 @@
           "scope": "application",
           "description": "Show quota percentages used or left in the status bar and Quotas cards."
         },
+        "agentDeck.display.providerOrder": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["codex", "claude", "antigravity", "copilot", "cursor", "kimi"]
+          },
+          "default": ["codex", "claude", "antigravity", "copilot", "cursor", "kimi"],
+          "scope": "application",
+          "description": "Display order for providers in the Quotas sidebar and status bar."
+        },
         "agentDeck.statusBar.show": {
           "type": "boolean",
           "default": true,

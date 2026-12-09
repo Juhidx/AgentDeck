@@ -26,6 +26,16 @@ body {
   line-height: 1.4;
 }
 
+body.vscode-dark,
+body.vscode-high-contrast {
+  color-scheme: dark;
+}
+
+body.vscode-light,
+body.vscode-high-contrast-light {
+  color-scheme: light;
+}
+
 .dashboard-content {
   overflow: auto;
 }
@@ -260,6 +270,45 @@ h4 {
   margin-bottom: 0.55rem;
 }
 
+.quota-cards {
+  display: flex;
+  flex-direction: column;
+}
+
+.provider-reorder-bar {
+  display: none;
+  align-items: center;
+  gap: 0.25rem;
+  padding-bottom: 0.4rem;
+  margin-bottom: 0.4rem;
+  border-bottom: 1px solid var(--ad-border);
+}
+
+.quota-cards.is-reordering .provider-reorder-bar {
+  display: flex;
+}
+
+.provider-reorder-label {
+  font-size: 0.8em;
+  font-weight: 600;
+  color: var(--vscode-descriptionForeground);
+  margin-inline-end: auto;
+}
+
+.reorder-move {
+  width: 24px;
+  height: 22px;
+  font-size: 0.9em;
+  border: 1px solid var(--ad-border-strong);
+  background: var(--ad-pill-bg);
+  color: var(--vscode-foreground);
+}
+
+#toggle-reorder-providers[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--vscode-focusBorder, #3b82f6) 20%, transparent);
+  border-color: color-mix(in srgb, var(--vscode-focusBorder, #3b82f6) 45%, transparent);
+}
+
 /* Elevated provider sections */
 .provider-section {
   background: var(--ad-surface);
@@ -267,6 +316,47 @@ h4 {
   border-radius: var(--ad-radius-card);
   padding: 0.65rem 0.7rem;
   margin-bottom: 0.55rem;
+}
+
+.provider-section:has(.saved-quota-card[data-active]) {
+  border-color: color-mix(in srgb, var(--vscode-testing-iconPassed, #3fb950) 34%, var(--ad-border));
+}
+
+.provider-section:has(.saved-quotas:not(:empty)) > .provider-header {
+  display: none;
+}
+
+.provider-section:has(.saved-quotas:not(:empty)) .saved-quota-card {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  border-radius: 0;
+}
+
+.provider-section:has(.saved-quotas:not(:empty)) .saved-quota-card + .saved-quota-card {
+  border-top: 1px solid var(--ad-border);
+  padding-top: 0.55rem;
+  margin-top: 0.55rem;
+}
+
+#codex-profile-heading,
+#claude-profile-heading,
+#antigravity-profile-heading {
+  display: none;
+}
+
+.provider-section:has(.saved-quotas:not(:empty)) > :is(#quota-reading, #claude-quota-reading, #antigravity-quota-reading):not([hidden]) {
+  border-top: 1px solid var(--ad-border);
+  margin-top: 0.5rem;
+  padding-top: 0.45rem;
+}
+
+.conversation-context select {
+  width: 100%;
+  margin-top: 0.35rem;
+  font-size: 0.86em;
+  padding: 0.25rem 0.45rem;
 }
 
 .provider-header {
@@ -409,12 +499,81 @@ h4 {
 }
 
 /* Quota rows & progress bars */
+.quota-group-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin: 0.45rem 0 0.2rem;
+}
+
+.quota-group-header:first-child {
+  margin-top: 0.2rem;
+}
+
+.quota-group-title {
+  font-size: 0.85em;
+  font-weight: 600;
+  color: var(--vscode-foreground);
+}
+
+.quota-group-cols {
+  font-size: 0.78em;
+  color: var(--vscode-descriptionForeground);
+}
+
 .quota {
-  padding: 0.35rem 0;
+  padding: 0.3rem 0;
+}
+
+.quota-row {
+  display: grid;
+  grid-template-columns: 4.3rem minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.22rem 0;
+}
+
+.quota-row .quota-label {
+  display: contents;
+}
+
+.quota-row .quota-name {
+  grid-column: 1;
+  font-size: 0.86em;
+  color: var(--vscode-descriptionForeground);
+  white-space: nowrap;
+}
+
+.quota-row .quota-track {
+  grid-column: 2;
+}
+
+.quota-row .quota-pct {
+  grid-column: 3;
+  font-size: 0.86em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: end;
+}
+
+.quota-row .quota-reset {
+  grid-column: 4;
+  font-size: 0.8em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  min-width: 3.4rem;
+  text-align: end;
+  margin: 0;
 }
 
 .quota + .quota {
-  margin-top: 0.15rem;
+  margin-top: 0.1rem;
+}
+
+.quota-row + .quota-row {
+  margin-top: 0;
 }
 
 .quota-label {
@@ -616,6 +775,11 @@ select {
   color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
   background: var(--vscode-dropdown-background, var(--vscode-input-background));
   border: 1px solid var(--ad-border-strong);
+}
+
+select option {
+  background-color: var(--vscode-dropdown-listBackground, var(--vscode-dropdown-background, #252526));
+  color: var(--vscode-dropdown-foreground, var(--vscode-foreground, #cccccc));
 }
 
 .auto-switch {

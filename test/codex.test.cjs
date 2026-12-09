@@ -274,6 +274,24 @@ test('finds a recently modified parent rollout behind newer subagents and large 
   assert.equal(snapshot.windows[0].usedPercent, 83);
 });
 
+test('finds an active long-running rollout in a creation-date folder months behind newer day folders', async t => {
+  const home = await temporaryHome(t);
+  const now = Date.now();
+  for (let day = 1; day <= 20; day++) {
+    const empty = await writeRollout(home, `newer-${day}`, [JSON.stringify({ type: 'session_meta' })], String(day).padStart(2, '0'));
+    const older = new Date(now - 60_000 - day * 1000);
+    await utimes(empty, older, older);
+  }
+  const oldDirectory = join(home, 'sessions', '2026', '08', '01');
+  await mkdir(oldDirectory, { recursive: true });
+  const active = join(oldDirectory, 'rollout-long-running.jsonl');
+  await writeFile(active, quotaEvent('2026-12-20T11:00:00Z', { primary: { used_percent: 31 } }));
+  await utimes(active, new Date(now), new Date(now));
+  const snapshot = await readCodexQuotas(home);
+  assert.equal(snapshot.status, 'available');
+  assert.equal(snapshot.windows[0].usedPercent, 31);
+});
+
 test('quota summary excludes expired windows and marks all-expired readings as reset due', () => {
   const expireAt = '2026-11-30T11:00:00.000Z';
   const resetLater = '2026-11-30T12:00:00.000Z';

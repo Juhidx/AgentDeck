@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { titleKey } from '../runtime/session-titles';
 import { multiAccountProviders } from '../shared/accounts';
-import { PROVIDER_CATALOG } from '../shared/providers';
+import { DEFAULT_PROVIDER_ORDER, normalizeProviderOrder, PROVIDER_CATALOG, type Provider } from '../shared/providers';
 import { quotaRefreshKey, type AccountQuotaCardSnapshot, type QuotaPercentMode, type QuotaRefreshResult,
   type QuotaRefreshTarget, type QuotaSample, type UsageQuotaSnapshot } from '../shared/quotas';
 import { AccountPanelMessage, AccountPanelRequest, ContextTitleProvider, DashboardQuota, ExtensionToWebview,
@@ -41,6 +41,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private readonly quotas = new Map<UsageQuotaSnapshot['provider'], DashboardQuota>();
   private savedQuotas: SavedQuotasUpdate | undefined;
   private percentMode: QuotaPercentMode = 'used';
+  private providerOrder: Provider[] = [...DEFAULT_PROVIDER_ORDER];
   private quotaOptIns: QuotaOptIns | undefined;
   private accountActionBusy = false;
   private titlePreferences: ChatTitleSettings;
@@ -52,7 +53,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private readonly relayLogs = new RelayLogs();
 
   constructor(private readonly extensionUri: vscode.Uri, antigravityRoots: () => string[],
-    private readonly titleSettings: Pick<ExtensionSettingsService, 'chatTitles' | 'toggleMaskEmails'>,
+    private readonly titleSettings: Pick<ExtensionSettingsService, 'chatTitles' | 'toggleMaskEmails'> &
+      Partial<Pick<ExtensionSettingsService, 'setProviderOrder'>>,
     private readonly observeMessage?: (message: ExtensionToWebview) => void,
     private readonly inspectHookCards?: () => Promise<HookCardsUpdate['providers']>) {
     this.activity = new ActivityPanel(message => {
@@ -216,6 +218,9 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       case 'ui:togglePercentMode':
         void this.changePercentMode(view);
         break;
+      case 'ui:setProviderOrder':
+        void this.changeProviderOrder(view, request.order);
+        break;
       case 'ui:openSettings': {
         const search = ['@ext:juhidx.agentdeck', request.query].filter(Boolean).join(' ');
         void Promise.resolve(vscode.commands.executeCommand('workbench.action.openSettings', search)).catch(error =>
@@ -273,6 +278,17 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       this.post({ type: 'ui:percentModeSaved' }, view);
     } catch (error) {
       this.post(errorFeedback('quotaDisplay', 'Could not change the quota percentage display.', error), view);
+    }
+  }
+
+  private async changeProviderOrder(view: vscode.WebviewView, order: readonly Provider[]): Promise<void> {
+    const normalized = normalizeProviderOrder(order);
+    try {
+      const saved = this.titleSettings.setProviderOrder ? await this.titleSettings.setProviderOrder(normalized) : normalized;
+      this.updateProviderOrder(saved);
+    } catch (error) {
+      this.post(errorFeedback('quotaDisplay', 'Could not save the provider order.', error), view);
+      this.post({ type: 'ui:providerOrder', order: this.providerOrder }, view);
     }
   }
 
@@ -360,6 +376,15 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     this.post({ type: 'quotas:display', percentMode });
   }
 
+  updateProviderOrder(order: readonly Provider[]): void {
+    const normalized = normalizeProviderOrder(order);
+    if (normalized.length === this.providerOrder.length && normalized.every((provider, index) => provider === this.providerOrder[index])) {
+      return;
+    }
+    this.providerOrder = normalized;
+    this.post({ type: 'ui:providerOrder', order: normalized });
+  }
+
   updateQuotaOptIns(optIns: QuotaOptIns): void {
     if (this.quotaOptIns?.codexResetGrants === optIns.codexResetGrants &&
         this.quotaOptIns.claudeUsageLimits === optIns.claudeUsageLimits) return;
@@ -420,6 +445,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     for (const snapshot of this.quotas.values()) this.post({ type: 'quotas:profile', snapshot });
     if (this.savedQuotas) this.post(this.savedQuotas);
     this.post({ type: 'ui:maskEmails', enabled: this.titlePreferences.maskEmails });
+    this.post({ type: 'ui:providerOrder', order: this.providerOrder });
     this.publishAccountMessage({ type: 'accounts:busy', busy: this.accountActionBusy });
     this.publishContextTitles();
   }
@@ -451,6 +477,11 @@ function dashboardHtml(source: string, script: string, style: string): string {
   const refreshIcon = '<svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.5v2.8h-2.8"/></svg>';
   const eyeIcon = '<svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4-6.5-4-6.5-4Z"/><circle cx="8" cy="8" r="2"/></svg>';
   const gearIcon = '<svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M12.9 9.7a1.1 1.1 0 0 0 .2 1.2l.04.04a1.3 1.3 0 1 1-1.84 1.84l-.04-.04a1.1 1.1 0 0 0-1.2-.2 1.1 1.1 0 0 0-.66 1v.12a1.3 1.3 0 1 1-2.6 0v-.06a1.1 1.1 0 0 0-.72-1 1.1 1.1 0 0 0-1.2.2l-.04.04a1.3 1.3 0 1 1-1.84-1.84l.04-.04a1.1 1.1 0 0 0 .2-1.2 1.1 1.1 0 0 0-1-.66H2.2a1.3 1.3 0 1 1 0-2.6h.06a1.1 1.1 0 0 0 1-.72 1.1 1.1 0 0 0-.2-1.2l-.04-.04a1.3 1.3 0 1 1 1.84-1.84l.04.04a1.1 1.1 0 0 0 1.2.2h.05a1.1 1.1 0 0 0 .66-1V2.2a1.3 1.3 0 1 1 2.6 0v.06a1.1 1.1 0 0 0 .66 1 1.1 1.1 0 0 0 1.2-.2l.04-.04a1.3 1.3 0 1 1 1.84 1.84l-.04.04a1.1 1.1 0 0 0-.2 1.2v.05a1.1 1.1 0 0 0 1 .66h.12a1.3 1.3 0 1 1 0 2.6h-.06a1.1 1.1 0 0 0-1 .66Z"/></svg>';
+  const reorderBar = (provider: Provider) => `<div class="provider-reorder-bar">
+    <span class="provider-reorder-label">${PROVIDER_CATALOG[provider].name}</span>
+    <button type="button" class="icon-button reorder-move" data-move-provider="${provider}" data-direction="-1" aria-label="Move ${PROVIDER_CATALOG[provider].name} up" title="Move up">↑</button>
+    <button type="button" class="icon-button reorder-move" data-move-provider="${provider}" data-direction="1" aria-label="Move ${PROVIDER_CATALOG[provider].name} down" title="Move down">↓</button>
+  </div>`;
   const quotaHeading = (provider: UsageQuotaSnapshot['provider']) => `<header class="provider-header">
     <h3 id="${provider}-heading">${PROVIDER_CATALOG[provider].name}</h3>
     <button id="refresh-${provider}-quota" type="button" class="icon-button card-refresh"
@@ -508,11 +539,14 @@ function dashboardHtml(source: string, script: string, style: string): string {
       <div id="quota-overview">
         <header><h2>Quota usage</h2><div class="account-toolbar">
           <button id="toggle-percent-mode" class="dashboard-button" type="button" disabled>Show left instead</button>
+          <button id="toggle-reorder-providers" class="dashboard-button" type="button" aria-pressed="false">Reorder</button>
           <button id="open-accounts" class="account-control" type="button" aria-controls="accounts-panel" aria-expanded="false">Accounts</button>
         </div></header>
         <p id="quota-display-feedback" class="muted feedback" role="status"></p>
         <p id="quota-card-refresh-feedback" class="muted feedback" role="status"></p>
-        <section id="codex-quota" class="provider-section" aria-labelledby="codex-heading">
+        <div id="quota-cards" class="quota-cards">
+        <section id="codex-quota" class="provider-section" data-provider-section="codex" aria-labelledby="codex-heading">
+          ${reorderBar('codex')}
           ${quotaHeading('codex')}
           <p id="codex-opt-in" class="muted" hidden>
             ChatGPT reset grants are off. AgentDeck still reads local Codex session logs.
@@ -522,7 +556,8 @@ function dashboardHtml(source: string, script: string, style: string): string {
           <h4 id="codex-profile-heading" hidden>Local profile</h4>
           <div id="quota-reading">Reading local session logs…</div>
         </section>
-        <section id="claude-quota" class="provider-section" aria-labelledby="claude-heading">
+        <section id="claude-quota" class="provider-section" data-provider-section="claude" aria-labelledby="claude-heading">
+          ${reorderBar('claude')}
           ${quotaHeading('claude')}
           <p id="claude-opt-in" class="muted" hidden>
             OAuth usage-limit requests are off. AgentDeck can still read the local Claude Code status line.
@@ -532,18 +567,21 @@ function dashboardHtml(source: string, script: string, style: string): string {
           <h4 id="claude-profile-heading" hidden>Local profile</h4>
           <div id="claude-quota-reading">Reading local status line data…</div>
         </section>
-        <section id="copilot-quota" class="provider-section" aria-labelledby="copilot-heading" hidden>
+        <section id="copilot-quota" class="provider-section" data-provider-section="copilot" aria-labelledby="copilot-heading" hidden>
+          ${reorderBar('copilot')}
           ${quotaHeading('copilot')}
           <div id="copilot-quota-reading"></div>
         </section>
-        <section id="antigravity-quota" class="provider-section" aria-labelledby="antigravity-heading" hidden>
+        <section id="antigravity-quota" class="provider-section" data-provider-section="antigravity" aria-labelledby="antigravity-heading" hidden>
+          ${reorderBar('antigravity')}
           ${quotaHeading('antigravity')}
           <div id="antigravity-saved-quotas" class="saved-quotas"></div>
           <h4 id="antigravity-profile-heading" hidden>Local profile</h4>
           <div id="antigravity-quota-reading"></div>
         </section>
         ${(['cursor', 'kimi'] as const).map(provider => `
-          <section class="provider-section hook-provider-section" aria-labelledby="${provider}-hooks-heading">
+          <section class="provider-section hook-provider-section" data-provider-section="${provider}" aria-labelledby="${provider}-hooks-heading">
+            ${reorderBar(provider)}
             <div class="hook-provider-row">
               <span class="provider-badge" data-provider="${provider}" aria-hidden="true">${PROVIDER_CATALOG[provider].monogram}</span>
               <h3 id="${provider}-hooks-heading">${PROVIDER_CATALOG[provider].name}</h3>
@@ -551,6 +589,7 @@ function dashboardHtml(source: string, script: string, style: string): string {
               <button id="${provider}-hook-setup" class="dashboard-button" type="button" aria-label="Open ${PROVIDER_CATALOG[provider].name} hook setup guide" hidden>Setup</button>
             </div>
           </section>`).join('')}
+        </div>
         <p id="hook-setup-feedback" class="muted feedback" role="status"></p>
       </div>
       <section id="accounts-panel" aria-labelledby="accounts-heading" hidden>

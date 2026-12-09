@@ -53,6 +53,7 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     const display = settings.statusBar;
     status.configure(display);
     dashboard.updatePercentMode(display.percentMode);
+    if (display.providerOrder) dashboard.updateProviderOrder(display.providerOrder);
   };
   configureQuotaDisplay();
   dashboard.trackActivityStatus(updateActivityStatus);

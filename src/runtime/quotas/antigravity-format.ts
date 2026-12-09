@@ -64,8 +64,8 @@ export function normalizeVerifiedAntigravityQuota(payload: unknown, account: Ant
       if (!window.resetsAt) return false;
       const observedReset = Date.parse(evidence.resetsAt);
       const delta = window.usedPercent - (1 - evidence.remaining) * 100;
-      // RetrieveUserQuotaSummary uses forceRefresh while GetUserStatus can lag slightly during an active turn.
-      return Math.abs(Date.parse(window.resetsAt) - observedReset) <= 3000 && delta >= -0.5 && delta <= 5;
+      // RetrieveUserQuotaSummary uses forceRefresh while GetUserStatus can lag behind during an active turn.
+      return Math.abs(Date.parse(window.resetsAt) - observedReset) <= 3000 && delta >= -0.5;
     }));
     if (matched) {
       positiveMatches++;

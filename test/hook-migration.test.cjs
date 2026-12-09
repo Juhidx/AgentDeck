@@ -33,14 +33,16 @@ test('Antigravity cutover isolates scopes, preserves user hooks, and rolls back 
   await Promise.all([fs.writeFile(global, JSON.stringify(source)), fs.writeFile(local, localBytes)]);
   const workspaceArgs = ['--workspace', directory];
   const preview = success(run(env, 'hooks', 'plan', 'antigravity', '--replace-legacy'));
-  assert.deepEqual(preview.legacy.map(({ event, owner }) => [event, owner]), [['PostToolUse', 'Frenemy'], ['Stop', 'Frenemy']]);
+  assert.deepEqual(preview.legacy.map(({ event, owner }) => [event, owner]), [
+    ['PreInvocation', 'Frenemy'], ['PostToolUse', 'Frenemy'], ['Stop', 'Frenemy'],
+  ]);
   assert.deepEqual(await readJson(global), source);
   success(run(env, 'runtime', 'install'));
   assert.match(run(env, 'hooks', 'apply', 'antigravity').stderr, /legacy hooks/);
   const applied = success(run(env, 'hooks', 'apply', 'antigravity', '--replace-legacy'));
   assert.equal(await fs.readFile(local, 'utf8'), localBytes);
   const active = await readJson(global);
-  assert.deepEqual(active.snitch, { PreInvocation: source.snitch.PreInvocation, PostToolUse: grouped(userHook) });
+  assert.deepEqual(active.snitch, { PostToolUse: grouped(userHook) });
   assert.deepEqual(active.other, source.other);
   assert.equal(active.agentdeck.PreInvocation[0].timeout, 5);
   assert.equal(active.agentdeck.PostToolUse[0].matcher, '*');
