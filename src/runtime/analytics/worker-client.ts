@@ -32,7 +32,7 @@ export class AnalyticsWorkerClient {
             try {
               onProgress?.(message.progress);
             } catch (error) {
-              reject(error);
+              reject(error instanceof Error ? error : new RuntimeError('Analytics progress handling failed.'));
             }
           }
         });

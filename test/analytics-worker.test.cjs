@@ -68,6 +68,8 @@ test('worker cancellation and byte-budget exhaustion preserve the prior atomic i
   const previous = { ...target, schemaVersion: 1, updatedAt: '2026-12-09T01:00:00Z', files: {} };
   await index.update(target, async () => previous);
   const request = { root, files: [candidate], previous: {} };
+  await assert.rejects(client.scan(request, undefined, () => { throw new Error('Fixture callback failed.'); }),
+    /Fixture callback failed/);
   const budgeted = await client.scan({ ...request, maxBytes: 4 });
   assert.equal(budgeted.bytesRead, 4);
   assert.equal(budgeted.budgetExhausted, true);
