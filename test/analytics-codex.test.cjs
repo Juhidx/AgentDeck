@@ -294,10 +294,12 @@ test('Codex removes nested fork copies even when the oldest rollout disappears',
 
 test('Codex converts a long rollout to UTC-day buckets without losing counts or pricing inputs', async t => {
   const { path, createCoordinator, reads } = await fixture(t);
-  const lines = Array.from({ length: 721 }, (_, position) => usage(10, (position + 1) * 10,
-    `turn-${position}`, startedAt + position * hour));
-  const context = JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-5.3-codex' } }) + '\n';
-  await writeFile(path, context + lines.join(''));
+  const lines = Array.from({ length: 721 }, (_, position) => {
+    const turnId = `turn-${position}`;
+    const context = JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-5.3-codex', turn_id: turnId } });
+    return `${context}\n${usage(10, (position + 1) * 10, turnId, startedAt + position * hour)}`;
+  });
+  await writeFile(path, lines.join(''));
   const index = await createCoordinator().refresh('codex');
   const entries = Object.entries(index.buckets);
   assert.ok(entries.every(([day]) => /^\d{4}-\d{2}-\d{2}$/.test(day)));
