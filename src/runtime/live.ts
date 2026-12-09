@@ -10,6 +10,8 @@ const staleActiveMs = 30 * 60 * 1000;
 const fileSessionStore = { readStoredSessions, clearSessionDismissal, storeSessionDismissal, publishActivityChange };
 
 export class LiveSessionService {
+  private activeCodexIds = new Set<string>();
+
   constructor(
     private readonly home = agentDeckHome(),
     private readonly supplemental: LiveSessionSource = new SupplementalSessionReader(),
@@ -18,16 +20,19 @@ export class LiveSessionService {
     private readonly clock = Date.now,
   ) {}
 
-  readSupplemental(): Promise<readonly LiveSession[]> {
-    return this.supplemental.read();
+  readSupplemental(activeCodexIds: ReadonlySet<string> = this.activeCodexIds): Promise<readonly LiveSession[]> {
+    return this.supplemental.read(activeCodexIds);
   }
 
   async read(supplementalRows?: readonly LiveSession[]): Promise<LiveSession[]> {
-    const [stored, supplemental] = await Promise.all([
-      this.store.readStoredSessions(this.home), supplementalRows ?? this.readSupplemental(),
-    ]);
+    const stored = await this.store.readStoredSessions(this.home);
     const projected = new Set(stored.events.map(sessionKey));
     const native = sessionRows([...stored.events, ...await this.eventFallback.read(projected)]);
+    const activeCodexIds = new Set(native
+      .filter(row => row.provider === 'codex' && (row.status === 'active' || row.status === 'waiting'))
+      .map(row => row.sessionId));
+    this.activeCodexIds = activeCodexIds;
+    const supplemental = supplementalRows ?? await this.readSupplemental(activeCodexIds);
     const rows = mergeSessionRows(native, supplemental);
     const hidden = new Set<string>();
     const clearing: Promise<void>[] = [];
@@ -170,14 +175,14 @@ function dismissalIdentities(row: LiveSession): Pick<LiveSession, 'provider' | '
 }
 
 export interface LiveSessionSource {
-  read(): Promise<readonly LiveSession[]>;
+  read(activeCodexIds?: ReadonlySet<string>): Promise<readonly LiveSession[]>;
 }
 
 export class SupplementalSessionReader implements LiveSessionSource {
   constructor(private readonly sources: readonly LiveSessionSource[] = supplementalSessionSources()) {}
 
-  async read(): Promise<LiveSession[]> {
-    return (await Promise.all(this.sources.map(source => source.read()))).flat();
+  async read(activeCodexIds?: ReadonlySet<string>): Promise<LiveSession[]> {
+    return (await Promise.all(this.sources.map(source => source.read(activeCodexIds)))).flat();
   }
 }
 
