@@ -448,8 +448,11 @@ test('collapsed cards show tight Context bar and Copilot collapses to an inline 
   assert.equal(collapsed.hidden, false);
   assert.equal(collapsed.querySelector('select'), null);
   assert.equal(collapsed.querySelector('footer'), null);
-  assert.match(collapsed.querySelector('.quota-context-collapsed').textContent, /Context22% used/);
-  assert.equal(collapsed.querySelector('.quota-context-collapsed progress').value, 22);
+  const collapsedContext = collapsed.querySelector('.quota-context-collapsed');
+  assert.match(collapsedContext.textContent, /Context22% · 220K \/ 1M/);
+  assert.equal(collapsedContext.querySelector('.quota-context-bar-text'), null);
+  assert.equal(collapsedContext.lastElementChild.className, 'quota-context-metrics');
+  assert.equal(collapsedContext.querySelector('progress').value, 22);
 
   send({ type: 'quotas:profile', snapshot: {
     provider: 'copilot', status: 'available', observedAt,

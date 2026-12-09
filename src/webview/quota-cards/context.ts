@@ -123,17 +123,11 @@ export class ContextSectionRenderer {
     label.textContent = 'Context';
     group.append(label);
 
-    const usageText = hasPercent
-      ? `${Math.round(usedPercent)}% used`
-      : usedTokens !== undefined
-        ? `${formatCompactTokens(usedTokens)} tokens`
-        : 'Unavailable';
-
     if (hasPercent) {
       const track = document.createElement('div');
-      track.className = 'quota-track quota-context-inline-track';
+      track.className = 'quota-track';
       const progress = document.createElement('progress');
-      progress.className = 'quota-bar quota-context-inline-bar';
+      progress.className = 'quota-bar';
       if (usedPercent >= 90) progress.dataset.level = 'critical';
       else if (usedPercent >= 65) progress.dataset.level = 'warning';
       progress.value = usedPercent;
@@ -142,17 +136,37 @@ export class ContextSectionRenderer {
       if (capacity && usedTokens !== undefined) {
         progress.setAttribute('aria-description', `${formatCompactTokens(usedTokens)} / ${formatCompactTokens(capacity)}`);
       }
-      const overlay = document.createElement('span');
-      overlay.className = 'quota-context-bar-text';
-      overlay.textContent = usageText;
-      track.append(progress, overlay);
+      track.append(progress);
       group.append(track);
-    } else {
-      const usage = document.createElement('strong');
-      usage.className = 'quota-mini-pct';
-      usage.textContent = usageText;
-      group.append(usage);
     }
+
+    const metrics = document.createElement('span');
+    metrics.className = 'quota-context-metrics';
+    if (hasPercent) {
+      const pct = document.createElement('strong');
+      pct.textContent = `${Math.round(usedPercent)}%`;
+      metrics.append(pct);
+      if (usedTokens !== undefined && capacity !== undefined) {
+        const frac = document.createElement('span');
+        frac.className = 'muted';
+        frac.textContent = ` · ${formatCompactTokens(usedTokens)} / ${formatCompactTokens(capacity)}`;
+        metrics.append(frac);
+      } else if (capacity !== undefined) {
+        const cap = document.createElement('span');
+        cap.className = 'muted';
+        cap.textContent = ` · ${formatCompactTokens(capacity)} window`;
+        metrics.append(cap);
+      }
+    } else if (usedTokens !== undefined) {
+      const count = document.createElement('strong');
+      count.textContent = `${formatCompactTokens(usedTokens)} tokens`;
+      metrics.append(count);
+    } else {
+      const unavailable = document.createElement('strong');
+      unavailable.textContent = 'Unavailable';
+      metrics.append(unavailable);
+    }
+    group.append(metrics);
 
     return group;
   }
