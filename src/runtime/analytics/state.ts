@@ -6,6 +6,7 @@ import { object } from '../../shared/validation';
 import { errorCode, json, quarantineCorruptFile, readBoundedFile, RuntimeError, writeAtomically } from '../files';
 import { withFileLock } from '../locks';
 import { agentDeckHome } from '../paths';
+import { PricingOverrides } from './pricing-rates';
 
 const preferenceLimit = 128 * 1024;
 const currencies = ['USD', 'EUR', 'GBP', 'JPY', 'CAD', 'AUD', 'CHF', 'CNY', 'INR'] as const;
@@ -98,6 +99,7 @@ export class AnalyticsStateStore {
       const path = join(this.directory, 'preferences.json');
       const current = await this.readPreferences(path);
       const next = normalizePreferences({ ...current, ...patch, advice: { ...current.advice, ...patch.advice } });
+      if (patch.customModelPricingJson !== undefined) new PricingOverrides(next.customModelPricingJson);
       const content = json(next);
       if (Buffer.byteLength(content) > preferenceLimit) throw new RuntimeError('Analytics preferences exceed the supported size.');
       await writeAtomically(path, content);
