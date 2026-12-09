@@ -17,12 +17,15 @@ export class AnalyticsWorkerClient {
     try {
       return await new Promise<AnalyticsScanResult>((resolve, reject) => {
         let settled = false;
-        const rejectScan = (error: unknown) => {
+        const rejectScan = (error: Error) => {
           if (settled) return;
           settled = true;
           reject(error);
         };
-        const fail = (message: string) => rejectScan(signal?.aborted ? signal.reason : new RuntimeError(message));
+        const fail = (message: string) => {
+          const reason: unknown = signal?.aborted ? signal.reason : undefined;
+          rejectScan(reason instanceof Error ? reason : new RuntimeError(message));
+        };
         worker.once('error', () => fail('The analytics indexing worker failed.'));
         worker.once('exit', () => fail('The analytics indexing worker exited without a result.'));
         worker.on('message', (message: AnalyticsWorkerMessage) => {
