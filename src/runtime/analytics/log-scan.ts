@@ -3,7 +3,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { IndexingProgress } from '../../shared/analytics';
 import { errorCode, FileReplacedError, openRegularFile, RuntimeError } from '../files';
-import { CodexUsageDecoder, type CodexUsageRecord } from './codex-usage';
+import { CodexUsageDecoder, type CodexAnalyticsRecord } from './codex-usage';
 import { RolloutFingerprint } from './rollout-fingerprint';
 import type { AnalyticsScanFile, AnalyticsScanRequest, AnalyticsScanResult, AnalyticsScannedFile, ScanCursor } from './worker-contract';
 
@@ -12,7 +12,7 @@ const chunkBytes = 64 * 1024;
 const defaultBudget = 32 * 1024 * 1024;
 const maxBudget = 256 * 1024 * 1024;
 const maxFiles = 16_384;
-const maxUsageRecords = 16_384;
+const maxDecodedRecords = 16_384;
 const maxDecodedLineBytes = 1024 * 1024;
 const handlePattern = /^[a-f0-9]{64}$/;
 
@@ -88,7 +88,7 @@ class BoundedUsageLine {
     return this.discarding;
   }
 
-  accept(segment: Buffer, complete: boolean): CodexUsageRecord | undefined {
+  accept(segment: Buffer, complete: boolean): CodexAnalyticsRecord | undefined {
     this.discarding ||= this.length + segment.length > maxDecodedLineBytes;
     if (this.discarding) {
       if (complete) {
@@ -118,7 +118,7 @@ class BoundedUsageLine {
 
 interface ScanLimits {
   bytes: number;
-  usageRecords: number;
+  records: number;
 }
 
 async function scanFile(source: ManifestFile, request: AnalyticsScanRequest, limits: ScanLimits,
@@ -128,12 +128,12 @@ async function scanFile(source: ManifestFile, request: AnalyticsScanRequest, lim
   const reset = !!previous && !resume;
   const discardingLine = !!resume?.discardingLine;
   const decoder = request.codex && new CodexUsageDecoder(resume ? request.codex.previous[source.handle] : undefined,
-    request.codex.proofTargets?.[source.handle]);
-  const usage: CodexUsageRecord[] = [];
+    request.codex.proofTargets?.[source.handle], request.codex.sessionNamespace);
+  const records: CodexAnalyticsRecord[] = [];
   const decoded = () => {
     if (!decoder) return;
     const proofs = decoder.proofs();
-    return { codex: { state: decoder.state(), usage, ...(proofs && { proofs }) } };
+    return { codex: { state: decoder.state(), records, ...(proofs && { proofs }) } };
   };
   const fingerprint = hashing ? new RolloutFingerprint(content) : undefined;
   const contentCheckpoint = () => fingerprint?.checkpoint(source.info.size) ?? content;
@@ -155,7 +155,7 @@ async function scanFile(source: ManifestFile, request: AnalyticsScanRequest, lim
       let position = readStart;
       let checkpoint = usageStart;
       let completeLines = 0;
-      const needsRecords = () => usage.length < limits.usageRecords && !decoder?.proofsComplete;
+      const needsRecords = () => records.length < limits.records && !decoder?.proofsComplete;
       while (position < end && needsRecords()) {
         signal.throwIfAborted();
         const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, end - position), position);
@@ -168,7 +168,7 @@ async function scanFile(source: ManifestFile, request: AnalyticsScanRequest, lim
           checkpoint = position + newline + 1;
           completeLines++;
           const record = line?.accept(chunk.subarray(lineStart, newline), true);
-          if (record) usage.push(record);
+          if (record) records.push(record);
           lineStart = newline + 1;
           if (!needsRecords()) break;
           newline = chunk.indexOf(10, lineStart);
@@ -226,7 +226,7 @@ export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: A
   let bytesRead = 0;
   let lastReport = -Infinity;
   let budgetExhausted = false;
-  let remainingUsage = maxUsageRecords;
+  let remainingRecords = maxDecodedRecords;
   const progress = (state: IndexingProgress['state']) => {
     const now = performance.now();
     if (state === 'indexing' && now - lastReport < 250) return;
@@ -240,18 +240,18 @@ export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: A
     const previous = request.previous[source.handle];
     const { readStart: start } = scanOffsets(source.info, previous, !!request.codex?.verifyCopies);
     if (source.info.size - start > available) budgetExhausted = true;
-    if ((available === 0 || remainingUsage === 0) && source.info.size !== start) {
+    if ((available === 0 || remainingRecords === 0) && source.info.size !== start) {
       budgetExhausted = true;
       continue;
     }
-    const scanned = await scanFile(source, request, { bytes: available, usageRecords: remainingUsage }, signal, bytes => {
+    const scanned = await scanFile(source, request, { bytes: available, records: remainingRecords }, signal, bytes => {
       bytesRead += bytes;
       progress('indexing');
     });
     if (scanned) {
       files[source.handle] = scanned;
-      remainingUsage -= scanned.codex?.usage.length ?? 0;
-      if (scanned.cursor.byteOffset < source.info.size && remainingUsage === 0) budgetExhausted = true;
+      remainingRecords -= scanned.codex?.records.length ?? 0;
+      if (scanned.cursor.byteOffset < source.info.size && remainingRecords === 0) budgetExhausted = true;
     }
     filesCompleted++;
     progress('indexing');

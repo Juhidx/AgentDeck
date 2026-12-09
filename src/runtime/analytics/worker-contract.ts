@@ -1,5 +1,5 @@
 import type { CodexAnalyticsResume, IndexingProgress } from '../../shared/analytics';
-import type { CodexUsageRecord } from './codex-usage';
+import type { CodexAnalyticsRecord } from './codex-usage';
 import type { AnalyticsFileCheckpoint } from './index-schema';
 
 export interface AnalyticsScanFile {
@@ -15,6 +15,7 @@ export interface AnalyticsScanRequest {
   previous: Readonly<Record<string, ScanCursor>>;
   codex?: {
     previous: Readonly<Record<string, CodexAnalyticsResume>>;
+    sessionNamespace?: string;
     verifyCopies?: true;
     proofTargets?: Readonly<Record<string, readonly number[]>>;
   };
@@ -25,7 +26,7 @@ export interface AnalyticsScannedFile {
   cursor: ScanCursor;
   completeLines: number;
   reset: boolean;
-  codex?: { state: CodexAnalyticsResume; usage: readonly CodexUsageRecord[]; proofs?: Record<string, string> };
+  codex?: { state: CodexAnalyticsResume; records: readonly CodexAnalyticsRecord[]; proofs?: Record<string, string> };
 }
 
 export interface AnalyticsScanResult {

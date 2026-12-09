@@ -69,6 +69,15 @@ test('Codex analytics publish resumable checkpoints and reuse them across collec
   assert.equal(reads.at(-1), 0);
   assert.equal(await readFile(indexPath, 'utf8'), initial);
 
+  const legacy = JSON.parse(initial);
+  for (const file of Object.values(legacy.files)) delete file.codex.structure;
+  await writeFile(indexPath, JSON.stringify(legacy));
+  const migrated = await createCoordinator().refresh('codex');
+  assert.deepEqual(migrated.buckets, first.buckets);
+  assert.equal(reads.at(-1), Buffer.byteLength(`${model}\n${usage(12, 12)}`));
+  assert.deepEqual(await createCoordinator().refresh('codex'), migrated);
+  assert.equal(reads.at(-1), 0);
+
   const delta = usage(12, 12) + usage(7, 19);
   await appendFile(path, delta);
   const appended = await createCoordinator().refresh('codex');
@@ -91,6 +100,62 @@ test('Codex analytics publish resumable checkpoints and reuse them across collec
 function session(id, at, metadata = {}, ordinal = 0) {
   return JSON.stringify({ type: 'session_meta', ordinal, timestamp: new Date(at).toISOString(), payload: { id, ...metadata } }) + '\n';
 }
+
+test('Codex projects native roles and counts structural activity once across forks and appends', async t => {
+  const { directory, path, createCoordinator, reads } = await fixture(t);
+  const child = join(dirname(path), 'rollout-private-branch.jsonl');
+  const reviewer = join(dirname(path), 'rollout-private-reviewer.jsonl');
+  const row = (type, payload, at) => JSON.stringify({ type, timestamp: new Date(at).toISOString(), payload }) + '\n';
+  const tool = (id, name, at, type = 'function_call') => row('response_item', {
+    type, call_id: id, name, arguments: 'private-tool-arguments',
+  }, at);
+  const copy = tool('private-patch-id', 'apply_patch', startedAt, 'custom_tool_call') +
+    tool('private-tool-id', 'private-tool-name', startedAt + 1);
+  const prefix = copy + tool('private-tool-id', 'private-tool-name', startedAt + 1) +
+    row('response_item', { type: 'function_call_output', call_id: 'private-tool-id', output: 'private-tool-output' }, startedAt + 2) +
+    usage(10, 10, 'root-turn', startedAt + 3);
+  const compact = at => row('compacted', { message: 'private-compaction-text' }, at) +
+    row('event_msg', { type: 'context_compacted' }, at);
+  const rootHeader = session('private-root', startedAt - 1000, { source: 'vscode' });
+  const childAt = startedAt + 2000;
+  const reviewerAt = startedAt + 3000;
+  await writeFile(path, rootHeader + prefix + compact(startedAt + 1000));
+  await writeFile(child, session('private-child', childAt, { thread_source: 'subagent', parent_thread_id: 'private-root' }) +
+    session('private-root', startedAt - 1000, { source: 'vscode' }, 1) + prefix +
+    tool('child-tool', 'exec_command', childAt) + tool('child-patch', 'apply_patch', childAt + 1) +
+    usage(5, 5, 'child-turn', childAt + 2));
+  await writeFile(reviewer, session('private-reviewer', reviewerAt, {
+    thread_source: 'guardian_review', parent_thread_id: 'private-child', forked_from_id: 'private-root',
+  }) + prefix + compact(reviewerAt));
+
+  const key = '2026-12-09T08';
+  const indexed = await createCoordinator().refresh('codex');
+  const [approval, subagent, root] = indexed.sessionRows;
+  assert.deepEqual(indexed.sessionRows.map(entry => entry.role), ['approval-reviewer', 'subagent', 'root']);
+  assert.equal(approval.parentSessionKey, subagent.sessionKey);
+  assert.equal(subagent.parentSessionKey, root.sessionKey);
+  assert.deepEqual([root.usage.toolCalls, root.usage.patchCalls, root.usage.postPatchToolCalls, root.usage.compactions], [2, 1, 1, 1]);
+  assert.equal(subagent.usage.postPatchToolCalls, undefined);
+  assert.equal(approval.usage.totalTokens, 0);
+  assert.equal(approval.usage.compactions, 1);
+  assert.deepEqual([indexed.buckets[key].totalTokens, indexed.buckets[key].sessions], [19, 3]);
+  const structural = bucket => [bucket.toolCalls, bucket.patchCalls, bucket.postPatchToolCalls, bucket.compactions];
+  assert.deepEqual(structural(indexed.buckets[key]), [4, 2, 1, 2]);
+
+  const afterPatch = tool('child-later', 'exec_command', childAt + 200);
+  await appendFile(child, afterPatch + afterPatch + row('event_msg', { type: 'task_complete' }, childAt + 201) +
+    tool('child-new-turn', 'exec_command', childAt + 202));
+  const appended = await createCoordinator().refresh('codex');
+  assert.deepEqual(structural(appended.buckets[key]), [6, 2, 2, 2]);
+  assert.equal(appended.sessionRows.find(entry => entry.role === 'subagent').usage.postPatchToolCalls, 1);
+  assert.deepEqual(await createCoordinator().refresh('codex'), appended);
+  assert.equal(reads.at(-1), 0);
+
+  const [indexFile] = (await readdir(directory)).filter(entry => entry.endsWith('.index.json'));
+  const privateValues = /private-(?:root|child|reviewer|tool|patch|compaction)/;
+  assert.doesNotMatch(await readFile(join(directory, indexFile), 'utf8'), privateValues);
+  assert.doesNotMatch(JSON.stringify(appended), privateValues);
+});
 
 test('Codex removes a verified fork prefix and restores its usage when the parent goes missing', async t => {
   const { directory, path, createCoordinator, reads } = await fixture(t);

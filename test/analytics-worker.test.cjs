@@ -65,7 +65,7 @@ test('Codex worker projects per-request usage and resumes replay detection acros
     count({ total_tokens: 999_999 }, total) + firstUsage + firstUsage);
   const request = { root, files: [candidate], previous: {}, codex: { previous: {} } };
   const first = (await client.scan(request)).files[handle];
-  assert.deepEqual(first.codex.usage, [{ observedAt: '2026-12-09T08:15:00.000Z', model: 'gpt-5.3-codex', effort: 'high',
+  assert.deepEqual(first.codex.records, [{ kind: 'usage', observedAt: '2026-12-09T08:15:00.000Z', model: 'gpt-5.3-codex', effort: 'high',
     inputTokens: 90, freshInputTokens: 70, cacheReadTokens: 20, outputTokens: 12, reasoningTokens: 12, startsTurn: true }]);
   assert.doesNotMatch(JSON.stringify(first), /private-turn|private transcript|888888|999999/);
 
@@ -73,16 +73,16 @@ test('Codex worker projects per-request usage and resumes replay detection acros
   await appendFile(path, firstUsage + newer.slice(0, -1));
   const resumed = file => ({ ...request, previous: { [handle]: file.cursor }, codex: { previous: { [handle]: file.codex.state } } });
   const second = (await client.scan(resumed(first))).files[handle];
-  assert.deepEqual(second.codex.usage, []);
+  assert.deepEqual(second.codex.records, []);
   await appendFile(path, '\n');
   const third = (await client.scan(resumed(second))).files[handle];
-  assert.equal(third.codex.usage.length, 1);
-  assert.equal(third.codex.usage[0].model, undefined);
-  assert.equal(third.codex.usage[0].cacheReadTokens, 90);
-  assert.equal(third.codex.usage[0].freshInputTokens, 0);
+  assert.equal(third.codex.records.length, 1);
+  assert.equal(third.codex.records[0].model, undefined);
+  assert.equal(third.codex.records[0].cacheReadTokens, 90);
+  assert.equal(third.codex.records[0].freshInputTokens, 0);
   const warm = await client.scan(resumed(third));
   assert.equal(warm.bytesRead, 0);
-  assert.deepEqual(warm.files[handle].codex.usage, []);
+  assert.deepEqual(warm.files[handle].codex.records, []);
 });
 
 test('Codex worker drains an oversized JSONL record across byte budgets and reads the next record', async t => {
@@ -103,7 +103,7 @@ test('Codex worker drains an oversized JSONL record across byte budgets and read
   const second = await client.scan({ ...request, previous: { [handle]: file.cursor } });
   assert.equal(second.budgetExhausted, false);
   assert.equal(second.files[handle].cursor.discardingLine, undefined);
-  assert.equal(second.files[handle].codex.usage[0].inputTokens, 20);
+  assert.equal(second.files[handle].codex.records[0].inputTokens, 20);
   const uninterrupted = await client.scan({ ...request, maxBytes: 2 * budget });
   assert.match(second.files[handle].cursor.content.digest, /^[a-f0-9]{64}$/);
   assert.deepEqual(second.files[handle].cursor.content, uninterrupted.files[handle].cursor.content);

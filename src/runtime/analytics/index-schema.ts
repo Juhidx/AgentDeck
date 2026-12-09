@@ -1,5 +1,6 @@
 import type { AnalyticsUtcHourIndexV1, IndexedAnalyticsProvider, UtcBucketAggregate } from '../../shared/analytics';
 import { isoTimestamp, object } from '../../shared/validation';
+import { optionalUsageCounts } from './buckets';
 import { modelId } from './pricing-rates';
 import { fingerprintBlockBytes } from './rollout-fingerprint';
 
@@ -16,7 +17,7 @@ const codexFingerprint = /^[a-f0-9]{32}$/;
 const day = /^\d{4}-\d{2}-\d{2}$/;
 const hour = /^\d{4}-\d{2}-\d{2}T\d{2}$/;
 const quantities = ['turns', 'sessions', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'pricedTokens', 'totalTokens'] as const;
-const optionalQuantities = ['cacheWrite5mTokens', 'cacheWrite1hTokens', 'reasoningTokens'] as const;
+const sessionRoles = new Set(['root', 'subagent', 'approval-reviewer', 'unknown']);
 
 export function isIndexProvider(value: unknown): value is IndexedAnalyticsProvider {
   return typeof value === 'string' && providers.some(provider => provider === value);
@@ -62,8 +63,8 @@ function projectUsage(value: unknown): boolean {
 
 function bucket(value: unknown): value is UtcBucketAggregate {
   const row = object(value);
-  return !!row && onlyKeys(row, [...quantities, ...optionalQuantities, 'costUsd', 'byModel', 'byProjectHandle']) &&
-    quantities.every(key => count(row[key])) && optionalQuantities.every(key => row[key] === undefined || count(row[key])) &&
+  return !!row && onlyKeys(row, [...quantities, ...optionalUsageCounts, 'costUsd', 'byModel', 'byProjectHandle']) &&
+    quantities.every(key => count(row[key])) && optionalUsageCounts.every(key => row[key] === undefined || count(row[key])) &&
     amount(row.costUsd) && rows(row.byModel, modelId, modelUsage) &&
     (row.byProjectHandle === undefined || rows(row.byProjectHandle, key => digest.test(key), projectUsage));
 }
@@ -114,17 +115,27 @@ function fingerprint(value: unknown): boolean {
 
 function codexResume(value: unknown): boolean {
   const resume = object(value);
-  if (!resume || !onlyKeys(resume, ['context', 'recentReplayKeys', 'countedTurn', 'lineage'])) return false;
+  if (!resume || !onlyKeys(resume, ['context', 'recentReplayKeys', 'countedTurn', 'lineage', 'structure'])) return false;
   const keys = resume.recentReplayKeys;
   if (keys !== undefined && (!Array.isArray(keys) || keys.length > 32 || !keys.every(fingerprint))) return false;
   if (resume.countedTurn !== undefined && !fingerprint(resume.countedTurn)) return false;
   if (resume.lineage !== undefined && !lineage(resume.lineage)) return false;
+  if (resume.structure !== undefined && !structure(resume.structure)) return false;
   if (resume.context === undefined) return true;
   const context = object(resume.context);
   return !!context && onlyKeys(context, ['model', 'effort', 'turnId']) &&
     (context.model === undefined || (typeof context.model === 'string' && modelId(context.model))) &&
     (context.effort === undefined || (typeof context.effort === 'string' && /^[a-z\d_-]{1,32}$/i.test(context.effort))) &&
     (context.turnId === undefined || fingerprint(context.turnId));
+}
+
+function structure(value: unknown): boolean {
+  const row = object(value);
+  if (!row || !onlyKeys(row, ['patchSeen', 'recentCallKeys', 'lastActiveAt'])) return false;
+  const keys = row.recentCallKeys;
+  return (row.patchSeen === undefined || row.patchSeen === true) &&
+    (keys === undefined || (Array.isArray(keys) && keys.length <= 32 && keys.every(fingerprint))) &&
+    (row.lastActiveAt === undefined || isoTimestamp(row.lastActiveAt) === row.lastActiveAt);
 }
 
 function historyProof(value: unknown): boolean {
@@ -134,9 +145,11 @@ function historyProof(value: unknown): boolean {
 
 function lineage(value: unknown): boolean {
   const row = object(value);
-  if (!row || !onlyKeys(row, ['inspected', 'session', 'startedAt', 'history', 'fork']) ||
+  if (!row || !onlyKeys(row, ['inspected', 'session', 'startedAt', 'history', 'fork', 'role', 'parent']) ||
     (row.inspected !== undefined && row.inspected !== true) ||
     (row.session !== undefined && !fingerprint(row.session)) ||
+    (row.role !== undefined && (typeof row.role !== 'string' || !sessionRoles.has(row.role))) ||
+    (row.parent !== undefined && !fingerprint(row.parent)) ||
     (row.startedAt !== undefined && isoTimestamp(row.startedAt) !== row.startedAt) ||
     (row.history !== undefined && !historyProof(row.history))) return false;
   if (row.fork === undefined) return true;

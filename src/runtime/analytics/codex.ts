@@ -1,12 +1,13 @@
 import { realpath } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import type { AnalyticsUtcHourIndexV1, CodexAnalyticsResume, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics';
+import type { AnalyticsUtcHourIndexV1, CodexAnalyticsResume, ProviderAnalyticsSnapshot,
+  SessionAnalyticsRow, UtcBucketAggregate } from '../../shared/analytics';
 import { errorCode } from '../files';
 import { codexHome } from '../paths';
 import { listArchivedCodexRollouts, listCodexRollouts } from '../sources/codex-source';
 import { addModelUsage, emptyUsageBucket, mergeUsageBucket } from './buckets';
 import { collectCodexLineageProofs, verifiedForks } from './codex-lineage';
-import type { CodexUsageRecord } from './codex-usage';
+import type { CodexAnalyticsRecord } from './codex-usage';
 import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh } from './collector';
 import type { AnalyticsFileCheckpoint } from './index-schema';
 import { AnalyticsIndexStore } from './index-store';
@@ -73,8 +74,8 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       const checkpoint = current?.files[handle];
       if (!checkpoint) continue;
       checkpoints[handle] = checkpoint;
-      // Older V1 checkpoints lack the ordered prefix proof and need one backfill.
-      if (!checkpoint.codex?.lineage) continue;
+      // Older V1 checkpoints lack structural events in their prefix proofs.
+      if (!checkpoint.codex?.structure) continue;
       const { dev, ino, size, mtimeMs, byteOffset, discardingLine, content } = checkpoint;
       previous[handle] = { dev, ino, size, mtimeMs, byteOffset, ...(discardingLine && { discardingLine }), ...(content && { content }) };
       decoderState[handle] = checkpoint.codex;
@@ -83,7 +84,7 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
     let changed = Object.keys(checkpoints).length !== Object.keys(current?.files ?? {}).length;
     if (files.length > 0) {
       const result = await this.worker.scan({ root: root.directory, files, previous,
-        codex: { previous: decoderState, ...(archivedHandles.size > 0 && { verifyCopies: true }) } },
+        codex: { previous: decoderState, sessionNamespace: root.homeHash, ...(archivedHandles.size > 0 && { verifyCopies: true }) } },
         signal, progress => refresh.reportProgress(progress));
       for (const [handle, scanned] of Object.entries(result.files)) {
         if (!scanned.codex || (!scanned.reset && sameCursor(previous[handle], scanned.cursor))) continue;
@@ -99,6 +100,7 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
 
   protected project(indices: readonly AnalyticsUtcHourIndexV1[]): ProviderAnalyticsSnapshot {
     const buckets: Record<string, UtcBucketAggregate> = {};
+    const sessions = new Map<string, SessionAnalyticsRow>();
     let updatedAt: string | undefined;
     for (const index of indices) {
       if (!updatedAt || index.updatedAt > updatedAt) updatedAt = index.updatedAt;
@@ -106,13 +108,31 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       for (const file of distinctRollouts(Object.values(index.files))) {
         addBuckets(buckets, file.buckets);
         if (file.inheritedUsage && !verified.has(file)) addBuckets(buckets, file.inheritedUsage);
+        addSession(sessions, file);
       }
     }
     return {
       provider: 'codex', buckets, ...(updatedAt && { updatedAt }),
+      sessionRows: [...sessions.values()].sort((left, right) => right.lastActiveAt.localeCompare(left.lastActiveAt) ||
+        left.sessionKey.localeCompare(right.sessionKey)),
       capabilities: { tokens: true, costs: false, sessions: true, projects: false, content: false, branches: false, quotaHistory: false },
     };
   }
+}
+
+function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsFileCheckpoint): void {
+  const lineage = file.codex?.lineage;
+  const lastActiveAt = file.codex?.structure?.lastActiveAt;
+  if (!lineage?.session || !lineage.startedAt || !lastActiveAt) return;
+  const { session: sessionKey, role = 'unknown', startedAt, parent: parentSessionKey } = lineage;
+  const row = sessions.get(sessionKey) ?? { sessionKey, role, startedAt, lastActiveAt, usage: emptyUsageBucket(),
+    ...(parentSessionKey && { parentSessionKey }) };
+  if (row.role !== role) row.role = 'unknown';
+  if (row.parentSessionKey !== parentSessionKey) delete row.parentSessionKey;
+  if (row.startedAt > startedAt) row.startedAt = startedAt;
+  if (row.lastActiveAt < lastActiveAt) row.lastActiveAt = lastActiveAt;
+  for (const bucket of Object.values(file.buckets)) mergeUsageBucket(row.usage, bucket);
+  sessions.set(sessionKey, row);
 }
 
 function addBuckets(target: Record<string, UtcBucketAggregate>, source: Record<string, UtcBucketAggregate>): void {
@@ -143,16 +163,16 @@ function sameCursor(previous: ScanCursor | undefined, current: ScanCursor): bool
 
 function updateCheckpoint(previous: AnalyticsFileCheckpoint | undefined, scanned: AnalyticsScannedFile,
   archived: boolean): AnalyticsFileCheckpoint {
-  const baseline = !scanned.reset && previous?.codex?.lineage ? previous : undefined;
+  const baseline = !scanned.reset && previous?.codex?.structure ? previous : undefined;
   let granularity = baseline?.bucketGranularity ?? 'utc-hour';
   let buckets: Record<string, UtcBucketAggregate> = baseline ? structuredClone(baseline.buckets) : {};
   let inheritedUsage: Record<string, UtcBucketAggregate> = structuredClone(baseline?.inheritedUsage ?? {});
   let firstUsage = Object.keys(buckets).length === 0;
-  for (const usage of scanned.codex?.usage ?? []) {
-    const key = usage.observedAt.slice(0, granularity === 'utc-hour' ? 13 : 10);
-    const target = usage.inherited ? inheritedUsage : buckets;
-    addUsage(target[key] ??= emptyUsageBucket(), usage);
-    if (!usage.inherited && firstUsage) {
+  for (const event of scanned.codex?.records ?? []) {
+    const key = event.observedAt.slice(0, granularity === 'utc-hour' ? 13 : 10);
+    const target = event.inherited ? inheritedUsage : buckets;
+    addRecord(target[key] ??= emptyUsageBucket(), event);
+    if (!event.inherited && firstUsage) {
       target[key].sessions++;
       firstUsage = false;
     }
@@ -166,7 +186,17 @@ function updateCheckpoint(previous: AnalyticsFileCheckpoint | undefined, scanned
     ...(Object.keys(inheritedUsage).length > 0 && { inheritedUsage }), ...(baseline?.codexProofs && { codexProofs: baseline.codexProofs }) };
 }
 
-function addUsage(bucket: UtcBucketAggregate, usage: CodexUsageRecord): void {
+function addRecord(bucket: UtcBucketAggregate, usage: CodexAnalyticsRecord): void {
+  if (usage.kind !== 'usage') {
+    if (usage.kind === 'compaction') {
+      bucket.compactions = (bucket.compactions ?? 0) + 1;
+      return;
+    }
+    bucket.toolCalls = (bucket.toolCalls ?? 0) + 1;
+    if (usage.kind === 'patch') bucket.patchCalls = (bucket.patchCalls ?? 0) + 1;
+    if (usage.afterPatch) bucket.postPatchToolCalls = (bucket.postPatchToolCalls ?? 0) + 1;
+    return;
+  }
   const tokens = usage.inputTokens + usage.outputTokens;
   const turns = usage.startsTurn ? 1 : 0;
   bucket.turns += turns;

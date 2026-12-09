@@ -1,7 +1,8 @@
 import type { UtcBucketAggregate } from '../../shared/analytics';
 
 const counts = ['turns', 'sessions', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'pricedTokens', 'totalTokens'] as const;
-const optionalCounts = ['cacheWrite5mTokens', 'cacheWrite1hTokens', 'reasoningTokens'] as const;
+export const optionalUsageCounts = ['cacheWrite5mTokens', 'cacheWrite1hTokens', 'reasoningTokens',
+  'toolCalls', 'patchCalls', 'postPatchToolCalls', 'compactions'] as const;
 
 export function emptyUsageBucket(): UtcBucketAggregate {
   return {
@@ -12,7 +13,7 @@ export function emptyUsageBucket(): UtcBucketAggregate {
 
 export function mergeUsageBucket(target: UtcBucketAggregate, source: UtcBucketAggregate): void {
   for (const key of counts) target[key] += source[key];
-  for (const key of optionalCounts) {
+  for (const key of optionalUsageCounts) {
     const count = source[key];
     if (count !== undefined) target[key] = (target[key] ?? 0) + count;
   }

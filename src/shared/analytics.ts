@@ -13,6 +13,10 @@ export interface UtcBucketAggregate {
   cacheWrite5mTokens?: number;        // Claude 5-minute TTL cache writes
   cacheWrite1hTokens?: number;        // Claude 1-hour TTL cache writes
   reasoningTokens?: number;           // Codex reasoning subset of outputTokens
+  toolCalls?: number;
+  patchCalls?: number;
+  postPatchToolCalls?: number;
+  compactions?: number;
   pricedTokens: number;
   totalTokens: number;
   costUsd: number;                    // USD storage invariant; display currencies multiply at render time
@@ -54,6 +58,15 @@ export interface CodexAnalyticsResume {
   recentReplayKeys?: readonly string[];
   countedTurn?: string;
   lineage?: CodexRolloutLineage;
+  structure?: CodexStructureResume;
+}
+
+export type AnalyticsSessionRole = 'root' | 'subagent' | 'approval-reviewer' | 'unknown';
+
+export interface CodexStructureResume {
+  patchSeen?: true;
+  recentCallKeys?: readonly string[];
+  lastActiveAt?: string;
 }
 
 export interface CodexHistoryProof {
@@ -65,6 +78,8 @@ export interface CodexRolloutLineage {
   inspected?: true;
   session?: string;
   startedAt?: string;
+  role?: AnalyticsSessionRole;
+  parent?: string;
   history?: CodexHistoryProof;
   fork?: { parent: string; inherited?: CodexHistoryProof; closed?: true };
 }
@@ -148,6 +163,16 @@ export interface ProviderAnalyticsSnapshot {
   // Degraded providers can supply activity counts without creating token or cost buckets.
   activity?: { sessions: number; turns: number };
   buckets?: Readonly<Record<string, UtcBucketAggregate>>;
+  sessionRows?: readonly SessionAnalyticsRow[];
+}
+
+export interface SessionAnalyticsRow {
+  sessionKey: string;
+  role: AnalyticsSessionRole;
+  parentSessionKey?: string;
+  startedAt: string;
+  lastActiveAt: string;
+  usage: UtcBucketAggregate;
 }
 
 export interface CompareAnalyticsSnapshot {
