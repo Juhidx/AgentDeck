@@ -6,7 +6,8 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { readAlerts, toggleAlertSnooze, updateAlertSettings } = require('../dist/runtime/alerts/store');
 const { claimAlert, routeAgentEvent, routeRelayJob } = require('../dist/runtime/alerts/router');
-const { queueDesktopAlert } = require('../dist/runtime/alerts/desktop');
+const { deliverDesktopAlert, queueDesktopAlert } = require('../dist/runtime/alerts/desktop');
+const { LinuxDesktopSender, MacDesktopSender, WindowsDesktopSender } = require('../dist/runtime/alerts/desktop-senders');
 const { EditorFocusLease, hasFocusedEditor } = require('../dist/runtime/focus');
 const { recentEvents, storeEvent } = require('../dist/runtime/event-store');
 const { eventually, preloadLauncher } = require('./helpers/fixture.cjs');
@@ -114,6 +115,71 @@ test('desktop queue records failed delivery when the launcher or its Node execut
     await queueDesktopAlert(alert.id, home);
     assert.equal((await readAlerts(home)).history.find(entry => entry.id === alert.id).delivery, 'failed');
   }
+});
+
+test('Windows desktop sender requires an absolute system root and escapes content in both sound modes', async () => {
+  const calls = [];
+  const run = async (executable, args) => calls.push({ executable, args });
+  assert.equal(await new WindowsDesktopSender(run, {}).send('Title', 'Body', true), false);
+  assert.equal(await new WindowsDesktopSender(run, { SystemRoot: 'relative' }).send('Title', 'Body', true), false);
+  assert.equal(calls.length, 0);
+
+  const sender = new WindowsDesktopSender(run, { SystemRoot: 'C:\\Fixture Windows' });
+  for (const sound of [true, false]) {
+    assert.equal(await sender.send('Quota & alert', '<limit>\x00', sound), true);
+    const { executable, args } = calls.at(-1);
+    assert.equal(executable, 'C:\\Fixture Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+    assert.deepEqual(args.slice(0, -1), ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand']);
+    const script = Buffer.from(args.at(-1), 'base64').toString('utf16le');
+    const payload = script.match(/FromBase64String\('([^']+)'\)/)[1];
+    const xml = Buffer.from(payload, 'base64').toString('utf8');
+    assert.match(xml, /<text>Quota &amp; alert<\/text><text>&lt;limit&gt;<\/text>/);
+    assert.equal(xml.includes('<audio silent="true"/>'), !sound);
+  }
+});
+
+test('macOS desktop sender passes notification content as arguments in both sound modes', async () => {
+  const calls = [];
+  const sender = new MacDesktopSender(async (executable, args) => calls.push({ executable, args }));
+  const title = 'Quota "reset"';
+  const body = 'Ready\nfor work';
+  await sender.send(title, body, true);
+  await sender.send(title, body, false);
+  for (const { executable, args } of calls) {
+    assert.equal(executable, '/usr/bin/osascript');
+    assert.equal(args[0], '-e');
+    assert.match(args[1], /display notification \(item 2 of argv\) with title \(item 1 of argv\)/);
+    assert.deepEqual(args.slice(2), [title, body]);
+  }
+  assert.match(calls[0].args[1], /sound name "Glass"/);
+  assert.doesNotMatch(calls[1].args[1], /sound name/);
+});
+
+test('Linux desktop sender falls back only for a missing PATH executable and records a failed delivery', async t => {
+  const calls = [];
+  const sender = new LinuxDesktopSender(async (executable, args) => {
+    calls.push({ executable, args });
+    if (executable === 'notify-send') throw Object.assign(new Error('missing command'), { code: 'ENOENT' });
+  });
+  assert.equal(await sender.send('Quota', 'Reset', false), true);
+  assert.deepEqual(calls.map(call => call.executable), ['notify-send', '/usr/bin/notify-send']);
+  const args = ['--app-name=AgentDeck', '--hint', 'bool:suppress-sound:true', 'Quota', 'Reset'];
+  assert.deepEqual(calls.map(call => call.args), [args, args]);
+
+  const { home } = await tempHome(t);
+  await updateAlertSettings({ desktopEnabled: true, sound: true }, home);
+  const alert = await routeRelayJob({ kind: 'relay.job', provider: 'codex', route: 'codex',
+    jobId: '0123456789abcdef', status: 'failed', occurredAt: new Date().toISOString() }, home);
+  const failedCalls = [];
+  const unavailable = new LinuxDesktopSender(async (executable, args) => {
+    failedCalls.push({ executable, args });
+    throw Object.assign(new Error('notification service unavailable'), { code: 'EACCES' });
+  });
+  await deliverDesktopAlert(alert.id, home, unavailable);
+  await deliverDesktopAlert(alert.id, home, unavailable);
+  assert.deepEqual(failedCalls.map(call => call.executable), ['notify-send']);
+  assert.equal(failedCalls[0].args[2], 'string:sound-name:message-new-instant');
+  assert.equal((await readAlerts(home)).history[0].delivery, 'failed');
 });
 
 test('hook alerts coalesce overlapping Claude signals while separate sessions and tools stay independent', async t => {

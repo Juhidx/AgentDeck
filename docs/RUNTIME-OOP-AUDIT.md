@@ -242,14 +242,18 @@ receive a Codex restart check.
 
 ### 9. Put desktop delivery behavior behind platform senders
 
+**Status.** Implemented in this draft. A typed registry selects the sender.
+Platform senders own command arguments and fallbacks, and desktop delivery
+still owns the alert claim and final state.
+
 **Finding.** Desktop command construction branches by platform, but Linux
 retry behavior lives in the common delivery path and is selected by the
 literal executable name `notify-send`. The Windows builder reads
 `SystemRoot` directly even when the caller provides a platform. Platform
 selection alone therefore cannot isolate the backend in tests or carry
 its own retry policy.
-[Delivery and platform commands](../src/runtime/alerts/desktop.ts#L38) ·
-[Windows builder](../src/runtime/alerts/desktop.ts#L75)
+[Delivery lifecycle](../src/runtime/alerts/desktop.ts) ·
+[Platform senders](../src/runtime/alerts/desktop-senders.ts)
 
 **Proposed fix.** Select a sender strategy at the composition boundary.
 Keep command arguments and fallbacks with the platform sender, with an
@@ -319,9 +323,9 @@ multi-process fixture to verify mutual exclusion on real storage.
 
 This draft implements quota concurrency, Relay write availability,
 MCP route enumeration, hook response parity, detached startup, and reset
-watcher orchestration. Keep the lock service change independent. Scope
-account actions, platform senders, Relay execution, and live-session
-projection to their own changes.
+watcher orchestration, plus platform notification senders. Keep the lock
+service change independent. Scope account actions, Relay execution, and
+live-session projection to their own changes.
 Preserve the shared job record format across the Relay and session work.
 
 Each implementation PR should verify its normal entry point with fixture
