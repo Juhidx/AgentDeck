@@ -159,6 +159,10 @@ Before implementing new features or modifying cross-cutting contracts, consult:
   descriptive subject and body that summarize the delivered work and its
   verification. Preserve both the pull request and merge commit as the record
   of the decision.
+- When reviewing a pull request, always post the review (verdict and concrete
+  findings) directly to the GitHub pull request via `gh pr comment` or
+  `gh pr review` so the PR thread preserves the review record for all agents
+  and contributors, in addition to summarizing it in chat.
 - Confirm the merged commit is reachable from `origin/main`, fast-forward
   local `main`, and delete the completed branch locally and on `origin`.
   Check for unmerged commits before deleting any branch. For an already
