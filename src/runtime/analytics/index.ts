@@ -2,7 +2,7 @@ export type { AnalyticsLogRoot, AnalyticsRefresh, UsageAnalyticsCollector } from
 export { HookActivityAnalyticsCollector, IncrementalLogAnalyticsCollector } from './collector';
 export { StoredHookActivityCollector } from './hook-activity';
 export { UsageAnalyticsCoordinator } from './coordinator';
-export { UsageAnalyticsRegistry } from './registry';
+export { createUsageAnalyticsRegistry, UsageAnalyticsRegistry } from './registry';
 export { AnalyticsStateStore } from './state';
 export { LiteLlmPricingCache } from './pricing-cache';
 export { PricingCatalog } from './pricing';
@@ -11,6 +11,7 @@ export { formatAnalyticsCost, PricingOverrides } from './pricing-rates';
 export type { TokenPrice } from './pricing-rates';
 export { AnalyticsIndexStore } from './index-store';
 export { CodexAnalyticsCollector } from './codex';
+export { CopilotAnalyticsCollector } from './copilot';
 export { AnalyticsMaintenance } from './maintenance';
 export type { AnalyticsIndexTarget, AnalyticsFileCheckpoint } from './index-schema';
 export type { AnalyticsClearScope } from './maintenance';

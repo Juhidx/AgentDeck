@@ -1,4 +1,5 @@
 import type { Provider } from './providers';
+import type { CopilotQuotaSnapshot } from './quotas';
 
 export type IndexedAnalyticsProvider = Extract<Provider, 'claude' | 'codex' | 'antigravity'>;
 export type AnalyticsViewTab = 'today' | '30d' | 'allTime' | 'sessions' | 'projects' |
@@ -163,11 +164,18 @@ export interface ProviderAnalyticsSnapshot {
   capabilities: AnalyticsCapabilities;
   updatedAt?: string;
   // Degraded providers can supply activity counts without creating token or cost buckets.
-  activity?: { sessions: number; turns: number };
+  activity?: { sessions: number; turns?: number };
+  quotaHistory?: { kind: 'copilot-premium'; series: readonly (readonly CopilotPremiumObservation[])[] };
   buckets?: Readonly<Record<string, UtcBucketAggregate>>;
   apiEquivalentCost?: { usd: number; pricedTokens: number; totalTokens: number; pricingCoverage: number };
   sessionRows?: readonly SessionAnalyticsRow[];
 }
+
+export type CopilotPremiumObservation = Extract<CopilotQuotaSnapshot, { status: 'available' }>['premium'] & {
+  observedAt: string;
+  usedPercent: number;
+  resetsAt: string | null;
+};
 
 export interface SessionAnalyticsRow {
   sessionKey: string;
