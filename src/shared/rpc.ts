@@ -1,4 +1,4 @@
-import type { AdviceRecommendation, AnalyticsCapabilities, AnalyticsPreferences, AnalyticsViewTab,
+import type { AdviceRecommendation, AnalyticsCapabilities, AnalyticsPreferences, AnalyticsPreferencesPatch, AnalyticsViewTab,
   CompareAnalyticsSnapshot, ExportOptions, IndexingProgress, LocalDataInventoryEntry, ProviderAnalyticsSnapshot } from './analytics';
 import { AccountBackupSummary, AccountSummary, AccountSwitchRequest, AutoSwitchPolicy, AutoSwitchSettings,
   FileAccountProvider, isAccountBackupId, isSavedAccountId, MultiAccountProvider, multiAccountProviders,
@@ -360,7 +360,7 @@ export type AnalyticsWebviewToExtension =
   | { type: 'analytics:cancelIndexing'; provider?: Provider }
   | { type: 'analytics:openConversation'; provider: Provider; sessionKey: string }
   | { type: 'analytics:resumeSession'; provider: 'claude'; sessionId: string; target: 'extension' | 'cli' }
-  | { type: 'analytics:patchPreferences'; patch: Partial<AnalyticsPreferences> }
+  | { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch }
   | { type: 'analytics:refreshPricing' }
   | { type: 'analytics:previewExport'; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json';
       options: ExportOptions }

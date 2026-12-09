@@ -34,6 +34,7 @@ test('analytics pricing policies distinguish exact, strict, Claude estimates and
   assert.equal(catalog.resolve(unknown, strict).source, 'unpriced');
   assert.equal(catalog.resolve(unknown, { mode: 'heatmap-estimate', provider: 'claude' }).source, 'unpriced');
   assert.equal(catalog.resolve('gpt-5.3-codex', { mode: 'heatmap-estimate', provider: 'codex' }).price.input, 1.75);
+  assert.equal(catalog.resolve('gateway/special-paid', { mode: 'heatmap-estimate', provider: 'claude' }).price.input, 7);
   assert.equal(catalog.resolve('totally-unknown', estimated).source, 'unpriced');
   assert.equal(catalog.unresolvedClaudeModelCount, 1);
 
@@ -43,6 +44,9 @@ test('analytics pricing policies distinguish exact, strict, Claude estimates and
   assert.equal(catalog.resolve('gpt-5.3-codex', strict).price.input, 2);
   assert.equal(formatAnalyticsCost(1.0907, 'EUR', 2, 'en-US'), '≈€1.00');
   assert.equal(formatAnalyticsCost(1.09, 'USD', 2, 'en-US'), '$1.09');
+  for (const invalid of [NaN, Infinity, -Infinity, -0]) {
+    assert.equal(formatAnalyticsCost(invalid, 'USD', 2, 'en-US'), '$0.00');
+  }
 });
 
 test('manual LiteLLM refresh shares one request, persists validated rates and preserves cache on failure', async t => {
@@ -64,6 +68,7 @@ test('manual LiteLLM refresh shares one request, persists validated rates and pr
     const fixture = {
       'claude-sonnet-4-6': { mode: 'chat', input_cost_per_token: 0.000002, output_cost_per_token: 0.000004,
         cache_creation_input_token_cost_above_1hr: 0.000009 },
+      'claude-3-opus-20240229': { mode: 'chat', input_cost_per_token: 0.00001, output_cost_per_token: 0.00002 },
       'embedding-model': { mode: 'embedding', input_cost_per_token: 0, output_cost_per_token: 0 },
     };
     const body = JSON.stringify(fixture);
@@ -75,10 +80,17 @@ test('manual LiteLLM refresh shares one request, persists validated rates and pr
   assert.equal(requests, 0);
   const refresh = catalog.refreshLiteLlm();
   assert.equal(catalog.refreshLiteLlm(), refresh);
-  assert.equal((await refresh).entryCount, 1);
+  assert.equal((await refresh).entryCount, 2);
   assert.equal(requests, 1);
   assert.equal(catalog.resolve('claude-sonnet-4-6', strict).price.cacheWrite1h, 9);
   assert.equal(catalog.resolve('claude-sonnet-4-6', exact).price.cacheWrite1h, 6);
+  const bedrock = { mode: 'estimated', backend: 'bedrock' };
+  assert.deepEqual(catalog.resolve('claude-sonnet-4-6', bedrock), {
+    source: 'litellm', price: { input: 2.2, output: 4.4, cacheWrite1h: 9.9 },
+  });
+  assert.deepEqual(catalog.resolve('claude-3-opus-20240229', bedrock), {
+    source: 'litellm', price: { input: 11, output: 22 },
+  });
   assert.equal(catalog.resolve('embedding-model', strict).source, 'unpriced');
 
   const saved = await readFile(path, 'utf8');

@@ -16,15 +16,23 @@ export class AnalyticsWorkerClient {
     let cancelTimer: NodeJS.Timeout | undefined;
     try {
       return await new Promise<AnalyticsScanResult>((resolve, reject) => {
-        const fail = (message: string) => reject(signal?.aborted ? signal.reason as Error : new RuntimeError(message));
+        let settled = false;
+        const rejectScan = (error: unknown) => {
+          if (settled) return;
+          settled = true;
+          reject(error);
+        };
+        const fail = (message: string) => rejectScan(signal?.aborted ? signal.reason : new RuntimeError(message));
         worker.once('error', () => fail('The analytics indexing worker failed.'));
         worker.once('exit', () => fail('The analytics indexing worker exited without a result.'));
         worker.on('message', (message: AnalyticsWorkerMessage) => {
+          if (settled) return;
           if (signal?.aborted) {
             if (message.type !== 'progress') fail('The analytics indexing pass was cancelled.');
             return;
           }
           if (message.type === 'result') {
+            settled = true;
             resolve(message.result);
           } else if (message.type === 'failed') {
             fail('The analytics indexing pass failed.');
@@ -32,11 +40,12 @@ export class AnalyticsWorkerClient {
             try {
               onProgress?.(message.progress);
             } catch (error) {
-              reject(error instanceof Error ? error : new RuntimeError('Analytics progress handling failed.'));
+              rejectScan(error instanceof Error ? error : new RuntimeError('Analytics progress handling failed.'));
             }
           }
         });
         abort = () => {
+          if (settled) return;
           worker.postMessage('cancel');
           cancelTimer ??= setTimeout(() => fail('The analytics indexing pass was cancelled.'), 250);
         };

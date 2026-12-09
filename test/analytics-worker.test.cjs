@@ -60,6 +60,10 @@ test('worker rejects traversal and skips symlinked descendants', async t => {
   const result = await scan('linked/secret.jsonl');
   assert.equal(result.bytesRead, 0);
   assert.deepEqual(result.files, {});
+  if (process.platform !== 'win32') {
+    await symlink('loop', join(root, 'loop'), 'dir');
+    assert.deepEqual((await scan('loop/session.jsonl')).files, {});
+  }
 });
 
 test('worker cancellation and byte-budget exhaustion preserve the prior atomic index', async t => {
@@ -68,8 +72,12 @@ test('worker cancellation and byte-budget exhaustion preserve the prior atomic i
   const previous = { ...target, schemaVersion: 1, updatedAt: '2026-12-09T01:00:00Z', files: {} };
   await index.update(target, async () => previous);
   const request = { root, files: [candidate], previous: {} };
-  await assert.rejects(client.scan(request, undefined, () => { throw new Error('Fixture callback failed.'); }),
-    /Fixture callback failed/);
+  let progressCalls = 0;
+  await assert.rejects(client.scan(request, undefined, () => {
+    progressCalls++;
+    throw new Error('Fixture callback failed.');
+  }), /Fixture callback failed/);
+  assert.equal(progressCalls, 1);
   const budgeted = await client.scan({ ...request, maxBytes: 4 });
   assert.equal(budgeted.bytesRead, 4);
   assert.equal(budgeted.budgetExhausted, true);

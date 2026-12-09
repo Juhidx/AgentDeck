@@ -41,11 +41,16 @@ async function listSources(root: string, files: readonly AnalyticsScanFile[], si
         if (!info.isFile() || relative(path, await realpath(path)) !== '') continue;
         manifest[position] = { path, info, handle: file.handle };
       } catch (error) {
-        if (errorCode(error) !== 'ENOENT' && errorCode(error) !== 'ENOTDIR') throw error;
+        if (!missingSource(error)) throw error;
       }
     }
   }));
   return manifest.filter((file): file is ManifestFile => file !== undefined);
+}
+
+function missingSource(error: unknown): boolean {
+  const code = errorCode(error);
+  return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP';
 }
 
 function cursor(info: Stats, byteOffset: number): ScanCursor {
@@ -103,8 +108,7 @@ async function scanFile(source: ManifestFile, previous: ScanCursor | undefined, 
       await file.close();
     }
   } catch (error) {
-    if (!(error instanceof FileReplacedError) && errorCode(error) !== 'ENOENT' && errorCode(error) !== 'ENOTDIR' &&
-        errorCode(error) !== 'ELOOP') throw error;
+    if (!(error instanceof FileReplacedError) && !missingSource(error)) throw error;
   }
 }
 

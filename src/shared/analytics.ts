@@ -64,6 +64,10 @@ export interface AnalyticsPreferences {
   };
 }
 
+export type AnalyticsPreferencesPatch = Partial<Omit<AnalyticsPreferences, 'advice' | 'schemaVersion'>> & {
+  advice?: Partial<AnalyticsPreferences['advice']>;
+};
+
 export interface ExportOptions {
   kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'summary-table';
   format: 'svg' | 'md' | 'csv' | 'json';

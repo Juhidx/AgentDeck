@@ -5,11 +5,13 @@ import { UsageAnalyticsRegistry } from './registry';
 interface RefreshPass {
   controller: AbortController;
   result: Promise<ProviderAnalyticsSnapshot | undefined>;
+  listeners: Set<(progress: IndexingProgress) => void>;
 }
 
 export class UsageAnalyticsCoordinator {
   private readonly snapshots = new Map<Provider, ProviderAnalyticsSnapshot>();
   private readonly passes = new Map<Provider, RefreshPass>();
+  private disposed = false;
 
   constructor(private readonly registry: UsageAnalyticsRegistry) {}
 
@@ -18,14 +20,19 @@ export class UsageAnalyticsCoordinator {
   }
 
   refresh(provider: Provider, onProgress?: (progress: IndexingProgress) => void): Promise<ProviderAnalyticsSnapshot | undefined> {
+    if (this.disposed) return Promise.resolve(undefined);
     const current = this.passes.get(provider);
-    if (current) return current.result;
+    if (current) {
+      if (onProgress) current.listeners.add(onProgress);
+      return current.result;
+    }
 
     const collector = this.registry.get(provider);
     if (!collector) return Promise.resolve(undefined);
 
     const controller = new AbortController();
     const signal = controller.signal;
+    const listeners = new Set(onProgress ? [onProgress] : []);
     // Defer the collector until the pass is registered, including synchronous callbacks.
     const result = Promise.resolve().then(async () => {
       if (signal.aborted) return undefined;
@@ -33,7 +40,15 @@ export class UsageAnalyticsCoordinator {
         const snapshot = await collector.refresh({
           signal,
           reportProgress: progress => {
-            if (!signal.aborted) onProgress?.(progress);
+            for (const listener of listeners) {
+              if (signal.aborted) break;
+              try {
+                listener(progress);
+              } catch {
+                // A failed consumer must not stop indexing or other progress listeners.
+                listeners.delete(listener);
+              }
+            }
           },
         });
         if (signal.aborted) return undefined;
@@ -44,9 +59,10 @@ export class UsageAnalyticsCoordinator {
         if (!signal.aborted) throw error;
       }
     }).finally(() => {
+      listeners.clear();
       if (this.passes.get(provider)?.controller === controller) this.passes.delete(provider);
     });
-    this.passes.set(provider, { controller, result });
+    this.passes.set(provider, { controller, result, listeners });
     return result;
   }
 
@@ -62,6 +78,7 @@ export class UsageAnalyticsCoordinator {
   }
 
   dispose(): void {
+    this.disposed = true;
     for (const provider of this.passes.keys()) this.cancel(provider);
     this.snapshots.clear();
   }

@@ -105,8 +105,10 @@ const euroRates: Record<AnalyticsPreferences['displayCurrency'], number> = {
 
 export function formatAnalyticsCost(usd: number, currency: AnalyticsPreferences['displayCurrency'],
   decimals: AnalyticsPreferences['costDecimals'], locale?: string): string {
+  const converted = usd * (euroRates[currency] / euroRates.USD);
+  const amount = Number.isFinite(converted) && converted !== 0 ? converted : 0;
   const formatted = new Intl.NumberFormat(locale, {
     style: 'currency', currency, minimumFractionDigits: decimals, maximumFractionDigits: decimals,
-  }).format(usd * (euroRates[currency] / euroRates.USD));
+  }).format(amount);
   return currency === 'USD' ? formatted : `≈${formatted}`;
 }

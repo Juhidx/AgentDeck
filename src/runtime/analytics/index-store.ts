@@ -41,7 +41,9 @@ export class AnalyticsIndexStore {
       const current = await this.readCheckpoint(path, target);
       if (!current || 'index' in current) return current?.index;
     } catch (error) {
-      if (!(error instanceof FileReplacedError)) throw error;
+      const code = errorCode(error);
+      const sharingError = process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY');
+      if (!(error instanceof FileReplacedError) && !sharingError) throw error;
     }
     // A concurrent replacement might have fixed the file before quarantine acquires the lock.
     return this.lock(target, () => this.readLocked(path, target));

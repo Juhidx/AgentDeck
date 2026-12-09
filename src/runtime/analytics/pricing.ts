@@ -59,14 +59,14 @@ export class PricingCatalog {
     if (override === 'ignore') return { source: 'ignored' };
     if (override) return { source: 'override', price: override };
 
-    const family = policy.mode === 'estimated' ? estimatedClaudePrice(model) : undefined;
-    if (policy.mode === 'estimated' && policy.backend === 'bedrock' && family) {
-      return exact ? { source: 'built-in', price: bedrockPrice(exact) } : { source: 'family', price: bedrockPrice(family) };
-    }
     const cached = this.cache?.rates.get(model);
-    if (cached) return { source: 'litellm', price: cached };
-    if (exact) return { source: 'built-in', price: exact };
-    if (family) return { source: 'family', price: family };
+    const family = policy.mode === 'estimated' ? estimatedClaudePrice(model) : undefined;
+    const price = cached ?? exact ?? family;
+    if (price) {
+      const source = cached ? 'litellm' : exact ? 'built-in' : 'family';
+      const bedrock = policy.mode === 'estimated' && policy.backend === 'bedrock' && /^(?:anthropic\/)?claude-/.test(model);
+      return { source, price: bedrock ? bedrockPrice(price) : price };
+    }
     if (policy.mode === 'estimated' && model.length <= 200 && this.unresolvedClaudeModels.size < 128) {
       this.unresolvedClaudeModels.add(model);
     }

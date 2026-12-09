@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { AnalyticsPreferences } from '../../shared/analytics';
+import type { AnalyticsPreferences, AnalyticsPreferencesPatch } from '../../shared/analytics';
 import { object } from '../../shared/validation';
 import { errorCode, json, quarantineCorruptFile, readBoundedFile, RuntimeError, writeAtomically } from '../files';
 import { withFileLock } from '../locks';
@@ -33,22 +33,23 @@ function oneOf<T extends string | number>(value: unknown, choices: readonly T[],
   return choices.find(choice => choice === value) ?? fallback;
 }
 
-function timeZone(value: unknown): string {
-  if (typeof value !== 'string' || value.length > 128 || value === 'local') return 'local';
+function timeZone(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 128) return;
+  if (value === 'local') return value;
   try {
     return new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions().timeZone;
   } catch {
-    return 'local';
+    return undefined;
   }
 }
 
-function normalizePreferences(data: Record<string, unknown>): AnalyticsPreferences {
-  const result = defaultAnalyticsPreferences();
+function normalizePreferences(data: Record<string, unknown>, defaults = defaultAnalyticsPreferences()): AnalyticsPreferences {
+  const result = { ...defaults, advice: { ...defaults.advice } };
   for (const key of booleanPreferences) {
     const value = data[key];
     if (typeof value === 'boolean') result[key] = value;
   }
-  result.timeZone = timeZone(data.timeZone);
+  result.timeZone = timeZone(data.timeZone) ?? result.timeZone;
   result.displayCurrency = oneOf(data.displayCurrency, currencies, result.displayCurrency);
   result.costDecimals = oneOf(data.costDecimals, [2, 3, 4], result.costDecimals);
   result.claudePricingBackend = oneOf(data.claudePricingBackend, ['anthropic', 'bedrock'], result.claudePricingBackend);
@@ -56,11 +57,12 @@ function normalizePreferences(data: Record<string, unknown>): AnalyticsPreferenc
   if (typeof data.customModelPricingJson === 'string') result.customModelPricingJson = data.customModelPricingJson;
   const advice = object(data.advice);
   if (advice) {
-    result.advice.enabled = advice.enabled === true;
+    if (typeof advice.enabled === 'boolean') result.advice.enabled = advice.enabled;
     result.advice.provider = oneOf(advice.provider, ['anthropic', 'openai-compatible'], result.advice.provider);
     if (typeof advice.model === 'string' && advice.model.length <= 256) result.advice.model = advice.model;
     if (typeof advice.maxTokens === 'number' && Number.isInteger(advice.maxTokens) &&
         advice.maxTokens >= 1 && advice.maxTokens <= 8192) result.advice.maxTokens = advice.maxTokens;
+    if (Object.hasOwn(advice, 'baseUrl') && advice.baseUrl === undefined) delete result.advice.baseUrl;
     if (typeof advice.baseUrl === 'string' && advice.baseUrl.length <= 2048) {
       try {
         const url = new URL(advice.baseUrl);
@@ -68,18 +70,16 @@ function normalizePreferences(data: Record<string, unknown>): AnalyticsPreferenc
           result.advice.baseUrl = url.href;
         }
       } catch {
-        // Leave malformed endpoints unset.
+        // Keep the stored endpoint if a patch supplies a malformed URL.
       }
     }
   }
   return result;
 }
 
-export type AnalyticsPreferencesPatch = Partial<Omit<AnalyticsPreferences, 'advice' | 'schemaVersion'>> & {
-  advice?: Partial<AnalyticsPreferences['advice']>;
-};
-
 export class AnalyticsStateStore {
+  private salt: Promise<Buffer> | undefined;
+
   constructor(private readonly directory = join(agentDeckHome(), 'analytics')) {}
 
   async preferences(): Promise<AnalyticsPreferences> {
@@ -98,8 +98,8 @@ export class AnalyticsStateStore {
     return this.lock(async () => {
       const path = join(this.directory, 'preferences.json');
       const current = await this.readPreferences(path);
-      const next = normalizePreferences({ ...current, ...patch, advice: { ...current.advice, ...patch.advice } });
-      if (patch.customModelPricingJson !== undefined) new PricingOverrides(next.customModelPricingJson);
+      const next = normalizePreferences(patch, current);
+      if (typeof patch.customModelPricingJson === 'string') new PricingOverrides(next.customModelPricingJson);
       const content = json(next);
       if (Buffer.byteLength(content) > preferenceLimit) throw new RuntimeError('Analytics preferences exceed the supported size.');
       await writeAtomically(path, content);
@@ -107,14 +107,26 @@ export class AnalyticsStateStore {
     });
   }
 
-  handle(kind: 'home' | 'file' | 'project', identity: string): Promise<string> {
+  async handle(kind: 'home' | 'file' | 'project', identity: string): Promise<string> {
+    const salt = await (this.salt ??= this.loadSalt().catch(error => {
+      this.salt = undefined;
+      throw error;
+    }));
+    return createHmac('sha256', salt).update(kind).update('\0').update(identity).digest('hex');
+  }
+
+  private loadSalt(): Promise<Buffer> {
     return this.lock(async () => {
       const path = join(this.directory, 'salt.key');
       const existing = await this.read(path, 64);
-      const salt = existing ?? Buffer.from(randomBytes(32).toString('hex'));
-      if (!/^[a-f0-9]{64}$/.test(salt.toString())) throw new RuntimeError('The analytics salt is invalid.');
-      if (!existing) await writeAtomically(path, salt, { createOnly: true, mode: 0o600 });
-      return createHmac('sha256', Buffer.from(salt.toString(), 'hex')).update(kind).update('\0').update(identity).digest('hex');
+      if (existing) {
+        const hex = existing.toString('utf8');
+        if (!/^[a-f0-9]{64}$/.test(hex)) throw new RuntimeError('The analytics salt is invalid.');
+        return Buffer.from(hex, 'hex');
+      }
+      const salt = randomBytes(32);
+      await writeAtomically(path, Buffer.from(salt.toString('hex')), { createOnly: true, mode: 0o600 });
+      return salt;
     });
   }
 
