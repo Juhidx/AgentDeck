@@ -285,6 +285,31 @@ export interface CompareAnalyticsSnapshot {
   providers: readonly ProviderAnalyticsSnapshot[];
 }
 
+export interface AnalyticsCalendarDay {
+  day: string;
+  usage: UtcBucketAggregate;
+  approximate: boolean;
+  hourlyAvailable: boolean;
+}
+
+export interface AnalyticsDayDetail extends AnalyticsCalendarDay {
+  hours?: readonly { hour: number; usage: UtcBucketAggregate }[];
+}
+
+export interface AnalyticsCalendarMonth {
+  month: string;
+  usage: UtcBucketAggregate;
+  approximate: boolean;
+}
+
+export type AnalyticsTimelinePeriod = 'today' | '7d' | '30d' | 'all';
+
+export type AnalyticsTimelineProjection = { timeZone: string; asOfDay: string } & (
+  | { period: 'today'; day: AnalyticsDayDetail }
+  | { period: '7d' | '30d'; days: readonly AnalyticsCalendarDay[] }
+  | { period: 'all'; months: readonly AnalyticsCalendarMonth[] }
+);
+
 export interface LocalDataInventoryEntry {
   category: 'index' | 'preferences' | 'pricing' | 'salt' | 'quarantine';
   location: 'agentdeck-analytics';

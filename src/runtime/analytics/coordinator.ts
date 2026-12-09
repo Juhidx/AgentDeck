@@ -1,6 +1,7 @@
-import type { IndexingProgress, ProviderAnalyticsSnapshot } from '../../shared/analytics';
+import type { CompareAnalyticsSnapshot, IndexingProgress, ProviderAnalyticsSnapshot } from '../../shared/analytics';
 import type { Provider } from '../../shared/providers';
 import { UsageAnalyticsRegistry } from './registry';
+import { AnalyticsTimeline, type AnalyticsTimelineOptions } from './timeline';
 
 interface RefreshPass {
   controller: AbortController;
@@ -17,6 +18,20 @@ export class UsageAnalyticsCoordinator {
 
   snapshot(provider: Provider): ProviderAnalyticsSnapshot | undefined {
     return this.snapshots.get(provider);
+  }
+
+  timeline(provider: Provider, options?: AnalyticsTimelineOptions): AnalyticsTimeline | undefined {
+    const buckets = this.snapshot(provider)?.buckets;
+    if (buckets) return new AnalyticsTimeline(buckets, options);
+  }
+
+  compare(providers: readonly Provider[]): CompareAnalyticsSnapshot {
+    const snapshots: ProviderAnalyticsSnapshot[] = [];
+    for (const provider of new Set(providers)) {
+      const snapshot = this.snapshot(provider);
+      if (snapshot) snapshots.push(snapshot);
+    }
+    return { providers: snapshots };
   }
 
   refresh(provider: Provider, onProgress?: (progress: IndexingProgress) => void): Promise<ProviderAnalyticsSnapshot | undefined> {
