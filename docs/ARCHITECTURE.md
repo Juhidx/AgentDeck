@@ -364,6 +364,7 @@ export interface AdviceRecommendation {
 
 export interface PortableUsageEntry {
   entryDigest: string;                // 24-hex SHA-256 of provider-native immutable session/rollout/cascade ID (unsalted so it matches across reinstalls/PCs; zero PII)
+  ownerAccountKey: string;            // '<provider>:<24-hex sha256("agentdeck-account:v1:" + provider + ":" + canonicalAccountId)>' — matches across any PC logged into that account (zero raw email/token); 'unattributed' only for personal Overall backups without account ID
   originId: string;                   // 16-hex opaque random installation ID from ~/.agentdeck/analytics/origin.id (never hostname/username)
   provider: 'claude' | 'codex' | 'antigravity' | 'copilot' | 'cursor' | 'kimi';
   utcBucket: string;                  // 'YYYY-MM-DDTHH' or 'YYYY-MM-DD'
@@ -389,17 +390,18 @@ export interface AnalyticsPortableBundleV1 {
   exportedAt: string;                 // ISO-8601 UTC timestamp
   originId: string;                   // Exporting installation's opaque 16-hex originId
   project?: { projectKey: string; label: string }; // Required when scope === 'project'
-  entries: PortableUsageEntry[];      // Primary digest-keyed matrix entries for exact cross-machine/reinstall deduplication
-  bucketFallbacks?: Omit<PortableUsageEntry, 'entryDigest'>[]; // Optional pre-digest aggregate-only cells reconciled by (originId, provider, utcBucket, model, projectKey)
+  entries: PortableUsageEntry[];      // Primary digest-keyed matrix entries sorted by (ownerAccountKey, provider, utcBucket, model, entryDigest)
+  bucketFallbacks?: Omit<PortableUsageEntry, 'entryDigest'>[]; // Optional pre-digest aggregate-only cells reconciled by (ownerAccountKey, originId, provider, utcBucket, model, projectKey)
 }
 
 export interface ReconciliationPreview {
   importSealId: string;               // Immutable preview seal verified before committing import
   scope: 'overall' | 'project';
-  addedCells: number;                 // New sessions/buckets not present locally
-  updatedCells: number;               // Existing entries with higher monotonic counters
+  addedCells: number;                 // New sessions/buckets owned by local signed-in accounts
+  updatedCells: number;               // Existing owned entries with higher monotonic counters
   skippedDuplicates: number;          // Already present locally — skipped with 0% duplication
-  ambiguousOverlaps: number;          // Bucket-only overlaps across distinct originIds (policy: 'keep-higher' default | 'combine')
+  skippedForeignAccountCells: number; // Entries created by other accounts — NOT merged into personal analytics
+  ambiguousOverlaps: number;          // Bucket-only overlaps across distinct originIds within owned accounts (policy: 'keep-higher' default | 'combine')
   providers: readonly string[];
   dateRange?: { oldest: string; newest: string };
 }
@@ -408,21 +410,31 @@ export interface CrossProviderProjectSnapshot {
   projectKey: string;
   label: string;
   ledgerEnabled: boolean;
-  combined: {
-    turns: number;
-    sessions: number;
-    processedTokens: number;          // Combined processed token activity with explicit caveat; NEVER silently sums cross-provider USD or subscription quotas
-    activeDays: number;
-    providersPresent: readonly string[];
+  // Personal analytics strictly filtered to accounts currently logged in / saved on this machine (ownerAccountKey ∈ myAccountKeys)
+  myUsage: {
+    combined: {
+      turns: number;
+      sessions: number;
+      processedTokens: number;        // Combined processed token activity with explicit caveat
+      activeDays: number;
+      providersPresent: readonly string[];
+    };
+    byProvider: Partial<Record<'claude' | 'codex' | 'antigravity' | 'copilot' | 'cursor' | 'kimi', {
+      turns: number;
+      sessions: number;
+      processedTokens: number;
+      costUsd?: number;               // Provider-local API-equivalent USD (omitted for degraded providers)
+      pricingCoverage?: number;
+      buckets: Readonly<Record<string, UtcBucketAggregate>>;
+    }>>;
   };
-  byProvider: Partial<Record<'claude' | 'codex' | 'antigravity' | 'copilot' | 'cursor' | 'kimi', {
-    turns: number;
-    sessions: number;
-    processedTokens: number;
-    costUsd?: number;                 // Provider-local API-equivalent USD (omitted for degraded providers)
-    pricingCoverage?: number;
-    buckets: Readonly<Record<string, UtcBucketAggregate>>;
-  }>>;
+  // Optional whole-project aggregate across ALL accounts present in {project}/.agentdeck/usage.json (never exposes individual foreign developer breakdowns)
+  wholeProjectCost?: {
+    accountCount: number;             // Count of distinct ownerAccountKeys represented in the repo ledger
+    byProviderCostUsd: Partial<Record<'claude' | 'codex' | 'antigravity', { costUsd: number; pricingCoverage: number }>>;
+    combinedEstimatedCostUsd: number; // Explicitly labeled API-equivalent estimate across all accounts/providers (not a bill)
+    hasUnpricedUsage: boolean;
+  };
 }
 ```
 
@@ -435,12 +447,17 @@ export interface CrossProviderProjectSnapshot {
   The size limit applies to the decoded response, with a separate 16,384-entry limit. The bounded download and parser accept the current upstream catalog, which exceeds 5 MiB. An oversized or unusable upstream catalog leaves the last valid cache in place. Amount Heatmaps use Exact prices for Codex and Strict prices for the other indexed providers, with separate totals.
 - **BYOK AI Advice & GitHub `public_repo` isolation:** Both are strictly VS Code-only opt-in flows. BYOK Advice reads its key exclusively from VS Code `SecretStorage` and sends only the `WeakMap`-sealed UTF-8 preview over Anthropic Messages or OpenAI-compatible Chat Completions (standalone CLI `agentdeck analytics insights` runs deterministic local insights only). GitHub export requests `vscode.authentication.getSession('github', ['public_repo'], { createIfNone: true })` only on explicit publish click, separate from Copilot's read-only GitHub session.
 - **Standalone `agentdeck analytics` CLI flags:** All 13 subcommands (`summary`, `daily`, `monthly`, `sessions`, `projects`, `insights`, `compare`, `export`, `pricing`, `config`, `inventory`, `rebuild`, `clear`) accept `--json`; read/export commands accept `--provider <claude|codex|antigravity|copilot|cursor|kimi|all>`, `--period <today|7d|30d|all>`, `--tz <iana>`, and `--currency <code>`; `export` accepts `--kind <...> --format <svg|md|csv|json> --out <path>`; `clear` requires `--yes` (or prints targets dry-run without `--yes`). Milestone H7 extends this with `--combined` on `projects`, `archive <export|import>` (`--out`/`--in`, `--project`, `--dry-run`, `--overlap keep-higher|combine`), and `ledger <enable|disable|sync|status>` (`--repo <path>`).
-- **Portable Archives, Cross-Machine Project Identity & Matrix Compare Deduplication (Milestone H7):**
+- **Portable Archives, Account Ownership, Cross-Machine Project Identity & Matrix Compare Deduplication (Milestone H7):**
+  - **Portable Account Ownership (`ownerAccountKey`):** Every portable entry is tagged with `<provider>:<24-hex sha256("agentdeck-account:v1:" + provider + ":" + canonicalAccountId)>`, preferring opaque provider-assigned immutable IDs (Codex `account_id` / JWT `sub`, Claude `account_uuid`, Antigravity OAuth `sub`, Copilot GitHub numeric user ID) and never writing raw emails, usernames, or tokens. Because `ownerAccountKey` is independent of machine-local `salt.key` and `origin.id`, **any computer logged into your account computes the exact same `ownerAccountKey`**.
+  - **Strict Ownership Boundary & Whole-Project Cost Split:**
+    - Personal analytics merge (`Today`, `30d`, `All Time`, `Sessions`, `Projects`, `Insights`, `Milestones`, personal `Compare`, and personal Overall backups) accepts **ONLY** entries whose `ownerAccountKey` belongs to an account currently logged in / saved on the local machine (`myAccountKeys`). Entries created by another developer (`ownerAccountKey ∉ myAccountKeys`) are counted in `skippedForeignAccountCells` and **never** merged into personal analytics or displayed as per-teammate breakdowns. (Personal Overall backups exported by the user may also carry `unattributed` entries for account-less providers such as Cursor/Kimi; shared repo `.agentdeck/usage.json` never merges `unattributed` entries into personal analytics.)
+    - On shared Git repositories containing `{project}/.agentdeck/usage.json`, AgentDeck separately computes `wholeProjectCost` across **all** `ownerAccountKey`s in the file — exposing only whole-project per-provider API-equivalent cost, contributor account count, and a clearly labeled combined API-equivalent estimate (`not a bill`), without exposing any individual teammate's personal usage or schedule.
+    - **Partition-Preserving Sync:** When syncing `{project}/.agentdeck/usage.json`, AgentDeck reads the existing file, **preserves all foreign `ownerAccountKey` entries verbatim**, updates only the current user's `myAccountKeys` partition via Matrix Compare, and sorts deterministically by `(ownerAccountKey, provider, utcBucket, model, entryDigest)` so each developer owns and edits only their own section cleanly in Git.
   - **Portable Git project identity (`projectKey`):** Resolved locally via `GitProjectResolver` as `git:<sha256(canonicalRemoteUrl)>` (stripped of credentials/scheme/`.git`, lowercased, hashed so private repo URLs are never exposed), falling back to `git-root:<firstCommitSha>` for local-only Git repos and `folder:<basename>` for non-Git directories. This unifies sessions across Windows/macOS/Linux paths (e.g. `D:\Projects\AgentDeck` and `/Users/.../AgentDeck`) without storing absolute paths.
-  - **Two-tier Matrix Compare (`AnalyticsReconciliationMatrix`):** Reconciles imported Overall archives (`scope: 'overall'`) and Per-Project ledgers (`scope: 'project'`, `{project}/.agentdeck/usage.json`) against local live indices and previously imported archives in `~/.agentdeck/analytics/imported/`:
-    1. *Tier 1 — Exact provider-session digest (`entryDigest`):* Unsalted 24-hex SHA-256 of provider-native immutable session/rollout/conversation IDs (matches across reinstalls even when `origin.id` changes). Matching digests take the component-wise maximum of monotonic counters (`turns`, token counts, `costUsd`) — **0% duplication** when re-importing an old backup while local logs still exist. Distinct digests from two computers working on the same project on the same day union cleanly — **0% lost work**.
-    2. *Tier 2 — Fallback aggregate matrix cell `(originId, provider, utcBucket, model, projectKey)`:* For pre-digest aggregate-only records, matching `originId` takes component-wise max; different `originId` with an identical token vector skips as duplicate; different `originId` with a differing vector surfaces in `ReconciliationPreview.ambiguousOverlaps` with explicit `keep-higher` (default) or `combine` resolution.
-  - **Non-destructive import isolation:** Imported cells persist under `~/.agentdeck/analytics/imported/` (atomic writes, `<=16 MiB` bounded import parse, strict schema & prototype-pollution checks, corrupt quarantine) and merge in memory with live indices without ever modifying provider source logs or Claude credentials. `{project}/.agentdeck/usage.json` is strictly opt-in per repo and never auto-committed.
+  - **Two-tier Matrix Compare (`AnalyticsReconciliationMatrix`):** Reconciles account-owned entries from imported Overall archives (`scope: 'overall'`) and Per-Project ledgers (`scope: 'project'`, `{project}/.agentdeck/usage.json`) against local live indices and previously imported archives in `~/.agentdeck/analytics/imported/`:
+    1. *Tier 1 — Exact provider-session digest (`entryDigest`):* Unsalted 24-hex SHA-256 of provider-native immutable session/rollout/conversation IDs (matches across reinstalls even when `origin.id` changes). Within matching `ownerAccountKey`, matching digests take the component-wise maximum of monotonic counters (`turns`, token counts, `costUsd`) — **0% duplication** when re-importing an old backup while local logs still exist. Distinct digests from two computers logged into the same account on the same day union cleanly — **0% lost work**.
+    2. *Tier 2 — Fallback aggregate matrix cell `(ownerAccountKey, originId, provider, utcBucket, model, projectKey)`:* For pre-digest aggregate-only records within owned accounts, matching `originId` takes component-wise max; different `originId` with an identical token vector skips as duplicate; different `originId` with a differing vector surfaces in `ReconciliationPreview.ambiguousOverlaps` with explicit `keep-higher` (default) or `combine` resolution.
+  - **Non-destructive import isolation:** Imported cells persist under `~/.agentdeck/analytics/imported/` (atomic writes, `<=16 MiB` bounded import parse, strict schema & prototype-pollution checks, corrupt quarantine) and merge in memory with live indices without ever modifying provider source logs or Claude credentials. `{project}/.agentdeck/usage.json` is strictly opt-in per repo (with a clear privacy notice before enabling on public repos) and never auto-committed.
 
 ### `src/extension/`, `src/webview/` & `media/`
 | Module | Status | Responsibility & Contracts |
@@ -534,7 +551,7 @@ export interface CrossProviderProjectSnapshot {
 └── jobs/                                        # Relay/shell job records + { jobId, workdir, durableRunDir } discovery pointers
 
 {project}/.agentdeck/                            # Opt-in per-repo portable analytics ledger (Milestone H7)
-└── usage.json                                   # AnalyticsPortableBundleV1 (scope: 'project'); zero-PII digest-keyed UTC-bucket × provider × model entries (NO prompts/paths/emails/secrets/hostnames); reconciled via Matrix Compare on clone/reinstall
+└── usage.json                                   # AnalyticsPortableBundleV1 (scope: 'project'); zero-PII ownerAccountKey-partitioned digest entries (NO prompts/paths/emails/secrets/hostnames); merges ONLY local signed-in accounts into personal analytics + computes whole-project API cost aggregate across all accounts; sync preserves foreign developer partitions verbatim
 
 {project}/.worker-state/
 ├── durable-jobs/                                # Durable relay per-project run state (Frenemy 2.0.0 compatible)
