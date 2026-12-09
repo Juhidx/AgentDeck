@@ -9,6 +9,7 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { promisify } = require('node:util');
 const { AntigravityQuotaCollector, normalizeAntigravityQuota } = require('../dist/runtime/quotas/antigravity');
+const { normalizeVerifiedAntigravityQuota } = require('../dist/runtime/quotas/antigravity-format');
 const { pathDirectories } = require('../dist/runtime/executables');
 const { AntigravityHubSource, readAntigravityStopIdentity } = require('../dist/runtime/sources/antigravity-source');
 const { antigravityHomes, antigravityTranscriptHomes } = require('../dist/runtime/paths');
@@ -75,6 +76,32 @@ test('Antigravity keeps both pool limits and normalizes only reported reset time
     ],
   });
   assert.doesNotMatch(JSON.stringify(snapshot), /private@example/);
+});
+
+test('Antigravity ownerless verification accepts untouched 0% pools when another pool corroborates', () => {
+  const ownerless = {
+    response: {
+      groups: [
+        { displayName: 'Gemini Models', buckets: [{ window: '5h', remainingFraction: 0.73, resetTime: fiveHourReset }] },
+        { displayName: 'Claude / GPT Models', buckets: [{ window: '5h', remainingFraction: 1 }] },
+      ],
+    },
+  };
+  const verified = normalizeVerifiedAntigravityQuota(ownerless, {
+    identity: 'user@example.test',
+    quotaEvidence: [{ model: 'Gemini Pro', remaining: 0.741, resetsAt: fiveHourReset }],
+  }, now);
+  assert.equal(verified.status, 'available');
+  assert.equal(verified.windows.length, 2);
+
+  const contradicted = normalizeVerifiedAntigravityQuota(ownerless, {
+    identity: 'user@example.test',
+    quotaEvidence: [
+      { model: 'Gemini Pro', remaining: 0.741, resetsAt: fiveHourReset },
+      { model: 'Claude Sonnet', remaining: 0.5, resetsAt: fiveHourReset },
+    ],
+  }, now);
+  assert.deepEqual(contradicted, unavailable);
 });
 
 test('Antigravity skips ambiguous windows, unknown pools and incomplete quota buckets', () => {

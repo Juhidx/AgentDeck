@@ -491,11 +491,16 @@ function renderSavedQuota(card: SavedQuotaCard) {
   summary.append(createProviderBadge(card.provider), ' ', label);
   if (card.isActive) {
     const active = document.createElement('span');
-    active.className = 'badge';
+    active.className = 'badge badge-active';
     active.textContent = 'Active';
     summary.append(active);
   }
-  if (card.planTier) summary.append(` · ${card.planTier}`);
+  if (card.planTier) {
+    const plan = document.createElement('span');
+    plan.className = 'plan-pill';
+    plan.textContent = card.planTier;
+    summary.append(plan);
+  }
   if (card.source === 'cached-inactive' && card.windows.length) {
     const cached = document.createElement('span');
     cached.className = 'badge';
@@ -568,12 +573,32 @@ function renderSavedQuota(card: SavedQuotaCard) {
   }
   const refreshCard = document.createElement('button');
   refreshCard.type = 'button';
-  refreshCard.className = 'dashboard-button';
-  refreshCard.textContent = 'Refresh';
+  refreshCard.className = 'icon-button card-refresh';
+  refreshCard.title = `Refresh ${scope} quota`;
   refreshCard.setAttribute('aria-label', `Refresh ${scope} quota`);
+  refreshCard.append(createRefreshIcon());
   wireCardRefresh(refreshCard, { provider: card.provider, accountId: card.accountId });
   header.append(keyed(refreshCard, 'refresh'));
   return group;
+}
+
+function createRefreshIcon(): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'ui-icon');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const arc = document.createElementNS(ns, 'path');
+  arc.setAttribute('d', 'M13.5 8a5.5 5.5 0 1 1-1.4-3.7');
+  const head = document.createElementNS(ns, 'path');
+  head.setAttribute('d', 'M13.5 2.5v2.8h-2.8');
+  svg.append(arc, head);
+  return svg;
 }
 
 function wireCardRefresh(button: HTMLButtonElement, target: QuotaRefreshTarget): void {
