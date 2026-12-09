@@ -18,8 +18,7 @@ const maxDecodedRecords = 16_384;
 const maxDecodedLineBytes = 1024 * 1024;
 const handlePattern = /^[a-f0-9]{64}$/;
 
-interface ManifestFile {
-  handle: string;
+interface ManifestFile extends AnalyticsScanFile {
   path: string;
   info: Stats;
 }
@@ -45,7 +44,7 @@ async function listSources(root: string, files: readonly AnalyticsScanFile[], si
       try {
         const info = await lstat(path);
         if (!info.isFile() || relative(path, await realpath(path)) !== '') continue;
-        manifest[position] = { path, info, handle: file.handle };
+        manifest[position] = { ...file, path, info };
       } catch (error) {
         if (!missingSource(error)) throw error;
       }
@@ -146,7 +145,7 @@ class UsageScan<Record> {
   }
 }
 
-function usageScan(request: AnalyticsScanRequest, handle: string, resume: boolean, claudeProjects?: ClaudeProjectResolver) {
+function usageScan(request: AnalyticsScanRequest, { handle, relativePath }: ManifestFile, resume: boolean, claudeProjects?: ClaudeProjectResolver) {
   if (request.codex) {
     const { previous, proofTargets, sessionNamespace } = request.codex;
     const decoder = new CodexUsageDecoder(resume ? previous[handle] : undefined, proofTargets?.[handle], sessionNamespace);
@@ -156,7 +155,7 @@ function usageScan(request: AnalyticsScanRequest, handle: string, resume: boolea
     }, () => decoder.proofsComplete);
   }
   if (request.claude && claudeProjects) {
-    const decoder = new ClaudeUsageDecoder(request.claude.identityNamespace, claudeProjects);
+    const decoder = new ClaudeUsageDecoder(request.claude.identityNamespace, claudeProjects, relativePath);
     return new UsageScan(line => decoder.decode(line), records => ({ claude: { records, projects: decoder.projectAttribution() } }));
   }
 }
@@ -167,7 +166,7 @@ async function scanFile(source: ManifestFile, request: AnalyticsScanRequest, lim
   const { resume, usageStart, content, hashing, readStart } = scanOffsets(source.info, previous, !!request.codex?.verifyCopies);
   const reset = !!previous && !resume;
   const discardingLine = !!resume?.discardingLine;
-  const usage = usageScan(request, source.handle, !!resume, claudeProjects);
+  const usage = usageScan(request, source, !!resume, claudeProjects);
   const fingerprint = hashing ? new RolloutFingerprint(content) : undefined;
   const contentCheckpoint = () => fingerprint?.checkpoint(source.info.size) ?? content;
   if (readStart === source.info.size) {

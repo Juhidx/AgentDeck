@@ -52,6 +52,7 @@ export interface AnalyticsUtcHourIndexV1 {
     codex?: CodexAnalyticsResume;
     claudeUsage?: readonly ClaudeIndexedUsage[];
     claudeProjects?: Record<string, ClaudeProjectAttribution>;
+    claudeAttribution?: true;
     inheritedUsage?: Record<string, UtcBucketAggregate>;
     codexProofs?: CodexLineageProofs;
     zstdHeaderHex?: string;           // <= 18 bytes validated RFC 8878 header (Codex .zst)
@@ -67,6 +68,8 @@ export interface ClaudeIndexedUsage {
   observedAt: string;
   model?: string;
   project?: string;
+  branch?: ClaudeBranchIdentity;
+  workflow?: { run: string; agent: string };
   tokens: readonly [freshInput: number, cacheRead: number, output: number, cacheWrite5m: number,
     cacheWrite1h: number, cacheWriteUnknown: number];
 }
@@ -74,6 +77,30 @@ export interface ClaudeIndexedUsage {
 export interface ClaudeProjectAttribution {
   folderLabel: string;
   repository?: { handle: string; label: string };
+}
+
+export interface ClaudeBranchIdentity {
+  handle: string;
+  label: string;
+}
+
+export interface ClaudeAttributedUsage {
+  handle: string;
+  firstActiveAt: string;
+  lastActiveAt: string;
+  turns: number;
+  tokens: number;
+  pricedTokens: number;
+  costUsd: number;
+}
+
+export interface ClaudeBranchUsage extends ClaudeAttributedUsage {
+  label: string;
+  projectLabel: string;
+}
+
+export interface ClaudeWorkflowUsage extends ClaudeAttributedUsage {
+  agents: readonly ClaudeAttributedUsage[];
 }
 
 export interface CodexRolloutFingerprint {
@@ -196,6 +223,8 @@ export interface ProviderAnalyticsSnapshot {
   buckets?: Readonly<Record<string, UtcBucketAggregate>>;
   apiEquivalentCost?: { usd: number; pricedTokens: number; totalTokens: number; pricingCoverage: number };
   sessionRows?: readonly SessionAnalyticsRow[];
+  branchRows?: readonly ClaudeBranchUsage[];
+  workflowRows?: readonly ClaudeWorkflowUsage[];
 }
 
 export type CopilotPremiumObservation = Extract<CopilotQuotaSnapshot, { status: 'available' }>['premium'] & {

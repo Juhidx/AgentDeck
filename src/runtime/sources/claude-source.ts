@@ -59,9 +59,32 @@ export async function* claudeTranscriptPaths(profile: string, includeSubagents =
       const subagentDirectory = join(sessionDirectory, subagents.name);
       for (const transcript of await localDirectory(subagentDirectory)) {
         if (transcript.isFile() && transcript.name.endsWith('.jsonl')) yield join(subagentDirectory, transcript.name);
+        if (transcript.name === 'workflows' && transcript.isDirectory()) {
+          yield* workflowTranscripts(join(subagentDirectory, transcript.name));
+        }
       }
     }
   }
+}
+
+const workflowDirectory = /^wf_[\da-z_-]{1,120}$/i;
+const workflowAgentFile = /^agent-[\da-z_-]{1,120}\.jsonl$/i;
+
+async function* workflowTranscripts(directory: string): AsyncIterable<string> {
+  for (const run of await localDirectory(directory)) {
+    if (!run.isDirectory() || !workflowDirectory.test(run.name)) continue;
+    const runDirectory = join(directory, run.name);
+    for (const agent of await localDirectory(runDirectory)) {
+      if (agent.isFile() && workflowAgentFile.test(agent.name)) yield join(runDirectory, agent.name);
+    }
+  }
+}
+
+export function claudeWorkflowSource(relativePath: string) {
+  const [projects, , session, subagents, workflows, run, agent, ...extra] = relativePath.split(/[\\/]/);
+  if (projects !== 'projects' || !session || subagents !== 'subagents' || workflows !== 'workflows' ||
+      !run || !workflowDirectory.test(run) || !agent || !workflowAgentFile.test(agent) || extra.length) return;
+  return { session, run, agent };
 }
 
 export function readClaudeTranscriptPrompt(path: string): Promise<string | undefined> {

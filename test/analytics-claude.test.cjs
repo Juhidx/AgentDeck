@@ -14,7 +14,7 @@ function assistant(id, requestId, usage, fields = {}) {
   const { model = 'claude-sonnet-4-6', timestamp = new Date(now).toISOString(), ...rest } = fields;
   return JSON.stringify({
     type: 'assistant', timestamp, requestId, sessionId: 'private-session-id', cwd: '/private-project/path',
-    gitBranch: 'private-git-branch', ...rest,
+    gitBranch: 'feature/analytics', ...rest,
     message: { id, model, usage, content: [{ type: 'text', text: 'private-transcript-text' }] },
   }) + '\n';
 }
@@ -39,7 +39,7 @@ test('Claude indexes multiple transcript roots, deduplicates responses and price
 
   const original = assistant('private-message-one', 'private-request-one', { input_tokens: 20, output_tokens: 2 }, { cwd: child });
   const noTtl = assistant('private-message-two', 'private-request-two',
-    { input_tokens: 5, output_tokens: 1, cache_creation_input_tokens: 10 }, { cwd: child });
+    { input_tokens: 5, output_tokens: 1, cache_creation_input_tokens: 10 }, { cwd: child, gitBranch: 'sk-private-fixture-secret' });
   const unknown = assistant('private-message-three', 'private-request-three',
     { input_tokens: 3, output_tokens: 1 }, { model: 'unknown-local-model', sessionId: 'another-private-session', cwd: undefined });
   const detailed = { input_tokens: 10, output_tokens: 4, cache_read_input_tokens: 40, cache_creation_input_tokens: 8,
@@ -86,6 +86,9 @@ test('Claude indexes multiple transcript roots, deduplicates responses and price
   ]);
   assert.ok(Object.keys(bucket.byProjectHandle).every(handle => /^[a-f0-9]{64}$/.test(handle)));
   assert.deepEqual(initial.sessionRows.map(row => row.usage.totalTokens).sort((a, b) => a - b), [4, 78]);
+  assert.equal(initial.capabilities.branches, true);
+  assert.deepEqual(initial.branchRows.map(({ label, projectLabel, turns, tokens, pricedTokens }) =>
+    [label, projectLabel, turns, tokens, pricedTokens]), [['feature/analytics', 'ExampleRepo', 1, 62, 62]]);
   const indexes = (await readdir(directory)).filter(name => /^claude-[a-f0-9]{64}\.index\.json$/.test(name));
   assert.equal(indexes.length, 2);
   for (const name of indexes) {
@@ -102,11 +105,17 @@ test('Claude indexes multiple transcript roots, deduplicates responses and price
     const legacy = JSON.parse(await readFile(indexPath, 'utf8'));
     for (const file of Object.values(legacy.files)) {
       delete file.claudeProjects;
-      for (const row of file.claudeUsage) delete row.project;
+      delete file.claudeAttribution;
+      for (const row of file.claudeUsage) {
+        delete row.project;
+        delete row.branch;
+      }
     }
     await writeFile(indexPath, JSON.stringify(legacy));
   }
-  assert.deepEqual(projects(await collect()), projects(initial));
+  const backfilled = await collect();
+  assert.deepEqual(projects(backfilled), projects(initial));
+  assert.deepEqual(backfilled.branchRows, initial.branchRows);
   assert.ok(reads.slice(-2).every(bytes => bytes > 0));
 
   await state.updatePreferences({ projectGrouping: 'folder' });
@@ -137,4 +146,81 @@ test('Claude indexes multiple transcript roots, deduplicates responses and price
   assert.equal(restored.apiEquivalentCost.totalTokens, 26);
   assert.equal(restored.buckets[bucketKey].turns, 2);
   assert.deepEqual(reads.slice(-1), [0]);
+});
+
+test('Claude attributes deduplicated usage to native workflow runs and agents', async t => {
+  const root = await tempDirectory(t, 'AgentDeck Claude workflows ');
+  const home = join(root, 'claude');
+  const otherHome = join(root, 'copied-claude');
+  const directory = join(root, 'analytics');
+  const parent = join(home, 'projects', 'private-project', 'private-session.jsonl');
+  const workflow = (profile, run, file) =>
+    join(profile, 'projects', 'private-project', 'private-session', 'subagents', 'workflows', run, file);
+  const first = workflow(home, 'wf_private-first', 'agent-private-a.jsonl');
+  const second = workflow(home, 'wf_private-first', 'agent-private-b.jsonl');
+  const otherRun = workflow(home, 'wf_private-second', 'agent-private-a.jsonl');
+  const copy = workflow(otherHome, 'wf_private-first', 'agent-private-a.jsonl');
+  const ignored = workflow(home, 'private-unsupported', 'agent-private-a.jsonl');
+  const conflict = assistant('private-conflict', 'private-conflict-request', { output_tokens: 100 }, { gitBranch: 'HEAD' });
+  const firstUsage = assistant('private-first', undefined, { output_tokens: 8 });
+  const secondTimestamp = new Date(now + 60_000).toISOString();
+  const logs = [
+    [parent, assistant('private-first', 'private-first-request', { output_tokens: 12 })],
+    [first, firstUsage + conflict],
+    [copy, firstUsage],
+    [second, assistant('private-second', 'private-second-request', { output_tokens: 5 }, { timestamp: secondTimestamp }) + conflict],
+    [otherRun, assistant('private-other', 'private-other-request', { output_tokens: 3 })],
+    [ignored, assistant('private-ignored', 'private-ignored-request', { output_tokens: 1000 })],
+    [first.replace(/\.jsonl$/, '.meta.json'), 'private-agent-prompt'],
+  ];
+  await Promise.all(logs.map(async ([path, data]) => {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, data);
+  }));
+  const state = new AnalyticsStateStore(directory);
+  const store = new AnalyticsIndexStore(directory);
+  const worker = new AnalyticsWorkerClient();
+  const reads = [];
+  const collector = new ClaudeAnalyticsCollector({
+    homes: () => [home, otherHome], state, store, clock: () => now,
+    createPricing: json => new PricingCatalog(new PricingOverrides(json), new LiteLlmPricingCache(directory)),
+    worker: {
+      async scan(request, ...args) {
+        const result = await worker.scan(request, ...args);
+        reads.push(result.bytesRead);
+        return result;
+      },
+    },
+  });
+  const collect = () => collector.refresh({ signal: new AbortController().signal, reportProgress() {} });
+  const snapshot = await collect();
+  assert.equal(snapshot.buckets[bucketKey].totalTokens, 120);
+  assert.equal(snapshot.buckets[bucketKey].turns, 4);
+  assert.deepEqual(snapshot.workflowRows.map(({ turns, tokens, pricedTokens, agents }) =>
+    [turns, tokens, pricedTokens, agents.map(agent => agent.tokens)]), [[2, 17, 17, [5, 12]], [1, 3, 3, [3]]]);
+  assert.equal(snapshot.workflowRows[0].lastActiveAt, secondTimestamp);
+  assert.ok(Math.abs(snapshot.workflowRows[0].costUsd - 17 * 15 / 1e6) < 1e-12);
+  const indexes = (await readdir(directory)).filter(name => /^claude-.*\.index\.json$/.test(name));
+  assert.equal(indexes.length, 2);
+  for (const name of indexes) {
+    const indexPath = join(directory, name);
+    const stored = await readFile(indexPath, 'utf8');
+    assert.doesNotMatch(stored, /private-|\.jsonl/);
+    const legacy = JSON.parse(stored);
+    for (const file of Object.values(legacy.files)) {
+      delete file.claudeAttribution;
+      for (const row of file.claudeUsage) delete row.workflow;
+    }
+    await writeFile(indexPath, JSON.stringify(legacy));
+  }
+  assert.deepEqual(await collect(), snapshot);
+  assert.ok(reads.slice(-2).every(bytes => bytes > 0));
+  assert.deepEqual(await collect(), snapshot);
+  assert.deepEqual(reads.slice(-2), [0, 0]);
+
+  await unlink(second);
+  const remaining = await collect();
+  assert.equal(remaining.buckets[bucketKey].totalTokens, 115);
+  assert.deepEqual(remaining.workflowRows.map(row => row.tokens).sort((a, b) => a - b), [3, 112]);
+  assert.deepEqual(reads.slice(-2), [0, 0]);
 });

@@ -6,6 +6,7 @@ import { errorCode } from '../files';
 import { claudeHomes } from '../paths';
 import { claudeTranscriptPaths } from '../sources/claude-source';
 import { addModelUsage, addProjectUsage, emptyUsageBucket } from './buckets';
+import { ClaudeAttribution } from './claude-attribution';
 import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh } from './collector';
 import type { AnalyticsFileCheckpoint } from './index-schema';
 import type { AnalyticsIndexStore } from './index-store';
@@ -73,7 +74,7 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       const file = current?.files[handle];
       if (!file) continue;
       checkpoints[handle] = file;
-      if (file.claudeUsage && file.claudeProjects) {
+      if (file.claudeUsage && file.claudeProjects && file.claudeAttribution) {
         const { dev, ino, size, mtimeMs, byteOffset, discardingLine } = file;
         previous[handle] = { dev, ino, size, mtimeMs, byteOffset, ...(discardingLine && { discardingLine }) };
       }
@@ -115,13 +116,14 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       resolutions.set(model, resolved);
       return resolved;
     };
-    const { buckets, sessionRows } = projectClaudeUsage(indices, { projectGrouping, flatHandle, unattributedHandle, resolveModel });
+    const { buckets, sessionRows, branchRows, workflowRows } =
+      projectClaudeUsage(indices, { projectGrouping, flatHandle, unattributedHandle, resolveModel });
     const apiEquivalentCost = projectUsagePrices(Object.values(buckets), pricing, policy);
     projectUsagePrices(sessionRows.map(row => row.usage), pricing, policy);
     const updatedAt = indices.map(index => index.updatedAt).sort().at(-1);
     return {
-      provider: 'claude', buckets, sessionRows, apiEquivalentCost, ...(updatedAt && { updatedAt }),
-      capabilities: { tokens: true, costs: true, sessions: true, projects: true, content: false, branches: false, quotaHistory: false },
+      provider: 'claude', buckets, sessionRows, branchRows, workflowRows, apiEquivalentCost, ...(updatedAt && { updatedAt }),
+      capabilities: { tokens: true, costs: true, sessions: true, projects: true, content: false, branches: true, quotaHistory: false },
     };
   }
 }
@@ -141,7 +143,8 @@ function updateClaudeCheckpoint(cursor: ScanCursor,
     const attribution = row.project && projects[row.project];
     if (row.project && attribution) claudeProjects[row.project] = attribution;
   }
-  return { ...cursor, claudeUsage, claudeProjects, buckets: {}, bucketGranularity: hours.size > maxHours ? 'utc-day' : 'utc-hour' };
+  return { ...cursor, claudeUsage, claudeProjects, claudeAttribution: true,
+    buckets: {}, bucketGranularity: hours.size > maxHours ? 'utc-day' : 'utc-hour' };
 }
 
 function sameCursor(previous: ScanCursor, current: ScanCursor): boolean {
@@ -182,6 +185,7 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
   const knownRequests = new Map<string, string | null>();
   const canonical = new Map<string, ClaudeIndexedUsage>();
   const locations = new Map<string, { timeKey: string; project?: ClaudeProjectAttribution }>();
+  const attribution = new ClaudeAttribution();
   for (const file of transcriptCheckpoints(indices)) {
     for (const row of file.claudeUsage ?? []) {
       if (!row.request) continue;
@@ -193,6 +197,7 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
   for (const file of transcriptCheckpoints(indices)) {
     for (const row of file.claudeUsage ?? []) {
       const key = rowKey(row, row.request ?? knownRequests.get(row.message) ?? undefined);
+      attribution.recordWorkflow(key, row.workflow);
       if (retainRow(canonical, row, key)) {
         const project = row.project ? file.claudeProjects?.[row.project] : undefined;
         locations.set(key, { timeKey: row.observedAt.slice(0, file.bucketGranularity === 'utc-hour' ? 13 : 10),
@@ -212,6 +217,7 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
     const projectUsage = { label, tokens: usageTotal(usage), turns: 1, ...priceUsageTokens(pricingTokens(usage), resolution) };
     addUsage(bucket, usage);
     addProjectUsage(bucket, handle, projectUsage);
+    attribution.add(key, usage, projectUsage, location?.project);
     if (!usage.session) continue;
     const current = sessions.get(usage.session) ?? {
       row: { sessionKey: usage.session, role: 'unknown', startedAt: usage.observedAt, lastActiveAt: usage.observedAt, usage: emptyUsageBucket() },
@@ -233,7 +239,7 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
     sessionRows.push(row);
   }
   sessionRows.sort((left, right) => right.lastActiveAt.localeCompare(left.lastActiveAt) || left.sessionKey.localeCompare(right.sessionKey));
-  return { buckets, sessionRows };
+  return { buckets, sessionRows, ...attribution.rows() };
 }
 
 function projectIdentity(handle: string | undefined, project: ClaudeProjectAttribution | undefined, options: ClaudeProjectOptions) {

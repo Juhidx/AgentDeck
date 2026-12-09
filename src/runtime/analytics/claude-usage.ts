@@ -2,13 +2,23 @@ import { createHmac } from 'node:crypto';
 import type { ClaudeIndexedUsage, ClaudeProjectAttribution } from '../../shared/analytics';
 import { eventIdentifier } from '../../shared/events';
 import { object, zonedIsoTimestamp } from '../../shared/validation';
+import { claudeWorkflowSource } from '../sources/claude-source';
+import { claudeBranchLabel } from './claude-branch';
 import { modelId } from './pricing-rates';
 import type { ClaudeProjectResolver } from './claude-projects';
 
 export class ClaudeUsageDecoder {
   private readonly projects: Record<string, ClaudeProjectAttribution> = {};
+  private readonly workflow?: ClaudeIndexedUsage['workflow'];
 
-  constructor(private readonly namespace: string, private readonly resolver: ClaudeProjectResolver) {}
+  constructor(private readonly namespace: string, private readonly resolver: ClaudeProjectResolver, relativePath: string) {
+    const source = claudeWorkflowSource(relativePath);
+    if (source) {
+      // Copies of the same session in another Claude home share the workflow identity.
+      const runKey = `${source.session}\0${source.run}`;
+      this.workflow = { run: this.handle('workflow', runKey), agent: this.handle('workflow-agent', `${runKey}\0${source.agent}`) };
+    }
+  }
 
   projectAttribution(): Readonly<Record<string, ClaudeProjectAttribution>> {
     return this.projects;
@@ -43,12 +53,19 @@ export class ClaudeUsageDecoder {
     const session = eventIdentifier(record.sessionId);
     const model = message?.model;
     const project = this.resolver.resolve(record.cwd);
+    const branchLabel = project && claudeBranchLabel(record.gitBranch);
+    const branch = project && branchLabel && {
+      handle: this.handle('branch', `${project.attribution.repository?.handle ?? project.handle}\0${branchLabel}`),
+      label: branchLabel,
+    };
     if (project) this.projects[project.handle] = project.attribution;
     return {
       message: this.handle('message', id), observedAt, tokens,
       ...(request && { request: this.handle('request', request) }),
       ...(session && { session: this.handle('session', session) }),
       ...(project && { project: project.handle }),
+      ...(branch && { branch }),
+      ...(this.workflow && { workflow: this.workflow }),
       ...(typeof model === 'string' && modelId(model) && !/^[a-z]:\//i.test(model) && { model }),
     };
   }
