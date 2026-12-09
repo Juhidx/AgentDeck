@@ -112,11 +112,13 @@ export class SessionTitleReader {
   }
 }
 
-function displayTitle(text: string, maskEmails: boolean): string {
+function displayTitle(text: string, maskEmails: boolean): string | undefined {
   let title = redactCredentials(text);
   if (maskEmails) title = title.replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]');
   // An unquoted path can include spaces, so its ending cannot be inferred safely.
   title = title.replace(/(^|[\s`"'(=])(?:[a-z]:[\\/]|\\\\|~?[\\/]|[\w.-]+[\\/])\S[\s\S]*/i, '$1[path]');
-  const characters = Array.from(title.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim());
+  const cleaned = title.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim();
+  if (!cleaned || cleaned === '[path]') return;
+  const characters = Array.from(cleaned);
   return characters.length > maxTitleCharacters ? `${characters.slice(0, maxTitleCharacters - 1).join('')}…` : characters.join('');
 }
