@@ -1,9 +1,11 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { readFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
 const { dirname, join, resolve } = require('node:path');
 const { buffer } = require('node:stream/consumers');
 const { openPromise } = require('yauzl');
+const { cleanupOptions } = require('../test/helpers/fixture.cjs');
 const { name, version, bin, main: extensionMain } = require('../package.json');
 
 const root = resolve(__dirname, '..');
@@ -16,8 +18,7 @@ const notices = 'THIRD-PARTY-NOTICES.md';
 const packageDocs = ['docs/HOOK-MIGRATION.md', 'docs/SOURCE-BASELINE.md', notices];
 const bundledRuntimeFiles = [bin.agentdeck.slice(2), 'dist/runtime/launcher.js', 'dist/runtime/hook-dispatch.js',
   vendorLicense, jsonParserLicense, supervisorSource, supervisorLicense];
-const standaloneParsers = ['dist/runtime/vendor/smol-toml/index.js', 'dist/runtime/vendor/jsonc-parser/main.js',
-  ...['edit', 'format', 'parser', 'scanner', 'string-intern'].map(name => `dist/runtime/vendor/jsonc-parser/impl/${name}.js`)];
+const standaloneParsers = ['dist/runtime/vendor/smol-toml/index.js', 'dist/runtime/vendor/jsonc-parser/main.js'];
 const mediaFiles = ['media/agentdeck.svg', 'media/agentdeck-icon.png', 'media/dashboard.css', 'media/modules/dashboard.js'];
 
 function isRuntimeScript(path) {
@@ -37,6 +38,8 @@ async function verifyVsix(expected) {
   const seen = new Set();
   const allowed = new Set(['package.json', 'readme.md', 'LICENSE.txt', extensionMain.slice(2),
     ...packageDocs, ...bundledRuntimeFiles, ...mediaFiles]);
+  let vsixCliBytes;
+  let vsixManifestBytes;
   try {
     for await (const entry of zip.eachEntry()) {
       assert(!seen.has(entry.fileName), `Duplicate VSIX entry ${entry.fileName}`);
@@ -49,11 +52,15 @@ async function verifyVsix(expected) {
           `Unexpected VSIX entry ${entry.fileName}`);
       }
       if (entry.fileName === 'extension/package.json') {
-        const manifest = JSON.parse(await buffer(await zip.openReadStreamPromise(entry)));
+        vsixManifestBytes = await buffer(await zip.openReadStreamPromise(entry));
+        const manifest = JSON.parse(vsixManifestBytes);
         assert.equal(manifest.name, name);
         assert.equal(manifest.version, version);
         assert.equal(manifest.main, extensionMain);
         assert.deepEqual(manifest.bin, bin);
+      }
+      if (entry.fileName === `extension/${bin.agentdeck.slice(2)}`) {
+        vsixCliBytes = await buffer(await zip.openReadStreamPromise(entry));
       }
       if (!pending.has(entry.fileName)) continue;
       const expectedBytes = pending.get(entry.fileName);
@@ -66,6 +73,41 @@ async function verifyVsix(expected) {
     }
   } finally {
     zip.close();
+  }
+  await verifyVsixJsonMcpCli(vsixManifestBytes, vsixCliBytes);
+}
+
+async function verifyVsixJsonMcpCli(manifestBytes, cliBytes) {
+  const scratch = await mkdtemp(join(tmpdir(), 'agentdeck-vsix-cli-'));
+  try {
+    const extRoot = join(scratch, 'extension');
+    const cliFile = join(extRoot, bin.agentdeck.slice(2));
+    const agentDeckHome = join(scratch, 'agentdeck-home');
+    const claudeDir = join(scratch, 'claude-config');
+    await mkdir(dirname(cliFile), { recursive: true });
+    await mkdir(claudeDir, { recursive: true });
+    await writeFile(join(extRoot, 'package.json'), manifestBytes);
+    await writeFile(cliFile, cliBytes);
+    const claudeConfig = join(claudeDir, '.claude.json');
+    await writeFile(claudeConfig, JSON.stringify({
+      mcpServers: {
+        codex: { command: process.execPath, args: [join(agentDeckHome, 'launcher.cjs'), 'mcp', 'codex'] },
+        keep: { command: 'custom-server' },
+      },
+    }, null, 2) + '\n');
+    const stdout = execFileSync(process.execPath, [cliFile, 'mcp', 'remove', 'claude'], {
+      cwd: scratch,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: { ...process.env, AGENTDECK_HOME: agentDeckHome, CLAUDE_CONFIG_DIR: claudeDir, HOME: scratch, USERPROFILE: scratch },
+    });
+    const result = JSON.parse(stdout);
+    assert.deepEqual(result.changes, [{ name: 'codex', action: 'remove' }]);
+    const updated = JSON.parse(await readFile(claudeConfig, 'utf8'));
+    assert.equal(updated.mcpServers.codex, undefined);
+    assert.deepEqual(updated.mcpServers.keep, { command: 'custom-server' });
+  } finally {
+    await rm(scratch, cleanupOptions);
   }
 }
 
