@@ -1,3 +1,6 @@
+import type { AdviceRecommendation, AnalyticsCapabilities, AnalyticsPreferences, AnalyticsViewTab,
+  CompareAnalyticsSnapshot, ExportOptions, IndexingProgress, LocalDataInventoryEntry, ProviderAnalyticsSnapshot } from './analytics';
+import type { Provider } from './providers';
 import { AccountBackupSummary, AccountSummary, AccountSwitchRequest, AutoSwitchPolicy, AutoSwitchSettings,
   FileAccountProvider, isAccountBackupId, isSavedAccountId, MultiAccountProvider, multiAccountProviders,
   readAutoSwitchSettings } from './accounts';
@@ -316,3 +319,50 @@ export function parseAccountPanelRequest(input: unknown): AccountPanelRequest | 
   if ((action === 'signIn' || action === 'importLegacy') && provider === 'codex') return { type: value.type, action, provider };
   if (action === 'backup' || action === 'lock' || action === 'unlock') return { type: value.type, action, provider };
 }
+
+
+type AnalyticsNavigation = {
+  provider?: Provider | 'compare';
+  accountId?: string;
+  tab?: AnalyticsViewTab;
+};
+
+export type AnalyticsExtensionToWebview =
+  | { type: 'analytics:init'; activeProvider: Provider | 'compare'; activeAccountId: string;
+      activeTab: AnalyticsViewTab; accountsByProvider: Record<MultiAccountProvider, AccountSummary[]>;
+      snapshots: Partial<Record<Provider, ProviderAnalyticsSnapshot>>; compare?: CompareAnalyticsSnapshot;
+      preferences: AnalyticsPreferences; capabilities: Record<Provider, AnalyticsCapabilities> }
+  | ({ type: 'analytics:navigate' } & AnalyticsNavigation)
+  | { type: 'analytics:snapshot'; provider: Provider; accountId: string; snapshot: ProviderAnalyticsSnapshot; dataRevision: number }
+  | { type: 'analytics:progress'; provider: Provider; progress: IndexingProgress }
+  | { type: 'analytics:compare'; compare: CompareAnalyticsSnapshot }
+  | { type: 'analytics:exportPreview'; previewId: string; format: 'svg-heatmap' | 'svg-amount' | 'svg-card' | 'markdown' | 'csv' | 'json';
+      content: string; dataRevision: number; pricingRevision: number }
+  | { type: 'analytics:advicePreview'; sealId: string; endpoint: string; bodyJson: string; sha256: string;
+      metricCount: number; includesPromptSamples: boolean }
+  | { type: 'analytics:adviceResult'; sealId: string; status: 'ok' | 'error' | 'invalidated';
+      recommendations?: AdviceRecommendation[]; error?: string }
+  | { type: 'analytics:inventory'; entries: LocalDataInventoryEntry[] }
+  | { type: 'analytics:preferences'; preferences: AnalyticsPreferences }
+  | { type: 'analytics:feedback'; scope: string; level: 'info' | 'warn' | 'error'; message: string };
+
+export type AnalyticsWebviewToExtension =
+  | { type: 'analytics:ready' }
+  | { type: 'analytics:selectProvider'; provider: Provider | 'compare' }
+  | { type: 'analytics:selectAccount'; provider: Provider; accountId: string }
+  | { type: 'analytics:selectTab'; tab: AnalyticsViewTab }
+  | { type: 'analytics:refresh'; provider?: Provider; force?: boolean }
+  | { type: 'analytics:cancelIndexing'; provider?: Provider }
+  | { type: 'analytics:openConversation'; provider: Provider; sessionKey: string }
+  | { type: 'analytics:resumeSession'; provider: 'claude'; sessionId: string; target: 'extension' | 'cli' }
+  | { type: 'analytics:patchPreferences'; patch: Partial<AnalyticsPreferences> }
+  | { type: 'analytics:refreshPricing' }
+  | { type: 'analytics:previewExport'; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json';
+      options: ExportOptions }
+  | { type: 'analytics:saveExport'; previewId: string }
+  | { type: 'analytics:publishGitHub'; previewId: string; owner: string; repo: string; branch: string; path: string }
+  | { type: 'analytics:prepareAdvice'; provider: Provider; mode: 'advice' | 'optimizer'; includePromptSamples: boolean }
+  | { type: 'analytics:sendAdvice'; sealId: string }
+  | { type: 'analytics:feedbackAdvice'; adviceId: string; verdict: 'helpful' | 'not-helpful' | 'applied' | 'snooze'; snoozeDays?: number }
+  | { type: 'analytics:dataAction'; action: 'rebuildIndex' | 'clearQuotaHistory' | 'clearAdvice' | 'clearByokKey' | 'resetUi' | 'clearAllDerived';
+      provider?: Provider };

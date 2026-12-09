@@ -12,6 +12,8 @@ const DEFAULT_ENTRYPOINTS = [
   'src/webview/dashboard.ts',
   'src/runtime/cli.ts',
   'src/runtime/launcher.ts',
+  // H1 exposes a standalone library before H2 wires it into the CLI.
+  'src/runtime/analytics/index.ts',
 ];
 
 function toPosix(projectRoot, filePath) {

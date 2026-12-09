@@ -1,0 +1,17 @@
+import type { Provider } from '../../shared/providers';
+import type { UsageAnalyticsCollector } from './collector';
+
+export class UsageAnalyticsRegistry {
+  private readonly collectors = new Map<Provider, UsageAnalyticsCollector>();
+
+  constructor(collectors: Iterable<UsageAnalyticsCollector> = []) {
+    for (const collector of collectors) {
+      if (this.collectors.has(collector.provider)) throw new Error('Duplicate analytics collector.');
+      this.collectors.set(collector.provider, collector);
+    }
+  }
+
+  get(provider: Provider): UsageAnalyticsCollector | undefined {
+    return this.collectors.get(provider);
+  }
+}
