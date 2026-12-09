@@ -105,6 +105,11 @@ and alert deduplication.
 
 ### 4. Give each durable Relay run its own state owner
 
+**Status.** Implemented in this draft. `RelayRunLifecycle` owns the
+handoff, worker activity, heartbeat cadence, and terminal publication.
+`DurableRelayJobs` keeps runner locking, supervisor execution, and alert
+routing after publication.
+
 **Finding.** The Relay registry and platform supervisors already provide
 dispatch strategies. Inside `DurableRelayJobs.run`, a closure owns
 handoff status, heartbeat timestamps, worker activity, and the metadata
@@ -112,7 +117,8 @@ it publishes. The same lock callback reads the one-shot launch record,
 invokes the supervisor, normalizes the answer, cleans up, and writes the
 terminal result. Verifying transition order requires driving the whole
 runner.
-[Durable runner](../src/runtime/relay/durable-jobs.ts#L325) ·
+[Durable runner](../src/runtime/relay/durable-jobs.ts) ·
+[Run lifecycle](../src/runtime/relay/run-lifecycle.ts) ·
 [Supervisor contract](../src/runtime/relay/process-supervisor.ts)
 
 **Proposed fix.** Extract a per-run object for starting, recording worker
@@ -132,13 +138,17 @@ terminal publication.
 
 ### 5. Separate live-session composition from storage and projection
 
+**Status.** Implemented in this draft. `LiveSessionService` takes the
+supplemental source, fallback, and session store. The extension retains its
+refresh cadence and the CLI uses the default service.
+
 **Finding.** The supplemental readers already implement
 `LiveSessionSource`. The top-level `readSessions` function constructs
 default collaborators, loads the stored projection, merges supplemental
 activity, reconciles Relay ownership, and clears stored dismissals. Its
 callers can pass supplemental rows and a fallback reader, while storage
 reads and dismissal writes remain bound to concrete module functions.
-[Live sessions](../src/runtime/live.ts#L9) ·
+[Live sessions](../src/runtime/live.ts) ·
 [Session store](../src/runtime/session-store.ts) ·
 [Extension caller](../src/extension/activity.ts#L437)
 
@@ -215,6 +225,10 @@ staged writes still require the existing containment and approval checks.
 
 ### 8. Register account actions with the provider that implements them
 
+**Status.** Implemented in this draft. The account CLI resolves optional
+sign-in, legacy import, and post-switch actions from `AccountActionRegistry`.
+The Codex registrations compose the existing implementations with the vault.
+
 **Finding.** The vault registry exposes shared capabilities, but the
 account CLI selects Codex by name and constructs the sign-in and legacy
 import workflows directly. It also checks a generic desktop restart
@@ -222,7 +236,8 @@ capability and always invokes Codex's restart implementation on a match.
 The credential import capability only describes persistence. It cannot
 establish which provider supports a browser login or accepts a particular
 legacy format.
-[Account command](../src/runtime/commands/accounts.ts#L14) ·
+[Account command](../src/runtime/commands/accounts.ts) ·
+[Account actions](../src/runtime/accounts/actions.ts) ·
 [Vault capability contract](../src/runtime/accounts/capabilities.ts) ·
 [Vault registry](../src/runtime/accounts/registry.ts#L20)
 
@@ -324,12 +339,9 @@ multi-process fixture to verify mutual exclusion on real storage.
 
 ## Implementation order and review
 
-This draft implements quota concurrency, Relay write availability,
-MCP route enumeration, hook response parity, detached startup, and reset
-watcher orchestration, plus platform notification senders and file lease
-policy. Scope account actions, Relay execution, and live-session projection
-to their own changes.
-Preserve the shared job record format across the Relay and session work.
+This draft implements all eleven audit items. Account actions, durable Relay
+execution, and live-session projection each have a dedicated implementation
+commit. The Relay and session changes preserve the shared job record format.
 
 Each implementation PR should verify its normal entry point with fixture
 homes and run the relevant existing tests plus the architecture check.

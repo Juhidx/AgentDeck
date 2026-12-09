@@ -8,11 +8,12 @@ const { join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { readAlerts, updateAlertSettings } = require('../dist/runtime/alerts/store');
 const { installRuntime } = require('../dist/runtime/install');
-const { withFileLock } = require('../dist/runtime/locks');
+const { lockIsHeld, withFileLock } = require('../dist/runtime/locks');
 const { DurableRelayJobs } = require('../dist/runtime/relay/durable-jobs');
 const { PosixWorkerSupervisor } = require('../dist/runtime/relay/posix-worker');
 const { KimiRelayAdapter } = require('../dist/runtime/relay/providers/kimi');
 const { RelayAdapterRegistry } = require('../dist/runtime/relay/providers/registry');
+const { RelayRunLifecycle } = require('../dist/runtime/relay/run-lifecycle');
 const { StagedRelayWorkspaces } = require('../dist/runtime/relay/staged-workspaces');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
 const { createTempHomes, eventually, preloadLauncher, runCli, withEnvOverrides } = require('./helpers/fixture.cjs');
@@ -26,6 +27,50 @@ function recoverAfterRunnerExit(recover) {
     return reason === 'runner_exit_unverified' || reason === 'runner_lock_held' ? undefined : result;
   }, { attempts: 20, interval: 50, message: 'Fixture runner PID remained in use.' });
 }
+
+test('Relay run lifecycle publishes handoff, throttles heartbeats, and commits the terminal outcome in order', async () => {
+  const record = {
+    id: 'c0d0e0f0a0b0c0d0', agent: 'kimi', owner: 'agentdeck-relay-v1',
+    created_at: 500, timeout_seconds: 0, max_silence_s: 86400,
+  };
+  const exitProof = { containment: 'windows_job_object_no_breakaway', scope: 'job_object' };
+  const publications = [];
+  let now = 1000;
+  const run = new RelayRunLifecycle({
+    record, runner: { pid: 123, started_at: 100 }, exitProof, handoffTokenHash: 'fixture-digest',
+  }, {
+    async writeLog(events) { publications.push(['log', events.at(-1)[1]]); },
+    async writeMetadata(meta) { publications.push(['metadata', meta]); },
+  }, () => now);
+  assert.equal(run.failedResult().quiescence, 'verified_stopped');
+  await run.begin();
+  now += 10;
+  await run.prepareHandoff();
+  assert.equal(run.failedResult().quiescence, 'unknown');
+  const worker = { pid: 456 };
+  now += 10;
+  await run.recordActivity(worker);
+  now += 4999;
+  await run.recordActivity();
+  assert.equal(publications.length, 5);
+  now++;
+  await run.recordActivity();
+  now += 10;
+  const finishedAt = await run.finish({ status: 'cancelled', quiescence: 'verified_stopped',
+    containment: exitProof.containment });
+  assert.deepEqual(publications.map(([type, value]) => type === 'log' ? value : value.status),
+    ['runner_started', 'queued', 'queued', 'worker_running', 'running', 'running', 'outcome=cancelled quiescence=verified_stopped', 'cancelled']);
+  const records = publications.filter(([type]) => type === 'metadata').map(([, value]) => value);
+  assert.deepEqual(records.map(meta => meta.runner.heartbeat_at), [1000, 1010, 1020, 6020, 6030]);
+  assert.equal(records[0].worker_launch, 'pending');
+  assert.equal(records[0].worker_launch_token_hash, undefined);
+  assert.equal(records[1].worker_launch, 'starting');
+  assert.equal(records[1].worker_launch_token_hash, 'fixture-digest');
+  assert.deepEqual(records[2].quiescence, { state: 'active', containment: exitProof.containment });
+  assert.deepEqual(records[3].worker, worker);
+  assert.equal(records[4].quiescence.scope, 'job_object');
+  assert.equal(records[4].finished_at, finishedAt);
+});
 
 test('Relay publishes completion and recovery when the provider cannot clean up', async t => {
   const { env, root } = await createTempHomes(t, 'AgentDeck Relay cleanup failure ');
@@ -45,7 +90,13 @@ test('Relay publishes completion and recovery when the provider cannot clean up'
   const proof = { containment: 'posix_process_group', scope: 'process_group' };
   const supervisor = {
     exitProof: proof, supportsStagedWrites: false,
+    async recoverNeverLaunched() { return undefined; },
     async run() {
+      await assert.rejects(lstat(join(directory, 'launch.json')), { code: 'ENOENT' });
+      const handoff = JSON.parse(await readFile(meta, 'utf8'));
+      assert.equal(handoff.status, 'queued');
+      assert.equal(handoff.worker_launch, 'starting');
+      assert.match(handoff.worker_launch_token_hash, /^[a-f0-9]{64}$/);
       await writeFile(join(directory, 'stdout.log'), 'fixture answer');
       return { status: 'completed', quiescence: 'verified_stopped', containment: proof.containment };
     },
@@ -61,7 +112,20 @@ test('Relay publishes completion and recovery when the provider cannot clean up'
   };
   const jobs = new DurableRelayJobs(env.AGENTDECK_HOME, env.FLEET_DIR, env, supervisor, undefined,
     new RelayAdapterRegistry([adapter]));
+  const router = require('../dist/runtime/alerts/router');
+  const routeRelayJob = router.routeRelayJob;
+  const alerts = t.mock.method(router, 'routeRelayJob', async (event, home) => {
+    if (event.status === 'completed') {
+      const terminal = JSON.parse(await readFile(meta, 'utf8'));
+      assert.equal(terminal.status, 'completed');
+      assert.equal(event.occurredAt, new Date(terminal.finished_at).toISOString());
+      assert.equal(await lockIsHeld(join(directory, 'runner.lock')), false);
+    }
+    return routeRelayJob(event, home);
+  });
   await jobs.run(workspace, jobId, token);
+  assert.equal(alerts.mock.callCount(), 1);
+  assert.equal((await readAlerts(env.AGENTDECK_HOME)).history[0].event.status, 'completed');
   assert.equal(JSON.parse(await readFile(meta, 'utf8')).status, 'completed');
   assert.equal((await jobs.readOutput(workspace, jobId, 'kimi')).output, 'fixture answer');
   const log = await readFile(join(directory, 'runner.log'), 'utf8');
