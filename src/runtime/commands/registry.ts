@@ -9,8 +9,8 @@ export type CliCommand = (options: string[]) => Promise<void | false>;
 export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliCommand>([
   ['--version', async options => {
     if (options.length !== 0) return false;
-    const { version } = require('../../../package.json') as { version: string };
-    process.stdout.write(`${version}\n`);
+    const { runtimeVersion } = require('../install') as typeof import('../install');
+    process.stdout.write(`${await runtimeVersion()}\n`);
   }],
   ['quotas', async options => {
     const { createQuotaCollectorRegistry } = require('../quotas/registry') as typeof import('../quotas/registry');
@@ -98,7 +98,7 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
       }));
       const settings = await updateAlertSettings(update);
       const { startQuotaResetWatcher } = require('../quota-reset-watcher') as typeof import('../quota-reset-watcher');
-      await startQuotaResetWatcher().catch(() => undefined);
+      await startQuotaResetWatcher();
       return print(settings);
     }
     return false;
@@ -124,7 +124,7 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
     if (options[0] === 'install') {
       const installation = await installRuntime(process.execPath);
       const { startQuotaResetWatcher } = require('../quota-reset-watcher') as typeof import('../quota-reset-watcher');
-      await startQuotaResetWatcher().catch(() => undefined);
+      await startQuotaResetWatcher();
       return print(installation);
     }
     return false;
@@ -132,12 +132,9 @@ export const cliCommands: ReadonlyMap<string, CliCommand> = new Map<string, CliC
   ['hook', async options => {
     if (options.length !== 2) return false;
     const [provider, event] = options;
-    const { isHookProvider } = require('../hooks/events') as typeof import('../hooks/events');
-    // Hooks from a newer runtime can reach this CLI during an upgrade. Unknown providers and empty events exit quietly.
-    if (isHookProvider(provider) && event) {
-      const { dispatchHook } = require('../hooks/dispatch') as typeof import('../hooks/dispatch');
-      await dispatchHook(provider, event);
-    }
+    if (provider === undefined || event === undefined) return false;
+    const { dispatchHook } = require('../hooks/dispatch') as typeof import('../hooks/dispatch');
+    await dispatchHook(provider, event);
   }],
   ['uninstall', async options => {
     const [flag, workspace] = options;

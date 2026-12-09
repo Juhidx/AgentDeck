@@ -14,13 +14,11 @@ const supervisorSource = 'dist/runtime/relay/native/windows-job-supervisor.cs';
 const supervisorLicense = 'dist/runtime/relay/native/LICENSE';
 const notices = 'THIRD-PARTY-NOTICES.md';
 const packageDocs = ['docs/HOOK-MIGRATION.md', 'docs/SOURCE-BASELINE.md', notices];
-const runtimeFiles = [bin.agentdeck.slice(2), 'dist/runtime/launcher.js', 'dist/shared/providers.js',
-  'dist/runtime/vendor/smol-toml/index.js', vendorLicense,
-  'dist/runtime/vendor/jsonc-parser/main.js', ...['edit', 'format', 'parser', 'scanner', 'string-intern']
-    .map(name => `dist/runtime/vendor/jsonc-parser/impl/${name}.js`), jsonParserLicense, supervisorSource, supervisorLicense];
-const mediaFiles = ['media/agentdeck.svg', 'media/dashboard.css', 'media/modules/shared/providers.js',
-  'media/modules/shared/quotas.js', 'media/modules/shared/relay.js',
-  ...['dashboard', 'accounts', 'activity', 'alert-settings', 'dom', 'patch', 'relay', 'state'].map(name => `media/modules/webview/${name}.js`)];
+const bundledRuntimeFiles = [bin.agentdeck.slice(2), 'dist/runtime/launcher.js', 'dist/runtime/hook-dispatch.js',
+  vendorLicense, jsonParserLicense, supervisorSource, supervisorLicense];
+const standaloneParsers = ['dist/runtime/vendor/smol-toml/index.js', 'dist/runtime/vendor/jsonc-parser/main.js',
+  ...['edit', 'format', 'parser', 'scanner', 'string-intern'].map(name => `dist/runtime/vendor/jsonc-parser/impl/${name}.js`)];
+const mediaFiles = ['media/agentdeck.svg', 'media/dashboard.css', 'media/modules/dashboard.js'];
 
 function isRuntimeScript(path) {
   return /^dist\/(?:runtime|shared)\/(?:[\w-]+\/)*[\w-]+\.js$/.test(path);
@@ -37,18 +35,25 @@ async function verifyVsix(expected) {
     [`extension/${supervisorLicense}`, expected.supervisorLicense],
   ]);
   const seen = new Set();
+  const allowed = new Set(['package.json', 'readme.md', 'LICENSE.txt', extensionMain.slice(2),
+    ...packageDocs, ...bundledRuntimeFiles, ...mediaFiles]);
   try {
     for await (const entry of zip.eachEntry()) {
       assert(!seen.has(entry.fileName), `Duplicate VSIX entry ${entry.fileName}`);
       seen.add(entry.fileName);
       if (entry.fileName.startsWith('extension/')) {
         const path = entry.fileName.slice('extension/'.length);
-        assert(pending.has(entry.fileName) || packageDocs.includes(path) || ['package.json', 'readme.md'].includes(path) ||
-          isRuntimeScript(path) || /^dist\/extension\/[\w-]+\.js$/.test(path) || mediaFiles.includes(path),
-        `Unexpected VSIX file ${entry.fileName}`);
+        assert(allowed.has(path), `Unexpected VSIX file ${entry.fileName}`);
       } else {
         assert(['[Content_Types].xml', 'extension.vsixmanifest'].includes(entry.fileName),
           `Unexpected VSIX entry ${entry.fileName}`);
+      }
+      if (entry.fileName === 'extension/package.json') {
+        const manifest = JSON.parse(await buffer(await zip.openReadStreamPromise(entry)));
+        assert.equal(manifest.name, name);
+        assert.equal(manifest.version, version);
+        assert.equal(manifest.main, extensionMain);
+        assert.deepEqual(manifest.bin, bin);
       }
       if (!pending.has(entry.fileName)) continue;
       const expectedBytes = pending.get(entry.fileName);
@@ -56,8 +61,7 @@ async function verifyVsix(expected) {
       const actual = await buffer(await zip.openReadStreamPromise(entry));
       assert(actual.equals(expectedBytes), `Incorrect VSIX contents for ${entry.fileName}`);
     }
-    const required = ['package.json', 'readme.md', 'LICENSE.txt', extensionMain.slice(2), ...packageDocs, ...runtimeFiles, ...mediaFiles];
-    for (const path of required) {
+    for (const path of allowed) {
       assert(seen.has(`extension/${path}`), `Missing VSIX file ${path}`);
     }
   } finally {
@@ -70,7 +74,8 @@ function verifyRuntime(expected) {
   const entries = execFileSync('tar', ['-tf', archive], { encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/);
   const seen = new Set(entries);
   assert.equal(seen.size, entries.length, 'Duplicate runtime package entry');
-  const packageFiles = ['package.json', 'README.md', 'LICENSE', ...packageDocs, ...runtimeFiles];
+  const packageFiles = ['package.json', 'README.md', 'LICENSE', 'dist/shared/providers.js',
+    ...packageDocs, ...bundledRuntimeFiles, ...standaloneParsers];
   for (const file of packageFiles) assert(seen.has(`package/${file}`), `Missing runtime package file ${file}`);
   for (const entry of seen) {
     const path = entry.slice('package/'.length);
@@ -96,7 +101,7 @@ async function main() {
   const [license, thirdParty, vendor, jsonParser, nativeSource, nativeLicense] = await Promise.all([
     readFile(join(root, 'LICENSE')),
     readFile(join(root, notices)),
-    readFile(join(root, vendorLicense)),
+    readFile(resolve(dirname(require.resolve('smol-toml')), '..', 'LICENSE')),
     readFile(resolve(dirname(require.resolve('jsonc-parser')), '..', '..', 'LICENSE.md')),
     readFile(join(root, 'src', 'runtime', 'relay', 'native', 'windows-job-supervisor.cs')),
     readFile(join(root, 'src', 'runtime', 'relay', 'native', 'LICENSE')),

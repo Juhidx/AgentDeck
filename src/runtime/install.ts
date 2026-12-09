@@ -10,7 +10,7 @@ import { pathDirectories } from './executables';
 import { errorCode, fingerprint, hash, json, readSnapshot, renameWithRetry, RuntimeError, writeAtomically } from './files';
 import { CorruptJsonStateError, readJsonState } from './json-state';
 import { withFileLock } from './locks';
-import { agentDeckHome } from './paths';
+import { agentDeckHome, runtimeDistributionDirectory } from './paths';
 
 export interface RuntimeInstallation {
   version: string;
@@ -18,7 +18,7 @@ export interface RuntimeInstallation {
   node: string;
 }
 
-const sourceRoot = resolve(__dirname, '..', '..');
+const sourceRoot = resolve(runtimeDistributionDirectory, '..', '..');
 const bundledLauncherPath = join('dist', 'runtime', 'launcher.js');
 const releaseGracePeriod = 7 * 24 * 60 * 60 * 1000;
 const standaloneNodeName = /^(node|nodejs)(\.exe)?$/i;
@@ -72,7 +72,7 @@ export async function installRuntime(node: string, home = agentDeckHome(), onlyU
   await access(node, constants.X_OK);
   if (!onlyUpgrade) await maintainCodexLoginProfiles(home);
 
-  const version = await bundledVersion();
+  const version = await runtimeVersion();
   const bundle = await readBundle();
   const release = hash(json([version, ...bundle.map(([path, content]) => [path, hash(content)])]));
   const launcherContent = bundle.find(([path]) => path === bundledLauncherPath)?.[1];
@@ -108,7 +108,8 @@ export async function installRuntime(node: string, home = agentDeckHome(), onlyU
     // directory can have concurrent publishers, so only sweep long-idle temp files.
     await Promise.all([
       sweepStaleArtifacts(releases, /^\.staged-[a-zA-Z0-9]{6}$/, 'directory'),
-      ...[home, runtime, join(home, '.tmp')].map(directory => sweepStaleArtifacts(directory, atomicTempName, 'file')),
+      ...[home, runtime, join(home, '.tmp'), join(home, 'diagnostics')]
+        .map(directory => sweepStaleArtifacts(directory, atomicTempName, 'file')),
     ].map(cleanup => cleanup.catch(() => undefined)));
     await pruneReleases(releases, new Set([release, active?.release])).catch(() => undefined);
     return installation;
@@ -121,7 +122,11 @@ async function readBundle(): Promise<Array<[string, Buffer]>> {
     ['LICENSE', await readFile(join(sourceRoot, license))],
     ['THIRD-PARTY-NOTICES.md', await readFile(join(sourceRoot, 'THIRD-PARTY-NOTICES.md'))],
     ...await readScripts(join('dist', 'runtime')),
-    ...await readScripts(join('dist', 'shared')),
+    ...await readScripts(join('dist', 'shared')).catch(error => {
+      // The VSIX CLI bundle already contains the shared modules.
+      if (errorCode(error) === 'ENOENT') return [];
+      throw error;
+    }),
   ];
 }
 
@@ -179,7 +184,7 @@ export async function syncInstalledRuntime(home = agentDeckHome()): Promise<Runt
   await maintainCodexLoginProfiles(home);
   const active = await installedRuntime(home).catch(missingOnCorruption);
   // Older editor windows can still activate after another window installed a newer release.
-  if (active && compareVersions(await bundledVersion(), active.version) < 0) return active;
+  if (active && compareVersions(await runtimeVersion(), active.version) < 0) return active;
   const node = active && !(await isMissing(active.node)) ? active.node : await findStandaloneNode(home);
   return node ? installRuntime(node, home, true) : null;
 }
@@ -203,7 +208,7 @@ async function findStandaloneNode(home: string): Promise<string | undefined> {
   return undefined;
 }
 
-async function bundledVersion(): Promise<string> {
+export async function runtimeVersion(): Promise<string> {
   const { version } = JSON.parse(await readFile(join(sourceRoot, 'package.json'), 'utf8')) as { version: string };
   return version;
 }

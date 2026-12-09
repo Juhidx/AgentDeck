@@ -28,9 +28,13 @@ export class AgyRelayAdapter extends RelayProviderAdapter {
   readonly provider = 'antigravity';
   readonly reasoningEfforts = efforts;
 
-  constructor(private readonly resolveBinary = findAgyRelayBinary) { super(); }
+  constructor(
+    private readonly resolveBinary = findAgyRelayBinary,
+    private readonly platform = process.platform,
+  ) { super(); }
 
   override async isEnabled(): Promise<boolean> {
+    if (this.platform !== 'win32') return false;
     const executable = await this.resolveBinary().catch(() => undefined);
     if (!executable) return false;
     return new Promise(resolve => {
@@ -44,6 +48,9 @@ export class AgyRelayAdapter extends RelayProviderAdapter {
   }
 
   protected async prepareRead({ model, reasoningEffort }: RelayModelOverrides, workspace: string) {
+    if (this.platform !== 'win32') {
+      throw new RuntimeError('Antigravity Relay is unavailable until private-home sign-in is verified on this platform.');
+    }
     const executable = await this.resolveBinary();
     if (!executable) throw new RuntimeError('Install the Antigravity CLI or set AGY_BIN to its executable.');
     const { node, launcher } = await requireInstalledLauncher('Install the companion runtime before starting Antigravity Relay.');

@@ -25,6 +25,7 @@ export class QuotaRefreshScheduler {
     private settings: QuotaRefreshSettings,
     private focused: boolean,
     private readonly timers = systemTimers,
+    private readonly onBackgroundFailure?: (error: unknown) => void,
   ) {}
 
   refresh(force = true): Promise<QuotaRefreshResult> {
@@ -142,7 +143,9 @@ export class QuotaRefreshScheduler {
 
   private refreshInBackground(): void {
     const resetDue = this.nextReset !== undefined && this.nextReset <= this.timers.now();
-    void this.refresh(resetDue || this.retryDelay !== undefined).catch(() => undefined);
+    void this.refresh(resetDue || this.retryDelay !== undefined).catch(error => {
+      if (!this.disposed) this.onBackgroundFailure?.(error);
+    });
   }
 
   private clearTimer(): void {

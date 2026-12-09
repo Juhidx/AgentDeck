@@ -90,6 +90,7 @@ test('a live saved account reset triggers refresh and backoff while cached-only 
 test('a failed reset refresh backs off and retries until a new window arrives', async () => {
   const clock = fakeClock();
   const calls = [];
+  const failures = [];
   const reset = clock.now() + 10_000;
   const scheduler = new QuotaRefreshScheduler(async force => {
     calls.push(force);
@@ -99,7 +100,7 @@ test('a failed reset refresh backs off and retries until a new window arrives', 
       provider: 'codex', status: 'available', observedAt: new Date(clock.now()).toISOString(),
       windows: [{ kind: 'primary', usedPercent: 42, durationMinutes: 300, resetsAt: new Date(deadline).toISOString() }],
     } } };
-  }, settings, true, clock);
+  }, settings, true, clock, error => failures.push(error.message));
   await scheduler.refresh(false);
   await clock.advance(10_000);
   assert.deepEqual(calls, [false, true]);
@@ -113,7 +114,10 @@ test('a failed reset refresh backs off and retries until a new window arrives', 
   assert.deepEqual(calls, [false, true, true, true]);
   await clock.advance(60_000);
   assert.deepEqual(calls, [false, true, true, true, false]);
+  assert.deepEqual(failures, ['Temporary quota refresh failure', 'Temporary quota refresh failure']);
   scheduler.dispose();
+  await clock.advance(120_000);
+  assert.equal(calls.length, 5);
 });
 
 test('simultaneous refresh callers share the collection promise', async () => {

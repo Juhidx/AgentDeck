@@ -2,7 +2,8 @@ const assert = require('node:assert/strict');
 const { fixtureEnvironment, tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
 const { spawnSync } = require('node:child_process');
 const { mkdir, readFile, writeFile } = require('node:fs/promises');
-
+const { once } = require('node:events');
+const { createServer } = require('node:http');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { ClaudeQuotaCollector, normalizeClaudeUsage } = require('../dist/runtime/quotas/claude');
@@ -12,6 +13,7 @@ const { claudeUsageUrl, curlClaudeUsage, parseCurlUsage } =
 const { readClaudeCredentials } = require('../dist/runtime/sources/claude-source');
 const { claudeHome, claudeHomes, useClaudeKeychain } = require('../dist/runtime/paths');
 const { readHttpJson, readHttpText, retryAfterDelay } = require('../dist/runtime/http');
+const { fetchUsage } = require('../dist/runtime/quotas/provider-usage');
 
 const now = Date.parse('2026-12-01T10:00:00Z');
 const hour = 3600_000;
@@ -52,6 +54,25 @@ test('the common HTTP reader cancels oversized responses and parses Retry-After 
   assert.equal(retryAfterDelay(' 2030 ', now), 2_030_000);
   assert.equal(retryAfterDelay(new Date(now + 90_000).toUTCString(), now), 90_000);
   assert.equal(retryAfterDelay('invalid', now), undefined);
+});
+
+test('the default usage timeout covers a stalled response body', { timeout: 12_000 }, async () => {
+  let requests = 0;
+  const server = createServer((_request, response) => {
+    requests++;
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.write('{"usage":');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/usage`;
+    assert.deepEqual(await fetchUsage(url, {}), { status: 0 });
+    assert.equal(requests, 1);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
 });
 
 async function fixture(t) {

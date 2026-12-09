@@ -174,6 +174,10 @@ Statuses reflect the verified codebase state on `main`: `[DONE]` (implemented & 
 
 ### 3.1 Canonical Shared Domain Contracts (`src/shared/`)
 
+Antigravity Relay execution is available on Windows. The `agy` route still
+exposes job status on macOS and Linux, where migration retains existing legacy
+Antigravity registrations.
+
 Quota cards and accounts describe current payloads. The worker lineage and
 Relay blocks describe the target contracts. Shipped worker projections use
 `LiveSession` in `src/shared/sessions.ts` and `LiveTreeNode` in
@@ -375,7 +379,7 @@ export interface AdviceRecommendation {
 | `dashboard.ts`, `activity.ts` | `[EXTEND]` | Adopt `src/shared/rpc.ts`, flush cached/in-memory state immediately (never blocking mount on remote OAuth or deep analytics), watch `events/.seq` token + `~/.fleet`, keep `titles` cache strictly in-memory, and forward `ui:openAnalytics` cleanly to `AnalyticsPanel` in Milestone H. |
 | `quota-nexus-import.ts` | `[DONE]` | Import compatible user settings before the first quota fetch, preserving explicit AgentDeck globals. Delegate read-only history migration to the runtime. Set `agentDeck.quotaNexusImported` after the settings phase succeeds and the history phase completes or skips permanently unreadable source data. |
 | `analytics-panel.ts`, `conversation-viewer.ts` | `[NEW]` | Singleton full-width VS Code Editor `WebviewPanel` (`"AgentDeck: Usage Analytics"`, `retainContextWhenHidden: false`, `WebviewPanelSerializer`, visibility-aware refresh pause, deterministic worker/memory disposal on `onDidDispose`), plus a separate **`enableScripts: false`** `ConversationViewer` panel for opt-in read-only transcript inspection (10-round cap, secret-redacted). |
-| `src/webview/*` → `media/modules/`, `media/analytics/*` | `[EXTEND]` / `[NEW]` | Strict TypeScript ES modules (`tsconfig.webview.json`) compiling into `media/modules/` for the simple Option B sidebar (plus `media/analytics/*` in Milestone H for the Deep Usage Explorer) with CSSOM-only style patching, semantic `--vscode-*` tokens, strict CSP (`default-src 'none'`, zero inline scripts/handlers), and full ARIA/keyboard support. |
+| `src/webview/*` → `media/modules/`, `media/analytics/*` | `[EXTEND]` / `[NEW]` | Strict TypeScript ES modules (`tsconfig.webview.json`) bundled into `media/modules/dashboard.js` for the Option B sidebar. The build emits a separate `media/analytics/analytics.js` when Milestone H adds `src/webview/analytics/analytics.ts`. Both use CSSOM-only style patching, semantic `--vscode-*` tokens, strict CSP (`default-src 'none'`, zero inline scripts/handlers), and full ARIA/keyboard support. |
 
 ---
 
@@ -416,6 +420,9 @@ export interface AdviceRecommendation {
 ├── sessions/
 │   └── {sha256(provider:sessionId)}.json        # Per-session LiveSession projection (no global lock contention; NO transcript paths)
 ├── alerts.json                                  # { settings (AlertSettings), history (AlertRecord[<=200]) }
+├── diagnostics/                                 # One latest redacted failure per monitored background component
+│   ├── hook.json                                # Provider, timestamp, optional OS error code
+│   └── quota-reset-watcher.json                  # Start/watch phase, timestamp, optional OS error code
 ├── editor-focus/
 │   └── {pid}-{uuid}.focus                       # Per-window heartbeat (utimes every 3s, 10s TTL, -2s skew tolerance)
 ├── hook-backups/                                 # Newest 25 across providers
@@ -509,7 +516,7 @@ account change intact.
 | `agentDeck.togglePercentMode` | `AgentDeck: Toggle Used / Left Display` | `[DONE]` | Toggle `agentDeck.display.percentMode` between `used` and `left` from the Command Palette or status bar tooltip. |
 | `agentDeck.snoozeAlerts` | `AgentDeck: Mute / Snooze Alerts` | `[DONE]` | With no argument, clear an active snooze or toggle mute in `~/.agentdeck/alerts.json`. Pass a positive whole number of minutes for a timed snooze or `'indefinite'` to snooze until resumed. Both snooze modes preserve the mute setting. |
 | `agentDeck.switchAccount` | `AgentDeck: Switch Provider Account…` | `[DONE]` | Quick-pick a saved account or switch from its quota card. Codex and Claude use the vault's atomic switch and backup. Antigravity guides the user through provider sign-in and verifies the selected account on the newest hub. |
-| `agentDeck.showDiagnostics` | `AgentDeck: Show Diagnostics` | `[DONE]` | Open the redacted report from the sidebar or Command Palette. Reports runtime installation, recent quota status, account storage compatibility, user hook and MCP registrations, Quota Nexus import state, and coexisting extension conflicts. |
+| `agentDeck.showDiagnostics` | `AgentDeck: Show Diagnostics` | `[DONE]` | Open the redacted report from the sidebar or Command Palette. Reports runtime installation, recent quota status, account storage compatibility, user hook and MCP registrations, Quota Nexus import state, coexisting extension conflicts, and recent hook and quota-reset watcher failures in `backgroundFailures`. |
 | `agentDeck.copilot.signIn` | `AgentDeck: Connect GitHub for Copilot Usage` | `[DONE]` | Request GitHub sign-in for Copilot quota usage. |
 | `agentDeck.uninstall` | `AgentDeck: Remove Hook and MCP Registrations` | `[DONE]` | Remove AgentDeck-owned user and workspace hooks and user MCP registrations while preserving unrelated entries. |
 | `agentDeck.openAnalytics` | `AgentDeck: Open Usage Analytics` | Milestone H | Opens/reveals singleton Main Editor `"AgentDeck: Usage Analytics"` panel (accepts optional `{ provider, accountId, tab }`). |
@@ -556,6 +563,7 @@ account change intact.
 - **Windows Vault & Backup Hygiene**: POSIX `0700`/`0600` modes are no-ops on Windows NTFS. Diagnostics must warn if `AGENTDECK_HOME` resolves outside the current user's profile (`USERPROFILE`/`HOME`). Backups use Windows-safe names (`YYYYMMDDTHHMMSSZ-{shortId}.json`) capped at the newest 10 per provider.
 - **Clean Build & Legal Packaging**:
   - `npm run build` cleans compiled `dist/` subtrees before `tsc` so deleted files never linger in archives.
+  - `npm run package:vsix` stages separate extension-host, companion CLI, hook dispatcher, and sidebar bundles with the launcher and native assets. `npm run package:runtime` retains the standalone module layout alongside its dispatcher bundle. Both layouts install behind the same launcher and release pointer, and the launcher uses the dedicated dispatcher for hook invocations when present.
   - Maintain a root `THIRD-PARTY-NOTICES.md` covering **Quota Nexus** (MIT), **Frenemy/Snitch** (MIT, Zakariya Syed + carried third-party notices), **Notifier** (MIT, Kamal Pulaparthi), **Codex Accounts Manager** (MIT, wannanbigpig), **Claude Code Usage** (`2.5.2`, MIT, GrowthJack — code/semantics attribution only; zero raster PNG assets reused), vendored **`smol-toml`** (`1.9.1`, **BSD-3-Clause**), and vendored **`jsonc-parser`** (`3.3.1`, **MIT**).
   - Keep `THIRD-PARTY-NOTICES.md` in the VSIX allowlist and the runtime packaging script. Both archives and each staged `~/.agentdeck/runtime/releases/{sha256}/` include the project license, third-party notices, the licenses for vendored `smol-toml` and `jsonc-parser`, and `dist/runtime/relay/native/windows-job-supervisor.cs` with its license.
 

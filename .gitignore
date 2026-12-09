@@ -160,3 +160,4 @@ vite.config.ts.timestamp-*
 
 # Compiled dashboard modules
 /media/modules/
+/media/analytics/analytics.js

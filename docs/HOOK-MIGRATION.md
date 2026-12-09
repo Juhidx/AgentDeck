@@ -448,7 +448,8 @@ changes in staging until they are explicitly reviewed and applied.
 
 ## Antigravity Relay consultations
 
-Antigravity CLI 1.5.25 or newer enables `ask_agy` and `ask_agy_start`.
+On Windows, Antigravity CLI 1.5.25 or newer enables `ask_agy` and `ask_agy_start`.
+Relay consultations on macOS and Linux require verification of private-home sign-in.
 Set `AGY_BIN` if the CLI is outside the standard install locations or `PATH`.
 Relay starts the CLI with a private home and uses the CLI's existing OS
 sign-in. It sends prompts through stdin and supplies one read-only tool for

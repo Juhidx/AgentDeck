@@ -1,19 +1,20 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { createWriteStream } = require('node:fs');
-const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
+const { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { dirname, isAbsolute, join, relative, resolve, sep } = require('node:path');
-const { pipeline } = require('node:stream/promises');
+const { isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { parseArgs } = require('node:util');
-const { openPromise } = require('yauzl');
-const { cleanupOptions, eventually, fixtureEnvironment } = require('../test/helpers/fixture.cjs');
+const { cleanupOptions, eventually, fixtureEnvironment, runCli } = require('../test/helpers/fixture.cjs');
+const { extractVsix } = require('./extract-vsix.cjs');
+const { verifyCutover } = require('./smoke-cutover.cjs');
 
 const root = resolve(__dirname, '..');
 const scenarios = {
   core: 'Dashboard startup, quota and context, pace, masking, and recovery',
   runtime: 'Companion commands and Relay survival after VS Code exits',
+  upgrade: 'Packaged activation upgrades an older companion without rewriting provider hooks',
+  cutover: 'Legacy fixture retirement and completion and quota reset delivery after VS Code exits',
   providers: 'Antigravity hub and accounts, usage grants, and Copilot Premium requests',
   live: 'Activity and alerts, title settings, transcript workers, and Fleet dismissal',
   accounts: 'Saved quotas, account switching, policy, alerts, and account drawer actions',
@@ -22,7 +23,7 @@ const scenarios = {
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { code: { type: 'string' }, list: { type: 'boolean' }, keep: { type: 'boolean' } },
+    options: { code: { type: 'string' }, list: { type: 'boolean' }, keep: { type: 'boolean' }, 'native-desktop': { type: 'boolean' } },
   });
   if (values.list) {
     for (const [name, description] of Object.entries(scenarios)) console.log(`${name.padEnd(10)} ${description}`);
@@ -31,6 +32,7 @@ async function main() {
   const selection = positionals.length ? positionals : Object.keys(scenarios);
   const unknown = selection.find(name => !Object.hasOwn(scenarios, name));
   assert.equal(unknown, undefined, `Unknown scenario ${unknown}. Use --list to see the available scenarios.`);
+  assert.ok(!values['native-desktop'] || selection.includes('cutover'), '--native-desktop requires the cutover scenario.');
   const code = values.code ?? process.env.AGENTDECK_VSCODE ?? (process.platform === 'win32' ? 'Code.exe' : 'code');
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(code)) {
     throw new Error('Pass the path to Code.exe with --code when running smoke tests on Windows.');
@@ -42,8 +44,9 @@ async function main() {
     const extensions = join(fixture, 'extensions');
     const extension = join(fixture, 'extension');
     await mkdir(extensions);
+    const upgrade = selection.includes('upgrade') ? await prepareRuntimeUpgrade(fixture, env) : undefined;
     await prepareFixtures(profile, env);
-    await extractVsix(extension);
+    await extractVsix(join(root, 'dist', 'agentdeck.vsix'), extension);
     console.log(`Running packaged VS Code smoke from ${fixture}`);
     await runHost(code, [
       '--user-data-dir', profile, '--extensions-dir', extensions,
@@ -51,6 +54,8 @@ async function main() {
       '--disable-extensions', '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--disable-gpu',
     ], env);
     if (selection.includes('runtime')) await verifyRelayAfterHost(fixture, env.FLEET_DIR);
+    if (upgrade) await verifyRuntimeUpgrade(upgrade, env, extension);
+    if (selection.includes('cutover')) await verifyCutover(fixture, extension, values['native-desktop']);
     console.log('AgentDeck smoke passed.');
   } finally {
     if (selection.includes('runtime')) await releaseRelayAfterHost(fixture, env.FLEET_DIR).catch(() => undefined);
@@ -61,6 +66,68 @@ async function main() {
       await rm(fixture, cleanupOptions);
     }
   }
+}
+
+async function prepareRuntimeUpgrade(fixture, env) {
+  const previous = join(fixture, 'previous runtime package');
+  await mkdir(join(previous, 'dist'), { recursive: true });
+  for (const directory of ['runtime', 'shared']) {
+    await cp(join(root, 'dist', directory), join(previous, 'dist', directory), { recursive: true });
+  }
+  await rm(join(previous, 'dist', 'runtime', 'hook-dispatch.js'), { force: true });
+  for (const file of ['LICENSE', 'THIRD-PARTY-NOTICES.md']) {
+    await copyFile(join(root, file), join(previous, file));
+  }
+  const version = '0.0.0';
+  await writeFile(join(previous, 'package.json'), JSON.stringify({ version }));
+  const cli = join(previous, 'dist', 'runtime', 'cli.js');
+  const installation = runCli(cli, env, ['runtime', 'install']);
+  assert.equal(installation.status, 0, installation.stderr);
+  const { release } = JSON.parse(installation.stdout);
+  const launcher = join(env.AGENTDECK_HOME, 'launcher.cjs');
+  const existing = runCli(launcher, env, ['--version']);
+  assert.equal(existing.status, 0, existing.stderr);
+  assert.equal(existing.stdout.trim(), version);
+
+  const hookHomes = {
+    codex: join(env.CODEX_HOME, 'hooks.json'),
+    claude: join(env.CLAUDE_CONFIG_DIR, 'settings.json'),
+    antigravity: join(env.ANTIGRAVITY_CONFIG_DIR, 'hooks.json'),
+    cursor: join(env.CURSOR_HOME, 'hooks.json'),
+    kimi: join(env.KIMI_CODE_HOME, 'config.toml'),
+  };
+  const hooks = [];
+  for (const [provider, path] of Object.entries(hookHomes)) {
+    const result = runCli(launcher, env, ['hooks', 'apply', provider]);
+    assert.equal(result.status, 0, result.stderr);
+    hooks.push([path, await readFile(path)]);
+  }
+  return { release, launcher, hooks };
+}
+
+async function verifyRuntimeUpgrade(previous, env, extension) {
+  const current = JSON.parse(await readFile(join(env.AGENTDECK_HOME, 'runtime', 'current.json'), 'utf8'));
+  const expectedVersion = require('../package.json').version;
+  assert.equal(current.version, expectedVersion);
+  assert.notEqual(current.release, previous.release);
+  const installed = runCli(previous.launcher, env, ['--version']);
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.equal(installed.stdout.trim(), expectedVersion);
+  for (const [path, original] of previous.hooks) {
+    assert.deepEqual(await readFile(path), original, `Packaged upgrade changed provider hook config ${path}`);
+  }
+  const release = join(env.AGENTDECK_HOME, 'runtime', 'releases', current.release);
+  const dispatcher = 'dist/runtime/hook-dispatch.js';
+  assert.deepEqual(await readFile(join(release, dispatcher)), await readFile(join(extension, dispatcher)));
+  const artifacts = [
+    'LICENSE', 'THIRD-PARTY-NOTICES.md',
+    'dist/runtime/vendor/jsonc-parser/LICENSE', 'dist/runtime/vendor/smol-toml/LICENSE',
+    'dist/runtime/relay/native/LICENSE', 'dist/runtime/relay/native/windows-job-supervisor.cs',
+  ];
+  for (const asset of artifacts) {
+    assert.deepEqual(await readFile(join(release, asset)), await readFile(join(root, asset)), asset);
+  }
+  console.log('AgentDeck verified the packaged runtime upgrade, unchanged provider hooks, and staged attribution.');
 }
 
 async function verifyRelayAfterHost(fixture, fleetDirectory) {
@@ -157,23 +224,6 @@ async function prepareQuotaNexusHistory(profile, env, now) {
     env.AGENTDECK_SMOKE_QUOTA_NEXUS_HISTORY = '1';
   } finally {
     db.close();
-  }
-}
-
-async function extractVsix(destination) {
-  const zip = await openPromise(join(root, 'dist', 'agentdeck.vsix'));
-  try {
-    for await (const entry of zip.eachEntry()) {
-      if (!entry.fileName.startsWith('extension/') || entry.fileName.endsWith('/')) continue;
-      const file = resolve(destination, entry.fileName.slice('extension/'.length));
-      const inside = relative(destination, file);
-      assert.ok(inside && !isAbsolute(inside) && inside !== '..' && !inside.startsWith(`..${sep}`),
-        `Invalid VSIX entry ${entry.fileName}`);
-      await mkdir(dirname(file), { recursive: true });
-      await pipeline(await zip.openReadStreamPromise(entry), createWriteStream(file, { flags: 'wx' }));
-    }
-  } finally {
-    zip.close();
   }
 }
 

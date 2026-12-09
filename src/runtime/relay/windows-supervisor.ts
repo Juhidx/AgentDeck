@@ -7,7 +7,7 @@ import { sanitizedChildEnv } from '../child-environment';
 import { executablePath } from '../executables';
 import { errorCodeSuffix, hash, readBoundedFile, RuntimeError, writeAtomically } from '../files';
 import { withFileLock } from '../locks';
-import { agentDeckHome } from '../paths';
+import { agentDeckHome, runtimeDistributionDirectory } from '../paths';
 
 const compile = promisify(execFile);
 const sourceFile = 'windows-job-supervisor.cs';
@@ -19,7 +19,7 @@ const buildStageName = /^\.supervisor-build-[a-zA-Z0-9]{6}$/;
 export class WindowsJobSupervisor {
   constructor(
     private readonly home = agentDeckHome(),
-    private readonly source = join(__dirname, 'native', sourceFile),
+    private readonly source = join(runtimeDistributionDirectory, 'relay', 'native', sourceFile),
   ) {}
 
   async prepare(): Promise<string> {

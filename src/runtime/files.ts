@@ -34,9 +34,13 @@ export function errorCode(error: unknown): string | undefined {
   return error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
 }
 
+export function diagnosticCode(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[A-Z][A-Z0-9_]{1,31}$/.test(value) ? value : undefined;
+}
+
 export function errorCodeSuffix(error: unknown): string {
-  const code = errorCode(error);
-  return code && /^[A-Z][A-Z0-9_]{1,31}$/.test(code) ? ` (${code})` : '';
+  const code = diagnosticCode(errorCode(error));
+  return code ? ` (${code})` : '';
 }
 
 export function hash(content: string | Buffer): string {

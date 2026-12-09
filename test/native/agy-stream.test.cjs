@@ -5,6 +5,7 @@ const { createServer } = require('node:http');
 const { isAbsolute, join, relative } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const test = require('node:test');
+const { parse: parseToml } = require('smol-toml');
 const { installRuntime, launcherPath } = require('../../dist/runtime/install');
 const { AgyWorkspaceReader } = require('../../dist/runtime/relay/agy-read');
 const { relayJobOwner, relayRunParts } = require('../../dist/runtime/relay-metadata');
@@ -258,15 +259,26 @@ test('native agy streams consultations and checks file permission boundaries', {
   const discovery = runCli(launcher, discoveryEnv, ['mcp', 'agy'], { input: handshake });
   assert.equal(discovery.status, 0, discovery.stderr);
   const [, listed] = discovery.stdout.trim().split('\n').map(line => JSON.parse(line));
+  const nativeRelaySupported = process.platform === 'win32';
+  const routeTools = ['ask_agy_job_status'];
+  if (nativeRelaySupported) routeTools.push('ask_agy_start', 'ask_agy_job_cancel', 'ask_agy');
   assert.deepEqual(listed.result.tools.map(tool => tool.name).filter(name => name.startsWith('ask_agy_') || name === 'ask_agy'),
-    ['ask_agy_job_status', 'ask_agy_start', 'ask_agy_job_cancel', 'ask_agy']);
+    routeTools);
   await mkdir(env.CODEX_HOME);
   const codexConfig = join(env.CODEX_HOME, 'config.toml');
   const legacy = join(root, 'frenemy', '2.0.0', 'tools', 'ask-agy-mcp.mjs');
-  await writeFile(codexConfig, `[mcp_servers.agy]\ncommand = "node"\nargs = [${JSON.stringify(legacy)}]\n`);
+  const legacyConfig = `[mcp_servers.agy]\ncommand = "node"\nargs = [${JSON.stringify(legacy)}]\n`;
+  await writeFile(codexConfig, legacyConfig);
   const migration = runCli(launcher, discoveryEnv, ['mcp', 'apply', 'codex', '--replace-legacy']);
   assert.equal(migration.status, 0, migration.stderr);
-  assert.ok(JSON.parse(migration.stdout).changes.some(change => change.name === 'agy' && change.action === 'replace'));
+  const { changes, retainedLegacy, unavailable } = JSON.parse(migration.stdout);
+  assert.equal(changes.some(change => change.name === 'agy' && change.action === 'replace'), nativeRelaySupported);
+  if (!nativeRelaySupported) {
+    assert.ok(unavailable.includes('agy'));
+    assert.ok(retainedLegacy.includes('agy'));
+    const savedConfig = parseToml(await readFile(codexConfig, 'utf8'));
+    assert.deepEqual(savedConfig.mcp_servers.agy, parseToml(legacyConfig).mcp_servers.agy);
+  }
   const jobId = 'c074f470f0b21389';
   const job = join(workspace, ...relayRunParts, jobId);
   await mkdir(job, { recursive: true });

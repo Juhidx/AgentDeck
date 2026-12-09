@@ -164,7 +164,9 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     }));
     const result = switched.length && !disposed ? await collectQuotas(false) : observed;
     return publishQuotas(result, histories);
-  }, settings.refresh, vscode.window.state.focused);
+  }, settings.refresh, vscode.window.state.focused, undefined, error => {
+    if (!disposed) output.appendLine(`Background quota refresh failed${errorCodeSuffix(error)}.`);
+  });
   const collectTarget = async (target: QuotaRefreshTarget): Promise<QuotaRefreshResult> => {
     if (!settings.fileQuotaEnabled(target.provider)) throw new RuntimeError('Quota collection is disabled for this provider.');
     const previous = lastQuotas;

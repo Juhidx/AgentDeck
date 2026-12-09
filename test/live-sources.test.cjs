@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { mkdir, readFile, rm, stat, symlink, writeFile } = require('node:fs/promises');
+const { mkdir, readFile, rename, rm, stat, symlink, utimes, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { dismissibleAt } = require('../dist/shared/sessions');
@@ -8,6 +8,7 @@ const { liveWorkerTree } = require('../dist/shared/live-tree');
 const { readAlerts } = require('../dist/runtime/alerts/store');
 const { eventChangePath, storeEvent } = require('../dist/runtime/event-store');
 const { readRelayLogTails } = require('../dist/runtime/relay/job-logs');
+const { AntigravitySubagentReader } = require('../dist/runtime/sources/antigravity-transcripts');
 const { FleetJobReader } = require('../dist/runtime/sources/fleet');
 const { eventually } = require('./helpers/fixture.cjs');
 const { cli, tempHome, runCli, activityPanel, hook, manualClock } = require('./helpers/activity.cjs');
@@ -495,4 +496,18 @@ test('Antigravity transcript subagents reconcile with hooks and existing Snitch 
   assert.equal(result[2].last.sourceEvent, 'PostToolUse');
   assert.doesNotMatch(JSON.stringify(result), /private fixture/);
   assert.equal(await readFile(join(jobs, `${snitchId}.json`), 'utf8'), snitch);
+
+  const transcript = join(env.ANTIGRAVITY_HOME, 'brain', child, '.system_generated', 'logs', 'transcript.jsonl');
+  const modificationTime = new Date(Math.floor(now / 1000) * 1000);
+  await utimes(transcript, modificationTime, modificationTime);
+  const reader = new AntigravitySubagentReader(() => [env.ANTIGRAVITY_HOME]);
+  const readChild = async () => (await reader.read()).find(row => row.sessionId === child);
+  assert.equal((await readChild()).last.occurredAt, time(3000));
+
+  const replacement = transcript + '.next';
+  const original = await readFile(transcript, 'utf8');
+  await writeFile(replacement, original.replace(time(3000), time(4000)));
+  await utimes(replacement, modificationTime, modificationTime);
+  await rename(replacement, transcript);
+  assert.equal((await readChild()).last.occurredAt, time(4000), 'Detect a replacement with unchanged size and mtime');
 });

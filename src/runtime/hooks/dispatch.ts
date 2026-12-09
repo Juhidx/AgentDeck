@@ -1,8 +1,11 @@
 import { alertCategory } from '../../shared/alerts';
 import { AgentEvent, relayJobIdentifier } from '../../shared/events';
+import { recordBackgroundFailure } from '../background-diagnostics';
 import { storeEvent } from '../event-store';
 import { readStdinJson } from '../input';
+import { agentDeckHome } from '../paths';
 import { HookProvider } from './adapter';
+import { isHookProvider } from './events';
 import { defaultHookRegistry, HookProviderRegistry } from './registry';
 
 export interface HookDispatcherDependencies {
@@ -51,8 +54,8 @@ export class HookDispatcher {
       if (!alertCategory(event.kind)) return;
       const { projectLabel: _projectLabel, accountLabel: _accountLabel, relayJobId: _relayJobId, ...activity } = event;
       await this.notify(activity);
-    } catch {
-      // Observation failures must leave the normal provider flow usable.
+    } catch (error) {
+      await recordBackgroundFailure({ component: 'hook', provider }, error, agentDeckHome(this.env));
     }
   }
 
@@ -69,6 +72,9 @@ export class HookDispatcher {
 
 export const defaultHookDispatcher = new HookDispatcher();
 
-export async function dispatchHook(provider: HookProvider, eventName: string): Promise<void> {
-  return defaultHookDispatcher.dispatch(provider, eventName);
+export async function dispatchHook(provider: string, eventName: string): Promise<void> {
+  // An older runtime can receive hooks installed by a newer version.
+  if (eventName && isHookProvider(provider)) {
+    await defaultHookDispatcher.dispatch(provider, eventName);
+  }
 }

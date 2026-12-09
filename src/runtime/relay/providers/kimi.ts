@@ -6,6 +6,7 @@ import { maxRelayPromptBytes, relayModelPattern, type RelayModelOverrides } from
 import { recursiveCleanup } from '../../artifact-cleanup';
 import { findExecutable, pathDirectories } from '../../executables';
 import { errorCode, readBoundedFile, removeEmptyDirectoryWithRetry, RuntimeError, unlinkWithRetry, writeAtomically } from '../../files';
+import { runtimeDistributionDirectory } from '../../paths';
 import { sanitizeWorkerOutput } from '../job-output';
 import { readScopedFile, scopedTarget } from '../stage-files';
 import { absoluteLocalPath, canonicalDirectory, jobDirectory } from '../workspace-paths';
@@ -81,7 +82,7 @@ export class KimiRelayAdapter extends RelayProviderAdapter {
     if (!installed && process.versions.electron) throw new RuntimeError('Install the companion runtime before starting Kimi Relay.');
     return {
       executable: installed?.node ?? process.execPath,
-      args: [...(installed ? [installed.launcher, kimiWorkerCommand] : [__filename]),
+      args: [installed?.launcher ?? join(runtimeDistributionDirectory, 'cli.js'), kimiWorkerCommand,
         command.executable ?? '', command.script ?? '', root, overrides.model ?? '', overrides.reasoningEffort ?? '',
         ...(staged ? ['stage'] : [])],
     };
@@ -266,11 +267,4 @@ export async function runKimiWorker(args: string[]): Promise<void> {
   } finally {
     await rmdir(scratch).catch(() => undefined);
   }
-}
-
-if (require.main === module) {
-  void runKimiWorker(process.argv.slice(2)).catch(error => {
-    process.stderr.write((error instanceof RuntimeError ? error.message : 'Kimi Relay could not complete the consultation.') + '\n');
-    process.exitCode = 1;
-  });
 }
