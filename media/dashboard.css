@@ -15,6 +15,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   display: grid;
@@ -309,58 +313,42 @@ h4 {
   border-color: color-mix(in srgb, var(--vscode-focusBorder, #3b82f6) 45%, transparent);
 }
 
-/* Elevated provider sections */
+/* Provider groups & unified OOP QuotaCard shells */
+.provider-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  margin-bottom: 0.55rem;
+}
+
+.provider-group[hidden] {
+  display: none;
+}
+
+.quota-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.opt-in-notice {
+  background: var(--ad-surface);
+  border: 1px solid var(--ad-border);
+  border-radius: var(--ad-radius-card);
+  padding: 0.55rem 0.7rem;
+}
+
+.opt-in-notice p {
+  margin: 0;
+  font-size: 0.88em;
+}
+
 .provider-section {
   background: var(--ad-surface);
   border: 1px solid var(--ad-border);
   border-radius: var(--ad-radius-card);
   padding: 0.65rem 0.7rem;
   margin-bottom: 0.55rem;
-}
-
-.provider-section:has(.saved-quota-card[data-active]) {
-  border-color: color-mix(in srgb, var(--vscode-testing-iconPassed, #3fb950) 34%, var(--ad-border));
-}
-
-.provider-section:has(.saved-quotas:not(:empty)) > .provider-header {
-  display: none;
-}
-
-.provider-section:has(.saved-quotas:not(:empty)) .saved-quota-card {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  margin: 0;
-  border-radius: 0;
-}
-
-.provider-section:has(.saved-quotas:not(:empty)) .saved-quota-card + .saved-quota-card {
-  border-top: 1px solid var(--ad-border);
-  padding-top: 0.55rem;
-  margin-top: 0.55rem;
-}
-
-#codex-profile-heading,
-#claude-profile-heading,
-#antigravity-profile-heading {
-  display: none;
-}
-
-.provider-section:has(.saved-quotas:not(:empty)) > :is(#quota-reading, #claude-quota-reading, #antigravity-quota-reading):not([hidden]) {
-  border-top: 1px solid var(--ad-border);
-  margin-top: 0.5rem;
-  padding-top: 0.45rem;
-}
-
-.conversation-context select {
-  width: 100%;
-  margin-top: 0.35rem;
-  font-size: 0.86em;
-  padding: 0.25rem 0.45rem;
-}
-
-.provider-header {
-  margin-bottom: 0.45rem;
 }
 
 .hook-provider-section {
@@ -388,37 +376,30 @@ h4 {
   min-width: 0;
 }
 
-/* Account cards inside provider sections */
-.saved-quota-card {
+.quota-card {
+  background: var(--ad-surface);
   border: 1px solid var(--ad-border);
-  border-radius: 8px;
-  background: var(--ad-surface-inner);
-  margin-bottom: 0.45rem;
-  padding: 0.55rem 0.6rem;
+  border-radius: var(--ad-radius-card);
+  padding: 0.6rem 0.7rem;
+  container-type: inline-size;
 }
 
-.saved-quota-card:last-child {
-  margin-bottom: 0;
+.quota-card[data-active] {
+  border-color: color-mix(in srgb, var(--vscode-testing-iconPassed, #3fb950) 38%, var(--ad-border));
 }
 
-.saved-quota-card[data-active] {
-  border-color: color-mix(in srgb, var(--vscode-testing-iconPassed, #3fb950) 48%, transparent);
-}
-
-.saved-quota-header {
+.quota-card-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 0.35rem;
-  margin-bottom: 0.35rem;
+  gap: 0.4rem;
+  min-width: 0;
 }
 
-.saved-quota-toggle {
-  display: inline-flex;
+.quota-card-toggle {
+  display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 0.35rem;
+  gap: 0.45rem;
   background: transparent;
   color: inherit;
   border: 0;
@@ -426,23 +407,131 @@ h4 {
   min-width: 0;
   flex: 1;
   text-align: start;
+}
+
+.quota-card-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.quota-card-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.32rem;
+  min-width: 0;
+}
+
+.quota-card-title {
+  font-size: 0.96em;
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
 
-.saved-quota-toggle::before {
-  content: "";
-  display: inline-block;
-  border-block: 0.22em solid transparent;
-  border-inline-start: 0.34em solid var(--vscode-descriptionForeground);
-  transition: transform 120ms ease;
+.quota-card-subtitle {
+  font-size: 0.8em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.saved-quota-toggle[aria-expanded="true"]::before {
-  transform: rotate(90deg);
+.quota-card-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.18rem;
+  flex: none;
+}
+
+.quota-card-chevron {
+  width: 22px;
+  height: 22px;
+}
+
+.quota-chevron-icon {
+  transition: transform 140ms ease;
+}
+
+.quota-card[data-expanded] .quota-chevron-icon {
+  transform: rotate(180deg);
 }
 
 .saved-quota-switch {
-  margin-inline-start: auto;
+  padding: 0.16rem 0.48rem;
+  font-size: 0.82em;
+}
+
+.quota-card-expanded:not([hidden]) {
+  margin-top: 0.45rem;
+}
+
+.quota-card-collapsed:not([hidden]) {
+  margin-top: 0.45rem;
+}
+
+.quota-card-empty p,
+.quota-card-hint,
+.quota-collapsed-empty {
+  margin: 0.15rem 0 0;
+  font-size: 0.88em;
+}
+
+.quota-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.45rem;
+}
+
+.quota-card-section {
+  border-top: 1px solid var(--ad-border);
+  margin-top: 0.5rem;
+  padding-top: 0.48rem;
+}
+
+.quota-grants {
+  border: 1px solid var(--ad-border);
+  border-radius: var(--ad-radius-sm);
+  background: var(--ad-surface-inner);
+  padding: 0.35rem 0.5rem;
+  margin-top: 0.45rem;
+  font-size: 0.86em;
+}
+
+.quota-grants summary {
+  cursor: pointer;
+}
+
+.quota-grants ul {
+  margin: 0.3rem 0 0;
+  padding-inline-start: 1.1rem;
+}
+
+.quota-inline-summary {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.22rem;
+  min-width: 5.5rem;
+  flex-shrink: 0;
+}
+
+.quota-inline-summary-text {
+  font-size: 0.84em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.quota-inline-summary .quota-track {
+  width: 100%;
+}
+
+.quota-inline-summary .quota-bar {
+  height: 5px;
 }
 
 /* Provider monogram badges & pills */
@@ -484,6 +573,13 @@ h4 {
   background: color-mix(in srgb, var(--vscode-testing-iconPassed, #3fb950) 18%, transparent);
   color: var(--vscode-testing-iconPassed, #4ade80);
   border: 1px solid color-mix(in srgb, var(--vscode-testing-iconPassed, #3fb950) 38%, transparent);
+}
+
+.badge-cached {
+  background: color-mix(in srgb, var(--vscode-editorWarning-foreground, #e5a93c) 14%, transparent);
+  color: var(--vscode-editorWarning-foreground, #e5a93c);
+  border: 1px solid color-mix(in srgb, var(--vscode-editorWarning-foreground, #e5a93c) 32%, transparent);
+  font-weight: 500;
 }
 
 .plan-pill {
@@ -528,30 +624,32 @@ h4 {
 
 .quota-row {
   display: grid;
-  grid-template-columns: 4.3rem minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(3.6rem, auto) minmax(0, 1fr) auto minmax(3.1rem, auto);
   align-items: center;
-  gap: 0.45rem;
+  column-gap: 0.48rem;
+  row-gap: 0.15rem;
   padding: 0.22rem 0;
 }
 
-.quota-row .quota-label {
-  display: contents;
-}
-
 .quota-row .quota-name {
+  grid-row: 1;
   grid-column: 1;
-  font-size: 0.86em;
+  font-size: 0.85em;
   color: var(--vscode-descriptionForeground);
   white-space: nowrap;
 }
 
-.quota-row .quota-track {
+.quota-row .quota-track,
+.quota-row .quota-track-empty {
+  grid-row: 1;
   grid-column: 2;
+  min-width: 0;
 }
 
 .quota-row .quota-pct {
+  grid-row: 1;
   grid-column: 3;
-  font-size: 0.86em;
+  font-size: 0.85em;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -559,13 +657,20 @@ h4 {
 }
 
 .quota-row .quota-reset {
+  grid-row: 1;
   grid-column: 4;
   font-size: 0.8em;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  min-width: 3.4rem;
   text-align: end;
   margin: 0;
+}
+
+.quota-row-note {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  margin: 0.12rem 0 0;
+  font-size: 0.8em;
 }
 
 .quota + .quota {
@@ -590,30 +695,111 @@ h4 {
   font-variant-numeric: tabular-nums;
 }
 
-.saved-quota-card,
+/* Collapsed 2-column mini quota bars & tight Context bar */
 .account-quota-preview {
   container-type: inline-size;
 }
 
-.saved-quota-preview:not([hidden]) {
+.quota-collapsed-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.5rem;
+  column-gap: 0.65rem;
+  row-gap: 0.42rem;
 }
 
-.saved-quota-preview > :only-child {
+.quota-collapsed-grid > :only-child {
   grid-column: 1 / -1;
 }
 
-@container (width < 11.5rem) {
-  .saved-quota-preview:not([hidden]) {
+@container (width < 13rem) {
+  .quota-collapsed-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
-.saved-quota-preview .quota {
-  padding: 0.2rem 0 0;
-  border: 0;
+.quota-mini {
+  min-width: 0;
+}
+
+.quota-mini-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.35rem;
+  margin-bottom: 0.22rem;
+  font-size: 0.84em;
+  line-height: 1.25;
+}
+
+.quota-mini-name {
+  color: var(--vscode-descriptionForeground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.quota-mini-pct {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
+}
+
+.quota-mini .quota-bar,
+.quota-context-collapsed .quota-bar {
+  height: 5px;
+}
+
+.quota-collapsed-context.has-divider {
+  margin-top: 0.45rem;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--ad-border);
+}
+
+/* Expanded Context section */
+.quota-context-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.45rem;
+  margin-bottom: 0.28rem;
+  font-size: 0.86em;
+}
+
+.quota-context-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quota-context-metrics {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
+}
+
+.quota-context-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.38rem;
+}
+
+.quota-context-controls select {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.84em;
+  padding: 0.22rem 0.45rem;
+}
+
+.quota-context-left {
+  font-size: 0.82em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
+  margin: 0;
 }
 
 progress {
@@ -1204,8 +1390,9 @@ select option {
 
   nav[role="tablist"],
   .provider-section,
-  .saved-quota-card,
-  .saved-quota-card[data-active],
+  .opt-in-notice,
+  .quota-card,
+  .quota-card[data-active],
   .session-card,
   .alert-list li,
   .worker-rail {

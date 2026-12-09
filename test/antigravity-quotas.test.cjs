@@ -227,6 +227,50 @@ test('Antigravity context caps recent transcripts and publishes only normalized 
   assert.equal(titles.get('antigravity:session-11'), 'Review mail for [email]');
 });
 
+test('Antigravity context resolves model, effort, and known context capacity percentage when window is omitted', async t => {
+  const home = await temporaryFixture(t);
+  const provider = join(home, 'provider');
+  const writeSession = async (id, record, offsetMs) => {
+    const dir = join(provider, 'brain', id, '.system_generated', 'logs');
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, 'transcript.jsonl');
+    await writeFile(file, `${JSON.stringify(record)}\n`);
+    await utimes(file, new Date(now + offsetMs), new Date(now + offsetMs));
+  };
+  await writeSession('gemini-turn', {
+    type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high',
+    input_tokens: 10000, cache_read_tokens: 170000, output_tokens: 400,
+  }, 3000);
+  await writeSession('claude-turn', {
+    type: 'PLANNER_RESPONSE', model: 'claude-sonnet-4-5',
+    input_tokens: 20000, cache_read_tokens: 20000,
+  }, 2000);
+  await writeSession('unknown-turn', {
+    type: 'PLANNER_RESPONSE', model: 'custom-experimental-model',
+    input_tokens: 5000,
+  }, 1000);
+
+  const collector = new AntigravityQuotaCollector({ home, roots: () => [join(home, 'hub')], contextRoots: () => [provider], cliFallback: () => false });
+  const snapshot = await collector.collect();
+  assert.equal(snapshot.status, 'available');
+  assert.equal(snapshot.context.conversations.length, 3);
+  assert.deepEqual(snapshot.context.active, {
+    sessionId: 'gemini-turn', observedAt: new Date(now + 3000).toISOString(),
+    usedTokens: 180000, capacityTokens: 1000000, usedPercent: 18,
+    model: 'gemini-4-neon', reasoningEffort: 'high',
+  });
+  assert.deepEqual(snapshot.context.conversations[1], {
+    sessionId: 'claude-turn', observedAt: new Date(now + 2000).toISOString(),
+    usedTokens: 40000, capacityTokens: 200000, usedPercent: 20,
+    model: 'claude-sonnet-4-5',
+  });
+  assert.deepEqual(snapshot.context.conversations[2], {
+    sessionId: 'unknown-turn', observedAt: new Date(now + 1000).toISOString(),
+    usedTokens: 5000, capacityTokens: null, usedPercent: null,
+    model: 'custom-experimental-model',
+  });
+});
+
 test('Antigravity adds the IDE transcript root and binds Stop evidence to the callback path', async t => {
   const quotaRoots = antigravityHomes('');
   assert.equal(quotaRoots.length, 2);
