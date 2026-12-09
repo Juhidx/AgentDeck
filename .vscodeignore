@@ -15,3 +15,4 @@
 !media/modules/dashboard.js
 !media/*.svg
 !media/agentdeck-icon.png
+!dist/runtime/analytics/worker.js

@@ -15,8 +15,9 @@ const jsonParserLicense = 'dist/runtime/vendor/jsonc-parser/LICENSE';
 const supervisorSource = 'dist/runtime/relay/native/windows-job-supervisor.cs';
 const supervisorLicense = 'dist/runtime/relay/native/LICENSE';
 const notices = 'THIRD-PARTY-NOTICES.md';
+const analyticsWorker = 'dist/runtime/analytics/worker.js';
 const packageDocs = ['docs/HOOK-MIGRATION.md', 'docs/SOURCE-BASELINE.md', notices];
-const bundledRuntimeFiles = [bin.agentdeck.slice(2), 'dist/runtime/launcher.js', 'dist/runtime/hook-dispatch.js',
+const bundledRuntimeFiles = [bin.agentdeck.slice(2), analyticsWorker, 'dist/runtime/launcher.js', 'dist/runtime/hook-dispatch.js',
   vendorLicense, jsonParserLicense, supervisorSource, supervisorLicense];
 const standaloneParsers = ['dist/runtime/vendor/smol-toml/index.js', 'dist/runtime/vendor/jsonc-parser/main.js'];
 const mediaFiles = ['media/agentdeck.svg', 'media/agentdeck-icon.png', 'media/dashboard.css', 'media/modules/dashboard.js'];
@@ -40,6 +41,7 @@ async function verifyVsix(expected) {
     ...packageDocs, ...bundledRuntimeFiles, ...mediaFiles]);
   let vsixCliBytes;
   let vsixManifestBytes;
+  let workerBytes;
   try {
     for await (const entry of zip.eachEntry()) {
       assert(!seen.has(entry.fileName), `Duplicate VSIX entry ${entry.fileName}`);
@@ -62,6 +64,9 @@ async function verifyVsix(expected) {
       if (entry.fileName === `extension/${bin.agentdeck.slice(2)}`) {
         vsixCliBytes = await buffer(await zip.openReadStreamPromise(entry));
       }
+      if (entry.fileName === `extension/${analyticsWorker}`) {
+        workerBytes = await buffer(await zip.openReadStreamPromise(entry));
+      }
       if (!pending.has(entry.fileName)) continue;
       const expectedBytes = pending.get(entry.fileName);
       assert.equal(entry.uncompressedSize, expectedBytes.length, `Unexpected VSIX entry size for ${entry.fileName}`);
@@ -75,6 +80,25 @@ async function verifyVsix(expected) {
     zip.close();
   }
   await verifyVsixJsonMcpCli(vsixManifestBytes, vsixCliBytes);
+  await verifyVsixAnalyticsWorker(workerBytes);
+}
+
+async function verifyVsixAnalyticsWorker(bytes) {
+  const { AnalyticsWorkerClient } = require('../dist/runtime/analytics/worker-client');
+  const scratch = await mkdtemp(join(tmpdir(), 'agentdeck-vsix-worker-'));
+  try {
+    const worker = join(scratch, 'worker.js');
+    const handle = 'a'.repeat(64);
+    await writeFile(worker, bytes);
+    await writeFile(join(scratch, 'fixture.jsonl'), '{}\n');
+    const result = await new AnalyticsWorkerClient(worker).scan({
+      root: scratch, files: [{ relativePath: 'fixture.jsonl', handle }], previous: {},
+    });
+    assert.equal(result.bytesRead, 3);
+    assert.equal(result.files[handle].cursor.byteOffset, 3);
+  } finally {
+    await rm(scratch, cleanupOptions);
+  }
 }
 
 async function verifyVsixJsonMcpCli(manifestBytes, cliBytes) {
