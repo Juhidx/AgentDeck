@@ -46,6 +46,8 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private titlePreferences: ChatTitleSettings;
   private maskChange: Promise<ChatTitleSettings> | undefined;
   private readonly activity: ActivityPanel;
+  private activityStatus: ActivityStatus = { activeCount: 0, muted: false };
+  private statusListener: ((status: ActivityStatus) => void) | undefined;
   private readonly relayReview = new RelayReview();
   private readonly relayLogs = new RelayLogs();
 
@@ -53,7 +55,10 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     private readonly titleSettings: Pick<ExtensionSettingsService, 'chatTitles' | 'toggleMaskEmails'>,
     private readonly observeMessage?: (message: ExtensionToWebview) => void,
     private readonly inspectHookCards?: () => Promise<HookCardsUpdate['providers']>) {
-    this.activity = new ActivityPanel(message => this.post(message), antigravityRoots);
+    this.activity = new ActivityPanel(message => {
+      if (message.type === 'live:update') this.setBadgeCount(message.activeCount);
+      this.post(message);
+    }, antigravityRoots);
     this.titlePreferences = titleSettings.chatTitles;
     this.activity.setTitleOptions(this.titlePreferences.enabled, this.titlePreferences.maskEmails);
   }
@@ -67,8 +72,18 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     this.publishContextTitles();
   }
 
+  private readonly handleActivityStatus = (status: ActivityStatus): void => {
+    this.activityStatus = status;
+    this.updateViewBadge(status.activeCount);
+    this.statusListener?.(status);
+  };
+
   trackActivityStatus(listener: ((status: ActivityStatus) => void) | undefined): void {
-    this.activity.trackStatus(listener);
+    if (this.statusListener === listener) return;
+    const wasTracking = this.statusListener !== undefined;
+    this.statusListener = listener;
+    this.activity.trackStatus(listener ? this.handleActivityStatus : undefined);
+    if (wasTracking && listener) listener(this.activityStatus);
   }
 
   updateRelayQuotas(quotas: QuotaRefreshResult): void {
@@ -90,6 +105,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.releaseView();
     this.view = view;
+    this.updateViewBadge();
     const media = vscode.Uri.joinPath(this.extensionUri, 'media');
     view.webview.options = { enableScripts: true, localResourceRoots: [media] };
     const messages = view.webview.onDidReceiveMessage((message: unknown) => this.receive(view, message));
@@ -375,6 +391,20 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     this.relayLogs.dispose();
     this.refreshRequested.dispose();
     this.accountActionRequested.dispose();
+  }
+
+  private setBadgeCount(activeCount: number): void {
+    if (activeCount !== this.activityStatus.activeCount) {
+      this.activityStatus = { ...this.activityStatus, activeCount };
+    }
+    this.updateViewBadge(activeCount);
+  }
+
+  private updateViewBadge(activeCount = this.activityStatus.activeCount): void {
+    if (!this.view) return;
+    this.view.badge = activeCount > 0
+      ? { value: activeCount, tooltip: `${activeCount} active or waiting ${activeCount === 1 ? 'session' : 'sessions'}` }
+      : undefined;
   }
 
   private releaseView(): void {

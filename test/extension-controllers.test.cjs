@@ -5,6 +5,7 @@ const { test } = require('node:test');
 const { projectQuotaPace } = require('../dist/extension/quota-presentation');
 const { AccountVaultRegistry } = require('../dist/runtime/accounts/registry');
 const { updateAlertSettings } = require('../dist/runtime/alerts/store');
+const { storeEvent } = require('../dist/runtime/event-store');
 const { hasFocusedEditor } = require('../dist/runtime/focus');
 const { defaultHookRegistry } = require('../dist/runtime/hooks/registry');
 const { launcherPath } = require('../dist/runtime/install');
@@ -648,4 +649,55 @@ test('Claude profile pace uses its original quota observation after a context-on
   const profile = { provider: 'claude', status: 'available', observedAt: new Date(now).toISOString(), windows: [window] };
   assert.deepEqual(projectQuotaPace(profile, history, now), { primary: { elapsedPercent: 80 } });
   assert.equal(projectQuotaPace({ ...profile, accountId: 'claude-work' }, history, now).primary.burnRatePerHour, 40);
+});
+
+test('dashboard mirrors live active and waiting session count on the Activity Bar view badge', async t => {
+  const root = await tempDirectory(t, 'AgentDeck activity bar badge ');
+  const env = fixtureEnvironment(root);
+  const keys = ['AGENTDECK_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'ANTIGRAVITY_CONFIG_DIR', 'CURSOR_HOME', 'KIMI_CODE_HOME',
+    'COPILOT_HOME', 'USERPROFILE', 'HOME'];
+  withEnvOverrides(t, Object.fromEntries(keys.map(key => [key, env[key]])));
+  const { Dashboard } = loadExtensionModule(t, 'dashboard');
+  const dashboard = new Dashboard('https://fixture.invalid/extension', () => [], {
+    chatTitles: { enabled: true, maskEmails: true },
+  });
+  t.after(() => dashboard.dispose());
+
+  const statuses = [];
+  const first = webviewFixture();
+  dashboard.resolveWebviewView(first.view);
+  assert.equal(first.view.badge, undefined);
+
+  const now = Date.now();
+  await storeEvent({ provider: 'codex', sessionId: 'badge-s1', occurredAt: new Date(now).toISOString(),
+    kind: 'agent.active', sourceEvent: 'UserPromptSubmit' }, env.AGENTDECK_HOME);
+  const listener = status => statuses.push(status);
+  dashboard.trackActivityStatus(listener);
+  await eventually(() => first.view.badge?.value === 1);
+  assert.deepEqual(first.view.badge, { value: 1, tooltip: '1 active or waiting session' });
+  assert.equal(statuses.at(-1).activeCount, 1);
+
+  await storeEvent({ provider: 'claude', sessionId: 'badge-s2', occurredAt: new Date(now + 1000).toISOString(),
+    kind: 'agent.needsInput', sourceEvent: 'Notification' }, env.AGENTDECK_HOME);
+  dashboard.trackActivityStatus(undefined);
+  dashboard.trackActivityStatus(listener);
+  await eventually(() => first.view.badge?.value === 2);
+  assert.deepEqual(first.view.badge, { value: 2, tooltip: '2 active or waiting sessions' });
+
+  const swappedStatuses = [];
+  dashboard.trackActivityStatus(status => swappedStatuses.push(status));
+  assert.equal(swappedStatuses.at(-1).activeCount, 2);
+
+  const replacement = webviewFixture();
+  dashboard.resolveWebviewView(replacement.view);
+  assert.deepEqual(replacement.view.badge, { value: 2, tooltip: '2 active or waiting sessions' });
+
+  await storeEvent({ provider: 'codex', sessionId: 'badge-s1', occurredAt: new Date(now + 2000).toISOString(),
+    kind: 'agent.finished', sourceEvent: 'Stop' }, env.AGENTDECK_HOME);
+  await storeEvent({ provider: 'claude', sessionId: 'badge-s2', occurredAt: new Date(now + 2000).toISOString(),
+    kind: 'agent.finished', sourceEvent: 'Stop' }, env.AGENTDECK_HOME);
+  dashboard.trackActivityStatus(undefined);
+  dashboard.trackActivityStatus(listener);
+  await eventually(() => replacement.view.badge === undefined);
+  assert.deepEqual(first.view.badge, { value: 2, tooltip: '2 active or waiting sessions' });
 });
