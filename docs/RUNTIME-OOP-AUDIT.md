@@ -298,14 +298,17 @@ behaviors for a missing launcher and a spawn error.
 
 ### 11. Own file lease policy in an injectable lock service
 
+**Status.** Implemented in this draft. `FileLockService` owns the staging
+sweep cache and uses injectable clocks, wait, randomness, and process
+probes. Existing callers use the default service through the same exports.
+
 **Finding.** The file lock module owns process-wide mutable sweep state
 alongside retry timing, owner identity probes, and lease renewal. An
 instance cannot supply its own monotonic clock, wall clock, or process
 probe. The Windows stale-owner test replaces Node's `execFile` on the
 shared module to drive the PID-identity case.
-[Lock acquisition](../src/runtime/locks.ts#L18) ·
-[Owner recovery](../src/runtime/locks.ts#L151) ·
-[Stale-owner test](../test/runtime-files.test.cjs#L165)
+[Lock service](../src/runtime/locks.ts) ·
+[Lock tests](../test/runtime-files.test.cjs)
 
 **Proposed fix.** Give a lock service ownership of the sweep cache and
 lease policy. Inject time, wait, randomness, and the process identity probe.
@@ -323,9 +326,9 @@ multi-process fixture to verify mutual exclusion on real storage.
 
 This draft implements quota concurrency, Relay write availability,
 MCP route enumeration, hook response parity, detached startup, and reset
-watcher orchestration, plus platform notification senders. Keep the lock
-service change independent. Scope account actions, Relay execution, and
-live-session projection to their own changes.
+watcher orchestration, plus platform notification senders and file lease
+policy. Scope account actions, Relay execution, and live-session projection
+to their own changes.
 Preserve the shared job record format across the Relay and session work.
 
 Each implementation PR should verify its normal entry point with fixture

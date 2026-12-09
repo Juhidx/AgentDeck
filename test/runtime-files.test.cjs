@@ -1,5 +1,4 @@
 const assert = require('node:assert/strict');
-const childProcess = require('node:child_process');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs/promises');
 const { basename, dirname, join } = require('node:path');
@@ -129,6 +128,29 @@ test('contended writers can wait for ownership without entering concurrently', a
   assert.equal(await waiter, 'committed');
 });
 
+test('lock backoff applies jitter and caps its final wait at the monotonic deadline', async t => {
+  const { home } = await temporaryHomes(t);
+  const { FileLockService, LockBusyError } = require('../dist/runtime/locks');
+  const path = join(home, 'writer.lock');
+  await fs.writeFile(path, String(process.pid));
+  let elapsed = 0;
+  const delays = [];
+  const locks = new FileLockService({
+    monotonicNow: () => elapsed,
+    random: () => 0.5,
+    wait: async delay => {
+      delays.push(delay);
+      elapsed += delay;
+    },
+    processStatus: () => 'running',
+  });
+  await assert.rejects(locks.withFileLock(path, () => assert.fail('Unexpected lock acquisition'), {
+    waitMs: 42, baseDelayMs: 10, maxDelayMs: 20, jitterMs: 10,
+  }), LockBusyError);
+  assert.deepEqual(delays, [15, 25, 2]);
+  assert.equal(await fs.readFile(path, 'utf8'), String(process.pid));
+});
+
 test('Windows recovery treats a transient stat failure as lock contention', { skip: process.platform !== 'win32' }, async t => {
   const { home } = await temporaryHomes(t);
   const { LockBusyError, withFileLock } = require('../dist/runtime/locks');
@@ -162,9 +184,9 @@ test('legacy recovery treats directory replacement reported as EPERM as contenti
   assert.equal((await fs.lstat(path)).isDirectory(), true);
 });
 
-test('Windows leader recovery checks stale owners, skips a fresh heartbeat, and sweeps old stages', { skip: process.platform !== 'win32' }, async t => {
+test('leader recovery checks stale owners, preserves newer heartbeats, and sweeps old stages', async t => {
   const { home } = await temporaryHomes(t);
-  const { lockIsHeld, withFileLock } = require('../dist/runtime/locks');
+  const { FileLockService } = require('../dist/runtime/locks');
   const path = join(home, 'leader.lock');
   const stage = await fs.mkdtemp(join(home, '.agentdeck-lock-'));
   const owner = join(path, `${process.pid}-00000000-0000-4000-8000-000000000000`);
@@ -172,39 +194,50 @@ test('Windows leader recovery checks stale owners, skips a fresh heartbeat, and 
   const heartbeat = join(owner, 'heartbeat');
   await Promise.all([fs.mkdir(owner, { recursive: true }), fs.mkdir(stagedOwner)]);
   await fs.writeFile(heartbeat, '');
-  const older = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  const now = new Date('2026-03-01T12:00:00Z');
+  const older = new Date(now.valueOf() - 2 * 60 * 60 * 1000);
   let probeResult = older.valueOf() - 5000;
-  let restricted = false;
-  const probe = t.mock.method(childProcess, 'execFile', (file, _args, _options, callback) => {
-    assert.match(file, /powershell\.exe$/i);
-    if (restricted) callback(Object.assign(new Error('Unable to access process start time'), { code: 'EACCES' }));
-    else callback(null, String(probeResult));
+  let probes = 0;
+  let refreshDuringProbe;
+  const locks = new FileLockService({
+    wallNow: () => now.valueOf(),
+    processStatus: () => 'running',
+    processStartedAt: async pid => {
+      assert.equal(pid, process.pid);
+      probes++;
+      if (refreshDuringProbe) await fs.utimes(refreshDuringProbe, now, now);
+      return probeResult;
+    },
   });
   await Promise.all([path, stage].map(target => fs.utimes(target, older, older)));
-  assert.equal(await lockIsHeld(path, true), true);
-  assert.equal(await lockIsHeld(path, true), true);
-  assert.equal(probe.mock.callCount(), 0);
+  await fs.utimes(heartbeat, now, now);
+  assert.equal(await locks.lockIsHeld(path, true), true);
+  assert.equal(probes, 0);
   await fs.utimes(heartbeat, older, older);
-  assert.equal(await lockIsHeld(path, true), true);
-  assert.equal(probe.mock.callCount(), 1);
+  assert.equal(await locks.lockIsHeld(path, true), true);
+  assert.equal(probes, 1);
   probeResult = older.valueOf() + 5000;
-  assert.equal(await withFileLock(path, () => 'recovered', { verifyOwnerIdentity: true, sweepStaging: true }), 'recovered');
+  assert.equal(await locks.withFileLock(path, () => 'recovered', { verifyOwnerIdentity: true, sweepStaging: true }), 'recovered');
   await assert.rejects(fs.lstat(stage), { code: 'ENOENT' });
-  assert.equal(probe.mock.callCount(), 2);
+  assert.equal(probes, 2);
 
-  restricted = true;
-  await withFileLock(path, async renew => {
+  probeResult = undefined;
+  await locks.withFileLock(path, async renew => {
     const [active] = await fs.readdir(path);
     const activeHeartbeat = join(path, active, 'heartbeat');
     await Promise.all([path, activeHeartbeat].map(target => fs.utimes(target, older, older)));
     await renew();
-    assert.equal(await lockIsHeld(path, true), true);
-    assert.equal(probe.mock.callCount(), 2);
+    assert.equal(await locks.lockIsHeld(path, true), true);
+    assert.equal(probes, 2);
     await fs.utimes(activeHeartbeat, older, older);
-    assert.equal(await lockIsHeld(path, true), false);
+    refreshDuringProbe = activeHeartbeat;
+    assert.equal(await locks.lockIsHeld(path, true), true);
+    refreshDuringProbe = undefined;
+    await fs.utimes(activeHeartbeat, older, older);
+    assert.equal(await locks.lockIsHeld(path, true), false);
     await assert.rejects(renew(), { code: 'ENOENT' });
   }, { lease: true });
-  assert.equal(probe.mock.callCount(), 3);
+  assert.equal(probes, 4);
 });
 
 test('Windows lock cleanup retries the owner and tolerates a busy empty lock directory', {
