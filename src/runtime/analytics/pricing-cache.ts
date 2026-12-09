@@ -6,7 +6,8 @@ import { withFileLock } from '../locks';
 import { modelId, tokenPrice, type TokenPrice } from './pricing-rates';
 
 const sourceUrl = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
-const maxBytes = 5 * 1024 * 1024;
+const maxCatalogMiB = 16;
+const maxBytes = maxCatalogMiB * 1024 * 1024;
 const maxEntries = 16_384;
 const upstreamRates = {
   input: 'input_cost_per_token',
@@ -88,7 +89,7 @@ export class LiteLlmPricingCache {
     return this.lock(async () => {
       const fetchedAt = new Date(this.clock()).toISOString();
       const content = json({ schemaVersion: 1, fetchedAt, entryCount: rates.size, rates: Object.fromEntries(rates) });
-      if (Buffer.byteLength(content) > maxBytes) throw new RuntimeError('The analytics pricing cache exceeds 5 MiB.');
+      if (Buffer.byteLength(content) > maxBytes) throw new RuntimeError(`The analytics pricing cache exceeds ${maxCatalogMiB} MiB.`);
       await writeAtomically(join(this.directory, 'pricing-cache.json'), content);
       return { fetchedAt, rates };
     });
@@ -105,7 +106,7 @@ export class LiteLlmPricingCache {
     let length = 0;
     try {
       if (Number(response.headers.get('content-length')) > maxBytes) {
-        throw new RuntimeError('The LiteLLM pricing catalog exceeds 5 MiB.');
+        throw new RuntimeError(`The LiteLLM pricing catalog exceeds ${maxCatalogMiB} MiB.`);
       }
       while (true) {
         signal.throwIfAborted();
@@ -114,7 +115,7 @@ export class LiteLlmPricingCache {
         if (done) return Buffer.concat(chunks, length);
         if (!(value instanceof Uint8Array)) throw new RuntimeError('LiteLLM returned an invalid response body.');
         length += value.byteLength;
-        if (length > maxBytes) throw new RuntimeError('The LiteLLM pricing catalog exceeds 5 MiB.');
+        if (length > maxBytes) throw new RuntimeError(`The LiteLLM pricing catalog exceeds ${maxCatalogMiB} MiB.`);
         chunks.push(value);
       }
     } finally {

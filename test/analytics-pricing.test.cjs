@@ -9,6 +9,7 @@ const { tempDirectory } = require('./helpers/fixture.cjs');
 
 const strict = { mode: 'strict' };
 const exact = { mode: 'exact' };
+const catalogLimit = 16 * 1024 * 1024;
 
 test('analytics pricing policies distinguish exact, strict, Claude estimates and amount heatmaps', () => {
   const catalog = new PricingCatalog(new PricingOverrides(JSON.stringify({
@@ -53,14 +54,20 @@ test('manual LiteLLM refresh shares one request, persists validated rates and pr
     requests++;
     assert.match(url, /^https:\/\/raw\.githubusercontent\.com\//);
     assert.equal(options.redirect, 'error');
-    if (mode === 'large-header') return new Response('body', { headers: { 'content-length': '6000000' } });
-    if (mode === 'large-body') return new Response(new Uint8Array(5 * 1024 * 1024 + 1));
+    if (mode === 'large-header') return new Response('body', { headers: { 'content-length': String(catalogLimit + 1) } });
+    if (mode === 'large-body') return new Response(new Uint8Array(catalogLimit + 1));
+    if (mode === 'too-many-entries') {
+      return Response.json(Object.fromEntries(Array.from({ length: 16_385 }, (_, index) =>
+        ['model-' + index, { mode: 'chat', input_cost_per_token: 0, output_cost_per_token: 0 }])));
+    }
     if (mode === 'invalid') return Response.json({ 'invalid-model': { mode: 'chat', input_cost_per_token: -1 } });
-    return Response.json({
+    const fixture = {
       'claude-sonnet-4-6': { mode: 'chat', input_cost_per_token: 0.000002, output_cost_per_token: 0.000004,
         cache_creation_input_token_cost_above_1hr: 0.000009 },
       'embedding-model': { mode: 'embedding', input_cost_per_token: 0, output_cost_per_token: 0 },
-    });
+    };
+    const body = JSON.stringify(fixture);
+    return new Response(body.padEnd(catalogLimit, ' '));
   });
   const catalog = new PricingCatalog(undefined, store);
   await catalog.load();
@@ -75,9 +82,9 @@ test('manual LiteLLM refresh shares one request, persists validated rates and pr
   assert.equal(catalog.resolve('embedding-model', strict).source, 'unpriced');
 
   const saved = await readFile(path, 'utf8');
-  for (const failure of ['large-header', 'large-body', 'invalid']) {
+  for (const failure of ['large-header', 'large-body', 'too-many-entries', 'invalid']) {
     mode = failure;
-    await assert.rejects(catalog.refreshLiteLlm(), /exceeds 5 MiB|no usable/);
+    await assert.rejects(catalog.refreshLiteLlm(), /exceeds 16 MiB|no usable/);
     assert.equal(await readFile(path, 'utf8'), saved);
     assert.equal(catalog.resolve('claude-sonnet-4-6', strict).source, 'litellm');
   }
