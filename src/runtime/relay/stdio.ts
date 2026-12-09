@@ -9,6 +9,7 @@ import { RelayStatusTool } from './status';
 import { DurableRelayJobs } from './durable-jobs';
 import { RelayCancelTool, RelayRecoverTool, RelayStartTool, RelayWriteStartTool } from './job-tools';
 import type { RelayMcpTool } from './mcp-tool';
+import { stagedWriteAvailability } from './providers/adapter';
 import { defaultRelayAdapters } from './providers/registry';
 import { StageStopVerifier } from './stage-quiescence';
 import { CrewStageTool } from './stage-tools';
@@ -158,7 +159,7 @@ export async function runRelayStdio(route: string | undefined, adapters = defaul
     const slots = new RelayConsultSlots();
     const start = new RelayStartTool(route, adapter, jobs);
     tools.push(start, new RelayCancelTool(route, provider, jobs), new RelayConsultTool(route, start, status, undefined, 'read', slots));
-    if (adapter.prepareWrite && supervisor.supportsStagedWrites && await adapter.supportsWrite?.() !== false) {
+    if (await stagedWriteAvailability(adapter, supervisor.supportsStagedWrites) === 'available') {
       const write = new RelayWriteStartTool(route, adapter, jobs);
       tools.push(write, new RelayConsultTool(route, write, status, undefined, 'write', slots));
     }

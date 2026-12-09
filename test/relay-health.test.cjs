@@ -10,6 +10,8 @@ test('Relay health shares a probe across callers and refreshes the cache after e
   const adapters = new Map([
     ['codex', { readyForRead: async () => { codexProbes++; return true; }, prepareWrite() {} }],
     ['claude', { readyForRead: async () => { claudeProbes++; return true; }, prepareWrite() {}, supportsWrite: async () => false }],
+    ['antigravity', { readyForRead: async () => true, prepareWrite() {}, async supportsWrite() { throw new Error('Unavailable'); } }],
+    ['copilot', { readyForRead: async () => true }],
     ['kimi', { readyForRead: async () => false }],
   ]);
   const cache = new RelayHealthCache(adapters, async () => ({ state: 'installed' }), () => now, true);
@@ -17,8 +19,8 @@ test('Relay health shares a probe across callers and refreshes the cache after e
   assert.equal(cache.read(), first);
   const status = await first;
   assert.deepEqual(status.map(({ route, state, supportsWrite }) => [route, state, supportsWrite]), [
-    ['codex', 'ready', true], ['claude', 'degraded', false], ['agy', 'unavailable', false],
-    ['copilot', 'unavailable', false], ['kimi', 'unavailable', false],
+    ['codex', 'ready', true], ['claude', 'degraded', false], ['agy', 'degraded', false],
+    ['copilot', 'ready', false], ['kimi', 'unavailable', false],
   ]);
   now += 59_999;
   assert.equal(await cache.read(), status);

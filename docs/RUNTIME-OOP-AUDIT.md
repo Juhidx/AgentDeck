@@ -1,8 +1,11 @@
 # Runtime OOP audit and proposed fixes
 
-This is a draft implementation backlog based on `main` at `a19a975`. It covers
-the shipped runtime. The analytics work in #28 and the webview and UI work in
-#30 have their own reviews.
+This is a draft implementation backlog for the shipped runtime. It was
+rechecked against `main` at `a90ea18`. PR #30 added webview OOP and visual
+verification guidance. PR #32 applied the card hierarchy and improved
+Antigravity transcript context. Those changes address sidebar rendering
+and transcript presentation. All 11 runtime findings remained actionable
+at that baseline. PR #28 tracks the analytics foundation separately.
 
 The runtime already uses typed adapters or capability contracts for hook
 dispatch, quota collectors, account vaults, and Relay workers. Keep those
@@ -144,6 +147,9 @@ on a new turn, and detachment from hidden or finished parents.
 
 ### 6. Share the saved-account refresh scheduler
 
+**Status.** Implemented in this draft. Both collectors now use
+`SavedAccountQuotaCollectorBase.refreshAccounts`.
+
 **Finding.** The two subclasses of `SavedAccountQuotaCollectorBase`
 independently start the active read and batch the remaining accounts. The
 file-backed subclass reserves a slot for its active read. The Antigravity
@@ -169,6 +175,9 @@ disabled. Keep the existing profile mirroring and reset tests.
 [Antigravity tests](../test/antigravity-quotas.test.cjs)
 
 ### 7. Use one Relay staged-write availability policy
+
+**Status.** Implemented in this draft. Relay health and the stdio tool
+registry use the same staged-write availability policy.
 
 **Finding.** Health reporting and stdio tool registration calculate staged
 write availability separately. Health uses a Windows-platform default
@@ -294,8 +303,8 @@ multi-process fixture to verify mutual exclusion on real storage.
 
 ## Implementation order and review
 
-Start with the reproduced quota concurrency and Relay availability gaps.
-Follow with the MCP catalog and hook response fixes in separate PRs.
+This draft implements the reproduced quota concurrency and Relay
+availability fixes. Next are the MCP catalog and hook response fixes.
 Land the shared detached launcher before the watcher extraction, and keep
 the lock service change independent. Scope account actions, platform
 senders, Relay execution, and live-session projection to their own PRs.
