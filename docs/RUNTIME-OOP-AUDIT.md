@@ -20,6 +20,10 @@ boundary is needed. Keep pure parsers and projections as functions.
 
 ### 1. Derive MCP migration targets from the shared Relay routes
 
+**Status.** Implemented in this draft. Plan, apply, inspection, and
+removal use the Relay route catalog. Uninstall still opens only
+driver configurations with a registered config adapter.
+
 **Finding.** `configure` and `inspect` use a local route array.
 `removeAll` takes its driver list from the injected config registry. The
 local array duplicates the shared route catalog. A new route can be accepted
@@ -42,6 +46,9 @@ repeated apply is a no-op, and rollback restores the original file.
 [Migration tests](../test/relay-migration.test.cjs)
 
 ### 2. Give hook response payloads one source of truth
+
+**Status.** Implemented in this draft. The hook adapters and the
+standalone launcher use the same response policy.
 
 **Finding.** The stable launcher repeats the response payload rules for
 Codex, Antigravity, and Cursor that the hook adapters own during normal
@@ -303,8 +310,8 @@ multi-process fixture to verify mutual exclusion on real storage.
 
 ## Implementation order and review
 
-This draft implements the reproduced quota concurrency and Relay
-availability fixes. Next are the MCP catalog and hook response fixes.
+This draft implements quota concurrency, Relay write availability,
+MCP route enumeration, and hook response parity.
 Land the shared detached launcher before the watcher extraction, and keep
 the lock service change independent. Scope account actions, platform
 senders, Relay execution, and live-session projection to their own PRs.

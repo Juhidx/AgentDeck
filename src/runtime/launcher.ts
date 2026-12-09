@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { hookStdoutResponse } from './hooks/responses';
 
 const runtime = join(__dirname, 'runtime');
 const args = process.argv.slice(2);
@@ -25,13 +26,9 @@ try {
 
 function respondOnFailure(): void {
   if (command === 'hook') {
-    if (provider === 'codex' && (event === 'Stop' || event === 'SubagentStop')) process.stdout.write('{}\n');
-    if (provider === 'antigravity' && event === 'PostToolUse') process.stdout.write('{}\n');
-    if (provider === 'cursor') {
-      // This fallback is self-contained because the selected runtime could not be loaded.
-      if (event === 'subagentStart') process.stdout.write('{"permission":"allow"}\n');
-      if (event === 'stop' || event === 'subagentStop') process.stdout.write('{}\n');
-    }
+    if (provider === undefined || event === undefined) return;
+    const response = hookStdoutResponse(provider, event);
+    if (response !== undefined) process.stdout.write(response + '\n');
   } else {
     process.stderr.write('AgentDeck could not load its installed runtime. Run agentdeck runtime install again.\n');
     process.exitCode = 1;
