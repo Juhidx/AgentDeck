@@ -3,6 +3,7 @@ const { mkdir, readFile, readdir, realpath, symlink, writeFile } = require('node
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { installRuntime, launcherPath } = require('../dist/runtime/install');
+const { relayRouteNames } = require('../dist/shared/relay');
 const { parse } = require('smol-toml');
 const { createTempHomes, runCli } = require('./helpers/fixture.cjs');
 
@@ -146,6 +147,8 @@ test('JSON driver cutover preserves user values and makes reversible edits throu
     };
     const preview = call('plan', '--replace-legacy');
     assert.deepEqual(preview.legacy, ['codex']);
+    const planned = [...preview.changes.map(change => change.name), ...preview.unavailable].sort();
+    assert.deepEqual(planned, relayRouteNames.filter(route => route !== driver).sort());
     assert.equal(await readFile(path, 'utf8'), source);
     assert.equal(run('apply', driver).status, 1);
     assert.equal(await readFile(path, 'utf8'), source);
@@ -162,6 +165,7 @@ test('JSON driver cutover preserves user values and makes reversible edits throu
     assert.equal(call('apply').backup, undefined);
     assert.equal(await readFile(path, 'utf8'), migrated);
     const removed = call('remove');
+    assert.deepEqual(removed.changes.map(change => change.name).sort(), applied.changes.map(change => change.name).sort());
     assert.deepEqual(Object.keys(JSON.parse((await readFile(path, 'utf8')).slice(1)).mcpServers), ['notes']);
     call('rollback', removed.backup);
     call('rollback', applied.backup);

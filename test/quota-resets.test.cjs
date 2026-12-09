@@ -14,7 +14,7 @@ const { EditorFocusLease } = require('../dist/runtime/focus');
 const { installRuntime, launcherPath } = require('../dist/runtime/install');
 const { LockBusyError } = require('../dist/runtime/locks');
 const { handleDueQuotaReset, readQuotaResets, rememberQuotaResetReadings, rememberQuotaResets, resetCatchUpMs } = require('../dist/runtime/quota-resets');
-const { processDueQuotaResets, startQuotaResetWatcher, watchQuotaResets } = require('../dist/runtime/quota-reset-watcher');
+const { QuotaResetWatcher, processDueQuotaResets, startQuotaResetWatcher, watchQuotaResets } = require('../dist/runtime/quota-reset-watcher');
 const { fixtureEnvironment, preloadLauncher, tempDirectory } = require('./helpers/fixture.cjs');
 
 const cli = resolve(__dirname, '../dist/runtime/cli.js');
@@ -268,23 +268,74 @@ test('watcher records lock contention in the schedule after exhausting retries',
   const { home } = await temporaryHomes(t);
   await updateAlertSettings({ desktopEnabled: true }, home);
   const busy = new LockBusyError('Reset schedule is locked.');
-  const scheduleRead = t.mock.method(require('../dist/runtime/quota-resets'), 'readQuotaResets', async () => {
-    throw busy;
+  const delays = [];
+  let scheduleReads = 0;
+  const watcher = new QuotaResetWatcher(home, {
+    readSchedule: async () => { scheduleReads++; throw busy; },
+    wait: async delay => { delays.push(delay); },
   });
-  t.mock.method(require('node:timers/promises'), 'setTimeout', async () => {});
 
-  await assert.rejects(watchQuotaResets(home), error => error === busy);
-  assert.equal(scheduleRead.mock.callCount(), 9);
+  await assert.rejects(watcher.watch(), error => error === busy);
+  assert.equal(scheduleReads, 9);
+  assert.deepEqual(delays, [250, 500, 1000, 2000, 4000, 8000, 15_000, 15_000]);
   await assert.rejects(stat(join(home, 'quota-reset-watcher.lock')), { code: 'ENOENT' });
   const [failure] = await readBackgroundFailures(home);
   assert.equal(failure.component, 'quota-reset-watcher');
   assert.equal(failure.phase, 'watch');
 });
 
-test('watcher start records a missing launcher when a reset is pending', async t => {
+test('watcher rechecks for new deadlines after lease loss or runtime replacement', async t => {
+  const { home } = await temporaryHomes(t);
+  for (const reason of ['lease lost', 'runtime upgraded']) {
+    const calls = [];
+    let now = Date.parse('2026-12-01T10:00:00Z');
+    let held = false;
+    let release = 'old';
+    let renewal = 0;
+    let schedule = [{ handled: false, resetsAt: now + 30_000 }];
+    const watcher = new QuotaResetWatcher(home, {
+      clock: () => now,
+      wait: async delay => { assert.equal(delay, 15_000); calls.push('wait'); now += delay; release = 'new'; },
+      isEnabled: async () => true,
+      isLocked: async () => { calls.push('check lock'); return held; },
+      withLease: async (_path, useLease, options) => {
+        assert.deepEqual(options, { verifyOwnerIdentity: true, sweepStaging: true, lease: true });
+        held = true;
+        try {
+          await useLease(async () => {
+            calls.push('renew');
+            if (++renewal === 2 && reason === 'lease lost') throw Object.assign(new Error('Lost lease'), { code: 'ENOENT' });
+          });
+        } finally {
+          held = false;
+          schedule = [{ handled: false, resetsAt: now + 60_000 }];
+          calls.push('release');
+        }
+      },
+      currentRelease: async () => { calls.push('read release'); return release; },
+      readSchedule: async () => { calls.push(held ? 'watch schedule' : 'restart schedule'); return schedule; },
+      processDue: async () => assert.fail('This watcher should leave future deadlines pending'),
+      launcher: { launch: async (targetHome, command) => {
+        assert.equal(targetHome, home);
+        assert.deepEqual(command, ['watch-quota-resets']);
+        calls.push('restart');
+        return true;
+      } },
+    });
+
+    await watcher.watch();
+    const releaseProbe = reason === 'lease lost' ? [] : ['read release'];
+    assert.deepEqual(calls, ['renew', 'read release', 'watch schedule', 'wait', 'renew', ...releaseProbe,
+      'release', 'check lock', 'restart schedule', 'restart']);
+  }
+});
+
+test('watcher records a missing launcher and a detached spawn failure when a reset is pending', async t => {
   const { home, env } = await temporaryHomes(t);
-  await installRuntime(process.execPath, home);
-  await fs.unlink(launcherPath(home));
+  const runtime = await installRuntime(process.execPath, home);
+  const launcher = launcherPath(home);
+  const source = await readFile(launcher);
+  await fs.unlink(launcher);
   await updateAlertSettings({ desktopEnabled: true }, home);
   const now = Date.now();
   await rememberQuotaResets(quotaSnapshot(now, now + 60_000, now + 120_000), env.CODEX_HOME, home, now);
@@ -294,6 +345,13 @@ test('watcher start records a missing launcher when a reset is pending', async t
   assert.equal(failure.component, 'quota-reset-watcher');
   assert.equal(failure.phase, 'start');
   assert.equal(failure.code, 'ENOENT');
+
+  await fs.unlink(join(home, 'diagnostics', 'quota-reset-watcher.json'));
+  await writeFile(launcher, source);
+  await writeFile(join(home, 'runtime', 'current.json'), JSON.stringify({ ...runtime, node: join(home, 'missing', 'node.exe') }));
+  await startQuotaResetWatcher(home);
+  assert.deepEqual((await readBackgroundFailures(home)).map(({ component, phase, code }) => ({ component, phase, code })),
+    [{ component: 'quota-reset-watcher', phase: 'start', code: 'ENOENT' }]);
 });
 
 test('quota reset delivery respects focus and discards stale deadlines outside the catch-up window', async t => {

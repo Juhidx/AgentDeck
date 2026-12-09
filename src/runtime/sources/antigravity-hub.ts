@@ -7,7 +7,7 @@ import { isPidAlive } from '../processes';
 
 const maxHubBytes = 16 * 1024;
 const maxHubFiles = 64;
-const maxDirectoryEntries = 512;
+const maxDirectoryEntries = 2048;
 const maxResponseBytes = 512 * 1024;
 export const antigravityRequestTimeoutMs = 6000;
 
@@ -110,16 +110,25 @@ async function readHubs(root: string): Promise<AntigravityHub[]> {
     const canonical = await realpath(resolve(root));
     const directory = join(canonical, 'daemon');
     if (!(await lstat(canonical)).isDirectory() || !(await lstat(directory)).isDirectory()) return [];
-    const candidates: AntigravityHub[] = [];
+    const files: { path: string; port: number; modifiedAt: number }[] = [];
     let listed = 0;
-    let examined = 0;
     for await (const entry of await opendir(directory)) {
       if (++listed > maxDirectoryEntries) break;
       if (!entry.isFile() || !/^hub_\d{1,5}\.json$/i.test(entry.name)) continue;
       const port = Number(entry.name.slice(4, -5));
-      const hub = await readHub(join(directory, entry.name), port).catch(() => undefined);
+      if (port < 1 || port > 65_535) continue;
+      const path = join(directory, entry.name);
+      const info = await lstat(path).catch(() => undefined);
+      if (!info?.isFile()) continue;
+      files.push({ path, port, modifiedAt: info.mtimeMs });
+    }
+    // Sort newest hub files first so accumulated stale hub_<port>.json files on
+    // alphabetically ordered filesystems (e.g. NTFS) never crowd out the live hub.
+    files.sort((left, right) => right.modifiedAt - left.modifiedAt || right.port - left.port);
+    const candidates: AntigravityHub[] = [];
+    for (const file of files.slice(0, maxHubFiles)) {
+      const hub = await readHub(file.path, file.port).catch(() => undefined);
       if (hub) candidates.push(hub);
-      if (++examined >= maxHubFiles) break;
     }
     return candidates;
   } catch {

@@ -18,6 +18,8 @@ export interface LiveSession {
   projectLabel?: string;
   accountLabel?: string;
   contextPercent?: number;
+  contextUsedTokens?: number;
+  contextWindowTokens?: number;
   source?: 'hook' | 'rollout' | 'agyfeed' | 'fleet' | 'shell';
   progress?: { step: number; total?: number };
   heartbeatAt?: string;
@@ -27,6 +29,16 @@ export interface LiveSession {
   last: Pick<AgentEvent, 'kind' | 'sourceEvent' | 'occurredAt'>;
   previous?: LiveSession['last'];
   trail?: LiveSession['last'][];
+}
+
+export function isActiveSessionStatus(status: SessionStatus): boolean {
+  return status === 'active' || status === 'waiting';
+}
+
+export function compareLiveSessions(left: LiveSession, right: LiveSession): number {
+  const activeDelta = Number(isActiveSessionStatus(right.status)) - Number(isActiveSessionStatus(left.status));
+  if (activeDelta !== 0) return activeDelta;
+  return right.last.occurredAt.localeCompare(left.last.occurredAt);
 }
 
 export function dismissibleAt(row: LiveSession): number {
@@ -87,8 +99,7 @@ export function sessionRows(events: AgentEvent[]): LiveSession[] {
     if (currentTurn && terminal(nextStatus)) closedTurns.add(currentTurn);
     sessions.set(key, currentTurn ? { row, closedTurns, seenTurns, currentTurn } : { row, closedTurns, seenTurns });
   }
-  return [...sessions.values()].map(({ row }) => row)
-    .sort((left, right) => right.last.occurredAt.localeCompare(left.last.occurredAt));
+  return [...sessions.values()].map(({ row }) => row).sort(compareLiveSessions);
 }
 
 function shouldIgnore(timeline: Timeline, event: AgentEvent): boolean {

@@ -165,6 +165,56 @@ test('collector shares refreshes, rechecks at reset, and scopes snapshots to a c
   assert.equal(hits, 3);
 });
 
+test('Antigravity saved quota refresh reserves room for the active account and preserves saved order', async t => {
+  const home = await temporaryFixture(t);
+  for (const { activeIndex, disable } of [
+    { activeIndex: 0 }, { activeIndex: 4 }, { activeIndex: -1 }, { activeIndex: 4, disable: true },
+  ]) {
+    let enabled = true;
+    const accounts = Array.from({ length: 5 }, (_, index) => ({
+      accountId: `fixture-${index}`, isActive: index === activeIndex,
+    }));
+    const collector = new AntigravityQuotaCollector({
+      home, roots: () => [home], enabled: () => enabled,
+      source: { discoverAll: async () => [] },
+      vault: { observe: async () => ({ state: { accounts }, ids: new Map() }) },
+    });
+    const reads = [];
+    let finishActive;
+    let finishInactive;
+    const activeGate = new Promise(resolve => { finishActive = resolve; });
+    const inactiveGate = new Promise(resolve => { finishInactive = resolve; });
+    t.mock.method(collector.saved, 'read', async account => {
+      reads.push(account.accountId);
+      await (account.isActive ? activeGate : inactiveGate);
+      return { ...account, status: 'unavailable' };
+    });
+
+    const refresh = await collector.saved.refreshSet(true);
+    try {
+      const activeId = accounts[activeIndex]?.accountId;
+      const expectedFirst = activeId
+        ? [activeId, ...accounts.filter(account => !account.isActive).slice(0, 3).map(account => account.accountId)]
+        : accounts.slice(0, 4).map(account => account.accountId);
+      assert.deepEqual(reads, expectedFirst);
+      finishActive();
+      assert.equal((await refresh.active)?.accountId, activeId);
+      assert.deepEqual(reads, expectedFirst);
+      if (disable) enabled = false;
+      finishInactive();
+
+      const cards = await refresh.accounts;
+      const orderedIds = accounts.map(account => account.accountId);
+      assert.deepEqual(cards.map(card => card.accountId), disable ? [] : orderedIds);
+      assert.deepEqual(reads.toSorted(), (disable ? expectedFirst : orderedIds).toSorted());
+    } finally {
+      finishActive();
+      finishInactive();
+      await Promise.allSettled([refresh.active, refresh.accounts]);
+    }
+  }
+});
+
 test('both Antigravity pools deduplicate reset and low-quota alerts independently', async t => {
   const home = await temporaryFixture(t);
   const options = {
@@ -225,6 +275,73 @@ test('Antigravity context caps recent transcripts and publishes only normalized 
   assert.doesNotMatch(JSON.stringify(snapshot), /reader@example|private|transcript/);
   const titles = await new SessionTitleReader(true, () => [provider]).read([{ provider: 'antigravity', sessionId: 'session-11' }]);
   assert.equal(titles.get('antigravity:session-11'), 'Review mail for [email]');
+});
+
+test('Antigravity context resolves model, effort, and known context capacity percentage when window is omitted', async t => {
+  const home = await temporaryFixture(t);
+  const provider = join(home, 'provider');
+  const writeSession = async (id, record, offsetMs) => {
+    const dir = join(provider, 'brain', id, '.system_generated', 'logs');
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, 'transcript.jsonl');
+    await writeFile(file, `${JSON.stringify(record)}\n`);
+    await utimes(file, new Date(now + offsetMs), new Date(now + offsetMs));
+  };
+  await writeSession('gemini-turn', {
+    type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high',
+    input_tokens: 10000, cache_read_tokens: 170000, output_tokens: 400,
+  }, 3000);
+  await writeSession('claude-turn', {
+    type: 'PLANNER_RESPONSE', model: 'claude-sonnet-4-5',
+    input_tokens: 20000, cache_read_tokens: 20000,
+  }, 2000);
+  await writeSession('unknown-turn', {
+    type: 'PLANNER_RESPONSE', model: 'custom-experimental-model',
+    input_tokens: 5000,
+  }, 1000);
+
+  const collector = new AntigravityQuotaCollector({ home, roots: () => [join(home, 'hub')], contextRoots: () => [provider], cliFallback: () => false });
+  const snapshot = await collector.collect();
+  assert.equal(snapshot.status, 'available');
+  assert.equal(snapshot.context.conversations.length, 3);
+  assert.deepEqual(snapshot.context.active, {
+    sessionId: 'gemini-turn', observedAt: new Date(now + 3000).toISOString(),
+    usedTokens: 180000, capacityTokens: 1000000, usedPercent: 18,
+    model: 'gemini-4-neon', reasoningEffort: 'high',
+  });
+  assert.deepEqual(snapshot.context.conversations[1], {
+    sessionId: 'claude-turn', observedAt: new Date(now + 2000).toISOString(),
+    usedTokens: 40000, capacityTokens: 200000, usedPercent: 20,
+    model: 'claude-sonnet-4-5',
+  });
+  assert.deepEqual(snapshot.context.conversations[2], {
+    sessionId: 'unknown-turn', observedAt: new Date(now + 1000).toISOString(),
+    usedTokens: 5000, capacityTokens: null, usedPercent: null,
+    model: 'custom-experimental-model',
+  });
+});
+
+test('Antigravity hub discovery finds the newest live hub past 64 stale hub files', async t => {
+  const home = await temporaryFixture(t);
+  const daemon = join(home, 'daemon');
+  await mkdir(daemon, { recursive: true });
+  for (let i = 0; i < 70; i++) {
+    const port = 10000 + i;
+    const file = join(daemon, `hub_${port}.json`);
+    await writeFile(file, JSON.stringify({ pid: 999999999, httpPort: port, csrfToken: 'stale-token' }));
+    const staleTime = new Date(now - (70 - i) * 60_000);
+    await utimes(file, staleTime, staleTime);
+  }
+  const livePort = 62189;
+  const liveFile = join(daemon, `hub_${livePort}.json`);
+  await writeFile(liveFile, JSON.stringify({ pid: process.pid, httpPort: livePort, csrfToken: 'live-token' }));
+  const liveTime = new Date(now + 60_000);
+  await utimes(liveFile, liveTime, liveTime);
+
+  const hubs = await new AntigravityHubSource().discoverAll([home]);
+  assert.equal(hubs.length, 1);
+  assert.equal(hubs[0].port, livePort);
+  assert.equal(hubs[0].pid, process.pid);
 });
 
 test('Antigravity adds the IDE transcript root and binds Stop evidence to the callback path', async t => {

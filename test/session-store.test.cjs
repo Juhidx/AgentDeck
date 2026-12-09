@@ -8,6 +8,68 @@ const { FileReadCache } = require('../dist/runtime/read-cache');
 const { pruneStoredSessions, readStoredSessions } = require('../dist/runtime/session-store');
 const { tempHome } = require('./helpers/activity.cjs');
 
+test('Live session service handles both dismissal identities and leaves ambiguous workers unmerged', async t => {
+  const { home } = await tempHome(t);
+  const { LiveSessionService } = require('../dist/runtime/live');
+  const id = 'aabbccddeeff0011';
+  const nativeId = 'worker';
+  const fleetId = `fleet:${id}`;
+  const at = '2026-03-01T10:00:00.000Z';
+  const later = '2026-03-01T11:00:00.000Z';
+  let startedAt = at;
+  const dismissals = new Map();
+  const writes = [];
+  const nativeEvent = {
+    provider: 'codex', sessionId: nativeId, sourceEvent: 'UserPromptSubmit', kind: 'agent.active',
+    occurredAt: at, relayJobId: id,
+  };
+  const nativeEvents = [nativeEvent];
+  const service = new LiveSessionService(home, {
+    async read() {
+      return [{ ...nativeEvent, sessionId: fleetId, relayJobId: id, startedAt, status: 'active',
+        last: { ...nativeEvent, sessionId: fleetId, occurredAt: startedAt }, source: 'fleet' }];
+    },
+  }, {
+    async read(projected) {
+      assert.deepEqual([...projected], nativeEvents.map(event => `codex:${event.sessionId}`));
+      return [];
+    },
+  }, {
+    async readStoredSessions(path) {
+      assert.equal(path, home);
+      return { events: nativeEvents, dismissalFor: row => dismissals.get(row.sessionId) };
+    },
+    async storeSessionDismissal(row, path) {
+      assert.equal(path, home);
+      dismissals.set(row.sessionId, { through: at, dismissedAt: at });
+      writes.push(row.sessionId);
+    },
+    async clearSessionDismissal(row, dismissal, path) {
+      assert.equal(path, home);
+      assert.equal(dismissal, dismissals.get(row.sessionId));
+      dismissals.delete(row.sessionId);
+    },
+    async publishActivityChange(path) {
+      assert.equal(path, home);
+      writes.push('published');
+    },
+  }, () => Date.parse(startedAt));
+  const [worker] = await service.read();
+  assert.equal(worker.sessionId, nativeId);
+  assert.equal(worker.status, 'active');
+  await service.dismiss(worker);
+  assert.deepEqual(writes, [nativeId, fleetId, 'published']);
+  assert.deepEqual(await service.read(), []);
+  startedAt = later;
+  assert.deepEqual((await service.read()).map(row => row.sessionId), [nativeId]);
+  assert.equal(dismissals.size, 0);
+
+  nativeEvents.push({ ...nativeEvent, sessionId: 'other-worker' });
+  const ambiguous = await service.read();
+  assert.deepEqual(ambiguous.map(row => row.sessionId).sort(), [fleetId, 'other-worker', nativeId].sort());
+  assert.deepEqual(ambiguous.filter(row => row.relayJobId === id).map(row => row.sessionId), [fleetId]);
+});
+
 test('Live reuses its fallback scan while keeping legacy and interrupted raw events visible', async t => {
   const { home } = await tempHome(t);
   const { readSessions } = require('../dist/runtime/live');

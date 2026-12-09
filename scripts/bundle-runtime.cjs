@@ -48,6 +48,19 @@ for (const name of ['windows-job-supervisor.cs', 'LICENSE']) {
 // Keep optional parsing and alert delivery on demand. The rest of the hook
 // dispatcher loads from one file instead of opening a module per subprocess.
 const runtimeDirectory = resolve(__dirname, '..', 'dist', 'runtime');
+// The installed launcher lives outside the runtime release and must answer
+// hooks even when none of the release files are available.
+const { metafile: launcherBundle } = buildSync({
+  absWorkingDir: resolve(__dirname, '..'),
+  entryPoints: ['src/runtime/launcher.ts'],
+  outfile: join(runtimeDirectory, 'launcher.js'),
+  bundle: true,
+  platform: 'node',
+  target: 'node20',
+  format: 'cjs',
+  metafile: true,
+});
+assert.deepEqual(Object.keys(launcherBundle.inputs).sort(), ['src/runtime/hooks/responses.ts', 'src/runtime/launcher.ts']);
 const deferredModules = [
   './alerts/router.js', './alerts/desktop.js', './sources/antigravity-transcripts.js', './vendor/smol-toml/index.js',
 ];

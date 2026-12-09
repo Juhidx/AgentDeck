@@ -194,7 +194,7 @@ test('the installed launcher negotiates stdio and advertises the status tool for
   assert.deepEqual(replies, ids.map(id => ({ jsonrpc: '2.0', id, result: {} })));
 });
 
-test('Relay stdio discovers provider tools and reserves noncancellable request IDs', async t => {
+test('Relay stdio discovers provider tools, handles write-probe errors, and reserves noncancellable request IDs', async t => {
   const { root, env } = await createTempHomes(t, 'AgentDeck Relay tool registry ');
   const fixture = join(root, 'provider-tool.cjs');
   const relay = join(__dirname, '..', 'dist', 'runtime', 'relay');
@@ -205,7 +205,12 @@ test('Relay stdio discovers provider tools and reserves noncancellable request I
     'const tool = { definition: { name: "fixture_report", description: "Report fixture data", inputSchema: {} },',
     '  async run(_input, signal) { await setTimeout(25, undefined, { signal }); return { reported: true }; } };',
     'const adapter = { provider: "codex", reasoningEfforts: [], extraTools: () => [tool] };',
-    'runRelayStdio(process.argv[2], new RelayAdapterRegistry([adapter])).catch(() => { process.exitCode = 1; });',
+    'const claude = { provider: "claude", reasoningEfforts: [],',
+    '  prepareWrite() { throw new Error("Uncalled"); },',
+    '  async supportsWrite() { throw new Error("Fixture write probe failed"); } };',
+    'const supervisor = { supportsStagedWrites: true };',
+    'runRelayStdio(process.argv[2], new RelayAdapterRegistry([adapter, claude]), supervisor)',
+    '  .catch(error => { console.error(error); process.exitCode = 1; });',
   ].join('\n'));
   const request = (id, method, params) => ({ jsonrpc: '2.0', id, method, params });
   const handshake = [
@@ -226,5 +231,10 @@ test('Relay stdio discovers provider tools and reserves noncancellable request I
   assert.ok(replies.find(reply => reply.id === 2).result.tools.some(tool => tool.name === 'fixture_report'));
   assert.equal(replies.find(reply => reply.id === null).error.code, -32600);
   assert.deepEqual(JSON.parse(replies.find(reply => reply.id === 3).result.content[0].text), { reported: true });
-  assert.ok(!run('claude').find(reply => reply.id === 2).result.tools.some(tool => tool.name === 'fixture_report'));
+  const claudeTools = run('claude').find(reply => reply.id === 2).result.tools.map(tool => tool.name);
+  assert.ok(claudeTools.includes('ask_claude_start'));
+  assert.ok(claudeTools.includes('ask_claude'));
+  assert.ok(!claudeTools.includes('ask_claude_write_start'));
+  assert.ok(!claudeTools.includes('ask_claude_write'));
+  assert.ok(!claudeTools.includes('fixture_report'));
 });

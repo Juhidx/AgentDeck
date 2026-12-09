@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { alertPath, readAlerts, toggleAlertSnooze, updateAlertSettings } from '../runtime/alerts/store';
-import { activityChangeStamp, SessionEventFallback } from '../runtime/event-store';
+import { activityChangeStamp } from '../runtime/event-store';
 import { fileStamp } from '../runtime/files';
-import { dismissSession, readSessions, SupplementalSessionReader, supplementalSessionSources } from '../runtime/live';
+import { LiveSessionService, SupplementalSessionReader, supplementalSessionSources, type LiveSessionSource } from '../runtime/live';
 import { agentDeckHome, antigravityTranscriptHomes } from '../runtime/paths';
 import { startQuotaResetWatcher } from '../runtime/quota-reset-watcher';
 import { DurableRelayJobs } from '../runtime/relay/durable-jobs';
@@ -38,7 +38,7 @@ interface RelayActionTarget {
 
 export class ActivityPanel {
   private readonly home = agentDeckHome();
-  private eventFallback: SessionEventFallback | undefined = new SessionEventFallback(this.home);
+  private sessions: LiveSessionService | undefined;
   private watching = false;
   private showingAlerts = false;
   private showingLive = false;
@@ -58,9 +58,8 @@ export class ActivityPanel {
   private relayTargets = new Map<string, RelayActionTarget>();
   private readonly pendingRelayCancels = new Set<string>();
   private readonly pendingRelayRecoveries = new Set<string>();
-  private supplemental: Pick<SupplementalSessionReader, 'read'> | undefined;
   private nextSupplementalRead = 0;
-  private supplementalRows: LiveSession[] = [];
+  private supplementalRows: readonly LiveSession[] = [];
   private liveRows = new Map<string, LiveRow>();
   private lastLiveRows: string | undefined;
   private titlesEnabled = true;
@@ -69,7 +68,7 @@ export class ActivityPanel {
   private titleGeneration = 0;
   private nextTitleRead = 0;
   private contextVersion = 0;
-  private readonly contexts = new Map<string, Map<string, number>>();
+  private readonly contexts = new Map<string, Map<string, { usedTokens?: number; contextWindow?: number; usedPercent?: number }>>();
   private readonly titles = new Map<string, string>();
   private status: ActivityStatus = { activeCount: 0, muted: false };
   private statusListener: ((status: ActivityStatus) => void) | undefined;
@@ -77,13 +76,15 @@ export class ActivityPanel {
   constructor(
     private readonly send: (message: ActivityMessage | RelayJobsUpdate | RelayHealthUpdate | RelayRunningCountUpdate) => void,
     private readonly antigravityRoots = antigravityTranscriptHomes,
-    supplemental?: Pick<SupplementalSessionReader, 'read'>,
+    supplemental?: LiveSessionSource,
     private readonly clock = systemClock,
     private readonly fleet = new FleetJobReader(undefined, () => clock.now()),
     private readonly relay = new DurableRelayJobs(),
     private readonly relayHealth = new RelayHealthCache(),
   ) {
-    this.supplemental = supplemental ?? new SupplementalSessionReader(supplementalSessionSources(antigravityRoots, fleet));
+    this.sessions = new LiveSessionService(this.home,
+      supplemental ?? new SupplementalSessionReader(supplementalSessionSources(antigravityRoots, fleet)),
+      undefined, undefined, () => clock.now());
     this.titleReader = new SessionTitleReader(true, antigravityRoots);
   }
 
@@ -180,12 +181,25 @@ export class ActivityPanel {
     if (this.disposed) return;
     const context = snapshot.status === 'available' ? snapshot.context : undefined;
     const readings = context ? 'conversations' in context ? context.conversations : [context] : [];
-    const next = new Map<string, number>();
+    const next = new Map<string, { usedTokens?: number; contextWindow?: number; usedPercent?: number }>();
     for (const reading of readings) {
-      if (reading.sessionId && reading.usedPercent !== null) next.set(reading.sessionId, reading.usedPercent);
+      if (!reading.sessionId) continue;
+      const usedTokens = 'usedTokens' in reading && typeof reading.usedTokens === 'number' ? reading.usedTokens : undefined;
+      const contextWindow = typeof reading.capacityTokens === 'number' ? reading.capacityTokens : undefined;
+      const usedPercent = reading.usedPercent !== null ? reading.usedPercent : undefined;
+      if (usedTokens !== undefined || usedPercent !== undefined) {
+        next.set(reading.sessionId, {
+          ...(usedTokens !== undefined && { usedTokens }),
+          ...(contextWindow !== undefined && { contextWindow }),
+          ...(usedPercent !== undefined && { usedPercent }),
+        });
+      }
     }
     const previous = this.contexts.get(snapshot.provider);
-    if (previous?.size === next.size && [...next].every(([id, value]) => previous.get(id) === value)) return;
+    if (previous?.size === next.size && [...next].every(([id, value]) => {
+      const prev = previous.get(id);
+      return prev?.usedTokens === value.usedTokens && prev?.contextWindow === value.contextWindow && prev?.usedPercent === value.usedPercent;
+    })) return;
     this.contexts.set(snapshot.provider, next);
     this.contextVersion++;
     if (this.watching && this.showingLive) void this.poll();
@@ -235,7 +249,7 @@ export class ActivityPanel {
     if (!row || row.provider !== provider || row.sessionId !== sessionId ||
         row.last.occurredAt !== lastOccurredAt || row.dismissibleAt > this.clock.now()) return;
     try {
-      await dismissSession(row, this.home);
+      await this.sessions?.dismiss(row);
       await this.poll();
     } catch (error) {
       if (this.watching) this.send(errorFeedback('live:dismissSession', 'Could not remove the session row.', error));
@@ -341,10 +355,9 @@ export class ActivityPanel {
     this.clock.clear(this.timer);
     this.timer = undefined;
     this.relayTargets.clear();
-    this.eventFallback = undefined;
+    this.sessions = undefined;
     this.titleGeneration++;
     this.titleReader = undefined;
-    this.supplemental = undefined;
     this.liveRows.clear();
     this.contexts.clear();
     this.titles.clear();
@@ -432,9 +445,9 @@ export class ActivityPanel {
       await this.updateSupplemental();
       const showTitles = liveTab && this.titlesEnabled;
       const readTitles = showTitles && this.clock.now() >= this.nextTitleRead;
-      if (next === this.eventStamp && !readTitles) return;
+      if (!this.sessions || (next === this.eventStamp && !readTitles)) return;
       const generation = this.titleGeneration;
-      const rows = await readSessions(this.home, this.supplementalRows, this.eventFallback);
+      const rows = await this.sessions.read(this.supplementalRows);
       if (!this.shouldPoll) return;
       const activeCount = rows.filter(row => row.status === 'active' || row.status === 'waiting').length;
       this.updateStatus({ activeCount });
@@ -444,8 +457,14 @@ export class ActivityPanel {
       if (!this.watching) return;
       const liveRows = rows.map(row => {
         const displayTitle = showTitles ? this.titles.get(titleKey(row)) : undefined;
-        const contextPercent = this.contexts.get(row.provider)?.get(row.sessionId);
-        const liveRow = { ...row, dismissibleAt: dismissibleAt(row), ...(contextPercent !== undefined && { contextPercent }) };
+        const ctx = this.contexts.get(row.provider)?.get(row.sessionId);
+        const liveRow = {
+          ...row,
+          dismissibleAt: dismissibleAt(row),
+          ...(ctx?.usedPercent !== undefined && { contextPercent: ctx.usedPercent }),
+          ...(ctx?.usedTokens !== undefined && { contextUsedTokens: ctx.usedTokens }),
+          ...(ctx?.contextWindow !== undefined && { contextWindowTokens: ctx.contextWindow }),
+        };
         return displayTitle ? { ...liveRow, displayTitle } : liveRow;
       });
       const signature = JSON.stringify(liveRows);
@@ -461,8 +480,8 @@ export class ActivityPanel {
   }
 
   private async updateSupplemental(): Promise<void> {
-    if (!this.supplemental || this.clock.now() < this.nextSupplementalRead) return;
-    const rows = await this.supplemental.read();
+    if (!this.sessions || this.clock.now() < this.nextSupplementalRead) return;
+    const rows = await this.sessions.readSupplemental();
     if (this.disposed) return;
     this.nextSupplementalRead = this.clock.now() + (this.watching && this.showingLive ? 3000 : 10_000);
     if (this.watching) this.publishRelayRunningCount(rows);
