@@ -400,7 +400,7 @@ Before implementing `src/runtime/analytics/` and the Main Editor Explorer, compl
 
 ### Milestone H — Deep Usage Analytics & Historical Insights (`Claude Code Usage 2.5.2` Parity)
 
-Execute Milestone H as **6 sequential, PR-sized sub-phases (`H1`–`H6`)** after completing `Pre-Milestone H Preparation`. Each sub-phase must land green on CI (including `npm run check:arch` and `npm run check:docs`; flip corresponding `Milestone H` / `[NEW]` rows in [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) to `[DONE]` in the same PR whenever adding CLI routes, VS Code commands, or settings).
+Execute Milestone H as **7 sequential, PR-sized sub-phases (`H1`–`H7`)** after completing `Pre-Milestone H Preparation`. Each sub-phase must land green on CI (including `npm run check:arch` and `npm run check:docs`; flip corresponding `Milestone H` / `[NEW]` rows in [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) to `[DONE]` in the same PR whenever adding CLI routes, VS Code commands, or settings).
 
 | Sub-Phase | PR Focus | Primary Modules | Depends On |
 | :--- | :--- | :--- | :--- |
@@ -411,6 +411,7 @@ Execute Milestone H as **6 sequential, PR-sized sub-phases (`H1`–`H6`)** after
 | **H4** | Deterministic insights, Claude Content/Branches/Workflows & opt-in `WeakMap`-sealed BYOK AI Advice | `src/runtime/analytics/{insights,advice}.ts`, Explorer `Insights`/`Branches` views | H3 |
 | **H5** | Non-summing Compare, preview-first SVG/MD/CSV/JSON Exports, optional `public_repo` GitHub publish & vector Local Milestones | `src/runtime/analytics/{exporter,milestones}.ts`, Explorer `Compare`/`Export`/`Milestones` views, `package.json` | H3 |
 | **H6** | Native Node `>=22.15` Codex `.jsonl.zst` archives, benchmarks, security/a11y sweep & smoke verification | `src/runtime/sources/codex-source.ts`, `src/runtime/analytics/codex.ts`, `test/vscode-smoke.cjs`, packaging/verify scripts | H4, H5 |
+| **H7** | Cross-Provider Git Project Usage View & opt-in portable `.agentdeck/usage.json` repo ledger | `src/runtime/analytics/project-ledger.ts`, Explorer `Compare` → `Projects` view, `src/runtime/commands/analytics.ts` | H6 |
 
 #### H1 — Analytics Core, Pricing Catalog, Shared State & Worker Infrastructure
 - **Scope**:
@@ -476,3 +477,14 @@ Execute Milestone H as **6 sequential, PR-sized sub-phases (`H1`–`H6`)** after
   3. **Warm zero-read, timezone agility & Zstd safety**: Unchanged 500-file fixture reads `0` JSONL body bytes; switching `preferences.timeZone` re-projects all scopes with `0` source re-reads; mid-backfill cancel leaves last atomic checkpoint intact; `.jsonl.zst` validates RFC 8878 headers and degrades cleanly on Node `20.x`.
   4. **Zero-leakage & strict security**: Recursive grep over `AGENTDECK_HOME/analytics/` and exported SVGs asserts `0` raw prompts, secrets, emails, or full paths; Claude credentials stay strictly read-only (`mtime`/bytes untouched); BYOK send rejects modified consent/payloads; `ConversationViewer` enforces `enableScripts: false`; Explorer passes strict CSP (`default-src 'none'`).
   5. **Packaging & attribution**: `dist/runtime/analytics/worker.js` and GrowthJack MIT attribution (`THIRD-PARTY-NOTICES.md`) appear in repo, VSIX, runtime tarball, and staged `~/.agentdeck/runtime/releases/{sha256}/`, with zero raster PNG emblems bundled.
+
+#### H7 — Cross-Provider Git Project Usage View & Portable Repo Ledger
+- **Scope**:
+  - Implement `src/runtime/analytics/project-ledger.ts` (`ProjectLedgerStore`):
+    - **Cross-provider project aggregation**: Correlate local analytics indices across all providers (`claude`, `codex`, `antigravity`, `copilot`, `cursor`, `kimi`) for a Git repository (matched by normalized Git root / basename) into a unified project snapshot containing both a **combined activity/token overview** (processed tokens, turns, sessions, active days — preserving the non-summing USD/quota honesty rule) and **individual per-provider breakdowns**.
+    - **Opt-in portable repo ledger (`{project}/.agentdeck/usage.json`)**: Strictly opt-in per repository (never created or modified unless the user explicitly enables repo tracking for that project). Writes deterministic, sorted JSON (`schemaVersion: 1`) containing only UTC-day × provider × model numeric aggregates (`turns`, `sessions`, `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWrite5mTokens`, `cacheWrite1hTokens`, `reasoningTokens`, `costUsd`) via `writeAtomically`. Zero prompts, transcripts, emails, credentials, machine hostnames, or absolute local paths are ever written.
+    - **Restore & idempotent merge**: When opening a Git repository that already contains `.agentdeck/usage.json` (e.g., after reinstalling AgentDeck or cloning onto another computer), read and merge historical ledger buckets with local live indices without double-counting overlapping days/providers.
+  - Wire Explorer **Compare → Projects** view (registered through `AnalyticsViewRegistry`): project selector for Git repositories, combined usage header/chart, per-provider breakdown cards/table, and an explicit opt-in `Sync to .agentdeck/usage.json` toggle/action (never auto-committing to Git).
+  - Add standalone CLI support (`agentdeck analytics projects --combined` / `agentdeck analytics ledger sync|status`) working with VS Code closed.
+- **Non-goals**: Never auto-commit, auto-push, or modify `.gitignore` automatically; never silently write `.agentdeck/usage.json` in repositories that have not opted in.
+- **Pass criteria**: Unit tests verify multi-provider aggregation for a single Git repo (combined totals + per-provider breakdowns without summing cross-provider USD), opt-in guard (zero files written when disabled), zero-PII/zero-path grep over generated `.agentdeck/usage.json`, deterministic sorted output, idempotent restore/merge on a fresh `AGENTDECK_HOME` (simulating reinstall or second computer), and `npm run check:arch` + `npm run check:docs` passing.

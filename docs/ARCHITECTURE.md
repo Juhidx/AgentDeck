@@ -462,6 +462,9 @@ export interface AdviceRecommendation {
 ~/.fleet/                                        # Preserved Frenemy/Snitch interop (FLEET_DIR)
 └── jobs/                                        # Relay/shell job records + { jobId, workdir, durableRunDir } discovery pointers
 
+{project}/.agentdeck/                            # Opt-in per-repo portable analytics ledger (Milestone H7)
+└── usage.json                                   # schemaVersion: 1; zero-PII UTC-day × provider × model aggregates (NO prompts/paths/emails/secrets); merged with local indices on clone/reinstall
+
 {project}/.worker-state/
 ├── durable-jobs/                                # Durable relay per-project run state (Frenemy 2.0.0 compatible)
 │   └── runs/{16-hex-job-id}/                    # meta.json, stdout.log, stderr.log, runner.log, result.json
