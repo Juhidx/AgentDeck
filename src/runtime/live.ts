@@ -6,13 +6,58 @@ import { AntigravitySubagentReader } from './sources/antigravity-transcripts';
 import { CodexSubagentReader } from './sources/codex-source';
 import { FleetJobReader } from './sources/fleet';
 
-export async function readSessions(home = agentDeckHome(), supplementalRows?: readonly LiveSession[],
-  eventFallback = new SessionEventFallback(home)): Promise<LiveSession[]> {
-  const [stored, supplemental] = await Promise.all([
-    readStoredSessions(home), supplementalRows ?? new SupplementalSessionReader().read(),
-  ]);
-  const projected = new Set(stored.events.map(sessionKey));
-  const native = sessionRows([...stored.events, ...await eventFallback.read(projected)]);
+const fileSessionStore = { readStoredSessions, clearSessionDismissal, storeSessionDismissal, publishActivityChange };
+
+export class LiveSessionService {
+  constructor(
+    private readonly home = agentDeckHome(),
+    private readonly supplemental: LiveSessionSource = new SupplementalSessionReader(),
+    private readonly eventFallback: Pick<SessionEventFallback, 'read'> = new SessionEventFallback(home),
+    private readonly store: typeof fileSessionStore = fileSessionStore,
+  ) {}
+
+  readSupplemental(): Promise<readonly LiveSession[]> {
+    return this.supplemental.read();
+  }
+
+  async read(supplementalRows?: readonly LiveSession[]): Promise<LiveSession[]> {
+    const [stored, supplemental] = await Promise.all([
+      this.store.readStoredSessions(this.home), supplementalRows ?? this.readSupplemental(),
+    ]);
+    const projected = new Set(stored.events.map(sessionKey));
+    const native = sessionRows([...stored.events, ...await this.eventFallback.read(projected)]);
+    const rows = mergeSessionRows(native, supplemental);
+    const hidden = new Set<string>();
+    const clearing: Promise<void>[] = [];
+    for (const [key, row] of rows) {
+      for (const identity of dismissalIdentities(row)) {
+        const dismissal = stored.dismissalFor(identity);
+        if (!dismissal) continue;
+        // Tools, late completion callbacks, and heartbeat updates cannot revive a row.
+        if (!row.turnStartedAt || row.turnStartedAt <= dismissal.through) hidden.add(key);
+        else clearing.push(this.store.clearSessionDismissal(identity, dismissal, this.home).catch(() => undefined));
+      }
+    }
+    await Promise.all(clearing);
+    return visibleSessionRows(rows, hidden);
+  }
+
+  async dismiss(row: LiveSession): Promise<void> {
+    await Promise.all(dismissalIdentities(row).map(identity => this.store.storeSessionDismissal({ ...row, ...identity }, this.home)));
+    await this.store.publishActivityChange(this.home);
+  }
+}
+
+export function readSessions(home = agentDeckHome(), supplementalRows?: readonly LiveSession[],
+  eventFallback?: SessionEventFallback): Promise<LiveSession[]> {
+  return new LiveSessionService(home, undefined, eventFallback).read(supplementalRows);
+}
+
+export function dismissSession(row: LiveSession, home: string): Promise<void> {
+  return new LiveSessionService(home).dismiss(row);
+}
+
+function mergeSessionRows(native: readonly LiveSession[], supplemental: readonly LiveSession[]): Map<string, LiveSession> {
   const rows = new Map(supplemental.map(row => [sessionKey(row), row]));
   for (const hook of native) {
     const key = sessionKey(hook);
@@ -40,18 +85,10 @@ export async function readSessions(home = agentDeckHome(), supplementalRows?: re
     rows.set(key, row);
   }
   reconcileRelayJobs(rows);
-  const hidden = new Set<string>();
-  const clearing: Promise<void>[] = [];
-  for (const [key, row] of rows) {
-    for (const identity of dismissalIdentities(row)) {
-      const dismissal = stored.dismissalFor(identity);
-      if (!dismissal) continue;
-      // Tools, late completion callbacks, and heartbeat updates cannot revive a row.
-      if (!row.turnStartedAt || row.turnStartedAt <= dismissal.through) hidden.add(key);
-      else clearing.push(clearSessionDismissal(identity, dismissal, home).catch(() => undefined));
-    }
-  }
-  await Promise.all(clearing);
+  return rows;
+}
+
+function visibleSessionRows(rows: ReadonlyMap<string, LiveSession>, hidden: ReadonlySet<string>): LiveSession[] {
   const visible = [...rows].flatMap(([key, row]) => {
     if (hidden.has(key)) return [];
     if (!row.parentSessionId || (row.status !== 'active' && row.status !== 'waiting')) return [row];
@@ -64,11 +101,6 @@ export async function readSessions(home = agentDeckHome(), supplementalRows?: re
       : [row];
   });
   return visible.sort((a, b) => b.last.occurredAt.localeCompare(a.last.occurredAt));
-}
-
-export async function dismissSession(row: LiveSession, home: string): Promise<void> {
-  await Promise.all(dismissalIdentities(row).map(identity => storeSessionDismissal({ ...row, ...identity }, home)));
-  await publishActivityChange(home);
 }
 
 function reconcileRelayJobs(rows: Map<string, LiveSession>): void {
