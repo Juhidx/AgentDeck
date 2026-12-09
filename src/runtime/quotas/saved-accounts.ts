@@ -52,6 +52,41 @@ export abstract class SavedAccountQuotaCollectorBase implements SavedAccountQuot
     return this.observations.readHistory(this.provider, this.profileKey(), accountId);
   }
 
+  protected refreshAccounts(accounts: readonly AccountSummary[], profile: string, enabled: () => boolean,
+    read: (account: AccountSummary) => Promise<AccountQuotaCardSnapshot>): SavedQuotaRefresh {
+    if (!enabled()) return { active: Promise.resolve(undefined), accounts: Promise.resolve([]) };
+    const activeAccount = accounts.find(account => account.isActive);
+    const active = activeAccount ? read(activeAccount) : Promise.resolve(undefined);
+    return {
+      active,
+      accounts: this.readAccountBatch(accounts, activeAccount, active, profile, enabled, read),
+    };
+  }
+
+  private async readAccountBatch(accounts: readonly AccountSummary[], activeAccount: AccountSummary | undefined,
+    active: SavedQuotaRefresh['active'], profile: string, enabled: () => boolean,
+    read: (account: AccountSummary) => Promise<AccountQuotaCardSnapshot>): Promise<AccountQuotaCardSnapshot[]> {
+    const remaining = accounts.filter(account => account !== activeAccount);
+    // Reserve one slot for the active read while allowing it to resolve independently.
+    const batchSize = activeAccount ? collectionConcurrency - 1 : collectionConcurrency;
+    const cards = new Map<string, AccountQuotaCardSnapshot>();
+    const readRemaining = async () => {
+      for (let offset = 0; offset < remaining.length && enabled(); offset += batchSize) {
+        const batch = await Promise.all(remaining.slice(offset, offset + batchSize).map(read));
+        for (const card of batch) cards.set(card.accountId, card);
+      }
+    };
+    const [activeCard] = await Promise.all([active, readRemaining()]);
+    if (!enabled()) return [];
+    if (activeCard) cards.set(activeCard.accountId, activeCard);
+    const readings = accounts.flatMap(account => {
+      const card = cards.get(account.accountId);
+      return card ? [card] : [];
+    });
+    await this.recordAlerts(readings, profile);
+    return readings;
+  }
+
   protected async recordAlerts(cards: readonly AccountQuotaCardSnapshot[], profile: string): Promise<void> {
     const available = cards.flatMap(card => card.source === this.liveSource && card.status === 'available' &&
       card.observedAt && card.windows.some(window => window.resetsAt) ? [{ ...card, observedAt: card.observedAt }] : []);
@@ -79,10 +114,7 @@ export class SavedAccountQuotas extends SavedAccountQuotaCollectorBase {
   override async refreshSet(force: boolean): Promise<SavedQuotaRefresh> {
     const profile = this.reader.historyProfile();
     const { accounts } = await this.vault.list();
-    if (!this.enabled()) return { active: Promise.resolve(undefined), accounts: Promise.resolve([]) };
-    const activeAccount = accounts.find(account => account.isActive);
-    const active = activeAccount ? this.read(activeAccount, profile, force) : Promise.resolve(undefined);
-    return { active, accounts: this.readAccounts(accounts, active, profile, force) };
+    return this.refreshAccounts(accounts, profile, this.enabled, account => this.read(account, profile, force));
   }
 
   override async collect(accountId: string, force: boolean): Promise<AccountQuotaCardSnapshot> {
@@ -94,27 +126,6 @@ export class SavedAccountQuotas extends SavedAccountQuotaCollectorBase {
     const card = await this.read(account, profile, force);
     if (this.enabled()) await this.recordAlerts([card], profile);
     return card;
-  }
-
-  private async readAccounts(accounts: AccountSummary[], active: SavedQuotaRefresh['active'], profile: string,
-    force: boolean): Promise<AccountQuotaCardSnapshot[]> {
-    const inactive = accounts.filter(account => !account.isActive);
-    const batchSize = accounts.length === inactive.length ? collectionConcurrency : collectionConcurrency - 1;
-    const cards = new Map<string, AccountQuotaCardSnapshot>();
-    for (let offset = 0; offset < inactive.length; offset += batchSize) {
-      if (!this.enabled()) break;
-      const batch = inactive.slice(offset, offset + batchSize);
-      for (const card of await Promise.all(batch.map(account => this.read(account, profile, force)))) cards.set(card.accountId, card);
-    }
-    const activeCard = await active;
-    if (!this.enabled()) return [];
-    if (activeCard) cards.set(activeCard.accountId, activeCard);
-    const readings = accounts.flatMap(account => {
-      const card = cards.get(account.accountId);
-      return card ? [card] : [];
-    });
-    await this.recordAlerts(readings, profile);
-    return readings;
   }
 
   protected override async activeProfileAccount(): Promise<string | undefined> {

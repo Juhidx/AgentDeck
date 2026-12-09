@@ -11,7 +11,6 @@ import { SharedQuotaCache } from './shared-cache';
 
 const unavailable: AntigravityQuotaSnapshot = { provider: 'antigravity', status: 'unavailable' };
 const maxProbedHubs = 8;
-const concurrency = 4;
 
 interface AccountHub {
   hub: AntigravityHub;
@@ -32,10 +31,8 @@ export class AntigravitySavedQuotas extends SavedAccountQuotaCollectorBase {
 
   override async refreshSet(force: boolean): Promise<SavedQuotaRefresh> {
     const { profile, accounts, hubs } = await this.scan();
-    const activeAccount = accounts.find(account => account.isActive);
-    const active = activeAccount ? this.read(activeAccount, hubs.get(activeAccount.accountId), profile, force)
-      : Promise.resolve(undefined);
-    return { active, accounts: this.readAll(accounts, hubs, active, profile, force) };
+    return this.refreshAccounts(accounts, profile, this.enabled,
+      account => this.read(account, hubs.get(account.accountId), profile, force));
   }
 
   override async collect(accountId: string, force: boolean): Promise<AccountQuotaCardSnapshot> {
@@ -68,21 +65,6 @@ export class AntigravitySavedQuotas extends SavedAccountQuotaCollectorBase {
       if (entry) hubs.set(id, entry);
     }
     return { profile, hubs, accounts: state.accounts };
-  }
-
-  private async readAll(accounts: readonly AccountSummary[], hubs: ReadonlyMap<string, AccountHub>,
-    active: SavedQuotaRefresh['active'], profile: string, force: boolean): Promise<AccountQuotaCardSnapshot[]> {
-    const cards: AccountQuotaCardSnapshot[] = [];
-    for (let offset = 0; offset < accounts.length; offset += concurrency) {
-      const batch = accounts.slice(offset, offset + concurrency);
-      for (const card of await Promise.all(batch.map(account => account.isActive ? active :
-        this.read(account, hubs.get(account.accountId), profile, force)))) {
-        if (card) cards.push(card);
-      }
-    }
-    if (!this.enabled()) return [];
-    await this.recordAlerts(cards, profile);
-    return cards;
   }
 
   private async read(account: AccountSummary, entry: AccountHub | undefined, profile: string,

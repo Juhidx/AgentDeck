@@ -165,6 +165,56 @@ test('collector shares refreshes, rechecks at reset, and scopes snapshots to a c
   assert.equal(hits, 3);
 });
 
+test('Antigravity saved quota refresh reserves room for the active account and preserves saved order', async t => {
+  const home = await temporaryFixture(t);
+  for (const { activeIndex, disable } of [
+    { activeIndex: 0 }, { activeIndex: 4 }, { activeIndex: -1 }, { activeIndex: 4, disable: true },
+  ]) {
+    let enabled = true;
+    const accounts = Array.from({ length: 5 }, (_, index) => ({
+      accountId: `fixture-${index}`, isActive: index === activeIndex,
+    }));
+    const collector = new AntigravityQuotaCollector({
+      home, roots: () => [home], enabled: () => enabled,
+      source: { discoverAll: async () => [] },
+      vault: { observe: async () => ({ state: { accounts }, ids: new Map() }) },
+    });
+    const reads = [];
+    let finishActive;
+    let finishInactive;
+    const activeGate = new Promise(resolve => { finishActive = resolve; });
+    const inactiveGate = new Promise(resolve => { finishInactive = resolve; });
+    t.mock.method(collector.saved, 'read', async account => {
+      reads.push(account.accountId);
+      await (account.isActive ? activeGate : inactiveGate);
+      return { ...account, status: 'unavailable' };
+    });
+
+    const refresh = await collector.saved.refreshSet(true);
+    try {
+      const activeId = accounts[activeIndex]?.accountId;
+      const expectedFirst = activeId
+        ? [activeId, ...accounts.filter(account => !account.isActive).slice(0, 3).map(account => account.accountId)]
+        : accounts.slice(0, 4).map(account => account.accountId);
+      assert.deepEqual(reads, expectedFirst);
+      finishActive();
+      assert.equal((await refresh.active)?.accountId, activeId);
+      assert.deepEqual(reads, expectedFirst);
+      if (disable) enabled = false;
+      finishInactive();
+
+      const cards = await refresh.accounts;
+      const orderedIds = accounts.map(account => account.accountId);
+      assert.deepEqual(cards.map(card => card.accountId), disable ? [] : orderedIds);
+      assert.deepEqual(reads.toSorted(), (disable ? expectedFirst : orderedIds).toSorted());
+    } finally {
+      finishActive();
+      finishInactive();
+      await Promise.allSettled([refresh.active, refresh.accounts]);
+    }
+  }
+});
+
 test('both Antigravity pools deduplicate reset and low-quota alerts independently', async t => {
   const home = await temporaryFixture(t);
   const options = {
