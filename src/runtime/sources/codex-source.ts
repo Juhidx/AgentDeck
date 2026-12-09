@@ -94,7 +94,7 @@ export async function listCodexRollouts(sessionsDirectory: string, fileLimit = m
       for (const day of await datedFolders(monthPath, /^\d{2}$/)) {
         const dayPath = join(monthPath, day);
         for (const entry of await localDirectory(dayPath)) {
-          if (entry.isFile() && /^rollout-.+\.jsonl$/.test(entry.name)) {
+          if (entry.isFile() && rolloutFileName(entry.name)) {
             paths.push(join(dayPath, entry.name));
             if (paths.length >= fileLimit) return paths;
           }
@@ -103,6 +103,20 @@ export async function listCodexRollouts(sessionsDirectory: string, fileLimit = m
     }
   }
   return paths;
+}
+
+export async function listArchivedCodexRollouts(directory: string, fileLimit: number): Promise<string[]> {
+  const paths: string[] = [];
+  for (const entry of await localDirectory(directory)) {
+    if (!entry.isFile() || !rolloutFileName(entry.name)) continue;
+    paths.push(join(directory, entry.name));
+    if (paths.length >= fileLimit) return paths;
+  }
+  return paths.concat(await listCodexRollouts(directory, fileLimit - paths.length));
+}
+
+function rolloutFileName(name: string): boolean {
+  return /^rollout-.+\.jsonl$/.test(name);
 }
 
 async function datedFolders(path: string, pattern: RegExp): Promise<string[]> {

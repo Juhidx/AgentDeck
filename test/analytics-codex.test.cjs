@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
-const { appendFile, mkdir, readFile, readdir, rename, unlink, writeFile } = require('node:fs/promises');
-const { join } = require('node:path');
+const { appendFile, copyFile, mkdir, readFile, readdir, rename, unlink, writeFile } = require('node:fs/promises');
+const { basename, join } = require('node:path');
 const { test } = require('node:test');
 const { AnalyticsIndexStore, AnalyticsStateStore, AnalyticsWorkerClient, CodexAnalyticsCollector,
   UsageAnalyticsCoordinator, UsageAnalyticsRegistry } = require('../dist/runtime/analytics');
@@ -43,7 +43,7 @@ async function fixture(t) {
     t.after(() => coordinator.dispose());
     return coordinator;
   };
-  return { directory, path: join(day, filename), createCoordinator, reads };
+  return { home, directory, path: join(day, filename), createCoordinator, reads };
 }
 
 test('Codex analytics publish resumable checkpoints and reuse them across collector instances', async t => {
@@ -99,5 +99,38 @@ test('Codex converts a long rollout to UTC-day buckets without losing counts or 
   assert.equal(entries.reduce((sum, [, bucket]) => sum + bucket.turns, 0), 721);
   assert.equal(entries.reduce((sum, [, bucket]) => sum + bucket.sessions, 0), 1);
   assert.deepEqual(await createCoordinator().refresh('codex'), index);
+  assert.equal(reads.at(-1), 0);
+});
+
+test('Codex reconciles verified copies across active and archived rollouts', async t => {
+  const { home, path, createCoordinator, reads } = await fixture(t);
+  const directory = join(home, 'archived_sessions');
+  const archived = join(directory, basename(path));
+  const unrelated = join(directory, 'rollout-different.jsonl');
+  const key = '2026-12-09T08';
+  const hidden = JSON.stringify({ type: 'response_item', payload: { text: 'a'.repeat(2 * 64 * 1024) } }) + '\n';
+  const rollout = hidden + usage(10, 10);
+  await writeFile(path, rollout);
+  await createCoordinator().refresh('codex');
+  await mkdir(directory);
+  await copyFile(path, archived);
+  // Matching size and usage counters alone cannot prove two rollouts are copies.
+  await writeFile(unrelated, rollout.replace('aaaa', 'bbbb'));
+
+  const combined = await createCoordinator().refresh('codex');
+  assert.equal(combined.buckets[key].totalTokens, 24);
+  assert.equal(combined.buckets[key].sessions, 2);
+  assert.deepEqual(await createCoordinator().refresh('codex'), combined);
+  assert.equal(reads.at(-1), 0);
+
+  await appendFile(path, usage(18, 28, 'new-turn'));
+  const diverged = await createCoordinator().refresh('codex');
+  assert.equal(diverged.buckets[key].totalTokens, 56);
+  assert.equal(diverged.buckets[key].sessions, 3);
+  assert.ok(reads.at(-1) < 64 * 1024);
+  await unlink(path);
+  const archiveOnly = await createCoordinator().refresh('codex');
+  assert.equal(archiveOnly.buckets[key].totalTokens, 24);
+  assert.equal(archiveOnly.buckets[key].sessions, 2);
   assert.equal(reads.at(-1), 0);
 });

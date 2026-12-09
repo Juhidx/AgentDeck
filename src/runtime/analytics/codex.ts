@@ -3,7 +3,7 @@ import { join, relative } from 'node:path';
 import type { AnalyticsUtcHourIndexV1, CodexAnalyticsResume, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics';
 import { errorCode } from '../files';
 import { codexHome } from '../paths';
-import { listCodexRollouts } from '../sources/codex-source';
+import { listArchivedCodexRollouts, listCodexRollouts } from '../sources/codex-source';
 import { addModelUsage, emptyUsageBucket, mergeUsageBucket } from './buckets';
 import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh } from './collector';
 import type { AnalyticsFileCheckpoint } from './index-schema';
@@ -53,13 +53,17 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
   protected async scanRoot(root: AnalyticsLogRoot, current: AnalyticsUtcHourIndexV1 | undefined,
     refresh: AnalyticsRefresh): Promise<AnalyticsUtcHourIndexV1 | undefined> {
     const { signal } = refresh;
-    const paths = await listCodexRollouts(join(root.directory, 'sessions'), maxFiles + 1);
+    const [active, archived] = await Promise.all([
+      listCodexRollouts(join(root.directory, 'sessions'), maxFiles + 1),
+      listArchivedCodexRollouts(join(root.directory, 'archived_sessions'), maxFiles + 1),
+    ]);
     signal.throwIfAborted();
-    const bounded = paths.length > maxFiles;
-    const files = await Promise.all(paths.slice(0, maxFiles).map(async path => {
+    const bounded = active.length + archived.length > maxFiles;
+    const files = await Promise.all(active.concat(archived).slice(0, maxFiles).map(async path => {
       const relativePath = relative(root.directory, path).replaceAll('\\', '/');
       return { relativePath, handle: await this.state.handle('file', `${root.homeHash}\0${relativePath}`) };
     }));
+    const archivedHandles = new Set(files.slice(active.length).map(file => file.handle));
     const checkpoints: AnalyticsUtcHourIndexV1['files'] = bounded ? { ...current?.files } : {};
     const previous: Record<string, ScanCursor> = {};
     const decoderState: Record<string, CodexAnalyticsResume> = {};
@@ -69,18 +73,19 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       checkpoints[handle] = checkpoint;
       // Old count-only checkpoints have no decoded usage and need a backfill.
       if (!checkpoint.codex) continue;
-      const { dev, ino, size, mtimeMs, byteOffset, discardingLine } = checkpoint;
-      previous[handle] = { dev, ino, size, mtimeMs, byteOffset, ...(discardingLine && { discardingLine }) };
+      const { dev, ino, size, mtimeMs, byteOffset, discardingLine, content } = checkpoint;
+      previous[handle] = { dev, ino, size, mtimeMs, byteOffset, ...(discardingLine && { discardingLine }), ...(content && { content }) };
       decoderState[handle] = checkpoint.codex;
     }
 
     let changed = Object.keys(checkpoints).length !== Object.keys(current?.files ?? {}).length;
     if (files.length > 0) {
-      const result = await this.worker.scan({ root: root.directory, files, previous, codex: { previous: decoderState } },
+      const result = await this.worker.scan({ root: root.directory, files, previous,
+        codex: { previous: decoderState, ...(archivedHandles.size > 0 && { verifyCopies: true }) } },
         signal, progress => refresh.reportProgress(progress));
       for (const [handle, scanned] of Object.entries(result.files)) {
         if (!scanned.codex || (!scanned.reset && sameCursor(previous[handle], scanned.cursor))) continue;
-        checkpoints[handle] = updateCheckpoint(checkpoints[handle], scanned);
+        checkpoints[handle] = updateCheckpoint(checkpoints[handle], scanned, archivedHandles.has(handle));
         changed = true;
       }
     }
@@ -94,7 +99,7 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
     let updatedAt: string | undefined;
     for (const index of indices) {
       if (!updatedAt || index.updatedAt > updatedAt) updatedAt = index.updatedAt;
-      for (const file of Object.values(index.files)) {
+      for (const file of distinctRollouts(Object.values(index.files))) {
         for (const [key, usage] of Object.entries(file.buckets)) mergeUsageBucket(buckets[key] ??= emptyUsageBucket(), usage);
       }
     }
@@ -105,12 +110,30 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
   }
 }
 
-function sameCursor(previous: ScanCursor | undefined, current: ScanCursor): boolean {
-  return !!previous && previous.dev === current.dev && previous.ino === current.ino && previous.size === current.size &&
-    previous.mtimeMs === current.mtimeMs && previous.byteOffset === current.byteOffset && previous.discardingLine === current.discardingLine;
+function* distinctRollouts(files: readonly AnalyticsFileCheckpoint[]): Iterable<AnalyticsFileCheckpoint> {
+  const verified = new Map<string, AnalyticsFileCheckpoint>();
+  for (const file of files) {
+    if (!file.content?.digest) {
+      yield file;
+      continue;
+    }
+    const identity = `${file.size}:${file.content.digest}`;
+    const previous = verified.get(identity);
+    if (!previous || file.byteOffset > previous.byteOffset ||
+        (file.byteOffset === previous.byteOffset && previous.archived && !file.archived)) verified.set(identity, file);
+  }
+  yield* verified.values();
 }
 
-function updateCheckpoint(previous: AnalyticsFileCheckpoint | undefined, scanned: AnalyticsScannedFile): AnalyticsFileCheckpoint {
+function sameCursor(previous: ScanCursor | undefined, current: ScanCursor): boolean {
+  return !!previous && previous.dev === current.dev && previous.ino === current.ino && previous.size === current.size &&
+    previous.mtimeMs === current.mtimeMs && previous.byteOffset === current.byteOffset && previous.discardingLine === current.discardingLine &&
+    previous.content?.offset === current.content?.offset && previous.content?.chain === current.content?.chain &&
+    previous.content?.digest === current.content?.digest;
+}
+
+function updateCheckpoint(previous: AnalyticsFileCheckpoint | undefined, scanned: AnalyticsScannedFile,
+  archived: boolean): AnalyticsFileCheckpoint {
   const baseline = !scanned.reset && previous?.codex ? previous : undefined;
   let granularity = baseline?.bucketGranularity ?? 'utc-hour';
   let buckets: Record<string, UtcBucketAggregate> = baseline ? structuredClone(baseline.buckets) : {};
@@ -137,5 +160,5 @@ function updateCheckpoint(previous: AnalyticsFileCheckpoint | undefined, scanned
     buckets = daily;
     granularity = 'utc-day';
   }
-  return { ...scanned.cursor, codex: scanned.codex?.state ?? {}, bucketGranularity: granularity, buckets };
+  return { ...scanned.cursor, ...(archived && { archived: true }), codex: scanned.codex?.state ?? {}, bucketGranularity: granularity, buckets };
 }

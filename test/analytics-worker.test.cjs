@@ -93,16 +93,20 @@ test('Codex worker drains an oversized JSONL record across byte budgets and read
     type: 'token_count', info: { last_token_usage: { input_tokens: 20, output_tokens: 2 } },
   } });
   await writeFile(path, `${huge}\n${usage}\n`);
-  const request = { root, files: [candidate], codex: { previous: {} }, previous: {}, maxBytes: budget };
+  const request = { root, files: [candidate], codex: { previous: {}, verifyCopies: true }, previous: {}, maxBytes: budget };
   const first = await client.scan(request);
   assert.equal(first.budgetExhausted, true);
   const file = first.files[handle];
   assert.equal(file.cursor.discardingLine, true);
   assert.equal(file.cursor.byteOffset, budget);
+  assert.equal(file.cursor.content.digest, undefined);
   const second = await client.scan({ ...request, previous: { [handle]: file.cursor } });
   assert.equal(second.budgetExhausted, false);
   assert.equal(second.files[handle].cursor.discardingLine, undefined);
   assert.equal(second.files[handle].codex.usage[0].inputTokens, 20);
+  const uninterrupted = await client.scan({ ...request, maxBytes: 2 * budget });
+  assert.match(second.files[handle].cursor.content.digest, /^[a-f0-9]{64}$/);
+  assert.deepEqual(second.files[handle].cursor.content, uninterrupted.files[handle].cursor.content);
 });
 
 test('worker rejects traversal and skips symlinked descendants', async t => {

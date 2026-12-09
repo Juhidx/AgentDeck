@@ -7,13 +7,13 @@ export interface AnalyticsScanFile {
   handle: string;
 }
 
-export type ScanCursor = Pick<AnalyticsFileCheckpoint, 'dev' | 'ino' | 'size' | 'mtimeMs' | 'byteOffset' | 'discardingLine'>;
+export type ScanCursor = Pick<AnalyticsFileCheckpoint, 'dev' | 'ino' | 'size' | 'mtimeMs' | 'byteOffset' | 'discardingLine' | 'content'>;
 
 export interface AnalyticsScanRequest {
   root: string;
   files: readonly AnalyticsScanFile[];
   previous: Readonly<Record<string, ScanCursor>>;
-  codex?: { previous: Readonly<Record<string, CodexAnalyticsResume>> };
+  codex?: { previous: Readonly<Record<string, CodexAnalyticsResume>>; verifyCopies?: true };
   maxBytes?: number;
 }
 

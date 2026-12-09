@@ -4,6 +4,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { IndexingProgress } from '../../shared/analytics';
 import { errorCode, FileReplacedError, openRegularFile, RuntimeError } from '../files';
 import { CodexUsageDecoder, type CodexUsageRecord } from './codex-usage';
+import { RolloutFingerprint } from './rollout-fingerprint';
 import type { AnalyticsScanFile, AnalyticsScanRequest, AnalyticsScanResult, AnalyticsScannedFile, ScanCursor } from './worker-contract';
 
 const scanConcurrency = 8;
@@ -67,6 +68,16 @@ function canResume(info: Stats, previous: ScanCursor | undefined): previous is S
     (previous.size < info.size || previous.mtimeMs === info.mtimeMs);
 }
 
+function scanOffsets(info: Stats, previous: ScanCursor | undefined, verifyCopies: boolean) {
+  const resume = canResume(info, previous) ? previous : undefined;
+  const usageStart = resume?.byteOffset ?? 0;
+  const content = resume?.content;
+  const verified = !!content?.digest && resume?.size === info.size;
+  const hashing = (verifyCopies || !!previous?.content) && !verified;
+  const readStart = hashing ? Math.min(usageStart, content?.offset ?? 0) : usageStart;
+  return { resume, usageStart, content, hashing, readStart };
+}
+
 class BoundedUsageLine {
   private buffer: Buffer | undefined;
   private length = 0;
@@ -113,14 +124,16 @@ interface ScanLimits {
 async function scanFile(source: ManifestFile, request: AnalyticsScanRequest, limits: ScanLimits,
   signal: AbortSignal, readProgress: (bytes: number) => void): Promise<AnalyticsScannedFile | undefined> {
   const previous = request.previous[source.handle];
-  const resume = canResume(source.info, previous);
-  const start = resume ? previous.byteOffset : 0;
+  const { resume, usageStart, content, hashing, readStart } = scanOffsets(source.info, previous, !!request.codex?.verifyCopies);
   const reset = !!previous && !resume;
-  const discardingLine = !!(resume && previous.discardingLine);
+  const discardingLine = !!resume?.discardingLine;
   const decoder = request.codex && new CodexUsageDecoder(resume ? request.codex.previous[source.handle] : undefined);
   const usage: CodexUsageRecord[] = [];
-  if (start === source.info.size) {
-    return { cursor: cursor(source.info, start, discardingLine), completeLines: 0, reset,
+  const fingerprint = hashing ? new RolloutFingerprint(content) : undefined;
+  const contentCheckpoint = () => fingerprint?.checkpoint(source.info.size) ?? content;
+  if (readStart === source.info.size) {
+    const identity = contentCheckpoint();
+    return { cursor: { ...cursor(source.info, usageStart, discardingLine), ...(identity && { content: identity }) }, completeLines: 0, reset,
       ...(decoder && { codex: { state: decoder.state(), usage } }) };
   }
   try {
@@ -130,19 +143,20 @@ async function scanFile(source: ManifestFile, request: AnalyticsScanRequest, lim
           (info.size === source.info.size && info.mtimeMs !== source.info.mtimeMs) ||
           relative(source.path, await realpath(source.path)) !== '') return undefined;
 
-      const buffer = Buffer.alloc(Math.min(chunkBytes, limits.bytes, source.info.size - start));
-      const end = start + Math.min(limits.bytes, source.info.size - start);
+      const buffer = Buffer.alloc(Math.min(chunkBytes, limits.bytes, source.info.size - readStart));
+      const end = readStart + Math.min(limits.bytes, source.info.size - readStart);
       const line = decoder && new BoundedUsageLine(decoder, discardingLine);
-      let position = start;
-      let checkpoint = start;
+      let position = readStart;
+      let checkpoint = usageStart;
       let completeLines = 0;
       while (position < end && usage.length < limits.usageRecords) {
         signal.throwIfAborted();
         const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, end - position), position);
         if (bytesRead === 0) break;
         const chunk = buffer.subarray(0, bytesRead);
-        let lineStart = 0;
-        let newline = chunk.indexOf(10);
+        fingerprint?.accept(chunk, position);
+        let lineStart = Math.max(0, usageStart - position);
+        let newline = chunk.indexOf(10, lineStart);
         while (newline >= 0) {
           checkpoint = position + newline + 1;
           completeLines++;
@@ -165,7 +179,9 @@ async function scanFile(source: ManifestFile, request: AnalyticsScanRequest, lim
           after.size < info.size || (after.size === info.size && after.mtimeMs !== info.mtimeMs) ||
           relative(source.path, await realpath(source.path)) !== '') return undefined;
       const skipping = line?.discardingLine ?? false;
-      return { cursor: cursor(source.info, skipping ? position : checkpoint, skipping), completeLines, reset,
+      const identity = contentCheckpoint();
+      return { cursor: { ...cursor(source.info, skipping ? Math.max(position, checkpoint) : checkpoint, skipping),
+        ...(identity && { content: identity }) }, completeLines, reset,
         ...(decoder && { codex: { state: decoder.state(), usage } }) };
     } finally {
       await file.close();
@@ -215,7 +231,7 @@ export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: A
     signal.throwIfAborted();
     const available = cap - bytesRead;
     const previous = request.previous[source.handle];
-    const start = canResume(source.info, previous) ? previous.byteOffset : 0;
+    const { readStart: start } = scanOffsets(source.info, previous, !!request.codex?.verifyCopies);
     if (source.info.size - start > available) budgetExhausted = true;
     if ((available === 0 || remainingUsage === 0) && source.info.size !== start) {
       budgetExhausted = true;

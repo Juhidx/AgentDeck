@@ -312,6 +312,8 @@ export interface AnalyticsUtcHourIndexV1 {
     size: number;
     mtimeMs: number;
     byteOffset: number;
+    archived?: true;                 // Codex archived_sessions source
+    content?: { offset: number; chain?: string; digest?: string }; // Codex resumable exact-copy proof
     zstdHeaderHex?: string;           // <= 18 bytes validated RFC 8878 header (Codex .zst)
     bucketGranularity: 'utc-hour' | 'utc-day'; // Spills to utc-day if >720 distinct hours
     buckets: Record<string, UtcBucketAggregate>; // 'YYYY-MM-DDTHH' or 'YYYY-MM-DD'
@@ -367,6 +369,7 @@ export interface AdviceRecommendation {
 - **Multi-root `CLAUDE_CONFIG_DIR` indexing:** Index one `claude-{homeHash}.index.json` per canonical directory returned by `claudeHomes()` and merge in memory so adding or removing a second root never invalidates existing indices.
 - **Checkpoint lifecycle:** Writers hold the provider/root directory lock through atomic publication. Readers can use the last published checkpoint while a rebuild runs. Failed or cancelled rebuilds leave a valid checkpoint intact. Index reads and writes are bounded to 64 MiB per root. Inventory groups derived files by category and provider, omitting filenames and root handles. Clearing one provider preserves the shared salt and other providers' indices.
 - **Worker scan boundary:** The standalone worker checks a bounded source manifest and streams JSONL in fixed-size chunks. It reports HMAC-keyed cursors, complete-line counts, and coalesced progress. Transcript bodies stay inside the worker. The caller publishes checkpoints after a successful pass. Provider parsers and UTC bucket aggregation are added in H2.
+- **Codex JSONL archives:** Discover plain JSONL in `sessions` and `archived_sessions`. When archives are present, verify whole-file copies with a SHA-256 chain over fixed 64 KiB blocks. The worker persists the last full block's offset and hash, plus a final digest only when it has read the complete file. An append can re-read the previous partial block. Unchanged verified rollouts reuse their digest. Matching complete digests contribute usage once, using the copy with the greatest indexed offset.
 - **Pricing catalog & custom overrides:** Manual-only LiteLLM refresh enforces a `15s` timeout, `<=16 MiB` response cap, and strict schema validation. `customModelPricingJson` resolves exact model IDs before prefix `*` wildcards and takes precedence over LiteLLM cache and the built-in table in `Strict`/`Estimated` modes (never in `Exact` mode).
   Override values are USD per million tokens. A rate object requires `input` and `output` and may add `cacheRead`, `cacheWrite5m`, or `cacheWrite1h`. Use `0` for explicitly free usage and `"ignore"` to leave a model unpriced by choice. Suffix `*` rules use the longest matching prefix after exact model IDs.
   The size limit applies to the decoded response, with a separate 16,384-entry limit. The bounded download and parser accept the current upstream catalog, which exceeds 5 MiB. An oversized or unusable upstream catalog leaves the last valid cache in place. Amount Heatmaps use Exact prices for Codex and Strict prices for the other indexed providers, with separate totals.

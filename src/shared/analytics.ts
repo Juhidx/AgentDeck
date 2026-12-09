@@ -32,11 +32,19 @@ export interface AnalyticsUtcHourIndexV1 {
     mtimeMs: number;
     byteOffset: number;
     discardingLine?: true;
+    archived?: true;
+    content?: CodexRolloutFingerprint;
     codex?: CodexAnalyticsResume;
     zstdHeaderHex?: string;           // <= 18 bytes validated RFC 8878 header (Codex .zst)
     bucketGranularity: 'utc-hour' | 'utc-day'; // Spills to utc-day if >720 distinct hours
     buckets: Record<string, UtcBucketAggregate>; // 'YYYY-MM-DDTHH' or 'YYYY-MM-DD'
   }>;
+}
+
+export interface CodexRolloutFingerprint {
+  offset: number;
+  chain?: string;
+  digest?: string;
 }
 
 export interface CodexAnalyticsResume {

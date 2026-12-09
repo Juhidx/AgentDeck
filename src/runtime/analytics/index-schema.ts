@@ -1,6 +1,7 @@
 import type { AnalyticsUtcHourIndexV1, IndexedAnalyticsProvider, UtcBucketAggregate } from '../../shared/analytics';
 import { isoTimestamp, object } from '../../shared/validation';
 import { modelId } from './pricing-rates';
+import { fingerprintBlockBytes } from './rollout-fingerprint';
 
 export interface AnalyticsIndexTarget {
   provider: IndexedAnalyticsProvider;
@@ -77,17 +78,28 @@ function utcKey(key: string, granularity: 'utc-hour' | 'utc-day'): boolean {
 function checkpoint(value: unknown, provider: IndexedAnalyticsProvider): value is AnalyticsFileCheckpoint {
   const row = object(value);
   if (!row || !onlyKeys(row, ['dev', 'ino', 'size', 'mtimeMs', 'byteOffset', 'bucketGranularity', 'buckets',
-    'zstdHeaderHex', 'codex', 'discardingLine'])) return false;
+    'zstdHeaderHex', 'codex', 'discardingLine', 'archived', 'content'])) return false;
   const { dev, ino, size, mtimeMs, byteOffset, bucketGranularity, zstdHeaderHex } = row;
   if (!amount(dev) || !Number.isInteger(dev) || !amount(ino) || !Number.isInteger(ino) || !count(size) || typeof mtimeMs !== 'number' || !Number.isFinite(mtimeMs) ||
       !count(byteOffset) || byteOffset > size || (bucketGranularity !== 'utc-hour' && bucketGranularity !== 'utc-day')) return false;
   if (zstdHeaderHex !== undefined && (provider !== 'codex' || typeof zstdHeaderHex !== 'string' ||
       !/^28b52ffd(?:[a-f0-9]{2}){2,14}$/.test(zstdHeaderHex))) return false;
   if (row.codex !== undefined && (provider !== 'codex' || !codexResume(row.codex))) return false;
+  if (row.archived !== undefined && (provider !== 'codex' || row.archived !== true)) return false;
+  if (row.content !== undefined && (provider !== 'codex' || !rolloutFingerprint(row.content, size))) return false;
   if (row.discardingLine !== undefined && row.discardingLine !== true) return false;
   const buckets = object(row.buckets);
   return !!buckets && (bucketGranularity !== 'utc-hour' || Object.keys(buckets).length <= 720) &&
     rows(buckets, key => utcKey(key, bucketGranularity), bucket);
+}
+
+function rolloutFingerprint(value: unknown, size: number): boolean {
+  const row = object(value);
+  if (!row || !onlyKeys(row, ['offset', 'chain', 'digest']) || !count(row.offset) || row.offset > size ||
+    row.offset % fingerprintBlockBytes !== 0) return false;
+  const chainValid = row.offset === 0 ? row.chain === undefined : typeof row.chain === 'string' && digest.test(row.chain);
+  return chainValid && (row.digest === undefined || (typeof row.digest === 'string' && digest.test(row.digest) &&
+    size - row.offset < fingerprintBlockBytes));
 }
 
 function fingerprint(value: unknown): boolean {
