@@ -72,7 +72,6 @@ export async function readSessions(home = agentDeckHome(), supplementalRows?: re
 
 function expireStaleActive(row: LiveSession, now: number): LiveSession {
   if (row.status !== 'active') return row;
-  if (row.source === 'fleet' || row.source === 'shell' || row.relayJobId) return row;
   const lastAt = Date.parse(row.last.occurredAt);
   const heartbeatAt = row.heartbeatAt ? Date.parse(row.heartbeatAt) : Number.NaN;
   const latest = Number.isFinite(heartbeatAt) ? Math.max(lastAt, heartbeatAt) : lastAt;

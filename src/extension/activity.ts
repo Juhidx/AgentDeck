@@ -184,7 +184,7 @@ export class ActivityPanel {
     for (const reading of readings) {
       if (!reading.sessionId) continue;
       const usedTokens = 'usedTokens' in reading && typeof reading.usedTokens === 'number' ? reading.usedTokens : undefined;
-      const contextWindow = 'contextWindow' in reading && typeof reading.contextWindow === 'number' ? reading.contextWindow : undefined;
+      const contextWindow = typeof reading.capacityTokens === 'number' ? reading.capacityTokens : undefined;
       const usedPercent = reading.usedPercent !== null ? reading.usedPercent : undefined;
       if (usedTokens !== undefined || usedPercent !== undefined) {
         next.set(reading.sessionId, {
