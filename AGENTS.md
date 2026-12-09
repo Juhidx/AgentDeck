@@ -38,6 +38,14 @@ the VS Code API.
   rollback) in the base class or coordinating service, and keep provider quirks
   in concrete subclasses so adding a provider requires registering one new
   class without editing core orchestrators.
+- Apply the same OOP standard inside `src/webview/` for repeating provider
+  cards and multi-view panels: build an abstract base class plus a typed
+  registry (e.g., `QuotaCard` -> `CodexQuotaCard` / `AntigravityQuotaCard` /
+  `ClaudeQuotaCard` / `CopilotQuotaCard` in `src/webview/quota-cards/`, and
+  `AnalyticsView` -> concrete tab views plus composable chart/KPI primitives in
+  `src/webview/analytics/`). Never duplicate card shells across per-provider
+  render functions or rely on CSS `:has()` hacks to stitch unrelated sibling
+  containers into one visual card.
 - Keep inheritance hierarchies shallow (at most 2 levels, such as
   `HookProviderAdapter` -> `JsonHookAdapter` / `GroupedJsonHookAdapter` ->
   concrete provider) and use composition for independent helpers (command
@@ -82,7 +90,11 @@ directories (`~/.agentdeck`, `~/.codex`, `~/.claude`, `~/.gemini`, `~/.cursor`, 
 `~/.vscode`) unless explicitly requested; isolate them with temporary
 directories and env overrides. For hook changes, use fixture configs to cover
 preservation of unrelated handlers, repeated installation, duplicate events,
-and rollback after a failed migration.
+and rollback after a failed migration. For webview layout or CSS changes, do
+not rely on JSDOM unit tests alone (JSDOM does not compute CSS Grid or visual
+alignment) — also verify the rendered layout visually in VS Code or a headless
+browser against the binding mockups in `docs/mockups/` across expanded,
+collapsed, and narrow-container states.
 Review the diff for unrelated changes and report which checks ran and what
 remains unverified.
 
