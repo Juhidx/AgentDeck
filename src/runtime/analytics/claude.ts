@@ -15,7 +15,7 @@ import { PricingCatalog, type PricingResolution, priceUsageTokens, projectUsageP
 import { PricingOverrides } from './pricing-rates';
 import { AnalyticsStateStore } from './state';
 import { AnalyticsWorkerClient } from './worker-client';
-import type { AnalyticsScanFile, AnalyticsScannedFile, ScanCursor } from './worker-contract';
+import { sameScanCursor, type AnalyticsScanFile, type AnalyticsScannedFile, type ScanCursor } from './worker-contract';
 
 const maxFiles = 16_384;
 const maxHours = 720;
@@ -92,7 +92,7 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
         if (!scanned.claude) continue;
         const before = previous[handle];
         const cursor = scanned.cursor;
-        if (before && !scanned.reset && sameCursor(before, cursor)) continue;
+        if (before && !scanned.reset && sameScanCursor(before, cursor)) continue;
         const existing = checkpoints[handle];
         const baseline = (before && !scanned.reset) ||
           (scanned.claude.inputs && canBackfillContent(existing, cursor)) ? existing : undefined;
@@ -179,11 +179,6 @@ function mergeInputs(previous: readonly ClaudeIndexedInput[], current: readonly 
   const inputs = new Map(previous.map(input => [input.event, input]));
   for (const input of current) inputs.set(input.event, preferredClaudeInput(inputs.get(input.event), input));
   return [...inputs.values()];
-}
-
-function sameCursor(previous: ScanCursor, current: ScanCursor): boolean {
-  return previous.dev === current.dev && previous.ino === current.ino && previous.size === current.size &&
-    previous.mtimeMs === current.mtimeMs && previous.byteOffset === current.byteOffset && previous.discardingLine === current.discardingLine;
 }
 
 function usageTotal(row: ClaudeIndexedUsage): number {

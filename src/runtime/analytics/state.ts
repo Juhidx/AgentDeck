@@ -107,7 +107,7 @@ export class AnalyticsStateStore {
     });
   }
 
-  async handle(kind: 'home' | 'file' | 'project', identity: string): Promise<string> {
+  async handle(kind: 'home' | 'file' | 'project' | 'session', identity: string): Promise<string> {
     const salt = await (this.salt ??= this.loadSalt().catch(error => {
       this.salt = undefined;
       throw error;

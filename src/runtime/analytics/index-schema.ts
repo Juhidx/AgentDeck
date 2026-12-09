@@ -1,6 +1,7 @@
 import type { AnalyticsUtcHourIndexV1, IndexedAnalyticsProvider, UtcBucketAggregate } from '../../shared/analytics';
 import { isoTimestamp, object } from '../../shared/validation';
 import { validProjectLabel } from '../project-label';
+import { antigravityModelId } from './antigravity-usage';
 import { optionalUsageCounts } from './buckets';
 import { claudeBranchLabel } from './claude-branch';
 import { modelId } from './pricing-rates';
@@ -91,7 +92,7 @@ function checkpoint(value: unknown, provider: IndexedAnalyticsProvider): value i
   const row = object(value);
   if (!row || !onlyKeys(row, ['dev', 'ino', 'size', 'mtimeMs', 'byteOffset', 'bucketGranularity', 'buckets',
     'zstdHeaderHex', 'codex', 'claudeUsage', 'claudeProjects', 'claudeAttribution', 'discardingLine', 'archived', 'content',
-    'inheritedUsage', 'codexProofs', 'claudeInputs'])) return false;
+    'inheritedUsage', 'codexProofs', 'claudeInputs', 'antigravity'])) return false;
   const { dev, ino, size, mtimeMs, byteOffset, bucketGranularity, zstdHeaderHex } = row;
   if (!amount(dev) || !Number.isInteger(dev) || !amount(ino) || !Number.isInteger(ino) || !count(size) || typeof mtimeMs !== 'number' || !Number.isFinite(mtimeMs) ||
       !count(byteOffset) || byteOffset > size || (bucketGranularity !== 'utc-hour' && bucketGranularity !== 'utc-day')) return false;
@@ -105,6 +106,7 @@ function checkpoint(value: unknown, provider: IndexedAnalyticsProvider): value i
   if (row.claudeAttribution !== undefined && (provider !== 'claude' || row.claudeAttribution !== true)) return false;
   if (row.claudeInputs !== undefined && (provider !== 'claude' || !Array.isArray(row.claudeInputs) ||
       !row.claudeInputs.every(claudeInput))) return false;
+  if (row.antigravity !== undefined && (provider !== 'antigravity' || !antigravitySteps(row.antigravity))) return false;
   if (row.archived !== undefined && (provider !== 'codex' || row.archived !== true)) return false;
   if (row.content !== undefined && (provider !== 'codex' || !rolloutFingerprint(row.content, size))) return false;
   if (row.codexProofs !== undefined && (provider !== 'codex' || !lineageProofs(row.codexProofs, byteOffset))) return false;
@@ -140,6 +142,20 @@ function claudeInput(value: unknown): boolean {
 function numericVector(value: unknown, length: number): boolean {
   return Array.isArray(value) && value.length === length && value.every(count) &&
     count(value.reduce((total, entry) => total + entry, 0));
+}
+
+function antigravitySteps(value: unknown): boolean {
+  const row = object(value);
+  return !!row && onlyKeys(row, ['session', 'steps']) && typeof row.session === 'string' && digest.test(row.session) &&
+    Array.isArray(row.steps) && row.steps.every(antigravityStep);
+}
+
+function antigravityStep(value: unknown): boolean {
+  const row = object(value);
+  return !!row && onlyKeys(row, ['step', 'observedAt', 'model', 'effort', 'tokens']) && count(row.step) &&
+    typeof row.observedAt === 'string' && isoTimestamp(row.observedAt) === row.observedAt && numericVector(row.tokens, 3) &&
+    (row.model === undefined || (typeof row.model === 'string' && antigravityModelId(row.model))) &&
+    (row.effort === undefined || (typeof row.effort === 'string' && /^(?:minimal|low|medium|high|xhigh)$/.test(row.effort)));
 }
 
 function claudeProject(value: unknown): boolean {

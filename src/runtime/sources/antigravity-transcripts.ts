@@ -4,12 +4,13 @@ import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { eventIdentifier } from '../../shared/events';
 import { AntigravityContextSnapshot, AntigravityConversationContext } from '../../shared/quotas';
 import { LiveSession, LiveWorkerOrigin } from '../../shared/sessions';
-import { numericField, timestampMillis } from '../../shared/validation';
-import { hash, object, readBoundedFile, statStamp } from '../files';
+import { timestampMillis } from '../../shared/validation';
+import { errorCode, hash, object, readBoundedFile, statStamp } from '../files';
 import { antigravityTranscriptHomes } from '../paths';
 import { contextModelDetails } from '../private-text';
 import { FileReadCache } from '../read-cache';
 import { activityRetentionMs } from '../stored-event';
+import { antigravityModel, antigravityTokenCount, antigravityUsageFields } from './antigravity-usage';
 
 const maxTranscriptDirectories = 4096;
 const maxTitleBytes = 128 * 1024;
@@ -86,7 +87,7 @@ export async function listAntigravityTranscripts(
       const logicalBrain = join(resolve(root), 'brain');
       const brain = join(await realpath(resolve(root)), 'brain');
       if (!(await lstat(brain)).isDirectory()) continue;
-      const ids = wanted ? [...wanted] : await transcriptDirectories(brain);
+      const ids = wanted ? [...wanted] : (await transcriptDirectories(brain)).ids;
       for (let offset = 0; offset < ids.length; offset += 8) {
         const group = await Promise.all(ids.slice(offset, offset + 8).map(id => transcriptFile(brain, id, filename)));
         for (const file of group) {
@@ -104,18 +105,35 @@ export async function listAntigravityTranscripts(
   return [...files.values()].sort((a, b) => b.modifiedAt - a.modifiedAt);
 }
 
-async function transcriptDirectories(brain: string): Promise<string[]> {
+export async function scanAntigravityTranscriptRoot(root: string): Promise<{ files: TranscriptFile[]; bounded: boolean }> {
+  const brain = join(root, 'brain');
+  try {
+    if (!(await lstat(brain)).isDirectory()) return { files: [], bounded: false };
+    const { ids, bounded } = await transcriptDirectories(brain);
+    const files: TranscriptFile[] = [];
+    for (let offset = 0; offset < ids.length; offset += 8) {
+      const batch = await Promise.all(ids.slice(offset, offset + 8).map(id => transcriptFile(brain, id, 'transcript.jsonl', true)));
+      for (const file of batch) if (file) files.push(file);
+    }
+    return { files, bounded };
+  } catch (error) {
+    if (errorCode(error) !== 'ENOENT') throw error;
+    return { files: [], bounded: false };
+  }
+}
+
+async function transcriptDirectories(brain: string): Promise<{ ids: string[]; bounded: boolean }> {
   const ids: string[] = [];
   let examined = 0;
   for await (const entry of await opendir(brain)) {
     if (entry.isDirectory()) ids.push(entry.name);
-    if (++examined >= maxTranscriptDirectories) break;
+    if (++examined >= maxTranscriptDirectories) return { ids, bounded: true };
   }
-  return ids;
+  return { ids, bounded: false };
 }
 
 async function transcriptFile(
-  brain: string, sessionId: string, filename: 'transcript.jsonl' | 'transcript_full.jsonl',
+  brain: string, sessionId: string, filename: 'transcript.jsonl' | 'transcript_full.jsonl', strict = false,
 ): Promise<TranscriptFile | undefined> {
   if (!eventIdentifier(sessionId) || !/^[a-z\d][a-z\d_.-]*$/i.test(sessionId)) return;
   try {
@@ -126,7 +144,8 @@ async function transcriptFile(
     if (info.isFile() && info.size > 0) {
       return { sessionId, path, modifiedAt: info.mtimeMs, size: info.size, stamp: statStamp(info) };
     }
-  } catch {
+  } catch (error) {
+    if (strict && !['ENOENT', 'ENOTDIR', 'ELOOP'].includes(errorCode(error) ?? '')) throw error;
     // The conversation may lack a transcript or be removed during discovery.
   }
 }
@@ -233,16 +252,13 @@ async function readConversationContext(file: TranscriptFile): Promise<Antigravit
     if (!line.includes('"PLANNER_RESPONSE"')) continue;
     const data = parseTranscriptLine(line);
     if (data?.type !== 'PLANNER_RESPONSE') continue;
-    const detail = object(data.usage);
-    const fresh = tokenCount(data.input_tokens ?? detail?.input_tokens);
-    const cached = tokenCount(data.cache_read_tokens ?? detail?.cache_read_tokens);
+    const { freshInput: fresh, cacheRead: cached } = antigravityUsageFields(data);
     if (fresh === undefined && cached === undefined) continue;
     const usedTokens = (fresh ?? 0) + (cached ?? 0);
     if (!Number.isSafeInteger(usedTokens)) continue;
-    const rawModel = typeof data.model === 'string' ? data.model : typeof data.model_name === 'string' ? data.model_name : undefined;
-    const parsedModel = parseAntigravityModel(rawModel);
+    const parsedModel = antigravityModel(data);
     const reportedCapacity = data.model_context_window ?? data.context_window_size ?? object(data.context_window)?.max_tokens;
-    const capacityTokens = tokenCount(reportedCapacity) || knownAntigravityContextCapacity(parsedModel?.model) || null;
+    const capacityTokens = antigravityTokenCount(reportedCapacity) || knownAntigravityContextCapacity(parsedModel?.model) || null;
     const observed = typeof data.created_at === 'string' ? Date.parse(data.created_at) : NaN;
     return {
       sessionId: file.sessionId, observedAt: new Date(Number.isFinite(observed) ? observed : file.modifiedAt).toISOString(),
@@ -252,15 +268,6 @@ async function readConversationContext(file: TranscriptFile): Promise<Antigravit
   }
 }
 
-function parseAntigravityModel(raw: string | undefined): { model: string; effort?: string } | undefined {
-  const trimmed = raw?.trim();
-  if (!trimmed) return;
-  const suffix = /-(minimal|low|medium|high|xhigh)$/i.exec(trimmed);
-  if (!suffix?.[1]) return { model: trimmed };
-  const base = trimmed.slice(0, -suffix[0].length);
-  return base ? { model: base, effort: suffix[1].toLowerCase() } : { model: trimmed };
-}
-
 function knownAntigravityContextCapacity(model: string | undefined): number | undefined {
   if (!model) return;
   if (/^gemini-/i.test(model)) return 1_000_000;
@@ -268,11 +275,6 @@ function knownAntigravityContextCapacity(model: string | undefined): number | un
   if (/^claude-/i.test(model)) return 200_000;
   if (/^gpt-oss-/i.test(model)) return 128_000;
   if (/^(?:gpt-5|gpt-6|o[134])/i.test(model)) return 200_000;
-}
-
-function tokenCount(value: unknown): number | undefined {
-  const count = numericField(value);
-  if (count !== undefined && Number.isSafeInteger(count) && count >= 0) return count;
 }
 
 export async function readAntigravityTranscriptPrompt(path: string): Promise<string | undefined> {

@@ -1,4 +1,4 @@
-import type { Provider } from './providers';
+import type { AntigravityQuotaPool, Provider } from './providers';
 import type { CopilotQuotaSnapshot } from './quotas';
 
 export type IndexedAnalyticsProvider = Extract<Provider, 'claude' | 'codex' | 'antigravity'>;
@@ -54,12 +54,21 @@ export interface AnalyticsUtcHourIndexV1 {
     claudeProjects?: Record<string, ClaudeProjectAttribution>;
     claudeAttribution?: true;
     claudeInputs?: readonly ClaudeIndexedInput[];
+    antigravity?: { session: string; steps: readonly AntigravityIndexedStep[] };
     inheritedUsage?: Record<string, UtcBucketAggregate>;
     codexProofs?: CodexLineageProofs;
     zstdHeaderHex?: string;           // <= 18 bytes validated RFC 8878 header (Codex .zst)
     bucketGranularity: 'utc-hour' | 'utc-day'; // Spills to utc-day if >720 distinct hours
     buckets: Record<string, UtcBucketAggregate>; // 'YYYY-MM-DDTHH' or 'YYYY-MM-DD'
   }>;
+}
+
+export interface AntigravityIndexedStep {
+  step: number;
+  observedAt: string;
+  model?: string;
+  effort?: string;
+  tokens: readonly [freshInput: number, cacheRead: number, output: number];
 }
 
 export interface ClaudeIndexedUsage {
@@ -254,6 +263,7 @@ export interface ProviderAnalyticsSnapshot {
   branchRows?: readonly ClaudeBranchUsage[];
   workflowRows?: readonly ClaudeWorkflowUsage[];
   contentAttribution?: ClaudeContentAttribution;
+  antigravityPoolUsage?: Readonly<Record<AntigravityQuotaPool, Readonly<Record<string, UtcBucketAggregate>>>>;
 }
 
 export type CopilotPremiumObservation = Extract<CopilotQuotaSnapshot, { status: 'available' }>['premium'] & {
