@@ -20,7 +20,7 @@ export function formatCompactTokens(tokens: number): string {
   return String(Math.round(tokens));
 }
 
-function compactModelLabel({ model, reasoningEffort }: ContextModelDetails): string {
+export function compactModelLabel({ model, reasoningEffort }: ContextModelDetails): string {
   if (!model) return reasoningEffort ? `(${capitalize(reasoningEffort)})` : '';
   return reasoningEffort ? `${model} (${capitalize(reasoningEffort)})` : model;
 }
@@ -118,26 +118,22 @@ export class ContextSectionRenderer {
       detail,
     ].filter(Boolean).join(' · ');
 
-    const header = document.createElement('div');
-    header.className = 'quota-mini-label';
     const label = document.createElement('span');
     label.className = 'quota-mini-name';
     label.textContent = 'Context';
-    const usage = document.createElement('strong');
-    usage.className = 'quota-mini-pct';
-    usage.textContent = hasPercent
+    group.append(label);
+
+    const usageText = hasPercent
       ? `${Math.round(usedPercent)}% used`
       : usedTokens !== undefined
         ? `${formatCompactTokens(usedTokens)} tokens`
         : 'Unavailable';
-    header.append(label, usage);
-    group.append(header);
 
     if (hasPercent) {
       const track = document.createElement('div');
-      track.className = 'quota-track';
+      track.className = 'quota-track quota-context-inline-track';
       const progress = document.createElement('progress');
-      progress.className = 'quota-bar';
+      progress.className = 'quota-bar quota-context-inline-bar';
       if (usedPercent >= 90) progress.dataset.level = 'critical';
       else if (usedPercent >= 65) progress.dataset.level = 'warning';
       progress.value = usedPercent;
@@ -146,8 +142,16 @@ export class ContextSectionRenderer {
       if (capacity && usedTokens !== undefined) {
         progress.setAttribute('aria-description', `${formatCompactTokens(usedTokens)} / ${formatCompactTokens(capacity)}`);
       }
-      track.append(progress);
+      const overlay = document.createElement('span');
+      overlay.className = 'quota-context-bar-text';
+      overlay.textContent = usageText;
+      track.append(progress, overlay);
       group.append(track);
+    } else {
+      const usage = document.createElement('strong');
+      usage.className = 'quota-mini-pct';
+      usage.textContent = usageText;
+      group.append(usage);
     }
 
     return group;

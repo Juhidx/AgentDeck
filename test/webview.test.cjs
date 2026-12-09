@@ -438,10 +438,12 @@ test('collapsed cards show tight Context bar and Copilot collapses to an inline 
   }] });
   const codexCard = document.querySelector('#codex-cards .quota-card');
   assert.equal(codexCard.querySelector('.quota-card-expanded').hidden, false);
+  assert.match(codexCard.querySelector('.quota-card-subtitle').textContent, /Active.*gpt-6\.2-sol \(Medium\)/);
   assert.match(codexCard.querySelector('.quota-context-expanded').textContent, /22% · 220K \/ 1M/);
   assert.equal(codexCard.querySelector('.quota-context-left').textContent, '780K left');
   codexCard.querySelector('.quota-card-toggle').click();
   assert.equal(codexCard.querySelector('.quota-card-expanded').hidden, true);
+  assert.match(codexCard.querySelector('.quota-card-subtitle').textContent, /Active.*gpt-6\.2-sol \(Medium\)/);
   const collapsed = codexCard.querySelector('.quota-card-collapsed');
   assert.equal(collapsed.hidden, false);
   assert.equal(collapsed.querySelector('select'), null);

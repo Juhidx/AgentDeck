@@ -1,4 +1,4 @@
-import { PROVIDER_CATALOG } from '../../shared/providers.js';
+import { PROVIDER_CATALOG, type AntigravityQuotaPool } from '../../shared/providers.js';
 import {
   availableResetGrants,
   displayedQuotaPercent,
@@ -14,9 +14,9 @@ import type { QuotaOptIns } from '../../shared/rpc.js';
 import { keyed } from '../patch.js';
 import type { QuotaRowModel, SavedQuotaCard } from './types.js';
 
-const antigravityShortPools: Record<string, string> = {
+const antigravityShortPools: Record<AntigravityQuotaPool, string> = {
   gemini: 'Gemini',
-  claudeGpt: 'Claude',
+  'claude-gpt': 'Claude',
 };
 
 export function describeShortDuration(window: QuotaWindow): string {
@@ -131,26 +131,32 @@ export class QuotaBarRenderer {
     group.className = 'quota-mini';
 
     const pct = displayedQuotaPercent(window.usedPercent, percentMode);
-    const usageText = resetDue ? 'Reset due' : (row.collapsedUsageOverride ?? `${pct}% ${percentMode}`);
+    const fullUsageText = resetDue ? 'Reset due' : `${pct}% ${percentMode}`;
+    const compactUsageText = resetDue ? 'Due' : (row.collapsedUsageOverride ?? `${pct}%`);
     const warning = resetDue ? undefined : quotaWarning(window.usedPercent);
     const resetText = reset && (resetDue ? `${reset.summary} ${reset.localTime}` : `${reset.summary} (${reset.localTime})`);
     const timingDetails = [resetText, pace && !resetDue && quotaPaceDetails(pace)].filter(Boolean).join(' · ');
-    group.title = [`${collapsedName}: ${[usageText, warning].filter(Boolean).join(' · ')}`, timingDetails].filter(Boolean).join(' · ');
+    group.title = [`${collapsedName}: ${[fullUsageText, warning].filter(Boolean).join(' · ')}`, timingDetails].filter(Boolean).join(' · ');
 
-    const label = document.createElement('div');
-    label.className = 'quota-mini-label';
     const name = document.createElement('span');
     name.className = 'quota-mini-name';
     name.textContent = collapsedName;
-    const value = document.createElement('strong');
-    value.className = 'quota-mini-pct';
-    value.textContent = usageText;
-    label.append(name, value);
-    group.append(label);
+    group.append(name);
 
     if (!resetDue) {
       group.append(this.#createTrack(window, scope, collapsedName, percentMode, pace, timingDetails));
+    } else {
+      const spacer = document.createElement('span');
+      spacer.className = 'quota-track-empty';
+      spacer.setAttribute('aria-hidden', 'true');
+      group.append(spacer);
     }
+
+    const value = document.createElement('strong');
+    value.className = 'quota-mini-pct';
+    if (warning) value.dataset.warning = 'true';
+    value.textContent = compactUsageText;
+    group.append(value);
     return group;
   }
 

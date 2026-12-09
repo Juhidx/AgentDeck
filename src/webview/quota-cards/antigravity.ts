@@ -1,6 +1,7 @@
 import { PROVIDER_CATALOG, type AntigravityQuotaPool } from '../../shared/providers.js';
 import {
   activeQuotaAccount,
+  displayedQuotaPercent,
   localQuotaWindows,
   type QuotaWindow,
 } from '../../shared/quotas.js';
@@ -177,13 +178,18 @@ export class AntigravityQuotaCard extends QuotaCard {
           const duration = describeShortDuration(window);
           const key = `${pool}:${window.kind}`;
           const pace = paceFor(key);
+          const pct = displayedQuotaPercent(window.usedPercent, this.host.percentMode());
+          const isFiveHour = window.durationMinutes === 300;
+          const isWeekly = window.durationMinutes === 10_080;
+          const collapsedName = isFiveHour ? shortPool : isWeekly ? `${shortPool} wk` : `${shortPool} ${duration}`;
           return {
             key,
             window,
             scope: `${scope} ${poolLabel}`,
             ...(pace && { pace }),
             expandedName: duration,
-            collapsedName: `${shortPool} ${duration}`,
+            collapsedName,
+            ...(isFiveHour && { collapsedUsageOverride: `5h ${pct}%` }),
           };
         }),
       });

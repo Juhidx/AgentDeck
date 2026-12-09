@@ -2,7 +2,7 @@ import { quotaReadErrorCode, type UsageResetGrant } from '../../shared/quotas.js
 import { createProviderBadge, feedbackText } from '../dom.js';
 import { keyed, patch } from '../patch.js';
 import { QuotaBarRenderer, resetGrantCountLabel } from './bars.js';
-import { ContextSectionRenderer } from './context.js';
+import { ContextSectionRenderer, compactModelLabel } from './context.js';
 import type {
   CardAction,
   CardEmptyState,
@@ -154,37 +154,62 @@ export abstract class QuotaCard {
     title.textContent = headerData.title;
     titleRow.append(title);
 
-    if (headerData.isActive) {
-      const active = document.createElement('span');
-      active.className = 'badge badge-active';
-      active.textContent = 'Active';
-      titleRow.append(active);
-    }
-    if (headerData.planTier) {
-      const plan = document.createElement('span');
-      plan.className = 'plan-pill';
-      plan.textContent = headerData.planTier;
-      titleRow.append(plan);
-    }
-    if (headerData.isCached) {
-      const cached = document.createElement('span');
-      cached.className = 'badge badge-cached';
-      cached.textContent = 'Cached';
-      titleRow.append(cached);
-    }
-    if (resetBadgeText) {
-      const resetPill = document.createElement('span');
-      resetPill.className = 'badge quota-reset-count';
-      resetPill.textContent = resetBadgeText;
-      resetPill.hidden = open;
-      titleRow.append(resetPill);
+    if (headerData.planTier || resetBadgeText) {
+      const headerPills = document.createElement('span');
+      headerPills.className = 'quota-card-header-pills';
+      if (headerData.planTier) {
+        const plan = document.createElement('span');
+        plan.className = 'plan-pill';
+        plan.textContent = headerData.planTier;
+        headerPills.append(plan);
+      }
+      if (resetBadgeText) {
+        const resetPill = document.createElement('span');
+        resetPill.className = 'badge quota-reset-count';
+        resetPill.textContent = resetBadgeText;
+        resetPill.hidden = open;
+        headerPills.append(resetPill);
+      }
+      titleRow.append(headerPills);
     }
     titleGroup.append(titleRow);
 
-    if (headerData.subtitle) {
+    const activeModelText = context ? compactModelLabel(this.contextRenderer.selectedReading(context, this.host)) : '';
+    if (headerData.isActive) {
       const sub = document.createElement('span');
-      sub.className = 'quota-card-subtitle muted';
-      sub.textContent = headerData.subtitle;
+      sub.className = 'quota-card-subtitle';
+      const activeStatus = document.createElement('span');
+      activeStatus.className = 'quota-active-status';
+      const dot = document.createElement('span');
+      dot.className = 'active-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      activeStatus.append(dot, 'Active');
+      sub.append(activeStatus);
+      const subtitleParts = [headerData.isCached ? 'Cached' : '', headerData.subtitle, activeModelText].filter(Boolean);
+      const modelNode = keyed(document.createElement('span'), 'header-model');
+      modelNode.className = 'quota-active-model muted';
+      modelNode.textContent = subtitleParts.length ? `· ${subtitleParts.join(' · ')}` : '';
+      modelNode.hidden = subtitleParts.length === 0;
+      sub.append(modelNode);
+      titleGroup.append(sub);
+    } else if (headerData.isCached || headerData.subtitle) {
+      const sub = document.createElement('span');
+      sub.className = 'quota-card-subtitle';
+      if (headerData.isCached) {
+        const cachedStatus = document.createElement('span');
+        cachedStatus.className = 'quota-cached-status';
+        const dot = document.createElement('span');
+        dot.className = 'cached-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        cachedStatus.append(dot, 'Cached');
+        sub.append(cachedStatus);
+      }
+      if (headerData.subtitle) {
+        const extra = document.createElement('span');
+        extra.className = 'quota-active-model muted';
+        extra.textContent = headerData.isCached ? `· ${headerData.subtitle}` : headerData.subtitle;
+        sub.append(extra);
+      }
       titleGroup.append(sub);
     }
     toggle.append(badge, titleGroup);
@@ -266,6 +291,12 @@ export abstract class QuotaCard {
       contextSection.append(this.contextRenderer.renderExpanded(context, this.host, reading => {
         const previewHost = card.querySelector<HTMLElement>('[data-patch-key="preview-context"]');
         if (previewHost) patch(previewHost, [this.contextRenderer.renderCollapsedReading(reading, context.label)]);
+        const headerModel = card.querySelector<HTMLElement>('[data-patch-key="header-model"]');
+        if (headerModel) {
+          const nextParts = [headerData.isCached ? 'Cached' : '', headerData.subtitle, compactModelLabel(reading)].filter(Boolean);
+          headerModel.textContent = nextParts.length ? `· ${nextParts.join(' · ')}` : '';
+          headerModel.hidden = nextParts.length === 0;
+        }
       }));
       expanded.append(contextSection);
     }
@@ -359,27 +390,52 @@ export abstract class QuotaCard {
   #renderResetGrants(disclosure: string, grants: readonly UsageResetGrant[]): HTMLElement | undefined {
     const [first] = grants;
     if (!first) return;
-    const appendDescription = (target: HTMLElement, grant: UsageResetGrant) => {
+    const totalCount = grants.reduce((total, grant) => total + grant.count, 0);
+    const buildRow = (target: HTMLElement, grant: UsageResetGrant, index: number) => {
       const name = Object.hasOwn(grantNames, grant.kind) ? grantNames[grant.kind] : grantNames.other;
-      target.append(`${name}${grant.count > 1 ? ` ×${grant.count}` : ''}`);
+      const label = document.createElement('span');
+      label.className = 'quota-grant-name';
+      label.textContent = `${index + 1}) ${name}${grant.count > 1 ? ` ×${grant.count}` : ''}`;
+      target.append(label);
       if (!grant.expiresAt) return;
+      const exp = document.createElement('span');
+      exp.className = 'quota-grant-exp muted';
       const expires = document.createElement('time');
       expires.dateTime = grant.expiresAt;
       expires.textContent = grantExpirationFormat.format(new Date(grant.expiresAt));
-      target.append(' · Expires ', expires);
+      exp.append('Expires ', expires);
+      target.append(exp);
     };
     const group = keyed(document.createElement('details'), disclosure);
     group.className = 'quota-grants';
     group.dataset.disclosure = disclosure;
     group.open = this.host.state.isOpen(disclosure);
+
     const summary = document.createElement('summary');
+    summary.className = 'quota-grants-summary';
     summary.dataset.focusId = disclosure;
-    summary.append('Usage limit resets · ');
-    appendDescription(summary, first);
-    const list = document.createElement('ul');
-    for (const grant of grants) {
+
+    const head = document.createElement('span');
+    head.className = 'quota-grants-head';
+    const title = document.createElement('span');
+    title.className = 'quota-grants-title';
+    title.textContent = 'Usage limit resets';
+    const pill = document.createElement('span');
+    pill.className = 'quota-grants-pill';
+    pill.append(`${totalCount} available`, createChevronIcon());
+    head.append(title, pill);
+
+    const nextRow = document.createElement('span');
+    nextRow.className = 'quota-grants-next quota-grant-row';
+    buildRow(nextRow, first, 0);
+    summary.append(head, nextRow);
+
+    const list = document.createElement('ol');
+    list.className = 'quota-grants-list';
+    for (const [index, grant] of grants.entries()) {
       const item = document.createElement('li');
-      appendDescription(item, grant);
+      item.className = 'quota-grant-row';
+      buildRow(item, grant, index);
       list.append(item);
     }
     group.append(summary, list);
