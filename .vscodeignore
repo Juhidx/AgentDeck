@@ -13,6 +13,7 @@
 !dist/runtime/relay/native/LICENSE
 !media/*.css
 !media/modules/dashboard.js
+!media/analytics/analytics.js
 !media/*.svg
 !media/agentdeck-icon.png
 !dist/runtime/analytics/worker.js

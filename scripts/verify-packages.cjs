@@ -20,7 +20,8 @@ const packageDocs = ['docs/HOOK-MIGRATION.md', 'docs/SOURCE-BASELINE.md', notice
 const bundledRuntimeFiles = [bin.agentdeck.slice(2), analyticsWorker, 'dist/runtime/launcher.js', 'dist/runtime/hook-dispatch.js',
   vendorLicense, jsonParserLicense, supervisorSource, supervisorLicense];
 const standaloneParsers = ['dist/runtime/vendor/smol-toml/index.js', 'dist/runtime/vendor/jsonc-parser/main.js'];
-const mediaFiles = ['media/agentdeck.svg', 'media/agentdeck-icon.png', 'media/dashboard.css', 'media/modules/dashboard.js'];
+const mediaFiles = ['media/agentdeck.svg', 'media/agentdeck-icon.png', 'media/dashboard.css', 'media/modules/dashboard.js',
+  'media/analytics/analytics.js'];
 
 function isRuntimeScript(path) {
   return /^dist\/(?:runtime|shared)\/(?:[\w-]+\/)*[\w-]+\.js$/.test(path);

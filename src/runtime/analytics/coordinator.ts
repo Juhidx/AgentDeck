@@ -22,6 +22,17 @@ export class UsageAnalyticsCoordinator {
     return this.snapshots.get(provider);
   }
 
+  async hydrate(provider: Provider, signal: AbortSignal): Promise<ProviderAnalyticsSnapshot | undefined> {
+    const current = this.snapshot(provider);
+    if (this.disposed || signal.aborted || current) return current;
+    const cached = await this.registry.get(provider)?.cached?.(signal);
+    if (this.disposed || signal.aborted) return;
+    const refreshed = this.snapshot(provider);
+    if (refreshed) return refreshed;
+    if (cached) this.snapshots.set(provider, cached);
+    return cached;
+  }
+
   timeline(provider: Provider, options?: AnalyticsTimelineOptions): AnalyticsTimeline | undefined {
     const buckets = this.snapshot(provider)?.buckets;
     if (buckets) return new AnalyticsTimeline(buckets, options);

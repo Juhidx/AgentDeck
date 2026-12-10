@@ -260,6 +260,7 @@ test('one workspace listener classifies settings changes and preserves the legac
   changes.fire({ affectsConfiguration: section => sections.has(section) });
   assert.deepEqual(received, [{
     refreshSchedule: true, quotas: true, claudeUsage: true, chatTitles: true, antigravityData: false, quotaDisplay: true,
+    analytics: false,
   }]);
   changes.fire({ affectsConfiguration: section => section === 'agentDeck.privacy.maskEmails' });
   assert.equal(received[1].chatTitles, true);

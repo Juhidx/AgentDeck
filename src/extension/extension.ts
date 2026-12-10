@@ -1,5 +1,7 @@
 import * as vscode from 'vscode';
 import { AntigravityAccountVault } from '../runtime/accounts/antigravity';
+import { UsageAnalyticsCoordinator } from '../runtime/analytics/coordinator';
+import { createUsageAnalyticsRegistry } from '../runtime/analytics/registry';
 import { AutoSwitchCoordinator, publishAutoSwitchAlert } from '../runtime/accounts/auto-switch';
 import { createAccountVaultRegistry } from '../runtime/accounts/registry';
 import { errorCodeSuffix, RuntimeError } from '../runtime/files';
@@ -21,6 +23,7 @@ import type { ExtensionToWebview, WebviewToExtension } from '../shared/rpc';
 import { AccountManager } from './account-manager';
 import { autoSwitchBlock } from './account-ui-adapters';
 import type { ActivityStatus } from './activity';
+import { AnalyticsPanel, analyticsViewType } from './analytics-panel';
 import { readEditorGitHubToken, signInToGitHub } from './copilot-auth';
 import { Dashboard } from './dashboard';
 import { collectDiagnostics, collectHookCardStatuses } from './diagnostics';
@@ -42,6 +45,8 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
   const settings = new ExtensionSettingsService();
   const antigravityDataRoots = () => antigravityHomes(settings.antigravityDataDirectory);
   const antigravityContextRoots = () => antigravityTranscriptHomes(settings.antigravityDataDirectory);
+  const analytics = new AnalyticsPanel(context.extensionUri, () => settings.analyticsEnabled,
+    () => new UsageAnalyticsCoordinator(createUsageAnalyticsRegistry(antigravityContextRoots)));
   const isTestHost = context.extensionMode === vscode.ExtensionMode.Test;
   const smokeMessages = isTestHost ? new vscode.EventEmitter<ExtensionToWebview>() : undefined;
   const dashboard = new Dashboard(context.extensionUri, antigravityContextRoots, settings,
@@ -214,6 +219,7 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     vscode.window.onDidChangeWindowState(state => scheduler.setFocus(state.focused)),
     settings,
     settings.onChange(change => {
+      if (change.analytics && !settings.analyticsEnabled) analytics.dispose();
       if (change.refreshSchedule) scheduler.configure(settings.refresh);
       if (change.chatTitles) dashboard.updateChatTitleSettings(settings.chatTitles);
       if (change.antigravityData) dashboard.resetTitles();
@@ -228,6 +234,9 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
       if (event.provider.id === 'github' && settings.copilotEnabled) void scheduler.refreshAfterCurrent().catch(onRefreshFailure);
     }),
     status,
+    analytics,
+    vscode.window.registerWebviewPanelSerializer(analyticsViewType, analytics),
+    vscode.commands.registerCommand('agentDeck.openAnalytics', (target?: unknown) => analytics.open(target)),
     vscode.window.registerWebviewViewProvider('agentDeck.dashboard', dashboard),
     dashboard.onRefresh(request => {
       if (!request) {

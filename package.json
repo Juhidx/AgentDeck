@@ -31,12 +31,19 @@
     "agentdeck": "./dist/runtime/cli.js"
   },
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onWebviewPanel:agentDeck.usageAnalytics"
   ],
   "contributes": {
     "configuration": {
       "title": "AgentDeck",
       "properties": {
+        "agentDeck.analytics.enable": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Enable the Usage Analytics editor and on-demand local usage indexing."
+        },
         "agentDeck.display.percentMode": {
           "type": "string",
           "enum": ["used", "left"],
@@ -180,6 +187,11 @@
       {
         "command": "agentDeck.open",
         "title": "AgentDeck: Open Dashboard"
+      },
+      {
+        "command": "agentDeck.openAnalytics",
+        "title": "AgentDeck: Open Usage Analytics",
+        "enablement": "config.agentDeck.analytics.enable"
       },
       {
         "command": "agentDeck.refresh",

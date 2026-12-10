@@ -25,6 +25,7 @@ export interface SettingsChange {
   chatTitles: boolean;
   antigravityData: boolean;
   quotaDisplay: boolean;
+  analytics: boolean;
 }
 
 export class ExtensionSettingsService implements vscode.Disposable {
@@ -43,6 +44,7 @@ export class ExtensionSettingsService implements vscode.Disposable {
           event.affectsConfiguration('agentDeck.antigravity') || event.affectsConfiguration('agentDeck.codex.fetchResetGrants'),
         chatTitles: event.affectsConfiguration('agentDeck.live') || event.affectsConfiguration('agentDeck.privacy.maskEmails'),
         antigravityData: event.affectsConfiguration('agentDeck.antigravity.dataDirectory'),
+        analytics: event.affectsConfiguration('agentDeck.analytics.enable'),
         quotaDisplay: event.affectsConfiguration('agentDeck.display') ||
           event.affectsConfiguration('agentDeck.statusBar') || event.affectsConfiguration('agentDeck.contextWindow.display'),
       };
@@ -57,6 +59,10 @@ export class ExtensionSettingsService implements vscode.Disposable {
       activeIntervalMs: Number.isFinite(interval) ? Math.min(300_000, Math.max(30_000, interval)) : 60_000,
       pauseWhenUnfocused: config.get('pauseWhenUnfocused', true),
     };
+  }
+
+  get analyticsEnabled(): boolean {
+    return this.workspace.getConfiguration('agentDeck.analytics').get('enable', true);
   }
 
   get chatTitles(): ChatTitleSettings {

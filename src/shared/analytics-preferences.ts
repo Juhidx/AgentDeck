@@ -4,6 +4,19 @@ import { object } from './validation';
 
 export const analyticsCurrencies = ['USD', 'EUR', 'GBP', 'JPY', 'CAD', 'AUD', 'CHF', 'CNY', 'INR'] as const;
 
+export function defaultAnalyticsPreferences(): AnalyticsPreferences {
+  return {
+    schemaVersion: 1, timeZone: 'local', displayCurrency: 'USD', costDecimals: 2,
+    compactNumbers: true, claudePricingBackend: 'anthropic', projectGrouping: 'repo',
+    enableContentAnalysis: false, calibrateContentFigures: false, showEfficiency: true,
+    showInsights: true, showUsageDiagnostics: true, showCostliestTurns: true,
+    showWeeklyEquivalentValue: true, enableAchievements: true, autoRefreshExplorer: true,
+    customModelPricingJson: '', advice: {
+      enabled: false, provider: 'anthropic', model: '', maxTokens: 1024,
+    },
+  };
+}
+
 export function analyticsTimeZone(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 128) return;
   if (value === 'local') return value;

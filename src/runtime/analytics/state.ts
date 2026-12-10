@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AnalyticsPreferences, AnalyticsPreferencesPatch } from '../../shared/analytics';
-import { readAnalyticsPreferencesPatch } from '../../shared/analytics-preferences';
+import { defaultAnalyticsPreferences, readAnalyticsPreferencesPatch } from '../../shared/analytics-preferences';
 import { object } from '../../shared/validation';
 import { errorCode, json, quarantineCorruptFile, readBoundedFile, RuntimeError, writeAtomically } from '../files';
 import { withFileLock } from '../locks';
@@ -10,19 +10,6 @@ import { agentDeckHome } from '../paths';
 import { PricingOverrides } from './pricing-rates';
 
 const preferenceLimit = 128 * 1024;
-
-export function defaultAnalyticsPreferences(): AnalyticsPreferences {
-  return {
-    schemaVersion: 1, timeZone: 'local', displayCurrency: 'USD', costDecimals: 2,
-    compactNumbers: true, claudePricingBackend: 'anthropic', projectGrouping: 'repo',
-    enableContentAnalysis: false, calibrateContentFigures: false, showEfficiency: true,
-    showInsights: true, showUsageDiagnostics: true, showCostliestTurns: true,
-    showWeeklyEquivalentValue: true, enableAchievements: true, autoRefreshExplorer: true,
-    customModelPricingJson: '', advice: {
-      enabled: false, provider: 'anthropic', model: '', maxTokens: 1024,
-    },
-  };
-}
 
 function normalizePreferences(data: Record<string, unknown>, defaults = defaultAnalyticsPreferences()): AnalyticsPreferences {
   const patch = readAnalyticsPreferencesPatch(data);
