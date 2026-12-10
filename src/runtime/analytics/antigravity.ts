@@ -259,6 +259,7 @@ function addStep(bucket: UtcBucketAggregate, usage: PricedStep, model?: string):
 }
 
 function modelPool(model: string | undefined): AntigravityQuotaPool | undefined {
+  // Weekly Value uses the model families confirmed by the provider's quota data.
   const name = model?.split('/').at(-1);
   if (/^gemini-/i.test(name ?? '')) return 'gemini';
   if (/^(?:claude-|gpt-)/i.test(name ?? '')) return 'claude-gpt';

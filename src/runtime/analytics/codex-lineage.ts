@@ -103,7 +103,8 @@ export async function collectCodexLineageProofs(root: string, files: readonly An
     const parent = checkpoints[handle];
     const { dev, ino, mtimeMs, size, byteOffset, discardingLine } = scanned.cursor;
     const matches = scanned.codex?.proofs;
-    if (!parent || !matches || parent.dev !== dev || parent.ino !== ino || parent.mtimeMs !== mtimeMs || parent.size !== size) continue;
+    if (!parent || !matches || byteOffset > parent.byteOffset || parent.dev !== dev || parent.ino !== ino ||
+        parent.mtimeMs !== mtimeMs || parent.size !== size) continue;
     const prior = parent.codexProofs;
     if (prior?.byteOffset === byteOffset && prior.discardingLine === discardingLine && Object.keys(matches).length === 0) continue;
     const history = scanned.codex?.state.lineage?.history;

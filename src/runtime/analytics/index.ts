@@ -5,6 +5,7 @@ export { UsageAnalyticsCoordinator } from './coordinator';
 export { AnalyticsTimeline } from './timeline';
 export type { AnalyticsTimelineOptions } from './timeline';
 export { WeeklyValueService } from './weekly-value';
+export type { WeeklyUsageScope, WeeklyValueOptions } from './weekly-value';
 export { createUsageAnalyticsRegistry, UsageAnalyticsRegistry } from './registry';
 export { AnalyticsStateStore } from './state';
 export { LiteLlmPricingCache } from './pricing-cache';

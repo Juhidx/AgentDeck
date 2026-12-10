@@ -26,15 +26,15 @@ export class ClaudeProjectResolver {
     // Foreign and UNC paths can identify a folder without probing the local filesystem.
     const local = windows === (process.platform === 'win32') && !/^[/\\]{2}/.test(value);
     const canonical = local ? canonicalDirectory(path) : undefined;
-    const folder = canonical ?? (windows ? path.toLowerCase() : path);
+    const folder = canonical ?? path;
     const root = canonical && repositoryRoot(canonical);
     const repositoryLabel = root ? workspaceLabel(root) : undefined;
     const project = {
-      handle: this.handle(`folder\0${folder}`),
+      handle: this.handle(`folder\0${windows ? folder.toLowerCase() : folder}`),
       attribution: {
         folderLabel: label,
         ...(root && repositoryLabel && redactCredentials(repositoryLabel) === repositoryLabel &&
-          { repository: { handle: this.handle(`repository\0${root}`), label: repositoryLabel } }),
+          { repository: { handle: this.handle(`repository\0${windows ? root.toLowerCase() : root}`), label: repositoryLabel } }),
       },
     };
     if (this.folders.size < maxCachedPaths) this.folders.set(value, project);
@@ -92,7 +92,7 @@ function linkedRepository(pointer: string, directory: string): string | undefine
 function readGitMarker(path: string): string | undefined {
   let file: number | undefined;
   try {
-    file = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+    file = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
     const info = fstatSync(file);
     if (!info.isFile() || info.size > maxGitMarkerBytes) return;
     const bytes = Buffer.alloc(maxGitMarkerBytes + 1);

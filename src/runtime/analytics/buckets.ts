@@ -24,9 +24,9 @@ export function mergeUsageBucket(target: UtcBucketAggregate, source: UtcBucketAg
 
 export function addProjectUsage(bucket: UtcBucketAggregate, handle: string, usage: ProjectUsageAggregate): void {
   const projects = bucket.byProjectHandle ??= {};
-  const previous = projects[handle];
+  const previous = Object.hasOwn(projects, handle) ? projects[handle] : undefined;
   if (!previous) {
-    projects[handle] = { ...usage };
+    Object.defineProperty(projects, handle, { configurable: true, enumerable: true, writable: true, value: { ...usage } });
     return;
   }
   previous.tokens += usage.tokens;

@@ -36,7 +36,7 @@ test('Antigravity indexes transcript roots, corrects steps and joins only stored
   const primary = transcript(home, 'private-session');
   const copied = transcript(otherHome, 'private-session');
   const other = transcript(otherHome, 'private-other');
-  const gemini = step(0, 'gemini-2.5-flash-tiered-high', 10, 5, 2);
+  const gemini = step(0, '  ', 10, 5, 2, { model_name: 'gemini-2.5-flash-tiered-high' });
   const claude = step(1, 'claude-sonnet-4-6-low', 3, 4, 1, {
     type: 'CHECKPOINT', created_at: '2026-12-09T08:20:00Z',
   });

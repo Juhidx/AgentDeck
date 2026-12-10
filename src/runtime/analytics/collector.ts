@@ -61,11 +61,21 @@ export abstract class IncrementalLogAnalyticsCollector implements UsageAnalytics
           provider: this.provider, homeHash: root.homeHash, schemaVersion: 1, updatedAt: new Date().toISOString(), files: {},
         };
       }
-      if (!checkpoint) throw new RuntimeError('The analytics rebuild could not advance. The previous checkpoint for this root was retained.');
+      if (!checkpoint || (current && !advancesCheckpoint(current, checkpoint))) {
+        throw new RuntimeError('The analytics rebuild could not advance. The previous checkpoint for this root was retained.');
+      }
       // Reuse private cursors across scan passes and publish only once the root has been rebuilt.
       current = checkpoint;
     }
   }
+}
+
+function advancesCheckpoint(previous: AnalyticsUtcHourIndexV1, next: AnalyticsUtcHourIndexV1): boolean {
+  return Object.entries(next.files).some(([handle, file]) => {
+    const before = previous.files[handle];
+    return !before || file.byteOffset > before.byteOffset || (file.content?.offset ?? 0) > (before.content?.offset ?? 0) ||
+      file.dev !== before.dev || file.ino !== before.ino || file.size < before.size;
+  });
 }
 
 export interface AnalyticsLogRoot extends Pick<AnalyticsIndexTarget, 'homeHash'> {

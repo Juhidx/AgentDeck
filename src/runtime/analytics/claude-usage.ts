@@ -40,7 +40,7 @@ export class ClaudeUsageDecoder {
     try {
       value = JSON.parse(line.toString('utf8'));
     } catch (error) {
-      if (error instanceof SyntaxError) return;
+      if (error instanceof SyntaxError || error instanceof RangeError) return;
       throw error;
     }
 

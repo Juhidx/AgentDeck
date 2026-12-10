@@ -15,7 +15,7 @@ import { PricingCatalog, projectUsagePrices } from './pricing';
 import { PricingOverrides } from './pricing-rates';
 import { AnalyticsStateStore } from './state';
 import { AnalyticsWorkerClient } from './worker-client';
-import type { AnalyticsScannedFile, ScanCursor } from './worker-contract';
+import { sameScanCursor, type AnalyticsScannedFile, type ScanCursor } from './worker-contract';
 
 const maxFiles = 16_384;
 const maxHours = 720;
@@ -170,8 +170,7 @@ function* distinctRollouts(files: readonly AnalyticsFileCheckpoint[]): Iterable<
 }
 
 function sameCursor(previous: ScanCursor | undefined, current: ScanCursor): boolean {
-  return !!previous && previous.dev === current.dev && previous.ino === current.ino && previous.size === current.size &&
-    previous.mtimeMs === current.mtimeMs && previous.byteOffset === current.byteOffset && previous.discardingLine === current.discardingLine &&
+  return !!previous && sameScanCursor(previous, current) &&
     previous.content?.offset === current.content?.offset && previous.content?.chain === current.content?.chain &&
     previous.content?.digest === current.content?.digest;
 }

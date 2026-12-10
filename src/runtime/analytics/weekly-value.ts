@@ -18,7 +18,7 @@ const antigravitySaturation = 99.5;
 
 type UsageBuckets = Readonly<Record<string, UtcBucketAggregate>>;
 type CostTotals = Omit<ApiEquivalentCost, 'pricingCoverage'>;
-type SourceScope = { kind: 'home' } | {
+export type WeeklyUsageScope = { kind: 'home' } | {
   kind: 'verified-account'; provider: IndexedAnalyticsProvider; profile: string; accountId: string;
 };
 
@@ -44,7 +44,7 @@ const weeklyProviders = {
   },
 } satisfies Record<IndexedAnalyticsProvider, WeeklyProvider>;
 
-interface WeeklyValueOptions {
+export interface WeeklyValueOptions {
   history?: Pick<QuotaHistory, 'read'>;
   pricing?: Pick<PricingCatalog, 'resolve'>;
   clock?: () => number;
@@ -71,7 +71,7 @@ export class WeeklyValueService {
     this.pricing = options.pricing ?? new PricingCatalog();
   }
 
-  async project(source: { snapshot: ProviderAnalyticsSnapshot; scope: SourceScope },
+  async project(source: { snapshot: ProviderAnalyticsSnapshot; scope: WeeklyUsageScope },
     accountId?: string): Promise<WeeklyEquivalentValue> {
     const { snapshot, scope } = source;
     const { provider } = snapshot;
@@ -160,7 +160,7 @@ function supportsWeeklyValue(provider: ProviderAnalyticsSnapshot['provider']): p
   return Object.hasOwn(weeklyProviders, provider);
 }
 
-function matchesSourceAccount(provider: IndexedAnalyticsProvider, scope: SourceScope, accountId?: string): boolean {
+function matchesSourceAccount(provider: IndexedAnalyticsProvider, scope: WeeklyUsageScope, accountId?: string): boolean {
   if (scope.kind === 'home') return accountId === undefined;
   return scope.provider === provider && scope.profile.trim().length > 0 &&
     isQuotaAccountId(scope.accountId) && scope.accountId !== defaultQuotaAccount &&

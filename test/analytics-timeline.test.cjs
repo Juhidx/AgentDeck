@@ -36,6 +36,14 @@ test('calendar periods and drill-down reuse cached provider usage across timezon
   assert.equal(today.day.hours[4].usage.totalTokens, 0);
   assert.equal(today.day.approximate, false);
   assert.equal(today.day.usage.byProjectHandle.example.tokens, 10);
+  assert.deepEqual(helsinki.days('today').map(day => day.day), ['2026-10-25']);
+  assert.deepEqual(helsinki.days('all').map(day => day.day), ['2026-09-10', '2026-10-25']);
+  assert.deepEqual(helsinki.days('7d'), helsinki.project('7d').days);
+  assert.equal(helsinki.includes(Date.parse('2026-10-24T20:59:59Z'), 'today'), false);
+  assert.equal(helsinki.includes(Date.parse('2026-10-24T21:00:00Z'), 'today'), true);
+  assert.equal(helsinki.includes(Date.parse('2026-10-25T21:59:59Z'), 'today'), true);
+  assert.equal(helsinki.includes(Date.parse('2026-10-25T22:00:00Z'), 'today'), false);
+  assert.equal(helsinki.includes(NaN, 'all'), false);
   assert.equal(helsinki.recentDays(90)[89].usage.byProjectHandle.example.label, 'Workspace');
   assert.deepEqual(helsinki.project('7d').days.map(day => day.day),
     ['2026-10-19', '2026-10-20', '2026-10-21', '2026-10-22', '2026-10-23', '2026-10-24', '2026-10-25']);

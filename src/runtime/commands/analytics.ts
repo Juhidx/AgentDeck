@@ -52,7 +52,7 @@ export async function runAnalytics(args: string[]): Promise<void> {
   const allowed: readonly string[] = commandOptions[command];
   if (Object.keys(values).some(key => key !== 'json' && !allowed.includes(key))) return invalidArguments();
   const [action] = positionals;
-  if (positionals.length > 1 || (action && command !== 'pricing' && command !== 'config')) return invalidArguments();
+  if (positionals.length > 1 || (action !== undefined && command !== 'pricing' && command !== 'config')) return invalidArguments();
   const provider = values.provider ?? 'all';
   const period = values.period ?? 'all';
   const timeZone = values.tz === undefined ? undefined : analyticsTimeZone(values.tz);
@@ -144,7 +144,7 @@ async function pricing(action: string | undefined, asJson: boolean): Promise<voi
     const result = await new PricingCatalog().refreshLiteLlm();
     return output(asJson, result, `Refreshed ${result.entryCount} LiteLLM model rates at ${result.fetchedAt}.`);
   }
-  if (action && action !== 'status') return invalidArguments();
+  if (action !== undefined && action !== 'status') return invalidArguments();
   const cache = await new LiteLlmPricingCache(analyticsDirectory()).load();
   const data = { builtInEntries: builtInPrices.size,
     liteLlm: cache ? { fetchedAt: cache.fetchedAt, entryCount: cache.rates.size } : null };
@@ -155,7 +155,8 @@ async function pricing(action: string | undefined, asJson: boolean): Promise<voi
 
 async function config(action: string | undefined, patch: AnalyticsPreferencesPatch, asJson: boolean): Promise<void> {
   const changes = Object.keys(patch).length > 0;
-  if ((action && action !== 'get' && action !== 'set') || (action === 'get' && changes) || (action === 'set' && !changes)) {
+  if ((action !== undefined && action !== 'get' && action !== 'set') ||
+      (action === 'get' && changes) || (action === 'set' && !changes)) {
     return invalidArguments();
   }
   const store = new AnalyticsStateStore();
@@ -224,7 +225,7 @@ function printHelp(): void {
     'Usage: agentdeck analytics <summary|daily|monthly|sessions|projects|insights|compare> [report options]',
     '       agentdeck analytics export [--kind summary-table] [--format json] [--out <new-file>] [report options]',
     '       agentdeck analytics pricing [status|refresh]',
-    '       agentdeck analytics config [get|set] [--tz <iana>] [--currency <code>] [--custom-pricing <json>]',
+    '       agentdeck analytics config [get|set] [--tz <iana|local>] [--currency <code>] [--custom-pricing <json>]',
     '       agentdeck analytics inventory [--provider <provider>]',
     '       agentdeck analytics rebuild [--provider <claude|codex|antigravity|all>]',
     '       agentdeck analytics clear [--scope <index|quarantine|preferences|pricing>] [--provider <provider>] [--yes]',

@@ -231,16 +231,18 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
   }
   for (const file of transcriptCheckpoints(indices)) {
     const keyLength = file.bucketGranularity === 'utc-hour' ? 13 : 10;
-    if (content) {
+    // A partial backfill can still carry billed rows from before content analysis was enabled.
+    const analyzedContent = file.claudeInputs !== undefined && file.byteOffset === file.size;
+    if (content && analyzedContent) {
       for (const input of file.claudeInputs ?? []) content.recordInput(input, input.observedAt.slice(0, keyLength));
     }
     for (const row of file.claudeUsage ?? []) {
       const key = rowKey(row, row.request ?? knownRequests.get(row.message) ?? undefined);
       attribution.recordWorkflow(key, row.workflow);
-      if (file.claudeInputs) content?.recordOutput(key, row.outputContent);
+      if (analyzedContent) content?.recordOutput(key, row.outputContent);
       if (retainRow(canonical, row, key)) {
         const project = row.project ? file.claudeProjects?.[row.project] : undefined;
-        locations.set(key, { timeKey: row.observedAt.slice(0, keyLength), analyzedContent: !!file.claudeInputs,
+        locations.set(key, { timeKey: row.observedAt.slice(0, keyLength), analyzedContent,
           ...(project && { project }) });
       }
     }

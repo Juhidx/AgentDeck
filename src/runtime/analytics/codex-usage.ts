@@ -43,7 +43,7 @@ function readRecord(line: Buffer) {
   try {
     return object(JSON.parse(line.toString('utf8')));
   } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
+    if (!(error instanceof SyntaxError || error instanceof RangeError)) throw error;
   }
 }
 

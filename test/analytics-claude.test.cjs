@@ -1,14 +1,27 @@
 const assert = require('node:assert/strict');
-const { appendFile, mkdir, readFile, readdir, unlink, writeFile } = require('node:fs/promises');
+const { appendFile, mkdir, readFile, readdir, rmdir, unlink, writeFile } = require('node:fs/promises');
 const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { AnalyticsIndexStore, AnalyticsStateStore, AnalyticsWorkerClient, ClaudeAnalyticsCollector,
   LiteLlmPricingCache, PricingCatalog, PricingOverrides } = require('../dist/runtime/analytics');
 const { claudeHomes } = require('../dist/runtime/paths');
+const { ClaudeProjectResolver } = require('../dist/runtime/analytics/claude-projects');
 const { tempDirectory } = require('./helpers/fixture.cjs');
 
 const now = Date.parse('2026-12-09T08:18:00Z');
 const bucketKey = '2026-12-09T08';
+
+test('Windows Claude folder handles survive the removal of a mixed-case project directory',
+  { skip: process.platform !== 'win32' }, async t => {
+    const root = await tempDirectory(t, 'AgentDeck Claude folder handle ');
+    const project = join(root, 'MixedCaseProject');
+    await mkdir(project);
+    const existing = new ClaudeProjectResolver('fixture').resolve(project);
+    await rmdir(project);
+    const removed = new ClaudeProjectResolver('fixture').resolve(project);
+    assert.equal(removed.handle, existing.handle);
+    assert.equal(removed.attribution.folderLabel, 'MixedCaseProject');
+  });
 
 function assistant(id, requestId, usage, fields = {}) {
   const { model = 'claude-sonnet-4-6', timestamp = new Date(now).toISOString(),
@@ -202,12 +215,15 @@ test('Claude content analysis backfills on opt-in, calibrates locally and persis
   const indexPath = join(directory, indexName);
   assert.doesNotMatch(await readFile(indexPath, 'utf8'), /claudeInputs|outputContent|private-/);
 
-  await state.updatePreferences({ enableContentAnalysis: true });
+  await state.updatePreferences({ enableContentAnalysis: true, calibrateContentFigures: true });
   byteBudget = Buffer.byteLength(input);
   const partial = await collect();
   assert.deepEqual(partial.buckets, initial.buckets);
+  assert.equal(partial.contentAttribution.totalTokens, 0);
+  assert.equal(partial.contentAttribution.categories.frameworkOverhead, 0);
   assert.equal(scans.at(-1).read, byteBudget);
   byteBudget = undefined;
+  await state.updatePreferences({ calibrateContentFigures: false });
   const measured = await collect();
   const estimate = value => Math.ceil(Buffer.byteLength(value) / 4);
   const expected = {

@@ -15,9 +15,9 @@ export function antigravityUsageFields(row: Record<string, unknown>) {
 }
 
 export function antigravityModel(row: Record<string, unknown>): { model: string; effort?: string } | undefined {
-  const raw = typeof row.model === 'string' ? row.model : row.model_name;
-  if (typeof raw !== 'string' || !raw.trim()) return;
-  const model = raw.trim();
+  const primary = typeof row.model === 'string' ? row.model.trim() : '';
+  const model = primary || (typeof row.model_name === 'string' ? row.model_name.trim() : '');
+  if (!model) return;
   const suffix = /(?:-tiered)?-(minimal|low|medium|high|xhigh)$|(-tiered)$/i.exec(model);
   if (!suffix || suffix.index === 0) return { model };
   return { model: model.slice(0, suffix.index), ...(suffix[1] && { effort: suffix[1].toLowerCase() }) };

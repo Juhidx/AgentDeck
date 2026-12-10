@@ -2,7 +2,8 @@ const assert = require('node:assert/strict');
 const { mkdir, readFile, readdir, stat, writeFile } = require('node:fs/promises');
 const { dirname, join, resolve } = require('node:path');
 const { test } = require('node:test');
-const { AnalyticsIndexStore, AnalyticsStateStore, AnalyticsWorkerClient, CodexAnalyticsCollector } = require('../dist/runtime/analytics');
+const { AnalyticsIndexStore, AnalyticsStateStore, AnalyticsWorkerClient, CodexAnalyticsCollector,
+  IncrementalLogAnalyticsCollector } = require('../dist/runtime/analytics');
 const { storeSessionEvent } = require('../dist/runtime/session-store');
 const { createTempHomes, runCli } = require('./helpers/fixture.cjs');
 
@@ -55,6 +56,9 @@ test('standalone analytics reports scoped usage, separate provider totals and a 
     sourceEvent: 'beforeSubmitPrompt', occurredAt: new Date(fixture.recent).toISOString(),
   }, env.AGENTDECK_HOME);
   assert.match(analytics(env, '--help'), /pricing \[status\|refresh\]/);
+  for (const command of ['summary', 'pricing', 'config']) {
+    assert.equal(runCli(cli, env, ['analytics', command, '']).status, 2);
+  }
   const summary = analytics(env, 'summary', '--provider', 'codex', '--period', '7d', '--tz', 'Asia/Tokyo', '--currency', 'EUR', '--json');
   assert.equal(summary.period, '7d');
   assert.equal(summary.timeZone, 'Asia/Tokyo');
@@ -91,6 +95,7 @@ test('standalone analytics reports scoped usage, separate provider totals and a 
   assert.equal(analytics(env, 'export', '--provider', 'claude', '--out', out, '--json').status, 'written');
   const exported = await readFile(out, 'utf8');
   assert.equal(JSON.parse(exported).providers[0].usage.totalTokens, 25);
+  assert.deepEqual(JSON.parse(analytics(env, 'export', '--provider', 'claude')), JSON.parse(exported));
   assert.doesNotMatch(exported, /private-request|private-message|private-claude-session|private-transcript-text|private-workspace-parent/u);
   assert.equal(analytics(env, 'export', '--format', 'svg', '--json').status, 'pending');
   const duplicate = runCli(cli, env, ['analytics', 'export', '--provider', 'claude', '--out', out]);
@@ -144,6 +149,20 @@ globalThis.fetch = async url => {
   assert.equal(downloaded.entryCount, 1);
   assert.deepEqual(analytics(env, 'pricing', '--json').liteLlm, downloaded);
   assert.match(await readFile(calls, 'utf8'), /^https:\/\/raw\.githubusercontent\.com\/BerriAI\/litellm\/[^\n]+\n$/u);
+  const quarantine = 'preferences.json.corrupt-1234';
+  await writeFile(join(directory, quarantine), '{');
+  for (const [scope, file] of [['quarantine', quarantine], ['preferences', 'preferences.json'], ['pricing', 'pricing-cache.json']]) {
+    const files = await readdir(directory);
+    assert.ok(files.includes(file));
+    const preview = analytics(env, 'clear', '--scope', scope, '--json');
+    assert.equal(preview.dryRun, true);
+    assert.equal(preview.targets[0].count, 1);
+    assert.deepEqual(await readdir(directory), files);
+    assert.deepEqual(analytics(env, 'clear', '--scope', scope, '--yes', '--json'), { dryRun: false, removed: 1 });
+    assert.deepEqual(await readdir(directory), files.filter(name => name !== file));
+  }
+  assert.equal(analytics(env, 'pricing', '--json').liteLlm, null);
+  assert.equal(await readFile(fixture.codexLog, 'utf8'), source);
 });
 
 test('a budgeted collector rebuild publishes its replacement only after all passes complete', async t => {
@@ -178,4 +197,19 @@ test('a budgeted collector rebuild publishes its replacement only after all pass
   const rebuilt = await collector.refresh({ ...refresh, rebuild: true });
   assert.ok(phases > 1);
   assert.deepEqual(rebuilt.buckets, baseline.buckets);
+
+  const saved = await readFile(path, 'utf8');
+  const stalled = JSON.parse(saved);
+  let stalledPasses = 0;
+  class StalledCollector extends IncrementalLogAnalyticsCollector {
+    constructor() { super('codex', store); }
+    async roots() { return [{ homeHash: stalled.homeHash, directory: env.CODEX_HOME }]; }
+    async scanRoot() {
+      assert.ok(++stalledPasses <= 2, 'a stalled rebuild attempted another pass');
+      return { checkpoint: structuredClone(stalled), budgetExhausted: true };
+    }
+    project() { assert.fail('a stalled rebuild reached projection'); }
+  }
+  await assert.rejects(new StalledCollector().refresh({ ...refresh, rebuild: true }), /analytics rebuild could not advance/u);
+  assert.equal(await readFile(path, 'utf8'), saved);
 });
