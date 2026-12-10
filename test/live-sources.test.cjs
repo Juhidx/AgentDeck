@@ -531,3 +531,84 @@ test('Active top-level Codex hook session reconciles against rollout task_comple
   assert.equal(codex.last.occurredAt, finishedAt);
   assert.ok(home);
 });
+
+test('Antigravity parallel invoke_subagent calls and SYSTEM_MESSAGE subagents attach to parent with roles and prompts', async t => {
+  const { home, env } = await tempHome(t);
+  const now = Date.now();
+  const time = offset => new Date(now + offset).toISOString();
+  const makeId = tag => `${tag.repeat(8)}-${tag.repeat(4)}-${tag.repeat(4)}-${tag.repeat(4)}-${tag.repeat(12)}`;
+  const parent = makeId('a');
+  const child1 = makeId('b');
+  const child2 = makeId('c');
+  const child3 = makeId('d');
+  const writeTranscript = async (id, records) => {
+    const dir = join(env.ANTIGRAVITY_HOME, 'brain', id, '.system_generated', 'logs');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'transcript.jsonl'), records.map(r => JSON.stringify(r)).join('\n') + '\n');
+  };
+  await Promise.all([
+    writeTranscript(parent, [
+      { type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: time(0), content: '<USER_REQUEST>\nreview #38\n</USER_REQUEST>' },
+      {
+        type: 'PLANNER_RESPONSE',
+        created_at: time(1000),
+        tool_calls: [
+          { name: 'invoke_subagent', args: { Role: '"PR 38 Codex Reviewer"', TypeName: '"research"', Prompt: '"Audit Codex"' } },
+          { name: 'invoke_subagent', args: { TypeName: '"research"', Prompt: '"Audit Copilot"' } },
+        ],
+      },
+      { type: 'GENERIC', created_at: time(1100), content: `Created the following subagent:\n{"conversationId":"${child1}"}` },
+      { type: 'GENERIC', created_at: time(1200), content: `Created the following subagent:\n{"conversationId":"${child2}"}` },
+    ]),
+    writeTranscript(child1, [
+      {
+        step_index: 0, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', created_at: time(1150),
+        content: `<SYSTEM_MESSAGE>\n[Message] timestamp=${time(1150)} sender=${parent} priority=MESSAGE_PRIORITY_HIGH content=Audit Codex collectors\n</SYSTEM_MESSAGE>`,
+      },
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: time(2000), tool_calls: [{ name: 'read_file' }] },
+    ]),
+    writeTranscript(child2, [
+      {
+        step_index: 0, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', created_at: time(1250),
+        content: `<SYSTEM_MESSAGE>\n[Message] timestamp=${time(1250)} sender=${parent} priority=MESSAGE_PRIORITY_HIGH content=Audit Copilot history\n</SYSTEM_MESSAGE>`,
+      },
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: time(2100), tool_calls: [] },
+    ]),
+    writeTranscript(child3, [
+      {
+        step_index: 0, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', created_at: time(1350),
+        content: `<SYSTEM_MESSAGE>\n[Message] timestamp=${time(1350)} sender=${parent} priority=MESSAGE_PRIORITY_HIGH content=Fallback sender link task\n</SYSTEM_MESSAGE>`,
+      },
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: time(2200), tool_calls: [{ name: 'read_file' }] },
+    ]),
+  ]);
+
+  const common = { provider: 'antigravity', sourceEvent: 'PreInvocation', kind: 'agent.active', projectLabel: 'AgentDeck' };
+  await storeEvent({ ...common, sessionId: parent, occurredAt: time(500) }, home);
+  await storeEvent({ ...common, sessionId: child1, occurredAt: time(1500) }, home);
+  await storeEvent({ ...common, sessionId: child2, occurredAt: time(1600) }, home);
+  await storeEvent({ ...common, sessionId: child3, occurredAt: time(1700) }, home);
+
+  const rows = runCli(env, 'sessions');
+  const tree = liveWorkerTree(rows);
+  assert.equal(tree.length, 1, 'All three subagents should nest under the single parent root');
+  assert.equal(tree[0].key, `antigravity:${parent}`);
+  assert.deepEqual(
+    tree[0].children.map(node => node.key).sort(),
+    [`antigravity:${child1}`, `antigravity:${child2}`, `antigravity:${child3}`].sort(),
+  );
+  for (const id of [child1, child2, child3]) {
+    const row = rows.find(r => r.sessionId === id);
+    assert.equal(row.parentSessionId, parent);
+    assert.equal(row.isSubagent, true);
+    assert.equal(row.origin, 'subagent');
+  }
+  assert.doesNotMatch(JSON.stringify(rows), /PR 38 Codex Reviewer|Fallback sender link task|review #38/);
+
+  const { SessionTitleReader } = require('../dist/runtime/session-titles');
+  const titles = await new SessionTitleReader(true, () => [env.ANTIGRAVITY_HOME]).read(rows);
+  assert.equal(titles.get(`antigravity:${parent}`), 'review #38');
+  assert.equal(titles.get(`antigravity:${child1}`), 'PR 38 Codex Reviewer');
+  assert.equal(titles.get(`antigravity:${child2}`), 'Audit Copilot');
+  assert.equal(titles.get(`antigravity:${child3}`), 'Fallback sender link task');
+});
