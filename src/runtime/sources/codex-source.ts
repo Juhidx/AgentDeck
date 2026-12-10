@@ -10,6 +10,7 @@ import { contextModelDetails } from '../private-text';
 import { workspaceLabel } from '../project-label';
 import { FileReadCache } from '../read-cache';
 import { activityRetentionMs } from '../stored-event';
+import { codexSubagentParent } from './codex-rollout-metadata';
 import { promptContent, readTranscriptPrompt } from './transcript-prompt';
 
 const maxRollouts = 16;
@@ -94,7 +95,7 @@ export async function listCodexRollouts(sessionsDirectory: string, fileLimit = m
       for (const day of await datedFolders(monthPath, /^\d{2}$/)) {
         const dayPath = join(monthPath, day);
         for (const entry of await localDirectory(dayPath)) {
-          if (entry.isFile() && /^rollout-.+\.jsonl$/.test(entry.name)) {
+          if (entry.isFile() && rolloutFileName(entry.name)) {
             paths.push(join(dayPath, entry.name));
             if (paths.length >= fileLimit) return paths;
           }
@@ -103,6 +104,20 @@ export async function listCodexRollouts(sessionsDirectory: string, fileLimit = m
     }
   }
   return paths;
+}
+
+export async function listArchivedCodexRollouts(directory: string, fileLimit: number): Promise<string[]> {
+  const paths: string[] = [];
+  for (const entry of await localDirectory(directory)) {
+    if (!entry.isFile() || !rolloutFileName(entry.name)) continue;
+    paths.push(join(directory, entry.name));
+    if (paths.length >= fileLimit) return paths;
+  }
+  return paths.concat(await listCodexRollouts(directory, fileLimit - paths.length));
+}
+
+function rolloutFileName(name: string): boolean {
+  return /^rollout-.+\.jsonl$/.test(name);
 }
 
 async function datedFolders(path: string, pattern: RegExp): Promise<string[]> {
@@ -173,10 +188,8 @@ async function readLiveRollout(path: string, expectedParentId?: string): Promise
     if (header?.type !== 'session_meta' || (header.ordinal !== undefined && header.ordinal !== 0)) return;
     const meta = object(header.payload);
     const subagent = object(meta?.source)?.subagent;
-    const spawn = object(object(subagent)?.thread_spawn);
     const sessionId = eventIdentifier(meta?.id);
-    const parentSessionId = eventIdentifier(spawn?.parent_thread_id) ??
-      (meta?.thread_source === 'subagent' ? eventIdentifier(meta.parent_thread_id) : undefined);
+    const parentSessionId = codexSubagentParent(meta);
     const startedAt = isoTimestamp(meta?.timestamp) ?? isoTimestamp(header.timestamp);
     if (!sessionId || !startedAt) return;
     if (expectedParentId) {

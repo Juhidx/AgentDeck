@@ -19,6 +19,7 @@ function printHelp(): void {
     'Usage: agentdeck quotas [codex|claude|copilot|antigravity] [--refresh]',
     '       agentdeck quotas <codex|claude|antigravity> <--account <id>|--all-accounts> [--refresh]',
     '       agentdeck events | sessions | alerts | --version',
+    '       agentdeck analytics --help',
     '       agentdeck mcp <codex|claude|agy|copilot|kimi>',
     '       agentdeck mcp <plan|apply> <codex|claude|agy|copilot|kimi> [--replace-legacy]',
     '       agentdeck mcp remove <driver> | agentdeck mcp rollback <driver> <backup-id>',

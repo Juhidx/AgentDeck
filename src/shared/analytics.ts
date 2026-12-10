@@ -1,4 +1,5 @@
-import type { Provider } from './providers';
+import type { AntigravityQuotaPool, Provider } from './providers';
+import type { CopilotQuotaSnapshot } from './quotas';
 
 export type IndexedAnalyticsProvider = Extract<Provider, 'claude' | 'codex' | 'antigravity'>;
 export type AnalyticsViewTab = 'today' | '30d' | 'allTime' | 'sessions' | 'projects' |
@@ -12,12 +13,26 @@ export interface UtcBucketAggregate {
   cacheReadTokens: number;
   cacheWrite5mTokens?: number;        // Claude 5-minute TTL cache writes
   cacheWrite1hTokens?: number;        // Claude 1-hour TTL cache writes
+  cacheWriteUnknownTokens?: number;  // Claude cache writes without a reported TTL
   reasoningTokens?: number;           // Codex reasoning subset of outputTokens
+  toolCalls?: number;
+  patchCalls?: number;
+  postPatchToolCalls?: number;
+  compactions?: number;
   pricedTokens: number;
   totalTokens: number;
   costUsd: number;                    // USD storage invariant; display currencies multiply at render time
-  byModel: Record<string, { tokens: number; costUsd: number; turns: number; effort?: string }>;
-  byProjectHandle?: Record<string, { label: string; tokens: number; costUsd: number; turns: number }>; // HMAC handle -> basename label only
+  byModel: Record<string, { tokens: number; costUsd: number; turns: number; effort?: string;
+    pricingTokens?: { freshInput: number; cacheRead: number; output: number; cacheWrite5m?: number; cacheWrite1h?: number } }>;
+  byProjectHandle?: Record<string, ProjectUsageAggregate>; // HMAC handle -> basename label only
+}
+
+export interface ProjectUsageAggregate {
+  label: string;
+  tokens: number;
+  costUsd: number;
+  turns: number;
+  pricedTokens?: number;
 }
 
 export interface AnalyticsUtcHourIndexV1 {
@@ -31,10 +46,143 @@ export interface AnalyticsUtcHourIndexV1 {
     size: number;
     mtimeMs: number;
     byteOffset: number;
+    discardingLine?: true;
+    archived?: true;
+    content?: CodexRolloutFingerprint;
+    codex?: CodexAnalyticsResume;
+    claudeUsage?: readonly ClaudeIndexedUsage[];
+    claudeProjects?: Record<string, ClaudeProjectAttribution>;
+    claudeAttribution?: true;
+    claudeInputs?: readonly ClaudeIndexedInput[];
+    antigravity?: { session: string; steps: readonly AntigravityIndexedStep[] };
+    inheritedUsage?: Record<string, UtcBucketAggregate>;
+    codexProofs?: CodexLineageProofs;
     zstdHeaderHex?: string;           // <= 18 bytes validated RFC 8878 header (Codex .zst)
     bucketGranularity: 'utc-hour' | 'utc-day'; // Spills to utc-day if >720 distinct hours
     buckets: Record<string, UtcBucketAggregate>; // 'YYYY-MM-DDTHH' or 'YYYY-MM-DD'
   }>;
+}
+
+export interface AntigravityIndexedStep {
+  step: number;
+  observedAt: string;
+  model?: string;
+  effort?: string;
+  tokens: readonly [freshInput: number, cacheRead: number, output: number];
+}
+
+export interface ClaudeIndexedUsage {
+  message: string;
+  request?: string;
+  session?: string;
+  observedAt: string;
+  model?: string;
+  project?: string;
+  branch?: ClaudeBranchIdentity;
+  workflow?: { run: string; agent: string };
+  outputContent?: ClaudeOutputContent;
+  tokens: readonly [freshInput: number, cacheRead: number, output: number, cacheWrite5m: number,
+    cacheWrite1h: number, cacheWriteUnknown: number];
+}
+
+export type ClaudeOutputContent = readonly [assistantText: number, thinking: number, toolCalls: number, skills: number];
+
+export interface ClaudeIndexedInput {
+  event: string;
+  observedAt: string;
+  tokens: readonly [prompts: number, toolResults: number];
+}
+
+export interface ClaudeContentBucket {
+  prompts: number;
+  toolResults: number;
+  assistantText: number;
+  thinking: number;
+  toolCalls: number;
+  skills: number;
+  billedInput: number;
+  billedOutput: number;
+}
+
+export interface ClaudeContentAttribution {
+  buckets: Readonly<Record<string, ClaudeContentBucket>>;
+  calibrated: boolean;
+  totalTokens: number;
+  categories: Omit<ClaudeContentBucket, 'billedInput' | 'billedOutput'> & { frameworkOverhead: number };
+}
+
+export interface ClaudeProjectAttribution {
+  folderLabel: string;
+  repository?: { handle: string; label: string };
+}
+
+export interface ClaudeBranchIdentity {
+  handle: string;
+  label: string;
+}
+
+export interface ClaudeAttributedUsage {
+  handle: string;
+  firstActiveAt: string;
+  lastActiveAt: string;
+  turns: number;
+  tokens: number;
+  pricedTokens: number;
+  costUsd: number;
+}
+
+export interface ClaudeBranchUsage extends ClaudeAttributedUsage {
+  label: string;
+  projectLabel: string;
+}
+
+export interface ClaudeWorkflowUsage extends ClaudeAttributedUsage {
+  agents: readonly ClaudeAttributedUsage[];
+}
+
+export interface CodexRolloutFingerprint {
+  offset: number;
+  chain?: string;
+  digest?: string;
+}
+
+export interface CodexAnalyticsResume {
+  context?: { model?: string; effort?: string; turnId?: string };
+  recentReplayKeys?: readonly string[];
+  countedTurn?: string;
+  lineage?: CodexRolloutLineage;
+  structure?: CodexStructureResume;
+  pricingInputs?: true;
+}
+
+export type AnalyticsSessionRole = 'root' | 'subagent' | 'approval-reviewer' | 'unknown';
+
+export interface CodexStructureResume {
+  patchSeen?: true;
+  recentCallKeys?: readonly string[];
+  lastActiveAt?: string;
+}
+
+export interface CodexHistoryProof {
+  count: number;
+  digest: string;
+}
+
+export interface CodexRolloutLineage {
+  inspected?: true;
+  session?: string;
+  startedAt?: string;
+  role?: AnalyticsSessionRole;
+  parent?: string;
+  history?: CodexHistoryProof;
+  fork?: { parent: string; inherited?: CodexHistoryProof; closed?: true };
+}
+
+export interface CodexLineageProofs {
+  byteOffset: number;
+  discardingLine?: true;
+  history?: CodexHistoryProof;
+  found: Record<string, string>;
 }
 
 export interface AnalyticsPreferences {
@@ -107,13 +255,84 @@ export interface ProviderAnalyticsSnapshot {
   capabilities: AnalyticsCapabilities;
   updatedAt?: string;
   // Degraded providers can supply activity counts without creating token or cost buckets.
-  activity?: { sessions: number; turns: number };
+  activity?: { sessions: number; turns?: number };
+  quotaHistory?: { kind: 'copilot-premium'; series: readonly (readonly CopilotPremiumObservation[])[] };
   buckets?: Readonly<Record<string, UtcBucketAggregate>>;
+  apiEquivalentCost?: ApiEquivalentCost;
+  sessionRows?: readonly SessionAnalyticsRow[];
+  branchRows?: readonly ClaudeBranchUsage[];
+  workflowRows?: readonly ClaudeWorkflowUsage[];
+  contentAttribution?: ClaudeContentAttribution;
+  antigravityPoolUsage?: Readonly<Record<AntigravityQuotaPool, Readonly<Record<string, UtcBucketAggregate>>>>;
+}
+
+export interface ApiEquivalentCost {
+  usd: number;
+  pricedTokens: number;
+  totalTokens: number;
+  pricingCoverage: number;
+}
+
+export interface WeeklyEquivalentPeriod {
+  startsAt: string;
+  endsAt: string;
+  alignment: 'quota-reset' | 'monday-utc';
+  pool?: AntigravityQuotaPool;
+  usedCost: ApiEquivalentCost;
+  boundaryApproximate: boolean;
+  allowance:
+    | { status: 'usage-only' | 'overage-excluded' }
+    | { status: 'estimated'; totalUsd: number; unusedUsd: number; evidenceCount: number };
+}
+
+export type WeeklyEquivalentValue =
+  | { provider: Provider; status: 'unavailable'; reason: 'unsupported-provider' | 'unverified-account' }
+  | { provider: IndexedAnalyticsProvider; status: 'available'; scope: 'home' | 'verified-account';
+    periods: readonly WeeklyEquivalentPeriod[] };
+
+export type CopilotPremiumObservation = Extract<CopilotQuotaSnapshot, { status: 'available' }>['premium'] & {
+  observedAt: string;
+  usedPercent: number;
+  resetsAt: string | null;
+};
+
+export interface SessionAnalyticsRow {
+  sessionKey: string;
+  role: AnalyticsSessionRole;
+  parentSessionKey?: string;
+  startedAt: string;
+  lastActiveAt: string;
+  usage: UtcBucketAggregate;
 }
 
 export interface CompareAnalyticsSnapshot {
   providers: readonly ProviderAnalyticsSnapshot[];
 }
+
+export interface AnalyticsCalendarDay {
+  day: string;
+  usage: UtcBucketAggregate;
+  approximate: boolean;
+  hourlyAvailable: boolean;
+}
+
+export interface AnalyticsDayDetail extends AnalyticsCalendarDay {
+  hours?: readonly { hour: number; usage: UtcBucketAggregate }[];
+}
+
+export interface AnalyticsCalendarMonth {
+  month: string;
+  usage: UtcBucketAggregate;
+  approximate: boolean;
+}
+
+export type AnalyticsTimelinePeriod = 'today' | '7d' | '30d' | 'all';
+
+export type AnalyticsTimelineProjection = { timeZone: string; asOfDay: string } & (
+  | { period: 'today'; day: AnalyticsDayDetail }
+  | { period: '7d' | '30d'; days: readonly AnalyticsCalendarDay[] }
+  | { period: 'all'; months: readonly AnalyticsCalendarMonth[] }
+);
 
 export interface LocalDataInventoryEntry {
   category: 'index' | 'preferences' | 'pricing' | 'salt' | 'quarantine';

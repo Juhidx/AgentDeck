@@ -6,6 +6,7 @@ import { agentDeckHome } from '../paths';
 import { defaultQuotaAccount, quotaSnapshotPath } from '../quota-scope';
 import { QuotaCollector, QuotaCollectionOptions } from './base';
 import { CopilotAuth } from './copilot-auth';
+import { CopilotPremiumHistory } from './copilot-history';
 import { QuotaCollection, SharedQuotaCache } from './shared-cache';
 
 const entitlementUrl = 'https://api.github.com/copilot_internal/user';
@@ -20,6 +21,7 @@ interface CopilotCollectorOptions extends QuotaCollectionOptions {
   auth?: CopilotAuth;
   request?: typeof fetch;
   enabled?: () => boolean;
+  history?: Pick<CopilotPremiumHistory, 'record'>;
 }
 
 export class CopilotQuotaCollector extends QuotaCollector<'copilot'> {
@@ -30,15 +32,17 @@ export class CopilotQuotaCollector extends QuotaCollector<'copilot'> {
   private readonly clock: () => number;
   private readonly enabled: () => boolean;
   private readonly home: string;
+  private readonly history: Pick<CopilotPremiumHistory, 'record'>;
 
   constructor({ auth = new CopilotAuth(), request, clock = Date.now, enabled = () => true,
-    home = agentDeckHome() }: CopilotCollectorOptions = {}) {
+    home = agentDeckHome(), history = new CopilotPremiumHistory(home, clock) }: CopilotCollectorOptions = {}) {
     super({ home, clock });
     this.auth = auth;
     this.request = request;
     this.clock = clock;
     this.enabled = enabled;
     this.home = home;
+    this.history = history;
     this.cache = new SharedQuotaCache(quotaSnapshotPath(home, 'copilot', 'github.com', defaultQuotaAccount), parseCopilotSnapshot, {
       busySnapshot: unavailable, waitMs: providerRequestTimeoutMs + 500, clock,
     });
@@ -55,6 +59,8 @@ export class CopilotQuotaCollector extends QuotaCollector<'copilot'> {
     const snapshot = await this.cache.load(force ? manualTtlMs : regularTtlMs, async () => {
       if (!this.enabled()) return;
       const reading = await this.read(token);
+      if (!this.enabled()) return;
+      await this.history.record(scope, reading.snapshot).catch(() => undefined);
       if (this.enabled()) return reading;
     }, scope);
     return this.enabled() ? snapshot : disabled;

@@ -6,8 +6,11 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout } = require('node:timers/promises');
 const { promisify } = require('node:util');
+const { CopilotAnalyticsCollector, UsageAnalyticsCoordinator, UsageAnalyticsRegistry } = require('../dist/runtime/analytics');
+const { storeEvent } = require('../dist/runtime/event-store');
 const { CopilotAuth, readLocalCopilotToken } = require('../dist/runtime/quotas/copilot-auth');
 const { CopilotQuotaCollector, normalizeCopilotQuota } = require('../dist/runtime/quotas/copilot');
+const { CopilotPremiumHistory } = require('../dist/runtime/quotas/copilot-history');
 const { QuotaCollectorRegistry } = require('../dist/runtime/quotas/registry');
 
 const now = Date.UTC(2026, 11, 1, 8);
@@ -130,6 +133,91 @@ test('disabled and signed-out collection sends no request', async t => {
   assert.equal(requests, 0);
 });
 
+test('Copilot analytics reads separate local Premium trends and observed sessions without authentication', async t => {
+  const home = await temporaryQuotaHome(t);
+  let time = now;
+  let credential = 'fixture-first';
+  let requests = 0;
+  const replies = [
+    { quota_reset_date: '2027-01-01', quota_snapshots: {
+      premium_interactions: { entitlement: 100, percent_remaining: 80 },
+    } },
+    response,
+    { ...response, token_based_billing: true },
+  ];
+  const collector = new CopilotQuotaCollector({
+    home, clock: () => time, auth: new CopilotAuth([async () => credential]),
+    request: async () => { requests++; return Response.json({ ...replies.shift(), login: 'private-login' }); },
+  });
+  const history = new CopilotPremiumHistory(home, () => time);
+  const coordinator = new UsageAnalyticsCoordinator(new UsageAnalyticsRegistry([new CopilotAnalyticsCollector(home, history)]));
+  t.after(() => coordinator.dispose());
+  assert.deepEqual((await coordinator.refresh('copilot')).quotaHistory.series, []);
+  await collector.collect();
+  await collector.collect();
+  time += 600;
+  await collector.collect(true);
+  time += 600;
+  credential = 'fixture-second';
+  await collector.collect();
+  credential = undefined;
+  assert.equal((await collector.collect()).status, 'auth-required');
+  const occurredAt = new Date().toISOString();
+  for (const [provider, sessionId, kind] of [
+    ['copilot', 'private-job', 'agent.needsInput'],
+    ['copilot', 'private-job', 'agent.finished'],
+    ['copilot', 'private-other-job', 'agent.finished'],
+    ['codex', 'unrelated', 'agent.finished'],
+  ]) await storeEvent({ provider, sessionId, kind, occurredAt, sourceEvent: 'RelayNotify' }, home);
+
+  const snapshot = await coordinator.refresh('copilot');
+  assert.equal(requests, 3);
+  assert.equal(snapshot.capabilities.quotaHistory, true);
+  assert.equal(snapshot.capabilities.tokens, false);
+  assert.equal(snapshot.capabilities.costs, false);
+  assert.equal(snapshot.buckets, undefined);
+  assert.equal(snapshot.apiEquivalentCost, undefined);
+  assert.deepEqual(snapshot.activity, { sessions: 2 });
+  assert.deepEqual(snapshot.quotaHistory, { kind: 'copilot-premium', series: [
+    [{ observedAt: new Date(now + 1200).toISOString(), used: 90, limit: 300, unit: 'credits', usedPercent: 30,
+      resetsAt: '2027-01-01T00:00:00.000Z' }],
+    [{ observedAt: new Date(now).toISOString(), used: null, limit: 100, unit: 'requests', usedPercent: 20,
+      resetsAt: null, resetDate: '2027-01-01' },
+    { observedAt: new Date(now + 600).toISOString(), used: 90, limit: 300, unit: 'requests', usedPercent: 30,
+      resetsAt: '2027-01-01T00:00:00.000Z' }],
+  ] });
+  const storedPath = join(home, 'quotas', 'history', 'copilot-premium.json');
+  assert.doesNotMatch(await readFile(storedPath, 'utf8'), /fixture-first|fixture-second|private-login/);
+  assert.doesNotMatch(JSON.stringify(snapshot), /private-job|private-other-job|[a-f0-9]{64}/);
+});
+
+test('Copilot Premium history keeps bounded daily evidence and recovers after malformed storage', async t => {
+  const home = await temporaryQuotaHome(t);
+  const history = new CopilotPremiumHistory(home, () => now);
+  const directory = join(home, 'quotas', 'history');
+  const path = join(directory, 'copilot-premium.json');
+  const scope = 'a'.repeat(64);
+  const day = 86_400_000;
+  const observation = time => ({
+    observedAt: new Date(time).toISOString(), used: 90, limit: 300, unit: 'requests', usedPercent: 30, resetsAt: null,
+  });
+  await mkdir(directory, { recursive: true });
+  const dense = Array.from({ length: 270 }, (_, index) => observation(now - index * 1000));
+  await writeFile(path, JSON.stringify({ schemaVersion: 1, series: {
+    [scope]: [observation(now - 181 * day), observation(now - 100 * day), observation(now - 100 * day + 1000), ...dense],
+  } }));
+  const [retained] = await history.read();
+  assert.equal(retained.length, 258);
+  assert.deepEqual(retained[0], observation(now - 100 * day + 1000));
+  assert.deepEqual(retained.slice(-2), [observation(now - 1000), observation(now)]);
+  await writeFile(path, 'malformed history');
+  assert.deepEqual(await history.read(), []);
+  assert.equal(await readFile(path, 'utf8'), 'malformed history');
+  await history.record(scope, normalizeCopilotQuota(response, now));
+  assert.equal((await history.read())[0].length, 1);
+  assert.equal((await readdir(directory)).filter(name => name.includes('.corrupt-')).length, 1);
+});
+
 test('Copilot maps request failures and shares the rate-limit cooldown across instances', async t => {
   let time = now;
   const replies = [
@@ -174,11 +262,14 @@ test('Copilot bounds stored credential slots and replaces a corrupt cache', asyn
     assert.equal((await collector.collect()).status, 'available');
   }
   const directory = join(home, 'quotas');
-  const [name] = await readdir(directory);
+  const name = (await readdir(directory)).find(entry => /^copilot-[a-f0-9]{64}\.json$/.test(entry));
   const file = join(directory, name);
   const stored = await readFile(file, 'utf8');
   assert.doesNotMatch(stored, /fixture-|private-account/);
   assert.equal(Object.keys(JSON.parse(stored).entries).length, 8);
+  const series = await new CopilotPremiumHistory(home, () => time).read();
+  assert.equal(series.length, 8);
+  assert.equal(series.at(-1)[0].observedAt, new Date(now + 3).toISOString());
 
   await writeFile(file, 'corrupt cache');
   assert.equal((await collector.collect()).status, 'available');
