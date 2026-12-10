@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { appendFile, mkdir, readFile, readdir, rmdir, unlink, writeFile } = require('node:fs/promises');
+const { appendFile, mkdir, readFile, readdir, rmdir, symlink, unlink, writeFile } = require('node:fs/promises');
 const { dirname, join } = require('node:path');
 const { test } = require('node:test');
 const { AnalyticsIndexStore, AnalyticsStateStore, AnalyticsWorkerClient, ClaudeAnalyticsCollector,
@@ -11,14 +11,19 @@ const { tempDirectory } = require('./helpers/fixture.cjs');
 const now = Date.parse('2026-12-09T08:18:00Z');
 const bucketKey = '2026-12-09T08';
 
-test('Windows Claude folder handles survive the removal of a mixed-case project directory',
+test('Windows Claude folder handles survive the removal of a mixed-case project under an aliased parent',
   { skip: process.platform !== 'win32' }, async t => {
     const root = await tempDirectory(t, 'AgentDeck Claude folder handle ');
-    const project = join(root, 'MixedCaseProject');
+    const parent = join(root, 'RealParent');
+    const alias = join(root, 'AliasedParent');
+    await mkdir(parent);
+    await symlink(parent, alias, 'junction');
+    const project = join(parent, 'MixedCaseProject');
     await mkdir(project);
-    const existing = new ClaudeProjectResolver('fixture').resolve(project);
+    const aliasPath = join(alias, 'MixedCaseProject');
+    const existing = new ClaudeProjectResolver('fixture').resolve(aliasPath);
     await rmdir(project);
-    const removed = new ClaudeProjectResolver('fixture').resolve(project);
+    const removed = new ClaudeProjectResolver('fixture').resolve(aliasPath);
     assert.equal(removed.handle, existing.handle);
     assert.equal(removed.attribution.folderLabel, 'MixedCaseProject');
   });

@@ -26,7 +26,7 @@ export class ClaudeProjectResolver {
     // Foreign and UNC paths can identify a folder without probing the local filesystem.
     const local = windows === (process.platform === 'win32') && !/^[/\\]{2}/.test(value);
     const canonical = local ? canonicalDirectory(path) : undefined;
-    const folder = canonical ?? path;
+    const folder = canonical ?? (local && windows ? resolveMissingWindowsFolder(path) : path);
     const root = canonical && repositoryRoot(canonical);
     const repositoryLabel = root ? workspaceLabel(root) : undefined;
     const project = {
@@ -54,6 +54,21 @@ function canonicalDirectory(path: string): string | undefined {
   } catch {
     return;
   }
+}
+
+function resolveMissingWindowsFolder(path: string): string {
+  // An existing parent can still resolve a Windows short name or junction after the project is deleted.
+  let directory = path;
+  const missing: string[] = [];
+  for (let depth = 0; depth < maxDirectories; depth++) {
+    const parent = win32.dirname(directory);
+    if (parent === directory) break;
+    missing.unshift(win32.basename(directory));
+    const canonical = canonicalDirectory(parent);
+    if (canonical) return win32.join(canonical, ...missing);
+    directory = parent;
+  }
+  return path;
 }
 
 function repositoryRoot(folder: string): string | undefined {
