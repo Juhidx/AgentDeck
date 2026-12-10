@@ -75,7 +75,9 @@ export class StatusBarController implements vscode.Disposable {
     const { percentMode, format } = this.settings;
     const labels: string[] = [];
     const tooltip = new vscode.MarkdownString();
-    tooltip.isTrusted = { enabledCommands: ['agentDeck.open', 'agentDeck.refresh', 'agentDeck.togglePercentMode', 'agentDeck.snoozeAlerts'] };
+    const enabledCommands = ['agentDeck.open', 'agentDeck.refresh', 'agentDeck.togglePercentMode', 'agentDeck.snoozeAlerts'];
+    if (this.settings.analyticsEnabled) enabledCommands.push('agentDeck.openAnalytics');
+    tooltip.isTrusted = { enabledCommands };
     const { profiles, accounts } = this.result;
     const providers = normalizeProviderOrder(this.settings.providerOrder)
       .map(id => PROVIDER_CATALOG[id])
@@ -122,6 +124,7 @@ export class StatusBarController implements vscode.Disposable {
       '[Snooze 30 min](command:agentDeck.snoozeAlerts?%5B30%5D) · ' +
       '[Snooze until resumed](command:agentDeck.snoozeAlerts?%5B%22indefinite%22%5D) · ' +
       '[Open AgentDeck](command:agentDeck.open) · [Refresh quotas](command:agentDeck.refresh)');
+    if (this.settings.analyticsEnabled) tooltip.appendMarkdown(' · [Usage Analytics](command:agentDeck.openAnalytics)');
     this.item.tooltip = tooltip;
   }
 

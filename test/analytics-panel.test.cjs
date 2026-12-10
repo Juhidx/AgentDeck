@@ -40,6 +40,7 @@ test('Analytics editor mounts lazily, hydrates cached usage, and cancels work on
   const capabilities = { tokens: true, costs: true, sessions: true, projects: false, content: false,
     branches: false, quotaHistory: false };
   const snapshot = { provider: 'claude', capabilities };
+  const accounts = [{ accountId: 'acct_work', label: 'Work' }, { accountId: 'acct_personal', label: 'Personal' }];
   const reader = {
     snapshot: provider => provider === 'claude' ? snapshot : undefined,
     hydrate: async () => undefined,
@@ -57,24 +58,34 @@ test('Analytics editor mounts lazily, hydrates cached usage, and cancels work on
   });
   const analytics = new AnalyticsPanel('extension', () => enabled, () => { readers++; return reader; }, {
     preferences: async () => defaultAnalyticsPreferences(),
-  });
+  }, async provider => provider === 'claude' ? accounts : []);
   t.after(() => analytics.dispose());
   analytics.open();
   assert.equal(creations.length, 0);
   assert.equal(readers, 0);
   enabled = true;
-  analytics.open({ provider: 'claude' });
+  analytics.open({ provider: 'claude', accountId: 'acct_work' });
   assert.deepEqual(creations, [[analyticsViewType, 'AgentDeck: Usage Analytics', -1, { retainContextWhenHidden: false }]]);
   assert.deepEqual(opened.panel.webview.options, { enableScripts: true, localResourceRoots: ['extension/media/analytics'] });
-  assert.match(opened.panel.webview.html, /default-src 'none'; script-src https:\/\/fixture\.invalid;/);
+  assert.match(opened.panel.webview.html, /default-src 'none'; script-src https:\/\/fixture\.invalid; style-src https:\/\/fixture\.invalid;/);
   assert.equal(pending.length, 0);
 
   opened.receive({ type: 'analytics:ready', force: true });
   assert.equal(opened.posted.length, 0);
   opened.receive({ type: 'analytics:ready' });
   assert.deepEqual(opened.posted[0].snapshots, { claude: snapshot });
+  assert.equal(opened.posted[0].activeAccountId, 'all');
   await setImmediate();
+  assert.deepEqual(opened.posted.find(message => message.type === 'analytics:accounts'),
+    { type: 'analytics:accounts', provider: 'claude', accounts, activeAccountId: 'acct_work' });
   assert.deepEqual(pending.map(pass => pass.provider), ['claude']);
+  const beforeSelection = opened.posted.length;
+  opened.receive({ type: 'analytics:selectAccount', provider: 'claude', accountId: 'acct_unknown' });
+  opened.receive({ type: 'analytics:selectAccount', provider: 'codex', accountId: 'acct_work' });
+  assert.equal(opened.posted.length, beforeSelection);
+  opened.receive({ type: 'analytics:selectAccount', provider: 'claude', accountId: 'acct_personal' });
+  assert.deepEqual(opened.posted.at(-1), { type: 'analytics:navigate', provider: 'claude', accountId: 'acct_personal' });
+  assert.equal(pending.length, 1);
 
   analytics.open({ provider: 'claude' });
   assert.equal(opened.panel.reveals, 1);

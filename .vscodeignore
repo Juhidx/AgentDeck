@@ -14,6 +14,7 @@
 !media/*.css
 !media/modules/dashboard.js
 !media/analytics/analytics.js
+!media/analytics/analytics.css
 !media/*.svg
 !media/agentdeck-icon.png
 !dist/runtime/analytics/worker.js

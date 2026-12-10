@@ -1,0 +1,58 @@
+body {
+  color: var(--vscode-editor-foreground);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+}
+
+#providers,
+#accounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-block-end: 0.5rem;
+}
+
+#accounts[hidden] {
+  display: none;
+}
+
+#providers button,
+#accounts button {
+  min-inline-size: 0;
+  padding: 0.3rem 0.65rem;
+  border: 1px solid var(--vscode-contrastBorder, transparent);
+  border-radius: 0.3rem;
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+
+#providers button:hover,
+#accounts button:hover {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+
+#providers button[aria-selected="true"],
+#accounts button[aria-pressed="true"] {
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+}
+
+#providers button:focus-visible,
+#accounts button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
+}
+
+#account-scope {
+  color: var(--vscode-descriptionForeground);
+}
+
+@media (forced-colors: active) {
+  #providers button[aria-selected="true"],
+  #accounts button[aria-pressed="true"] {
+    border-color: Highlight;
+    text-decoration: underline;
+  }
+}

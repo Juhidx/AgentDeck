@@ -1,12 +1,15 @@
 import * as vscode from 'vscode';
+import { AccountIndexStore } from '../runtime/accounts/index-store';
 import { UsageAnalyticsCoordinator } from '../runtime/analytics/coordinator';
 import { createUsageAnalyticsRegistry } from '../runtime/analytics/registry';
 import { AnalyticsStateStore } from '../runtime/analytics/state';
+import { agentDeckHome } from '../runtime/paths';
+import { multiAccountProviders, type AccountSummary, type MultiAccountProvider } from '../shared/accounts';
 import type { AnalyticsCapabilities, ProviderAnalyticsSnapshot } from '../shared/analytics';
 import { defaultAnalyticsPreferences } from '../shared/analytics-preferences';
 import { DEFAULT_PROVIDER_ORDER, type Provider } from '../shared/providers';
 import { parseAnalyticsOpenTarget, parseAnalyticsWebviewMessage,
-  type AnalyticsExtensionToWebview } from '../shared/rpc';
+  type AnalyticsExtensionToWebview, type AnalyticsOpenTarget } from '../shared/rpc';
 
 export const analyticsViewType = 'agentDeck.usageAnalytics';
 const title = 'AgentDeck: Usage Analytics';
@@ -21,6 +24,10 @@ interface PanelSession {
   panel: vscode.WebviewPanel;
   reader: AnalyticsReader;
   provider: Provider;
+  accountId: string;
+  preferredAccountId: string;
+  accounts: Record<MultiAccountProvider, AccountSummary[]>;
+  accountRead?: symbol;
   preferences: ReturnType<typeof defaultAnalyticsPreferences>;
   disposables: vscode.Disposable[];
   visible: boolean;
@@ -35,20 +42,22 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
 
   constructor(private readonly extensionUri: vscode.Uri, private readonly enabled: () => boolean,
     private readonly createReader: () => AnalyticsReader = () => new UsageAnalyticsCoordinator(createUsageAnalyticsRegistry()),
-    private readonly state: Pick<AnalyticsStateStore, 'preferences'> = new AnalyticsStateStore()) {}
+    private readonly state: Pick<AnalyticsStateStore, 'preferences'> = new AnalyticsStateStore(),
+    private readonly readAccounts: (provider: MultiAccountProvider) => Promise<AccountSummary[]> =
+      async provider => (await new AccountIndexStore(agentDeckHome(), provider).list()).accounts) {}
 
   open(input?: unknown): void {
     if (!this.enabled()) return;
     const target = parseAnalyticsOpenTarget(input ?? {});
     if (!target) return;
     if (this.session) {
-      if (target.provider) this.selectProvider(this.session, target.provider);
+      if (target.provider) this.selectProvider(this.session, target.provider, target.accountId);
       this.session.panel.reveal(this.session.panel.viewColumn);
       return;
     }
     const panel = vscode.window.createWebviewPanel(analyticsViewType, title, vscode.ViewColumn.Active,
       { retainContextWhenHidden: false });
-    this.attach(panel, target.provider);
+    this.attach(panel, target);
   }
 
   async deserializeWebviewPanel(panel: vscode.WebviewPanel, input: unknown): Promise<void> {
@@ -56,7 +65,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       panel.dispose();
       return;
     }
-    this.attach(panel, parseAnalyticsOpenTarget(input)?.provider);
+    this.attach(panel, parseAnalyticsOpenTarget(input) ?? {});
   }
 
   dispose(): void {
@@ -66,12 +75,14 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     session.panel.dispose();
   }
 
-  private attach(panel: vscode.WebviewPanel, provider: Provider = 'codex'): void {
+  private attach(panel: vscode.WebviewPanel, target: AnalyticsOpenTarget): void {
     const media = vscode.Uri.joinPath(this.extensionUri, 'media', 'analytics');
     const webview = panel.webview;
     webview.options = { enableScripts: true, localResourceRoots: [media] };
     const session: PanelSession = {
-      panel, reader: this.createReader(), provider, preferences: defaultAnalyticsPreferences(),
+      panel, reader: this.createReader(), provider: target.provider ?? 'codex',
+      accountId: 'all', preferredAccountId: target.accountId ?? 'all',
+      accounts: { codex: [], claude: [], antigravity: [] }, preferences: defaultAnalyticsPreferences(),
       disposables: [], visible: panel.visible, ready: false, revision: 0,
     };
     this.session = session;
@@ -81,15 +92,20 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
         if (session.visible === panel.visible) return;
         session.visible = panel.visible;
         if (panel.visible) {
-          if (session.ready) this.startRefresh(session);
+          if (session.ready) {
+            this.loadAccounts(session);
+            this.startRefresh(session);
+          }
         } else {
+          delete session.accountRead;
           this.stopRefresh(session);
         }
       }),
       webview.onDidReceiveMessage((input: unknown) => this.receive(session, input)),
     ];
     const script = webview.asWebviewUri(vscode.Uri.joinPath(media, 'analytics.js'));
-    webview.html = analyticsHtml(webview.cspSource, script.toString());
+    const style = webview.asWebviewUri(vscode.Uri.joinPath(media, 'analytics.css'));
+    webview.html = analyticsHtml(webview.cspSource, script.toString(), style.toString());
   }
 
   private release(session: PanelSession): void {
@@ -107,6 +123,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (request.type === 'analytics:ready') {
       session.ready = true;
       this.sendInit(session);
+      this.loadAccounts(session);
       this.startRefresh(session);
       return;
     }
@@ -114,7 +131,11 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (request.type === 'analytics:selectProvider' && request.provider !== 'compare') {
       this.selectProvider(session, request.provider);
     }
+    if (request.type === 'analytics:selectAccount' && request.provider === session.provider) {
+      this.selectAccount(session, request.accountId);
+    }
     if (request.type === 'analytics:refresh' && (!request.provider || request.provider === session.provider)) {
+      this.loadAccounts(session);
       this.startRefresh(session, true);
     }
     if (request.type === 'analytics:cancelIndexing' && (!request.provider || request.provider === session.provider)) {
@@ -127,14 +148,49 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     return this.session === session && session.panel.visible && this.enabled();
   }
 
-  private selectProvider(session: PanelSession, provider: Provider): void {
-    if (session.provider === provider) return;
-    this.stopRefresh(session);
+  private selectProvider(session: PanelSession, provider: Provider, accountId?: string): void {
+    const changed = session.provider !== provider;
+    if (!changed && accountId === undefined) return;
+    if (changed) this.stopRefresh(session);
     session.provider = provider;
-    this.post(session, { type: 'analytics:navigate', provider });
+    session.preferredAccountId = accountId ?? 'all';
+    session.accountId = this.hasAccount(session, session.preferredAccountId) ? session.preferredAccountId : 'all';
+    this.post(session, { type: 'analytics:navigate', provider, accountId: session.accountId });
     const cached = session.reader.snapshot(provider);
     if (cached) this.sendSnapshot(session, cached);
-    this.startRefresh(session);
+    this.loadAccounts(session);
+    if (changed) this.startRefresh(session);
+  }
+
+  private hasAccount(session: PanelSession, accountId: string): boolean {
+    const provider = multiAccountProviders.find(candidate => candidate === session.provider);
+    return accountId === 'all' || Boolean(provider && session.accounts[provider].some(account => account.accountId === accountId));
+  }
+
+  private selectAccount(session: PanelSession, accountId: string): void {
+    if (!this.hasAccount(session, accountId)) return;
+    session.preferredAccountId = accountId;
+    session.accountId = accountId;
+    this.post(session, { type: 'analytics:navigate', provider: session.provider, accountId });
+  }
+
+  private loadAccounts(session: PanelSession): void {
+    const provider = multiAccountProviders.find(candidate => candidate === session.provider);
+    if (!provider || !session.ready || !this.isVisible(session)) return;
+    const read = Symbol();
+    session.accountRead = read;
+    const current = () => session.accountRead === read && session.provider === provider && this.isVisible(session);
+    void this.readAccounts(provider).then(accounts => {
+      if (!current()) return;
+      session.accounts[provider] = accounts;
+      const { preferredAccountId } = session;
+      session.accountId = this.hasAccount(session, preferredAccountId) ? preferredAccountId : 'all';
+      session.preferredAccountId = session.accountId;
+      this.post(session, { type: 'analytics:accounts', provider, accounts, activeAccountId: session.accountId });
+    }).catch(() => {
+      if (current()) this.post(session, { type: 'analytics:feedback', scope: 'accounts', level: 'warn',
+        message: 'Saved accounts could not be loaded.' });
+    });
   }
 
   private sendInit(session: PanelSession): void {
@@ -146,12 +202,12 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     const capabilities = Object.fromEntries(DEFAULT_PROVIDER_ORDER.map(provider =>
       [provider, snapshots[provider]?.capabilities ?? unknownCapabilities])) as Record<Provider, AnalyticsCapabilities>;
     this.post(session, { type: 'analytics:init', activeProvider: session.provider,
-      activeAccountId: 'all', activeTab: 'today', accountsByProvider: { codex: [], claude: [], antigravity: [] },
+      activeAccountId: session.accountId, activeTab: 'today', accountsByProvider: session.accounts,
       snapshots, preferences: session.preferences, capabilities });
   }
 
   private sendSnapshot(session: PanelSession, snapshot: ProviderAnalyticsSnapshot): void {
-    this.post(session, { type: 'analytics:snapshot', provider: snapshot.provider, accountId: 'all',
+    this.post(session, { type: 'analytics:snapshot', provider: snapshot.provider, accountId: session.accountId,
       snapshot, dataRevision: ++session.revision });
   }
 
@@ -209,24 +265,28 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   }
 }
 
-function analyticsHtml(source: string, script: string): string {
+function analyticsHtml(source: string, script: string, style: string): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${source};">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${source}; style-src ${source};">
+  <link rel="stylesheet" href="${style}">
   <title>Usage Analytics</title>
 </head>
 <body>
   <main>
     <h1>Usage Analytics</h1>
-    <label for="provider">Provider</label>
-    <select id="provider" disabled></select>
+    <div id="providers" role="tablist" aria-label="Usage provider"></div>
+    <div id="accounts" role="group" aria-label="Saved accounts" hidden></div>
+    <p id="account-scope" hidden></p>
+    <section id="provider-panel" role="tabpanel">
     <button id="refresh" type="button" disabled>Refresh</button>
     <button id="cancel" type="button" disabled>Pause indexing</button>
     <p id="status" role="status">Loading usage analytics…</p>
     <p id="summary"></p>
+    </section>
   </main>
   <script type="module" src="${script}"></script>
 </body>

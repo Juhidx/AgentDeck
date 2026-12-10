@@ -36,7 +36,7 @@ exports.run = async function () {
     await vscode.commands.executeCommand('agentDeck.open');
     await eventually(() => messages.some(message => message.type === 'accounts:busy'));
     const { snapshot, profiles } = await verifyCore(api, messages, root, scenarios.has('upgrade'));
-    if (scenarios.has('analytics')) await verifyAnalytics();
+    if (scenarios.has('analytics')) await verifyAnalytics(api);
     const needsRuntime = ['runtime', 'accounts', 'upgrade'].some(scenario => scenarios.has(scenario));
     const companion = needsRuntime ? await verifyRuntime(extension) : undefined;
     if (scenarios.has('runtime')) await verifyAccountImport(companion.node, companion.launcher);
@@ -58,7 +58,7 @@ exports.run = async function () {
   }
 };
 
-async function verifyAnalytics() {
+async function verifyAnalytics(api) {
   const directory = join(process.env.AGENTDECK_HOME, 'analytics');
   const indices = async () => {
     try {
@@ -71,7 +71,7 @@ async function verifyAnalytics() {
   const tabs = () => vscode.window.tabGroups.all.flatMap(group => group.tabs)
     .filter(tab => tab.label === 'AgentDeck: Usage Analytics' && tab.input instanceof vscode.TabInputWebview);
   assert.deepEqual(await indices(), [], 'Opening the sidebar must leave analytics indexing dormant.');
-  await vscode.commands.executeCommand('agentDeck.openAnalytics', { provider: 'codex' });
+  api.sendRequest({ type: 'ui:openAnalytics', provider: 'codex' });
   await eventually(() => tabs().length === 1, { message: 'Usage Analytics editor did not open.' });
   await eventually(async () => (await indices()).length === 1, { message: 'The Explorer did not index the Codex fixture.' });
   await vscode.commands.executeCommand('agentDeck.openAnalytics');

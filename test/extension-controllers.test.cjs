@@ -416,6 +416,10 @@ test('status bar favors live saved readings and excludes expired and cached quot
   assert.equal(item.backgroundColor, undefined);
   assert.deepEqual(item.tooltip.isTrusted,
     { enabledCommands: ['agentDeck.open', 'agentDeck.refresh', 'agentDeck.togglePercentMode', 'agentDeck.snoozeAlerts'] });
+  assert.doesNotMatch(item.tooltip.value, /command:agentDeck\.openAnalytics/);
+  status.configure({ ...display, analyticsEnabled: true });
+  assert.match(item.tooltip.value, /\[Usage Analytics\]\(command:agentDeck\.openAnalytics\)/);
+  assert.ok(item.tooltip.isTrusted.enabledCommands.includes('agentDeck.openAnalytics'));
   assert.match(item.tooltip.value, /● Codex .*Work/);
   assert.match(item.tooltip.value, /\| Window \| Quota \| Reset \|\n\| :--- \| :--- \| :--- \|/);
   assert.ok(item.tooltip.value.includes('| 5-hour | — | Reset due |'));

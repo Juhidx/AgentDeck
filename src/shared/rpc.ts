@@ -2,6 +2,7 @@ import { AccountBackupSummary, AccountSummary, AccountSwitchRequest, AutoSwitchP
   FileAccountProvider, isAccountBackupId, isSavedAccountId, MultiAccountProvider, multiAccountProviders,
   readAutoSwitchSettings } from './accounts';
 import { AlertQuietSettings, AlertSettings, AlertSnapshot, isSnoozeMinutes, parseAlertSettingsPatch } from './alerts';
+import { parseAnalyticsOpenTarget, type AnalyticsOpenTarget } from './analytics-rpc';
 import { eventIdentifier, relayJobIdentifier } from './events';
 import { LiveTreeNode } from './live-tree';
 import { isLiveProvider, isProvider, isQuotaProvider, LiveProvider, normalizeProviderOrder, type Provider } from './providers';
@@ -55,6 +56,7 @@ export type WebviewToExtension =
   | { type: 'ui:copySummary' }
   | { type: 'ui:showDiagnostics' }
   | { type: 'ui:openHookSetup' }
+  | ({ type: 'ui:openAnalytics' } & AnalyticsOpenTarget)
   | { type: 'tab:select'; tab: SidebarTab }
   | { type: 'alerts:patchSettings'; requestId: string; patch: Partial<AlertSettings> }
   | { type: 'alerts:toggleSnooze'; minutes?: number; indefinite?: never }
@@ -192,6 +194,7 @@ export type ExtensionToWebview =
   | RelayLogsResult
   | AccountPanelMessage
   | { type: 'ui:maskEmails'; enabled: boolean }
+  | { type: 'ui:analyticsEnabled'; enabled: boolean }
   | { type: 'ui:maskEmailsSaved' }
   | { type: 'ui:percentModeSaved' }
   | { type: 'ui:providerOrder'; order: Provider[] }
@@ -221,6 +224,11 @@ export function parseWebviewMessage(input: unknown): WebviewToExtension | undefi
     case 'ui:showDiagnostics':
     case 'ui:openHookSetup':
       return { type: value.type };
+    case 'ui:openAnalytics': {
+      const target = parseAnalyticsOpenTarget(value);
+      if (target) return { type: value.type, ...target };
+      return;
+    }
     case 'ui:openSettings': {
       if (value.query === undefined) return { type: value.type };
       if (typeof value.query !== 'string' || value.query.includes('@')) return;

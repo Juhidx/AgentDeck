@@ -51,6 +51,7 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
   const smokeMessages = isTestHost ? new vscode.EventEmitter<ExtensionToWebview>() : undefined;
   const dashboard = new Dashboard(context.extensionUri, antigravityContextRoots, settings,
     smokeMessages && (message => smokeMessages.fire(message)), collectHookCardStatuses);
+  dashboard.setAnalyticsEnabled(settings.analyticsEnabled);
   const output = vscode.window.createOutputChannel('AgentDeck');
   const status = new StatusBarController();
   const updateActivityStatus = (activity: ActivityStatus) => status.updateActivity(activity);
@@ -219,7 +220,11 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     vscode.window.onDidChangeWindowState(state => scheduler.setFocus(state.focused)),
     settings,
     settings.onChange(change => {
-      if (change.analytics && !settings.analyticsEnabled) analytics.dispose();
+      if (change.analytics) {
+        dashboard.setAnalyticsEnabled(settings.analyticsEnabled);
+        configureQuotaDisplay();
+        if (!settings.analyticsEnabled) analytics.dispose();
+      }
       if (change.refreshSchedule) scheduler.configure(settings.refresh);
       if (change.chatTitles) dashboard.updateChatTitleSettings(settings.chatTitles);
       if (change.antigravityData) dashboard.resetTitles();

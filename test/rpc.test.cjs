@@ -13,7 +13,10 @@ test('Explorer navigation validates provider, account and tab together', () => {
     { ...target, path: '../private' }]) {
     assert.equal(parseAnalyticsOpenTarget(input), undefined);
   }
-  assert.equal(parseAnalyticsWebviewMessage({ type: 'ui:openAnalytics', ...target }), undefined);
+  const sidebar = { type: 'ui:openAnalytics', ...target };
+  assert.equal(parseAnalyticsWebviewMessage(sidebar), undefined);
+  assert.deepEqual(parseWebviewMessage(sidebar), sidebar);
+  assert.equal(parseWebviewMessage({ ...sidebar, accountId: '../private' }), undefined);
 });
 
 test('Explorer actions validate selections, identifiers and maintenance requests', () => {

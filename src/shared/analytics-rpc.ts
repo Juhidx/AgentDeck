@@ -117,6 +117,7 @@ export type AnalyticsExtensionToWebview =
       snapshots: Partial<Record<Provider, ProviderAnalyticsSnapshot>>; compare?: CompareAnalyticsSnapshot;
       preferences: AnalyticsPreferences; capabilities: Record<Provider, AnalyticsCapabilities> }
   | ({ type: 'analytics:navigate' } & AnalyticsNavigation)
+  | { type: 'analytics:accounts'; provider: MultiAccountProvider; accounts: AccountSummary[]; activeAccountId: string }
   | { type: 'analytics:snapshot'; provider: Provider; accountId: string; snapshot: ProviderAnalyticsSnapshot; dataRevision: number }
   | { type: 'analytics:progress'; provider: Provider; progress: IndexingProgress }
   | { type: 'analytics:compare'; compare: CompareAnalyticsSnapshot }

@@ -44,6 +44,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   private providerOrder: Provider[] = [...DEFAULT_PROVIDER_ORDER];
   private quotaOptIns: QuotaOptIns | undefined;
   private accountActionBusy = false;
+  private analyticsEnabled = false;
   private titlePreferences: ChatTitleSettings;
   private maskChange: Promise<ChatTitleSettings> | undefined;
   private readonly activity: ActivityPanel;
@@ -72,6 +73,12 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     this.activity.setTitleOptions(settings.enabled, settings.maskEmails);
     if (previous.maskEmails !== settings.maskEmails) this.post({ type: 'ui:maskEmails', enabled: settings.maskEmails });
     this.publishContextTitles();
+  }
+
+  setAnalyticsEnabled(enabled: boolean): void {
+    if (this.analyticsEnabled === enabled) return;
+    this.analyticsEnabled = enabled;
+    this.post({ type: 'ui:analyticsEnabled', enabled });
   }
 
   private readonly handleActivityStatus = (status: ActivityStatus): void => {
@@ -144,6 +151,12 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       return;
     }
     switch (request.type) {
+      case 'ui:openAnalytics': {
+        if (!this.analyticsEnabled) break;
+        const { type: _type, ...target } = request;
+        void Promise.resolve(vscode.commands.executeCommand('agentDeck.openAnalytics', target)).catch(() => undefined);
+        break;
+      }
       case 'quotas:refresh':
         if (request.provider) this.refreshCard(view, request);
         else {
@@ -440,6 +453,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
   }
 
   private sendSnapshot(): void {
+    if (this.analyticsEnabled) this.post({ type: 'ui:analyticsEnabled', enabled: true });
     this.post({ type: 'quotas:display', percentMode: this.percentMode });
     if (this.quotaOptIns) this.post({ type: 'quotas:optIns', ...this.quotaOptIns });
     for (const snapshot of this.quotas.values()) this.post({ type: 'quotas:profile', snapshot });
@@ -474,6 +488,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
 }
 
 function dashboardHtml(source: string, script: string, style: string): string {
+  const graphIcon = '<svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 2.5v11h11M5.5 10l2.5-3 2 1.5 3-4"/></svg>';
   const refreshIcon = '<svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.5v2.8h-2.8"/></svg>';
   const eyeIcon = '<svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4-6.5-4-6.5-4Z"/><circle cx="8" cy="8" r="2"/></svg>';
   const gearIcon = '<svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M12.9 9.7a1.1 1.1 0 0 0 .2 1.2l.04.04a1.3 1.3 0 1 1-1.84 1.84l-.04-.04a1.1 1.1 0 0 0-1.2-.2 1.1 1.1 0 0 0-.66 1v.12a1.3 1.3 0 1 1-2.6 0v-.06a1.1 1.1 0 0 0-.72-1 1.1 1.1 0 0 0-1.2.2l-.04.04a1.3 1.3 0 1 1-1.84-1.84l.04-.04a1.1 1.1 0 0 0 .2-1.2 1.1 1.1 0 0 0-1-.66H2.2a1.3 1.3 0 1 1 0-2.6h.06a1.1 1.1 0 0 0 1-.72 1.1 1.1 0 0 0-.2-1.2l-.04-.04a1.3 1.3 0 1 1 1.84-1.84l.04.04a1.1 1.1 0 0 0 1.2.2h.05a1.1 1.1 0 0 0 .66-1V2.2a1.3 1.3 0 1 1 2.6 0v.06a1.1 1.1 0 0 0 .66 1 1.1 1.1 0 0 0 1.2-.2l.04-.04a1.3 1.3 0 1 1 1.84 1.84l-.04.04a1.1 1.1 0 0 0-.2 1.2v.05a1.1 1.1 0 0 0 1 .66h.12a1.3 1.3 0 1 1 0 2.6h-.06a1.1 1.1 0 0 0-1 .66Z"/></svg>';
@@ -506,6 +521,7 @@ function dashboardHtml(source: string, script: string, style: string): string {
     <span class="brand-title">AGENTDECK</span>
     <div class="toolbar-icons">
       <button id="refresh" class="icon-button" type="button" title="Refresh all providers and accounts" aria-label="Refresh all providers and accounts">${refreshIcon}</button>
+      <button id="open-analytics" class="icon-button" type="button" title="Open Usage Analytics" aria-label="Open Usage Analytics" hidden>${graphIcon}</button>
       <select id="alert-quick-control" class="toolbar-select" aria-label="Mute or snooze alerts">
         <option value="" selected disabled>Alerts</option>
         <option value="toggle">Mute alerts</option>

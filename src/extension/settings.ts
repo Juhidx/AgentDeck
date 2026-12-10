@@ -16,6 +16,7 @@ export interface StatusBarSettings {
   percentMode: QuotaPercentMode;
   contextDisplay: 'auto' | 'antigravity' | 'claudeCode' | 'codex' | 'all' | 'off';
   providerOrder?: readonly Provider[];
+  analyticsEnabled?: boolean;
 }
 
 export interface SettingsChange {
@@ -112,6 +113,7 @@ export class ExtensionSettingsService implements vscode.Disposable {
       contextDisplay: contextDisplay === 'antigravity' || contextDisplay === 'claudeCode' ||
         contextDisplay === 'codex' || contextDisplay === 'all' || contextDisplay === 'off' ? contextDisplay : 'auto',
       providerOrder: this.providerOrder,
+      analyticsEnabled: this.analyticsEnabled,
     };
   }
 
