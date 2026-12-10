@@ -143,7 +143,7 @@ Statuses reflect the verified codebase state on `main`: `[DONE]` (implemented & 
 | `relay.ts` | `[DONE]` | Shared Relay job, stage, adapter status, and quota advisory types plus model/prompt bounds. |
 | `analytics.ts` | `[DONE]` | Pure contracts and helpers for Deep Usage Analytics, including provider capabilities, token totals, API-equivalent cost, indexing progress, period and session rows, project usage, Weekly Value, content attribution, comparison, preferences, and inventory. No `vscode` or `fs` dependency. |
 | Analytics insights and milestone contracts | `[NEW]` | Shared `UsageInsight` and `LocalMilestoneBadge` contracts for later milestones. |
-| `rpc.ts` | `[EXTEND]` | Validates sidebar requests and replies, including instant alert settings and Relay health. Milestone H adds `ui:openAnalytics` and the dedicated Deep Usage Explorer protocol (`AnalyticsExtensionToWebview` / `AnalyticsWebviewToExtension`). |
+| `rpc.ts`, `analytics-rpc.ts` | `[EXTEND]` | Validate sidebar requests, including instant alert settings and Relay health. The dedicated Deep Usage Explorer protocol validates H3 requests and preference patches. Milestone H wires these messages and `ui:openAnalytics` into the extension. |
 
 ### Canonical Alert Event Variants & Deduplication Keys
 | Category | `AlertEvent` Variant | Required Fields | Deduplication Key |
