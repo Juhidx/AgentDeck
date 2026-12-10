@@ -1,5 +1,10 @@
 import type { Provider } from '../../shared/providers';
+import { AntigravityAnalyticsCollector } from './antigravity';
 import type { UsageAnalyticsCollector } from './collector';
+import { ClaudeAnalyticsCollector } from './claude';
+import { CodexAnalyticsCollector } from './codex';
+import { CopilotAnalyticsCollector } from './copilot';
+import { StoredHookActivityCollector } from './hook-activity';
 
 export class UsageAnalyticsRegistry {
   private readonly collectors = new Map<Provider, UsageAnalyticsCollector>();
@@ -14,4 +19,11 @@ export class UsageAnalyticsRegistry {
   get(provider: Provider): UsageAnalyticsCollector | undefined {
     return this.collectors.get(provider);
   }
+}
+
+export function createUsageAnalyticsRegistry(): UsageAnalyticsRegistry {
+  return new UsageAnalyticsRegistry([
+    new AntigravityAnalyticsCollector(), new ClaudeAnalyticsCollector(), new CodexAnalyticsCollector(), new CopilotAnalyticsCollector(),
+    new StoredHookActivityCollector('cursor'), new StoredHookActivityCollector('kimi'),
+  ]);
 }

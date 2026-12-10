@@ -18,6 +18,9 @@ with VS Code closed.
   `agentdeck mcp`, and track cross-workspace jobs in the Relay tab.
 - Enable desktop alerts for completion, input requests, failures,
   low quota, and reported 5-hour or weekly reset deadlines.
+- Run `agentdeck analytics --help` for standalone usage reports, JSON exports,
+  pricing controls, and local index maintenance. For example, run
+  `agentdeck analytics summary --provider codex --period 7d`.
 
 Open **AgentDeck** from the VS Code Activity Bar. For standalone hooks and
 alerts, install Node.js 20 or later. Open the

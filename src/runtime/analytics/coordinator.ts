@@ -1,6 +1,8 @@
-import type { IndexingProgress, ProviderAnalyticsSnapshot } from '../../shared/analytics';
+import type { CompareAnalyticsSnapshot, IndexingProgress, ProviderAnalyticsSnapshot, WeeklyEquivalentValue } from '../../shared/analytics';
 import type { Provider } from '../../shared/providers';
 import { UsageAnalyticsRegistry } from './registry';
+import { AnalyticsTimeline, type AnalyticsTimelineOptions } from './timeline';
+import { WeeklyValueService } from './weekly-value';
 
 interface RefreshPass {
   controller: AbortController;
@@ -13,10 +15,30 @@ export class UsageAnalyticsCoordinator {
   private readonly passes = new Map<Provider, RefreshPass>();
   private disposed = false;
 
-  constructor(private readonly registry: UsageAnalyticsRegistry) {}
+  constructor(private readonly registry: UsageAnalyticsRegistry,
+    private readonly weeklyValues = new WeeklyValueService()) {}
 
   snapshot(provider: Provider): ProviderAnalyticsSnapshot | undefined {
     return this.snapshots.get(provider);
+  }
+
+  timeline(provider: Provider, options?: AnalyticsTimelineOptions): AnalyticsTimeline | undefined {
+    const buckets = this.snapshot(provider)?.buckets;
+    if (buckets) return new AnalyticsTimeline(buckets, options);
+  }
+
+  async weeklyValue(provider: Provider, accountId?: string): Promise<WeeklyEquivalentValue | undefined> {
+    const snapshot = this.snapshot(provider);
+    if (snapshot) return this.weeklyValues.project({ snapshot, scope: { kind: 'home' } }, accountId);
+  }
+
+  compare(providers: readonly Provider[]): CompareAnalyticsSnapshot {
+    const snapshots: ProviderAnalyticsSnapshot[] = [];
+    for (const provider of new Set(providers)) {
+      const snapshot = this.snapshot(provider);
+      if (snapshot) snapshots.push(snapshot);
+    }
+    return { providers: snapshots };
   }
 
   refresh(provider: Provider, onProgress?: (progress: IndexingProgress) => void): Promise<ProviderAnalyticsSnapshot | undefined> {

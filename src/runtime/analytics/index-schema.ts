@@ -1,6 +1,11 @@
 import type { AnalyticsUtcHourIndexV1, IndexedAnalyticsProvider, UtcBucketAggregate } from '../../shared/analytics';
 import { isoTimestamp, object } from '../../shared/validation';
+import { validProjectLabel } from '../project-label';
+import { antigravityModelId } from './antigravity-usage';
+import { optionalUsageCounts } from './buckets';
+import { claudeBranchLabel } from './claude-branch';
 import { modelId } from './pricing-rates';
+import { fingerprintBlockBytes } from './rollout-fingerprint';
 
 export interface AnalyticsIndexTarget {
   provider: IndexedAnalyticsProvider;
@@ -11,10 +16,11 @@ export type AnalyticsFileCheckpoint = AnalyticsUtcHourIndexV1['files'][string];
 
 const providers = ['claude', 'codex', 'antigravity'] as const;
 const digest = /^[a-f0-9]{64}$/;
+const codexFingerprint = /^[a-f0-9]{32}$/;
 const day = /^\d{4}-\d{2}-\d{2}$/;
 const hour = /^\d{4}-\d{2}-\d{2}T\d{2}$/;
 const quantities = ['turns', 'sessions', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'pricedTokens', 'totalTokens'] as const;
-const optionalQuantities = ['cacheWrite5mTokens', 'cacheWrite1hTokens', 'reasoningTokens'] as const;
+const sessionRoles = new Set(['root', 'subagent', 'approval-reviewer', 'unknown']);
 
 export function isIndexProvider(value: unknown): value is IndexedAnalyticsProvider {
   return typeof value === 'string' && providers.some(provider => provider === value);
@@ -47,21 +53,30 @@ function compactUsage(row: Record<string, unknown>): boolean {
 
 function modelUsage(value: unknown): boolean {
   const row = object(value);
-  return !!row && onlyKeys(row, ['tokens', 'turns', 'costUsd', 'effort']) && compactUsage(row) &&
-    (row.effort === undefined || (typeof row.effort === 'string' && /^[a-z\d_-]{1,32}$/i.test(row.effort)));
+  if (!row || !onlyKeys(row, ['tokens', 'turns', 'costUsd', 'effort', 'pricingTokens']) || !compactUsage(row) ||
+      (row.effort !== undefined && (typeof row.effort !== 'string' || !/^[a-z\d_-]{1,32}$/i.test(row.effort)))) return false;
+  if (row.pricingTokens === undefined) return true;
+  const pricing = object(row.pricingTokens);
+  return !!pricing && onlyKeys(pricing, ['freshInput', 'cacheRead', 'output', 'cacheWrite5m', 'cacheWrite1h']) &&
+    count(pricing.freshInput) && count(pricing.cacheRead) && count(pricing.output) &&
+    (pricing.cacheWrite5m === undefined || count(pricing.cacheWrite5m)) &&
+    (pricing.cacheWrite1h === undefined || count(pricing.cacheWrite1h)) &&
+    count(row.tokens) && pricing.freshInput + pricing.cacheRead + pricing.output +
+      (pricing.cacheWrite5m ?? 0) + (pricing.cacheWrite1h ?? 0) <= row.tokens;
 }
 
 function projectUsage(value: unknown): boolean {
   const row = object(value);
-  return !!row && onlyKeys(row, ['tokens', 'turns', 'costUsd', 'label']) && compactUsage(row) &&
+  return !!row && onlyKeys(row, ['tokens', 'turns', 'costUsd', 'label', 'pricedTokens']) && compactUsage(row) &&
+    (row.pricedTokens === undefined || (count(row.pricedTokens) && count(row.tokens) && row.pricedTokens <= row.tokens)) &&
     typeof row.label === 'string' && row.label.length > 0 && row.label.length <= 255 &&
     !/[\\/:]/u.test(row.label) && !Array.from(row.label).some(char => char.charCodeAt(0) < 32) && row.label !== '.' && row.label !== '..';
 }
 
 function bucket(value: unknown): value is UtcBucketAggregate {
   const row = object(value);
-  return !!row && onlyKeys(row, [...quantities, ...optionalQuantities, 'costUsd', 'byModel', 'byProjectHandle']) &&
-    quantities.every(key => count(row[key])) && optionalQuantities.every(key => row[key] === undefined || count(row[key])) &&
+  return !!row && onlyKeys(row, [...quantities, ...optionalUsageCounts, 'costUsd', 'byModel', 'byProjectHandle']) &&
+    quantities.every(key => count(row[key])) && optionalUsageCounts.every(key => row[key] === undefined || count(row[key])) &&
     amount(row.costUsd) && rows(row.byModel, modelId, modelUsage) &&
     (row.byProjectHandle === undefined || rows(row.byProjectHandle, key => digest.test(key), projectUsage));
 }
@@ -75,15 +90,154 @@ function utcKey(key: string, granularity: 'utc-hour' | 'utc-day'): boolean {
 
 function checkpoint(value: unknown, provider: IndexedAnalyticsProvider): value is AnalyticsFileCheckpoint {
   const row = object(value);
-  if (!row || !onlyKeys(row, ['dev', 'ino', 'size', 'mtimeMs', 'byteOffset', 'bucketGranularity', 'buckets', 'zstdHeaderHex'])) return false;
+  if (!row || !onlyKeys(row, ['dev', 'ino', 'size', 'mtimeMs', 'byteOffset', 'bucketGranularity', 'buckets',
+    'zstdHeaderHex', 'codex', 'claudeUsage', 'claudeProjects', 'claudeAttribution', 'discardingLine', 'archived', 'content',
+    'inheritedUsage', 'codexProofs', 'claudeInputs', 'antigravity'])) return false;
   const { dev, ino, size, mtimeMs, byteOffset, bucketGranularity, zstdHeaderHex } = row;
   if (!amount(dev) || !Number.isInteger(dev) || !amount(ino) || !Number.isInteger(ino) || !count(size) || typeof mtimeMs !== 'number' || !Number.isFinite(mtimeMs) ||
       !count(byteOffset) || byteOffset > size || (bucketGranularity !== 'utc-hour' && bucketGranularity !== 'utc-day')) return false;
   if (zstdHeaderHex !== undefined && (provider !== 'codex' || typeof zstdHeaderHex !== 'string' ||
       !/^28b52ffd(?:[a-f0-9]{2}){2,14}$/.test(zstdHeaderHex))) return false;
-  const buckets = object(row.buckets);
+  if (row.codex !== undefined && (provider !== 'codex' || !codexResume(row.codex))) return false;
+  if (row.claudeUsage !== undefined && (provider !== 'claude' || !Array.isArray(row.claudeUsage) ||
+      !row.claudeUsage.every(claudeUsage))) return false;
+  if (row.claudeProjects !== undefined && (provider !== 'claude' ||
+      !rows(row.claudeProjects, key => digest.test(key), claudeProject))) return false;
+  if (row.claudeAttribution !== undefined && (provider !== 'claude' || row.claudeAttribution !== true)) return false;
+  if (row.claudeInputs !== undefined && (provider !== 'claude' || !Array.isArray(row.claudeInputs) ||
+      !row.claudeInputs.every(claudeInput))) return false;
+  if (row.antigravity !== undefined && (provider !== 'antigravity' || !antigravitySteps(row.antigravity))) return false;
+  if (row.archived !== undefined && (provider !== 'codex' || row.archived !== true)) return false;
+  if (row.content !== undefined && (provider !== 'codex' || !rolloutFingerprint(row.content, size))) return false;
+  if (row.codexProofs !== undefined && (provider !== 'codex' || !lineageProofs(row.codexProofs, byteOffset))) return false;
+  if (row.inheritedUsage !== undefined && (provider !== 'codex' || !usageBuckets(row.inheritedUsage, bucketGranularity))) return false;
+  if (row.discardingLine !== undefined && row.discardingLine !== true) return false;
+  return usageBuckets(row.buckets, bucketGranularity);
+}
+
+function claudeUsage(value: unknown): boolean {
+  const row = object(value);
+  const branch = object(row?.branch);
+  const workflow = object(row?.workflow);
+  return !!row && onlyKeys(row, ['message', 'request', 'session', 'observedAt', 'model', 'tokens', 'project', 'branch', 'workflow',
+    'outputContent']) &&
+    fingerprint(row.message) && (row.request === undefined || fingerprint(row.request)) &&
+    (row.session === undefined || fingerprint(row.session)) && typeof row.observedAt === 'string' &&
+    isoTimestamp(row.observedAt) === row.observedAt &&
+    (row.model === undefined || (typeof row.model === 'string' && modelId(row.model))) &&
+    (row.project === undefined || (typeof row.project === 'string' && digest.test(row.project))) &&
+    (row.branch === undefined || (!!branch && onlyKeys(branch, ['handle', 'label']) &&
+      fingerprint(branch.handle) && !!claudeBranchLabel(branch.label) && row.project !== undefined)) &&
+    (row.workflow === undefined || (!!workflow && onlyKeys(workflow, ['run', 'agent']) &&
+      fingerprint(workflow.run) && fingerprint(workflow.agent))) &&
+    (row.outputContent === undefined || numericVector(row.outputContent, 4)) && numericVector(row.tokens, 6);
+}
+
+function claudeInput(value: unknown): boolean {
+  const row = object(value);
+  return !!row && onlyKeys(row, ['event', 'observedAt', 'tokens']) && fingerprint(row.event) &&
+    typeof row.observedAt === 'string' && isoTimestamp(row.observedAt) === row.observedAt && numericVector(row.tokens, 2);
+}
+
+function numericVector(value: unknown, length: number): boolean {
+  return Array.isArray(value) && value.length === length && value.every(count) &&
+    count(value.reduce((total, entry) => total + entry, 0));
+}
+
+function antigravitySteps(value: unknown): boolean {
+  const row = object(value);
+  return !!row && onlyKeys(row, ['session', 'steps']) && typeof row.session === 'string' && digest.test(row.session) &&
+    Array.isArray(row.steps) && row.steps.every(antigravityStep);
+}
+
+function antigravityStep(value: unknown): boolean {
+  const row = object(value);
+  return !!row && onlyKeys(row, ['step', 'observedAt', 'model', 'effort', 'tokens']) && count(row.step) &&
+    typeof row.observedAt === 'string' && isoTimestamp(row.observedAt) === row.observedAt && numericVector(row.tokens, 3) &&
+    (row.model === undefined || (typeof row.model === 'string' && antigravityModelId(row.model))) &&
+    (row.effort === undefined || (typeof row.effort === 'string' && /^(?:minimal|low|medium|high|xhigh)$/.test(row.effort)));
+}
+
+function claudeProject(value: unknown): boolean {
+  const row = object(value);
+  if (!row || !onlyKeys(row, ['folderLabel', 'repository']) || !validProjectLabel(row.folderLabel)) return false;
+  if (row.repository === undefined) return true;
+  const repository = object(row.repository);
+  return !!repository && onlyKeys(repository, ['handle', 'label']) && typeof repository.handle === 'string' &&
+    digest.test(repository.handle) && validProjectLabel(repository.label);
+}
+
+function usageBuckets(value: unknown, bucketGranularity: 'utc-hour' | 'utc-day'): boolean {
+  const buckets = object(value);
   return !!buckets && (bucketGranularity !== 'utc-hour' || Object.keys(buckets).length <= 720) &&
     rows(buckets, key => utcKey(key, bucketGranularity), bucket);
+}
+
+function rolloutFingerprint(value: unknown, size: number): boolean {
+  const row = object(value);
+  if (!row || !onlyKeys(row, ['offset', 'chain', 'digest']) || !count(row.offset) || row.offset > size ||
+    row.offset % fingerprintBlockBytes !== 0) return false;
+  const chainValid = row.offset === 0 ? row.chain === undefined : typeof row.chain === 'string' && digest.test(row.chain);
+  return chainValid && (row.digest === undefined || (typeof row.digest === 'string' && digest.test(row.digest) &&
+    size - row.offset < fingerprintBlockBytes));
+}
+
+function fingerprint(value: unknown): boolean {
+  return typeof value === 'string' && codexFingerprint.test(value);
+}
+
+function codexResume(value: unknown): boolean {
+  const resume = object(value);
+  if (!resume || !onlyKeys(resume, ['context', 'recentReplayKeys', 'countedTurn', 'lineage', 'structure', 'pricingInputs'])) return false;
+  const keys = resume.recentReplayKeys;
+  if (keys !== undefined && (!Array.isArray(keys) || keys.length > 32 || !keys.every(fingerprint))) return false;
+  if (resume.countedTurn !== undefined && !fingerprint(resume.countedTurn)) return false;
+  if (resume.lineage !== undefined && !lineage(resume.lineage)) return false;
+  if (resume.structure !== undefined && !structure(resume.structure)) return false;
+  if (resume.pricingInputs !== undefined && resume.pricingInputs !== true) return false;
+  if (resume.context === undefined) return true;
+  const context = object(resume.context);
+  return !!context && onlyKeys(context, ['model', 'effort', 'turnId']) &&
+    (context.model === undefined || (typeof context.model === 'string' && modelId(context.model))) &&
+    (context.effort === undefined || (typeof context.effort === 'string' && /^[a-z\d_-]{1,32}$/i.test(context.effort))) &&
+    (context.turnId === undefined || fingerprint(context.turnId));
+}
+
+function structure(value: unknown): boolean {
+  const row = object(value);
+  if (!row || !onlyKeys(row, ['patchSeen', 'recentCallKeys', 'lastActiveAt'])) return false;
+  const keys = row.recentCallKeys;
+  return (row.patchSeen === undefined || row.patchSeen === true) &&
+    (keys === undefined || (Array.isArray(keys) && keys.length <= 32 && keys.every(fingerprint))) &&
+    (row.lastActiveAt === undefined || isoTimestamp(row.lastActiveAt) === row.lastActiveAt);
+}
+
+function historyProof(value: unknown): boolean {
+  const row = object(value);
+  return !!row && onlyKeys(row, ['count', 'digest']) && count(row.count) && row.count > 0 && fingerprint(row.digest);
+}
+
+function lineage(value: unknown): boolean {
+  const row = object(value);
+  if (!row || !onlyKeys(row, ['inspected', 'session', 'startedAt', 'history', 'fork', 'role', 'parent']) ||
+    (row.inspected !== undefined && row.inspected !== true) ||
+    (row.session !== undefined && !fingerprint(row.session)) ||
+    (row.role !== undefined && (typeof row.role !== 'string' || !sessionRoles.has(row.role))) ||
+    (row.parent !== undefined && !fingerprint(row.parent)) ||
+    (row.startedAt !== undefined && isoTimestamp(row.startedAt) !== row.startedAt) ||
+    (row.history !== undefined && !historyProof(row.history))) return false;
+  if (row.fork === undefined) return true;
+  const fork = object(row.fork);
+  return !!fork && onlyKeys(fork, ['parent', 'inherited', 'closed']) && !!row.session && !!row.startedAt && fingerprint(fork.parent) &&
+    (fork.inherited === undefined || historyProof(fork.inherited)) && (fork.closed === undefined || fork.closed === true);
+}
+
+function lineageProofs(value: unknown, maxOffset: number): boolean {
+  const row = object(value);
+  return !!row && onlyKeys(row, ['byteOffset', 'discardingLine', 'history', 'found']) && count(row.byteOffset) &&
+    row.byteOffset <= maxOffset && (row.discardingLine === undefined || row.discardingLine === true) &&
+    (row.history === undefined || historyProof(row.history)) &&
+    rows(row.found, key => /^[1-9]\d*$/.test(key) && count(Number(key)), fingerprint);
 }
 
 export function isAnalyticsIndex(value: unknown, target: AnalyticsIndexTarget): value is AnalyticsUtcHourIndexV1 {

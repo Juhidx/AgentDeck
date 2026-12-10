@@ -5,7 +5,7 @@ const { tmpdir } = require('node:os');
 const { dirname, join, resolve } = require('node:path');
 const { buffer } = require('node:stream/consumers');
 const { openPromise } = require('yauzl');
-const { cleanupOptions } = require('../test/helpers/fixture.cjs');
+const { cleanupOptions, fixtureEnvironment } = require('../test/helpers/fixture.cjs');
 const { name, version, bin, main: extensionMain } = require('../package.json');
 
 const root = resolve(__dirname, '..');
@@ -79,7 +79,7 @@ async function verifyVsix(expected) {
   } finally {
     zip.close();
   }
-  await verifyVsixJsonMcpCli(vsixManifestBytes, vsixCliBytes);
+  await verifyVsixCli(vsixManifestBytes, vsixCliBytes, workerBytes);
   await verifyVsixAnalyticsWorker(workerBytes);
 }
 
@@ -89,29 +89,45 @@ async function verifyVsixAnalyticsWorker(bytes) {
   try {
     const worker = join(scratch, 'worker.js');
     const handle = 'a'.repeat(64);
+    const timestamp = '2026-12-09T08:15:00Z';
+    const usage = JSON.stringify({ type: 'event_msg', timestamp, payload: {
+      type: 'token_count', info: { last_token_usage: { input_tokens: 10, cached_input_tokens: 4, output_tokens: 2 } },
+    } }) + '\n';
+    const patch = JSON.stringify({ type: 'response_item', timestamp, payload: {
+      type: 'custom_tool_call', name: 'apply_patch', call_id: 'packaged-fixture', input: 'private fixture content',
+    } }) + '\n';
+    const content = usage + patch;
     await writeFile(worker, bytes);
-    await writeFile(join(scratch, 'fixture.jsonl'), '{}\n');
+    await writeFile(join(scratch, 'fixture.jsonl'), content);
     const result = await new AnalyticsWorkerClient(worker).scan({
-      root: scratch, files: [{ relativePath: 'fixture.jsonl', handle }], previous: {},
+      root: scratch, files: [{ relativePath: 'fixture.jsonl', handle }], previous: {}, codex: { previous: {} },
     });
-    assert.equal(result.bytesRead, 3);
-    assert.equal(result.files[handle].cursor.byteOffset, 3);
+    assert.equal(result.bytesRead, Buffer.byteLength(content));
+    assert.equal(result.files[handle].cursor.byteOffset, Buffer.byteLength(content));
+    assert.deepEqual(result.files[handle].codex.records, [
+      { kind: 'usage', observedAt: '2026-12-09T08:15:00.000Z', inputTokens: 10, freshInputTokens: 6,
+        cacheReadTokens: 4, outputTokens: 2, reasoningTokens: 0 },
+      { kind: 'patch', observedAt: '2026-12-09T08:15:00.000Z' },
+    ]);
   } finally {
     await rm(scratch, cleanupOptions);
   }
 }
 
-async function verifyVsixJsonMcpCli(manifestBytes, cliBytes) {
+async function verifyVsixCli(manifestBytes, cliBytes, workerBytes) {
   const scratch = await mkdtemp(join(tmpdir(), 'agentdeck-vsix-cli-'));
   try {
     const extRoot = join(scratch, 'extension');
     const cliFile = join(extRoot, bin.agentdeck.slice(2));
-    const agentDeckHome = join(scratch, 'agentdeck-home');
-    const claudeDir = join(scratch, 'claude-config');
-    await mkdir(dirname(cliFile), { recursive: true });
+    const env = fixtureEnvironment(scratch);
+    const agentDeckHome = env.AGENTDECK_HOME;
+    const claudeDir = env.CLAUDE_CONFIG_DIR;
+    const worker = join(extRoot, analyticsWorker);
+    await mkdir(dirname(worker), { recursive: true });
     await mkdir(claudeDir, { recursive: true });
     await writeFile(join(extRoot, 'package.json'), manifestBytes);
     await writeFile(cliFile, cliBytes);
+    await writeFile(worker, workerBytes);
     const claudeConfig = join(claudeDir, '.claude.json');
     await writeFile(claudeConfig, JSON.stringify({
       mcpServers: {
@@ -119,17 +135,24 @@ async function verifyVsixJsonMcpCli(manifestBytes, cliBytes) {
         keep: { command: 'custom-server' },
       },
     }, null, 2) + '\n');
-    const stdout = execFileSync(process.execPath, [cliFile, 'mcp', 'remove', 'claude'], {
-      cwd: scratch,
-      encoding: 'utf8',
-      windowsHide: true,
-      env: { ...process.env, AGENTDECK_HOME: agentDeckHome, CLAUDE_CONFIG_DIR: claudeDir, HOME: scratch, USERPROFILE: scratch },
-    });
+    const options = { cwd: scratch, encoding: 'utf8', windowsHide: true, env };
+    const stdout = execFileSync(process.execPath, [cliFile, 'mcp', 'remove', 'claude'], options);
     const result = JSON.parse(stdout);
     assert.deepEqual(result.changes, [{ name: 'codex', action: 'remove' }]);
     const updated = JSON.parse(await readFile(claudeConfig, 'utf8'));
     assert.equal(updated.mcpServers.codex, undefined);
     assert.deepEqual(updated.mcpServers.keep, { command: 'custom-server' });
+
+    const sessions = join(env.CODEX_HOME, 'sessions', '2026', '12', '09');
+    await mkdir(sessions, { recursive: true });
+    await writeFile(join(sessions, 'rollout-2026-12-09T08-00-00-package-fixture.jsonl'), JSON.stringify({
+      type: 'event_msg', timestamp: '2026-12-09T08:15:00Z', payload: {
+        type: 'token_count', info: { last_token_usage: { input_tokens: 10, cached_input_tokens: 4, output_tokens: 2 } },
+      },
+    }) + '\n');
+    const usage = JSON.parse(execFileSync(process.execPath,
+      [cliFile, 'analytics', 'summary', '--provider', 'codex', '--tz', 'UTC', '--json'], options));
+    assert.equal(usage.providers[0].usage.totalTokens, 12);
   } finally {
     await rm(scratch, cleanupOptions);
   }

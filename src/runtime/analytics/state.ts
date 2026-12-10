@@ -9,7 +9,7 @@ import { agentDeckHome } from '../paths';
 import { PricingOverrides } from './pricing-rates';
 
 const preferenceLimit = 128 * 1024;
-const currencies = ['USD', 'EUR', 'GBP', 'JPY', 'CAD', 'AUD', 'CHF', 'CNY', 'INR'] as const;
+export const analyticsCurrencies = ['USD', 'EUR', 'GBP', 'JPY', 'CAD', 'AUD', 'CHF', 'CNY', 'INR'] as const;
 const booleanPreferences = [
   'compactNumbers', 'enableContentAnalysis', 'calibrateContentFigures', 'showEfficiency',
   'showInsights', 'showUsageDiagnostics', 'showCostliestTurns', 'showWeeklyEquivalentValue',
@@ -33,7 +33,7 @@ function oneOf<T extends string | number>(value: unknown, choices: readonly T[],
   return choices.find(choice => choice === value) ?? fallback;
 }
 
-function timeZone(value: unknown): string | undefined {
+export function analyticsTimeZone(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 128) return;
   if (value === 'local') return value;
   try {
@@ -49,8 +49,8 @@ function normalizePreferences(data: Record<string, unknown>, defaults = defaultA
     const value = data[key];
     if (typeof value === 'boolean') result[key] = value;
   }
-  result.timeZone = timeZone(data.timeZone) ?? result.timeZone;
-  result.displayCurrency = oneOf(data.displayCurrency, currencies, result.displayCurrency);
+  result.timeZone = analyticsTimeZone(data.timeZone) ?? result.timeZone;
+  result.displayCurrency = oneOf(data.displayCurrency, analyticsCurrencies, result.displayCurrency);
   result.costDecimals = oneOf(data.costDecimals, [2, 3, 4], result.costDecimals);
   result.claudePricingBackend = oneOf(data.claudePricingBackend, ['anthropic', 'bedrock'], result.claudePricingBackend);
   result.projectGrouping = oneOf(data.projectGrouping, ['repo', 'folder', 'flat'], result.projectGrouping);
@@ -107,7 +107,7 @@ export class AnalyticsStateStore {
     });
   }
 
-  async handle(kind: 'home' | 'file' | 'project', identity: string): Promise<string> {
+  async handle(kind: 'home' | 'file' | 'project' | 'session', identity: string): Promise<string> {
     const salt = await (this.salt ??= this.loadSalt().catch(error => {
       this.salt = undefined;
       throw error;
