@@ -5,7 +5,7 @@ import { statStamp } from './files';
 import { antigravityTranscriptHomes } from './paths';
 import { redactCredentials } from './private-text';
 import { FileReadCache, LruCache } from './read-cache';
-import { listAntigravityTranscripts, readAntigravityTranscriptPrompt } from './sources/antigravity-transcripts';
+import { listAntigravityTranscripts, readAntigravitySubagentLabels, readAntigravityTranscriptPrompt } from './sources/antigravity-transcripts';
 import { findClaudeTranscripts, readClaudeTranscriptPrompt } from './sources/claude-source';
 import { findCodexTranscripts, readCodexThreadNames, readCodexTranscriptPrompt } from './sources/codex-source';
 import { userText } from './sources/transcript-prompt';
@@ -18,17 +18,22 @@ const cacheCapacity = 200;
 export interface TitleSource {
   provider: TitleProvider;
   findTranscripts(ids: ReadonlySet<string>): Promise<Map<string, string>>;
-  readPrompt(path: string): Promise<string | undefined>;
+  readPrompt(path: string, allowSubagent?: boolean): Promise<string | undefined>;
   readIndex?(ids: ReadonlySet<string>): Promise<Map<string, string>>;
 }
 
-function titleSources(antigravityRoots: () => readonly string[]): readonly TitleSource[] {
+function titleSources(antigravityRoots: () => readonly string[], clock: () => number): readonly TitleSource[] {
   return [
     { provider: 'codex', findTranscripts: findCodexTranscripts, readPrompt: readCodexTranscriptPrompt, readIndex: readCodexThreadNames },
     { provider: 'claude', findTranscripts: findClaudeTranscripts, readPrompt: readClaudeTranscriptPrompt },
-    { provider: 'antigravity', readPrompt: readAntigravityTranscriptPrompt, findTranscripts: async ids => new Map(
-      (await listAntigravityTranscripts(antigravityRoots(), ids)).map(file => [file.sessionId, file.path]),
-    ) },
+    {
+      provider: 'antigravity',
+      readPrompt: readAntigravityTranscriptPrompt,
+      readIndex: ids => readAntigravitySubagentLabels(ids, antigravityRoots(), clock),
+      findTranscripts: async ids => new Map(
+        (await listAntigravityTranscripts(antigravityRoots(), ids)).map(file => [file.sessionId, file.path]),
+      ),
+    },
   ];
 }
 
@@ -37,7 +42,7 @@ export function titleKey(row: Pick<LiveSession, 'provider' | 'sessionId'>): stri
 }
 
 export function supportsTitle(row: TitleCandidate): row is TitleCandidate & { provider: TitleProvider } {
-  return row.source !== 'fleet' && !row.parentSessionId && !row.isSubagent &&
+  return row.source !== 'fleet' &&
     (row.provider === 'codex' || row.provider === 'claude' || row.provider === 'antigravity') &&
     eventIdentifier(row.sessionId) !== undefined;
 }
@@ -50,16 +55,22 @@ export class SessionTitleReader {
   constructor(
     private readonly maskEmails: boolean,
     antigravityRoots = antigravityTranscriptHomes,
-    private readonly sources = titleSources(antigravityRoots),
+    private readonly sources?: readonly TitleSource[],
     private readonly clock = Date.now,
-  ) {}
+  ) {
+    this.sources ??= titleSources(antigravityRoots, this.clock);
+  }
 
   async read(rows: readonly TitleCandidate[]): Promise<Map<string, string>> {
     const candidates = rows.filter(supportsTitle);
     const titles = new Map<string, string>();
-    for (const source of this.sources) {
-      const ids = new Set(candidates.filter(row => row.provider === source.provider).map(row => row.sessionId));
+    for (const source of this.sources!) {
+      const providerRows = candidates.filter(row => row.provider === source.provider);
+      const ids = new Set(providerRows.map(row => row.sessionId));
       if (!ids.size) continue;
+      const subagentKeys = new Set(providerRows
+        .filter(row => row.isSubagent || row.parentSessionId)
+        .map(row => titleKey(row)));
       for (const [id, name] of await source.readIndex?.(ids).catch(() => undefined) ?? []) {
         const title = this.format(name);
         if (!title) continue;
@@ -73,8 +84,10 @@ export class SessionTitleReader {
           this.paths.delete(key);
           continue;
         }
-        const title = await this.transcripts.read(path, async () => this.format(await source.readPrompt(path)),
-          statStamp(info)).catch(() => undefined);
+        const allowSubagent = subagentKeys.has(key);
+        const stamp = `${statStamp(info)}:${allowSubagent ? '1' : '0'}`;
+        const title = await this.transcripts.read(path, async () => this.format(await source.readPrompt(path, allowSubagent)),
+          stamp).catch(() => undefined);
         if (title) titles.set(key, title);
       }
     }

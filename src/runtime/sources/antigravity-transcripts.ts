@@ -28,10 +28,13 @@ type NativeWorkerOrigin = Extract<LiveWorkerOrigin, 'subagent' | 'swarm'>;
 
 interface TranscriptActivity {
   row?: LiveSession;
+  declaredParent?: string;
   spawned: Map<string, NativeWorkerOrigin>;
+  spawnLabels: Map<string, string>;
 }
 
 const spawnResultWindowMs = 120_000;
+const subagentLabelCache = new FileReadCache<TranscriptActivity>(maxActivityTranscripts);
 
 export class AntigravitySubagentReader {
   private readonly cache = new FileReadCache<TranscriptActivity>(maxActivityTranscripts);
@@ -42,7 +45,7 @@ export class AntigravitySubagentReader {
     const cutoff = this.clock() - activityRetentionMs;
     const files = (await listAntigravityTranscripts(this.roots()))
       .filter(file => file.modifiedAt >= cutoff).slice(0, maxActivityTranscripts);
-    const children = new Map<string, LiveSession>();
+    const children = new Map<string, { row: LiveSession; declaredParent?: string }>();
     const coordinators = new Map<string, LiveSession>();
     const parents = new Map<string, { parentSessionId: string; origin: NativeWorkerOrigin } | undefined>();
     for (let index = 0; index < files.length; index += 8) {
@@ -52,8 +55,11 @@ export class AntigravitySubagentReader {
       })));
       for (const { file, activity } of batch) {
         if (!activity) continue;
-        if (activity.row?.isSubagent) children.set(file.sessionId.toLowerCase(), activity.row);
-        else if (activity.row && activity.spawned.size) coordinators.set(file.sessionId, activity.row);
+        const lowerId = file.sessionId.toLowerCase();
+        if (activity.row?.isSubagent) {
+          children.set(lowerId, { row: activity.row, ...(activity.declaredParent && { declaredParent: activity.declaredParent }) });
+        }
+        else if (activity.row) coordinators.set(lowerId, activity.row);
         for (const [child, origin] of activity.spawned) {
           // Competing claims are ambiguous. Keep the subagent visible without a parent.
           const previous = parents.get(child);
@@ -63,15 +69,46 @@ export class AntigravitySubagentReader {
       }
     }
     const visibleParents = new Set<LiveSession>();
-    const workers = [...children].map(([id, row]) => {
-      const lineage = parents.get(id);
+    const workers = [...children].map(([id, { row, declaredParent }]) => {
+      const claimed = parents.has(id) ? parents.get(id) : undefined;
+      const lineage = claimed ?? (!parents.has(id) && declaredParent
+        ? { parentSessionId: coordinators.get(declaredParent)?.sessionId ?? declaredParent, origin: 'subagent' as const }
+        : undefined);
       if (!lineage) return row;
-      const coordinator = coordinators.get(lineage.parentSessionId);
+      const coordinator = coordinators.get(lineage.parentSessionId.toLowerCase());
       if (coordinator) visibleParents.add(coordinator);
       return { ...row, ...lineage };
     });
     return [...workers, ...visibleParents];
   }
+}
+
+export async function readAntigravitySubagentLabels(
+  ids: ReadonlySet<string>,
+  roots: readonly string[] = antigravityTranscriptHomes(),
+  clock = Date.now,
+): Promise<Map<string, string>> {
+  const labels = new Map<string, string>();
+  if (!ids.size) return labels;
+  const wanted = new Map([...ids].map(id => [id.toLowerCase(), id]));
+  const cutoff = clock() - activityRetentionMs;
+  const files = (await listAntigravityTranscripts(roots))
+    .filter(file => file.modifiedAt >= cutoff).slice(0, maxActivityTranscripts);
+  for (let index = 0; index < files.length && wanted.size > 0; index += 8) {
+    const batch = await Promise.all(files.slice(index, index + 8).map(async file =>
+      subagentLabelCache.read(file.path, () => readTranscriptActivity(file), file.stamp).catch(() => undefined),
+    ));
+    for (const activity of batch) {
+      if (!activity?.spawnLabels.size) continue;
+      for (const [child, label] of activity.spawnLabels) {
+        const originalId = wanted.get(child);
+        if (!originalId) continue;
+        labels.set(originalId, label);
+        wanted.delete(child);
+      }
+    }
+  }
+  return labels;
 }
 
 export async function listAntigravityTranscripts(
@@ -136,53 +173,69 @@ async function readTranscriptActivity(file: TranscriptFile): Promise<TranscriptA
   const head = await readTranscriptLines(file.path, entireFile ? maxContextBytes : maxTitleBytes, false);
   const input = head.filter(line => line.includes('"USER_INPUT"')).map(parseTranscriptLine)
     .find(record => record?.type === 'USER_INPUT');
-  const start = recordTime(input);
-  const subagent = isNonUserInput(input);
+  const systemInput = input ? undefined : head.filter(line => line.includes('"SYSTEM_MESSAGE"')).map(parseTranscriptLine)
+    .find(record => record?.type === 'SYSTEM_MESSAGE');
+  const start = recordTime(input ?? systemInput);
+  const subagent = isNonUserInput(input) || (!input && systemInput !== undefined);
   const explicitParent = input?.source === 'USER_EXPLICIT';
+  const declaredParent = systemInput && typeof systemInput.content === 'string'
+    ? systemMessageSender(systemInput.content, file.sessionId)
+    : undefined;
   const tail = entireFile ? [] : await readTranscriptLines(file.path, maxContextBytes, true);
-  const activity: TranscriptActivity = { spawned: new Map() };
+  const activity: TranscriptActivity = {
+    ...(declaredParent && { declaredParent }),
+    spawned: new Map(),
+    spawnLabels: new Map(),
+  };
   let status: LiveSession['status'] = 'active';
   let lastAt = start;
   let turnStartedAt = start;
   let latestAction = 'PreInvocation';
   for (const segment of [head, tail]) {
     // An unread gap can contain another planner response or spawn result.
-    let spawn: { at: number; origin: NativeWorkerOrigin } | undefined;
+    let spawnBatch: { at: number; calls: ({ origin: NativeWorkerOrigin; label?: string } | undefined)[] } | undefined;
     for (const line of segment) {
-      if (!/"(?:USER_INPUT|PLANNER_RESPONSE|GENERIC)"/.test(line)) continue;
+      if (!/"(?:USER_INPUT|SYSTEM_MESSAGE|PLANNER_RESPONSE|GENERIC)"/.test(line)) continue;
       const record = parseTranscriptLine(line);
       const time = recordTime(record);
       if (time === undefined) continue;
       if (record?.type === 'PLANNER_RESPONSE') {
         const calls = Array.isArray(record.tool_calls) ? record.tool_calls : [];
-        const origin = calls.length === 1 ? spawnedWorkerOrigin(calls[0]) : undefined;
-        spawn = origin ? { at: time, origin } : undefined;
+        const tracked = calls.map(spawnedWorkerCall);
+        spawnBatch = tracked.some(Boolean) ? { at: time, calls: tracked } : undefined;
         if (lastAt === undefined || time >= lastAt) {
           status = calls.length > 0 ? 'active' : 'finished';
           lastAt = time;
           latestAction = status === 'finished' ? 'Stop' : 'PostInvocation';
         }
-      } else if (record?.type === 'USER_INPUT') {
-        spawn = undefined;
+      } else if (record?.type === 'USER_INPUT' || (subagent && record?.type === 'SYSTEM_MESSAGE')) {
+        spawnBatch = undefined;
         if (turnStartedAt === undefined || time > turnStartedAt) turnStartedAt = time;
         if (lastAt === undefined || time >= lastAt) {
           status = 'active';
           lastAt = time;
           latestAction = 'PreInvocation';
         }
-      } else if (record?.type === 'GENERIC' && spawn) {
-        if (time >= spawn.at && time - spawn.at <= spawnResultWindowMs && typeof record.content === 'string') {
+      } else if (record?.type === 'GENERIC' && spawnBatch) {
+        if (time < spawnBatch.at || time - spawnBatch.at > spawnResultWindowMs) {
+          spawnBatch = undefined;
+          continue;
+        }
+        const entry = spawnBatch.calls.shift();
+        if (entry && typeof record.content === 'string') {
           const ids = new Set(record.content.toLowerCase().match(/\b[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}\b/g));
           ids.delete(file.sessionId.toLowerCase());
           const [child] = ids;
-          if (ids.size === 1 && child) activity.spawned.set(child, spawn.origin);
+          if (ids.size === 1 && child) {
+            activity.spawned.set(child, entry.origin);
+            if (entry.label) activity.spawnLabels.set(child, entry.label);
+          }
         }
-        // Only the first result after a spawn can establish the link.
-        spawn = undefined;
+        if (!spawnBatch.calls.length) spawnBatch = undefined;
       }
     }
   }
-  if ((subagent || (explicitParent && activity.spawned.size)) &&
+  if ((subagent || explicitParent) &&
       start !== undefined && lastAt !== undefined && turnStartedAt !== undefined) {
     const finished = status === 'finished';
     activity.row = {
@@ -200,10 +253,42 @@ async function readTranscriptActivity(file: TranscriptFile): Promise<TranscriptA
   return activity;
 }
 
-function spawnedWorkerOrigin(value: unknown): NativeWorkerOrigin | undefined {
+function spawnedWorkerCall(value: unknown): { origin: NativeWorkerOrigin; label?: string } | undefined {
   const call = object(value);
-  if (call?.name === 'invoke_subagent') return 'subagent';
-  if (call?.name === 'swarm' && object(call.args)?.action === 'add') return 'swarm';
+  const args = object(call?.args);
+  if (call?.name === 'invoke_subagent') {
+    const label = toolArgString(args?.Role) ?? toolArgString(args?.Prompt);
+    return { origin: 'subagent', ...(label && { label }) };
+  }
+  if (call?.name === 'swarm' && toolArgString(args?.action) === 'add') {
+    const label = toolArgString(args?.name) ?? toolArgString(args?.brief);
+    return { origin: 'swarm', ...(label && { label }) };
+  }
+}
+
+function toolArgString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return;
+  const trimmed = value.trim();
+  if (!trimmed) return;
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (typeof parsed === 'string') return parsed.trim() || undefined;
+    } catch {
+      // Fall back to the raw string when quotes are literal text.
+    }
+  }
+  return trimmed;
+}
+
+function systemMessageSender(content: string, selfSessionId: string): string | undefined {
+  const sender = /\bsender=([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})\b/i.exec(content)?.[1]?.toLowerCase();
+  if (sender && sender !== selfSessionId.toLowerCase()) return sender;
+}
+
+function systemMessagePrompt(content: string): string {
+  const body = /\[Message\][^\n]*?\bcontent=([\s\S]*)/i.exec(content)?.[1] ?? content;
+  return body.replace(/<\/SYSTEM_MESSAGE>\s*$/i, '').replace(/<ADDITIONAL_METADATA>[\s\S]*$/i, '').replace(/\r\n/g, '\n').trim();
 }
 
 function isNonUserInput(record: Record<string, unknown> | undefined): boolean {
@@ -275,20 +360,34 @@ function tokenCount(value: unknown): number | undefined {
   if (count !== undefined && Number.isSafeInteger(count) && count >= 0) return count;
 }
 
-export async function readAntigravityTranscriptPrompt(path: string): Promise<string | undefined> {
-  const findLast = (lines: readonly string[]): string | undefined => {
+export async function readAntigravityTranscriptPrompt(path: string, allowSubagent = false): Promise<string | undefined> {
+  const findLastUser = (lines: readonly string[], includeNonUser: boolean): string | undefined => {
     for (let index = lines.length - 1; index >= 0; index -= 1) {
       const line = lines[index]!;
       if (!line.includes('"USER_INPUT"')) continue;
       const data = parseTranscriptLine(line);
-      if (data?.type !== 'USER_INPUT' || isNonUserInput(data) || typeof data.content !== 'string') continue;
+      if (data?.type !== 'USER_INPUT' || (!includeNonUser && isNonUserInput(data)) || typeof data.content !== 'string') continue;
       const content = transcriptPrompt(data.content);
       if (content) return content;
     }
   };
-  const fromTail = findLast(await readTranscriptLines(path, maxContextBytes, true));
+  const findFirstSystem = (lines: readonly string[]): string | undefined => {
+    for (const line of lines) {
+      if (!line.includes('"SYSTEM_MESSAGE"')) continue;
+      const data = parseTranscriptLine(line);
+      if (data?.type !== 'SYSTEM_MESSAGE' || typeof data.content !== 'string') continue;
+      const content = systemMessagePrompt(data.content);
+      if (content) return content;
+    }
+  };
+  const tailLines = await readTranscriptLines(path, maxContextBytes, true);
+  const fromTail = findLastUser(tailLines, false);
   if (fromTail) return fromTail;
-  return findLast(await readTranscriptLines(path, maxTitleBytes, false));
+  const headLines = await readTranscriptLines(path, maxTitleBytes, false);
+  const fromHead = findLastUser(headLines, false);
+  if (fromHead) return fromHead;
+  if (!allowSubagent) return;
+  return findLastUser(tailLines, true) ?? findLastUser(headLines, true) ?? findFirstSystem(headLines);
 }
 
 export async function readAntigravityStopIdentity(
