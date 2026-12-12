@@ -166,4 +166,55 @@ test('Explorer calendar renders 24 hours and drills through loaded daily and mon
   allTime.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Home', cancelable: true }));
   assert.equal(document.activeElement.id, 'view-tabs-today');
   assert.deepEqual(requests.at(-1), { type: 'analytics:selectTab', tab: 'today' });
+
+  send({ type: 'analytics:navigate', provider: 'codex', accountId: 'acct_work' });
+  send({ type: 'analytics:quotaHistory', provider: 'codex', accountId: 'acct_work', outcome: { status: 'available',
+    samples: [{ kind: 'secondary', durationMinutes: 10080, observedAt: Date.now(), resetsAt: Date.now() + 60_000, usedPercent: 42 }] } });
+  send({ type: 'analytics:quotaHistory', provider: 'codex', accountId: 'all', outcome: { status: 'unreadable' } });
+  send({ type: 'analytics:weeklyValue', provider: 'codex', accountId: 'acct_work',
+    outcome: { provider: 'codex', status: 'unavailable', reason: 'unverified-account' } });
+  assert.match(document.querySelector('[data-patch-key="quota-history"] summary').textContent, /Weekly.*42/);
+  assert.match(document.querySelector('[data-patch-key="weekly-value"]').textContent, /requires token usage verified/);
+  send({ type: 'analytics:preferences', preferences: { ...defaultAnalyticsPreferences(), timeZone: 'UTC',
+    showWeeklyEquivalentValue: false } });
+  assert.equal(document.querySelector('[data-patch-key="weekly-value"]'), null);
+});
+
+test('Explorer discards late quota evidence when switching saved accounts or hiding the editor', async t => {
+  const opened = panelFixture();
+  const { AnalyticsPanel } = loadExtensionModule(t, 'analytics-panel', {
+    ViewColumn: { Active: -1 }, window: { createWebviewPanel: () => opened.panel },
+  });
+  const snapshot = { provider: 'codex', capabilities: { tokens: true } };
+  const accounts = [{ accountId: 'acct_work', label: 'Work' }, { accountId: 'acct_personal', label: 'Personal' }];
+  const reads = [];
+  const weekly = [];
+  const analytics = new AnalyticsPanel('extension', () => true, () => ({ snapshot: () => snapshot, dispose() {} }),
+    { preferences: async () => ({ ...defaultAnalyticsPreferences(), autoRefreshExplorer: false }) }, async () => accounts, {
+      historyFor: (provider, accountId) => new Promise(resolve => reads.push({ provider, accountId, resolve })),
+      weeklyFor: (current, accountId) => new Promise(resolve => weekly.push({ provider: current.provider, accountId, resolve })),
+    });
+  t.after(() => analytics.dispose());
+  analytics.open({ provider: 'codex', accountId: 'acct_work', tab: 'allTime' });
+  opened.receive({ type: 'analytics:ready' });
+  await setImmediate();
+  assert.deepEqual(reads.map(read => read.accountId), ['acct_work']);
+  assert.ok(weekly.length > 0 && weekly.every(read => read.accountId === 'acct_work'));
+
+  opened.receive({ type: 'analytics:selectAccount', provider: 'codex', accountId: 'acct_personal' });
+  reads[0].resolve([]);
+  for (const read of weekly.filter(read => read.accountId === 'acct_work')) {
+    read.resolve({ status: 'unavailable', provider: 'codex', reason: 'unverified-account' });
+  }
+  await setImmediate();
+  assert.equal(opened.posted.some(message => message.type === 'analytics:quotaHistory' || message.type === 'analytics:weeklyValue'), false);
+
+  reads[1].resolve([]);
+  await setImmediate();
+  assert.deepEqual(opened.posted.at(-1), { type: 'analytics:quotaHistory', provider: 'codex', accountId: 'acct_personal',
+    outcome: { status: 'available', samples: [] } });
+  opened.setVisible(false);
+  weekly.at(-1).resolve({ status: 'unavailable', provider: 'codex', reason: 'unverified-account' });
+  await setImmediate();
+  assert.equal(opened.posted.some(message => message.type === 'analytics:weeklyValue'), false);
 });

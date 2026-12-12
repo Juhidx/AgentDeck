@@ -1,8 +1,10 @@
 import { isSavedAccountId, multiAccountProviders, type AccountSummary, type MultiAccountProvider } from './accounts';
 import type { AdviceRecommendation, AnalyticsCapabilities, AnalyticsPreferences, AnalyticsPreferencesPatch, AnalyticsViewTab,
-  CompareAnalyticsSnapshot, ExportOptions, IndexingProgress, LocalDataInventoryEntry, ProviderAnalyticsSnapshot } from './analytics';
+  CompareAnalyticsSnapshot, ExportOptions, IndexingProgress, LocalDataInventoryEntry, ProviderAnalyticsSnapshot,
+  WeeklyEquivalentValue } from './analytics';
 import { parseAnalyticsPreferencesPatch } from './analytics-preferences';
 import { isProvider, type Provider } from './providers';
+import type { QuotaSample } from './quotas';
 import { object } from './validation';
 
 export const coreCalendarTabs = ['today', '30d', 'allTime'] as const;
@@ -127,6 +129,10 @@ export type AnalyticsExtensionToWebview =
   | { type: 'analytics:accounts'; provider: MultiAccountProvider; accounts: AccountSummary[]; activeAccountId: string }
   | { type: 'analytics:snapshot'; provider: Provider; accountId: string; snapshot: ProviderAnalyticsSnapshot; dataRevision: number }
   | { type: 'analytics:progress'; provider: Provider; progress: IndexingProgress }
+  | { type: 'analytics:quotaHistory'; provider: MultiAccountProvider; accountId: string;
+      outcome: { status: 'available'; samples: readonly QuotaSample[] } | { status: 'unreadable' } }
+  | { type: 'analytics:weeklyValue'; provider: MultiAccountProvider; accountId: string;
+      outcome: WeeklyEquivalentValue | { status: 'unreadable' } }
   | { type: 'analytics:compare'; compare: CompareAnalyticsSnapshot }
   | { type: 'analytics:exportPreview'; previewId: string; format: 'svg-heatmap' | 'svg-amount' | 'svg-card' | 'markdown' | 'csv' | 'json';
       content: string; dataRevision: number; pricingRevision: number }

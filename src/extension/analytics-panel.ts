@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { AccountIndexStore } from '../runtime/accounts/index-store';
 import { UsageAnalyticsCoordinator } from '../runtime/analytics/coordinator';
+import { AnalyticsQuotaEvidence } from '../runtime/analytics/quota-evidence';
 import { createUsageAnalyticsRegistry } from '../runtime/analytics/registry';
 import { AnalyticsStateStore } from '../runtime/analytics/state';
 import { agentDeckHome } from '../runtime/paths';
@@ -30,6 +31,9 @@ interface PanelSession {
   preferredAccountId: string;
   accounts: Record<MultiAccountProvider, AccountSummary[]>;
   accountRead?: symbol;
+  quotaRead?: symbol;
+  weeklyRead?: symbol;
+  preferencesLoaded?: boolean;
   preferences: ReturnType<typeof defaultAnalyticsPreferences>;
   disposables: vscode.Disposable[];
   visible: boolean;
@@ -46,7 +50,8 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     private readonly createReader: () => AnalyticsReader = () => new UsageAnalyticsCoordinator(createUsageAnalyticsRegistry()),
     private readonly state: Pick<AnalyticsStateStore, 'preferences'> = new AnalyticsStateStore(),
     private readonly readAccounts: (provider: MultiAccountProvider) => Promise<AccountSummary[]> =
-      async provider => (await new AccountIndexStore(agentDeckHome(), provider).list()).accounts) {}
+      async provider => (await new AccountIndexStore(agentDeckHome(), provider).list()).accounts,
+    private readonly evidence: Pick<AnalyticsQuotaEvidence, 'historyFor' | 'weeklyFor'> = new AnalyticsQuotaEvidence()) {}
 
   open(input?: unknown): void {
     if (!this.enabled()) return;
@@ -102,6 +107,8 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
           }
         } else {
           delete session.accountRead;
+          delete session.quotaRead;
+          delete session.weeklyRead;
           this.stopRefresh(session);
         }
       }),
@@ -179,11 +186,14 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     session.preferredAccountId = accountId;
     session.accountId = accountId;
     this.post(session, { type: 'analytics:navigate', provider: session.provider, accountId });
+    this.loadQuotaHistory(session);
+    this.loadWeeklyValue(session);
   }
 
   private selectTab(session: PanelSession, tab: AnalyticsCalendarTab): void {
     session.tab = tab;
     this.post(session, { type: 'analytics:navigate', tab });
+    this.loadWeeklyValue(session);
   }
 
   private loadAccounts(session: PanelSession): void {
@@ -199,10 +209,57 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       session.accountId = this.hasAccount(session, preferredAccountId) ? preferredAccountId : 'all';
       session.preferredAccountId = session.accountId;
       this.post(session, { type: 'analytics:accounts', provider, accounts, activeAccountId: session.accountId });
+      this.loadQuotaHistory(session);
+      this.loadWeeklyValue(session);
     }).catch(() => {
-      if (current()) this.post(session, { type: 'analytics:feedback', scope: 'accounts', level: 'warn',
+      if (!current()) return;
+      session.preferredAccountId = session.accountId;
+      this.post(session, { type: 'analytics:feedback', scope: 'accounts', level: 'warn',
         message: 'Saved accounts could not be loaded.' });
+      this.loadQuotaHistory(session);
+      this.loadWeeklyValue(session);
     });
+  }
+
+  private evidenceScope(session: PanelSession) {
+    const provider = multiAccountProviders.find(candidate => candidate === session.provider);
+    if (!provider || !session.ready || !this.isVisible(session) || session.accountId !== session.preferredAccountId) return;
+    return { provider, accountId: session.accountId };
+  }
+
+  private loadQuotaHistory(session: PanelSession): void {
+    const scope = this.evidenceScope(session);
+    if (!scope) return;
+    const read = Symbol();
+    session.quotaRead = read;
+    const publish = (outcome: Extract<AnalyticsExtensionToWebview, { type: 'analytics:quotaHistory' }>['outcome']) => {
+      if (session.quotaRead === read && this.matchesScope(session, scope)) {
+        this.post(session, { type: 'analytics:quotaHistory', ...scope, outcome });
+      }
+    };
+    void this.evidence.historyFor(scope.provider, scope.accountId).then(
+      samples => publish({ status: 'available', samples }), () => publish({ status: 'unreadable' }));
+  }
+
+  private loadWeeklyValue(session: PanelSession): void {
+    delete session.weeklyRead;
+    const scope = this.evidenceScope(session);
+    if (!scope || session.tab !== 'allTime' || !session.preferencesLoaded || !session.preferences.showWeeklyEquivalentValue) return;
+    const snapshot = session.reader.snapshot(scope.provider);
+    if (!snapshot?.capabilities.tokens) return;
+    const read = Symbol();
+    session.weeklyRead = read;
+    const publish = (outcome: Extract<AnalyticsExtensionToWebview, { type: 'analytics:weeklyValue' }>['outcome']) => {
+      if (session.weeklyRead === read && this.matchesScope(session, scope)) {
+        this.post(session, { type: 'analytics:weeklyValue', ...scope, outcome });
+      }
+    };
+    void this.evidence.weeklyFor(snapshot, scope.accountId).then(publish, () => publish({ status: 'unreadable' }));
+  }
+
+  private matchesScope(session: PanelSession, scope: { provider: Provider; accountId: string }): boolean {
+    return this.isVisible(session) && session.provider === scope.provider && session.accountId === scope.accountId &&
+      session.preferredAccountId === scope.accountId;
   }
 
   private sendInit(session: PanelSession): void {
@@ -221,6 +278,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private sendSnapshot(session: PanelSession, snapshot: ProviderAnalyticsSnapshot): void {
     this.post(session, { type: 'analytics:snapshot', provider: snapshot.provider, accountId: session.accountId,
       snapshot, dataRevision: ++session.revision });
+    this.loadWeeklyValue(session);
   }
 
   private stopRefresh(session: PanelSession): void {
@@ -257,17 +315,23 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     const preferences = await this.state.preferences();
     if (!isCurrent()) return;
     session.preferences = preferences;
+    session.preferencesLoaded = true;
     this.post(session, { type: 'analytics:preferences', preferences });
     if (!session.reader.snapshot(provider)) {
       const cached = await session.reader.hydrate(provider, signal);
       if (!isCurrent()) return;
       if (cached) this.sendSnapshot(session, cached);
+    } else {
+      this.loadWeeklyValue(session);
     }
     if (!manual && !preferences.autoRefreshExplorer) return;
     const snapshot = await session.reader.refresh(provider, progress => {
       if (isCurrent()) this.post(session, { type: 'analytics:progress', provider, progress });
     });
-    if (snapshot && isCurrent()) this.sendSnapshot(session, snapshot);
+    if (snapshot && isCurrent()) {
+      this.sendSnapshot(session, snapshot);
+      this.loadQuotaHistory(session);
+    }
   }
 
   private post(session: PanelSession, message: AnalyticsExtensionToWebview): void {

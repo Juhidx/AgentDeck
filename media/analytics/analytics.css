@@ -228,6 +228,15 @@ select:focus-visible,
   text-align: end;
 }
 
+.analytics-card details {
+  margin-block-start: 0.6rem;
+}
+
+.analytics-card summary {
+  cursor: pointer;
+  margin-block-end: 0.35rem;
+}
+
 @container (max-width: 640px) {
   .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

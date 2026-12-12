@@ -24,6 +24,7 @@ import { AccountManager } from './account-manager';
 import { autoSwitchBlock } from './account-ui-adapters';
 import type { ActivityStatus } from './activity';
 import { AnalyticsPanel, analyticsViewType } from './analytics-panel';
+import { AnalyticsQuotaEvidence } from '../runtime/analytics/quota-evidence';
 import { readEditorGitHubToken, signInToGitHub } from './copilot-auth';
 import { Dashboard } from './dashboard';
 import { collectDiagnostics, collectHookCardStatuses } from './diagnostics';
@@ -46,7 +47,8 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
   const antigravityDataRoots = () => antigravityHomes(settings.antigravityDataDirectory);
   const antigravityContextRoots = () => antigravityTranscriptHomes(settings.antigravityDataDirectory);
   const analytics = new AnalyticsPanel(context.extensionUri, () => settings.analyticsEnabled,
-    () => new UsageAnalyticsCoordinator(createUsageAnalyticsRegistry(antigravityContextRoots)));
+    () => new UsageAnalyticsCoordinator(createUsageAnalyticsRegistry(antigravityContextRoots)),
+    undefined, undefined, new AnalyticsQuotaEvidence(undefined, antigravityDataRoots));
   const isTestHost = context.extensionMode === vscode.ExtensionMode.Test;
   const smokeMessages = isTestHost ? new vscode.EventEmitter<ExtensionToWebview>() : undefined;
   const dashboard = new Dashboard(context.extensionUri, antigravityContextRoots, settings,

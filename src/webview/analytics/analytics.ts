@@ -8,6 +8,7 @@ import type { AnalyticsExtensionToWebview, AnalyticsWebviewToExtension } from '.
 import { element } from '../dom.js';
 import { keyed, patch } from '../patch.js';
 import { AnalyticsTabList } from './tab-list.js';
+import { QuotaEvidenceView } from './quota-evidence.js';
 import { UsageFormat } from './usage-components.js';
 import { AnalyticsViewRegistry, providerOverview } from './usage-views.js';
 
@@ -22,6 +23,7 @@ class AnalyticsExplorer {
   private readonly providerTabs: AnalyticsTabList<Provider>;
   private readonly viewTabs: AnalyticsTabList<AnalyticsCalendarTab>;
   private readonly views = new AnalyticsViewRegistry();
+  private readonly quotaEvidence = new QuotaEvidenceView();
   private readonly refresh = element('refresh', HTMLButtonElement);
   private readonly cancel = element('cancel', HTMLButtonElement);
   private readonly status = element('status', HTMLElement);
@@ -33,6 +35,8 @@ class AnalyticsExplorer {
   private activeAccountId = 'all';
   private preferences = defaultAnalyticsPreferences();
   private timeline?: { snapshot: ProviderAnalyticsSnapshot; timeZone: string; projection: AnalyticsTimeline };
+  private quotaHistory: Extract<AnalyticsExtensionToWebview, { type: 'analytics:quotaHistory' }>['outcome'] | undefined;
+  private weeklyValue: Extract<AnalyticsExtensionToWebview, { type: 'analytics:weeklyValue' }>['outcome'] | undefined;
   private lastScroll = -Infinity;
   private renderQueuedAt = 0;
   private timer: number | undefined;
@@ -90,6 +94,18 @@ class AnalyticsExplorer {
       case 'analytics:progress':
         if (message.provider === this.activeProvider) this.renderProgress(message.progress);
         return;
+      case 'analytics:quotaHistory':
+        if (this.isActiveScope(message)) {
+          this.quotaHistory = message.outcome;
+          this.queueView();
+        }
+        return;
+      case 'analytics:weeklyValue':
+        if (this.isActiveScope(message)) {
+          this.weeklyValue = message.outcome;
+          this.queueView();
+        }
+        return;
       case 'analytics:feedback':
         this.status.textContent = message.message;
         return;
@@ -109,6 +125,7 @@ class AnalyticsExplorer {
 
   private navigate(provider: Provider, accountId: string): void {
     const changed = this.activeProvider !== provider;
+    const changedScope = changed || this.activeAccountId !== accountId;
     this.activeProvider = provider;
     this.activeAccountId = accountId;
     this.providerTabs.activate(provider);
@@ -117,8 +134,16 @@ class AnalyticsExplorer {
     if (changed) {
       this.views.reset();
       this.renderStatus();
+    }
+    if (changedScope) {
+      this.quotaHistory = undefined;
+      this.weeklyValue = undefined;
       this.renderView();
     }
+  }
+
+  private isActiveScope(scope: { provider: Provider; accountId: string }): boolean {
+    return scope.provider === this.activeProvider && scope.accountId === this.activeAccountId;
   }
 
   private saveState(): void {
@@ -197,7 +222,15 @@ class AnalyticsExplorer {
     if (this.timeline?.snapshot !== snapshot || this.timeline.timeZone !== timeZone) {
       this.timeline = { snapshot, timeZone, projection: new AnalyticsTimeline(snapshot.buckets ?? {}, { timeZone }) };
     }
-    const content = this.views.get(this.activeTab).render(this.timeline.projection, format, () => this.renderView());
+    const { projection } = this.timeline;
+    const content = this.views.get(this.activeTab).render(projection, format, () => this.renderView());
+    const period = this.activeTab === 'allTime' ? 'all' : this.activeTab;
+    if (multiAccountProviders.some(provider => provider === this.activeProvider)) {
+      content.push(this.quotaEvidence.history(this.quotaHistory, this.activeAccountId, projection, period, format));
+      if (this.activeTab === 'allTime' && this.preferences.showWeeklyEquivalentValue) {
+        content.push(this.quotaEvidence.weekly(this.weeklyValue, projection, format));
+      }
+    }
     patch(this.view, content, () => this.viewTabs.button(this.activeTab));
   }
 }

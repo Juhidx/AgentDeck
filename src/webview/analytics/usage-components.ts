@@ -23,9 +23,13 @@ export class UsageFormat {
       ? { notation: 'compact', maximumFractionDigits: 1 } : {});
   }
 
-  cost(usage: UtcBucketAggregate): string {
+  cost(usage: Pick<UtcBucketAggregate, 'costUsd' | 'totalTokens' | 'pricedTokens'>): string {
     if (!usage.pricedTokens) return usage.totalTokens ? 'Unpriced' : '—';
-    return formatAnalyticsCost(usage.costUsd, this.preferences.displayCurrency, this.preferences.costDecimals);
+    return this.amount(usage.costUsd);
+  }
+
+  amount(usd: number): string {
+    return formatAnalyticsCost(usd, this.preferences.displayCurrency, this.preferences.costDecimals);
   }
 }
 
