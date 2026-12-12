@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const {
   PricingCatalog, UsageAnalyticsCoordinator, UsageAnalyticsRegistry, WeeklyValueService,
 } = require('../dist/runtime/analytics');
-const { emptyUsageBucket } = require('../dist/runtime/analytics/buckets');
+const { emptyUsageBucket } = require('../dist/shared/analytics-buckets');
 const { QuotaHistory } = require('../dist/runtime/quota-history');
 const { tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
 

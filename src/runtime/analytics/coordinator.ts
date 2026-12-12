@@ -1,7 +1,7 @@
 import type { CompareAnalyticsSnapshot, IndexingProgress, ProviderAnalyticsSnapshot, WeeklyEquivalentValue } from '../../shared/analytics';
 import type { Provider } from '../../shared/providers';
 import { UsageAnalyticsRegistry } from './registry';
-import { AnalyticsTimeline, type AnalyticsTimelineOptions } from './timeline';
+import { AnalyticsTimeline, type AnalyticsTimelineOptions } from '../../shared/analytics-timeline';
 import { WeeklyValueService } from './weekly-value';
 
 interface RefreshPass {

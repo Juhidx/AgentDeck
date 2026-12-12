@@ -5,9 +5,16 @@ import { parseAnalyticsPreferencesPatch } from './analytics-preferences';
 import { isProvider, type Provider } from './providers';
 import { object } from './validation';
 
+export const coreCalendarTabs = ['today', '30d', 'allTime'] as const;
+export type AnalyticsCalendarTab = (typeof coreCalendarTabs)[number];
+
 const viewTabs: readonly AnalyticsViewTab[] = [
-  'today', '30d', 'allTime', 'sessions', 'projects', 'insights', 'branches', 'export', 'milestones', 'settings',
+  ...coreCalendarTabs, 'sessions', 'projects', 'insights', 'branches', 'export', 'milestones', 'settings',
 ];
+
+export function isAnalyticsCalendarTab(tab: unknown): tab is AnalyticsCalendarTab {
+  return coreCalendarTabs.some(candidate => candidate === tab);
+}
 
 export interface AnalyticsOpenTarget {
   provider?: Provider;

@@ -6,6 +6,7 @@ import { AnalyticsStateStore } from '../runtime/analytics/state';
 import { agentDeckHome } from '../runtime/paths';
 import { multiAccountProviders, type AccountSummary, type MultiAccountProvider } from '../shared/accounts';
 import type { AnalyticsCapabilities, ProviderAnalyticsSnapshot } from '../shared/analytics';
+import { isAnalyticsCalendarTab, type AnalyticsCalendarTab } from '../shared/analytics-rpc';
 import { defaultAnalyticsPreferences } from '../shared/analytics-preferences';
 import { DEFAULT_PROVIDER_ORDER, type Provider } from '../shared/providers';
 import { parseAnalyticsOpenTarget, parseAnalyticsWebviewMessage,
@@ -24,6 +25,7 @@ interface PanelSession {
   panel: vscode.WebviewPanel;
   reader: AnalyticsReader;
   provider: Provider;
+  tab: AnalyticsCalendarTab;
   accountId: string;
   preferredAccountId: string;
   accounts: Record<MultiAccountProvider, AccountSummary[]>;
@@ -52,6 +54,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (!target) return;
     if (this.session) {
       if (target.provider) this.selectProvider(this.session, target.provider, target.accountId);
+      if (isAnalyticsCalendarTab(target.tab)) this.selectTab(this.session, target.tab);
       this.session.panel.reveal(this.session.panel.viewColumn);
       return;
     }
@@ -81,6 +84,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     webview.options = { enableScripts: true, localResourceRoots: [media] };
     const session: PanelSession = {
       panel, reader: this.createReader(), provider: target.provider ?? 'codex',
+      tab: isAnalyticsCalendarTab(target.tab) ? target.tab : 'today',
       accountId: 'all', preferredAccountId: target.accountId ?? 'all',
       accounts: { codex: [], claude: [], antigravity: [] }, preferences: defaultAnalyticsPreferences(),
       disposables: [], visible: panel.visible, ready: false, revision: 0,
@@ -134,6 +138,9 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (request.type === 'analytics:selectAccount' && request.provider === session.provider) {
       this.selectAccount(session, request.accountId);
     }
+    if (request.type === 'analytics:selectTab' && isAnalyticsCalendarTab(request.tab)) {
+      this.selectTab(session, request.tab);
+    }
     if (request.type === 'analytics:refresh' && (!request.provider || request.provider === session.provider)) {
       this.loadAccounts(session);
       this.startRefresh(session, true);
@@ -174,6 +181,11 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     this.post(session, { type: 'analytics:navigate', provider: session.provider, accountId });
   }
 
+  private selectTab(session: PanelSession, tab: AnalyticsCalendarTab): void {
+    session.tab = tab;
+    this.post(session, { type: 'analytics:navigate', tab });
+  }
+
   private loadAccounts(session: PanelSession): void {
     const provider = multiAccountProviders.find(candidate => candidate === session.provider);
     if (!provider || !session.ready || !this.isVisible(session)) return;
@@ -202,7 +214,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     const capabilities = Object.fromEntries(DEFAULT_PROVIDER_ORDER.map(provider =>
       [provider, snapshots[provider]?.capabilities ?? unknownCapabilities])) as Record<Provider, AnalyticsCapabilities>;
     this.post(session, { type: 'analytics:init', activeProvider: session.provider,
-      activeAccountId: session.accountId, activeTab: 'today', accountsByProvider: session.accounts,
+      activeAccountId: session.accountId, activeTab: session.tab, accountsByProvider: session.accounts,
       snapshots, preferences: session.preferences, capabilities });
   }
 
@@ -277,15 +289,20 @@ function analyticsHtml(source: string, script: string, style: string): string {
 </head>
 <body>
   <main>
-    <h1>Usage Analytics</h1>
+    <header class="analytics-header">
+      <h1>Usage Analytics</h1>
+      <div class="analytics-actions">
+        <p id="status" role="status">Loading usage analytics…</p>
+        <button id="refresh" type="button" disabled>Refresh</button>
+        <button id="cancel" type="button" disabled>Pause indexing</button>
+      </div>
+    </header>
     <div id="providers" role="tablist" aria-label="Usage provider"></div>
     <div id="accounts" role="group" aria-label="Saved accounts" hidden></div>
     <p id="account-scope" hidden></p>
     <section id="provider-panel" role="tabpanel">
-    <button id="refresh" type="button" disabled>Refresh</button>
-    <button id="cancel" type="button" disabled>Pause indexing</button>
-    <p id="status" role="status">Loading usage analytics…</p>
-    <p id="summary"></p>
+      <div id="view-tabs" role="tablist" aria-label="Usage time range" hidden></div>
+      <section id="analytics-view"></section>
     </section>
   </main>
   <script type="module" src="${script}"></script>

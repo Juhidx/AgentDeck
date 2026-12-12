@@ -2,8 +2,8 @@ export type { AnalyticsLogRoot, AnalyticsRefresh, UsageAnalyticsCollector } from
 export { HookActivityAnalyticsCollector, IncrementalLogAnalyticsCollector } from './collector';
 export { StoredHookActivityCollector } from './hook-activity';
 export { UsageAnalyticsCoordinator } from './coordinator';
-export { AnalyticsTimeline } from './timeline';
-export type { AnalyticsTimelineOptions } from './timeline';
+export { AnalyticsTimeline } from '../../shared/analytics-timeline';
+export type { AnalyticsTimelineOptions } from '../../shared/analytics-timeline';
 export { WeeklyValueService } from './weekly-value';
 export type { WeeklyUsageScope, WeeklyValueOptions } from './weekly-value';
 export { createUsageAnalyticsRegistry, UsageAnalyticsRegistry } from './registry';

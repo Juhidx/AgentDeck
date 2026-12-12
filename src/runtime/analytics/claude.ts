@@ -5,7 +5,7 @@ import type { AnalyticsPreferences, AnalyticsUtcHourIndexV1, ClaudeIndexedInput,
 import { errorCode } from '../files';
 import { claudeHomes } from '../paths';
 import { claudeTranscriptPaths } from '../sources/claude-source';
-import { addModelUsage, addProjectUsage, emptyUsageBucket } from './buckets';
+import { addModelUsage, addProjectUsage, emptyUsageBucket } from '../../shared/analytics-buckets';
 import { ClaudeAttribution } from './claude-attribution';
 import { ClaudeContentProjection, mergeClaudeOutput, preferredClaudeInput } from './claude-content';
 import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh, type AnalyticsRootScan } from './collector';

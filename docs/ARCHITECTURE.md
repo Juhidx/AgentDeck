@@ -142,6 +142,7 @@ Statuses reflect the verified codebase state on `main`: `[DONE]` (implemented & 
 | `providers.ts` | `[DONE]` | Provider names, capabilities, quota pools, and labels shared by the runtime and editor. |
 | `relay.ts` | `[DONE]` | Shared Relay job, stage, adapter status, and quota advisory types plus model/prompt bounds. |
 | `analytics.ts` | `[DONE]` | Pure contracts and helpers for Deep Usage Analytics, including provider capabilities, token totals, API-equivalent cost, indexing progress, period and session rows, project usage, Weekly Value, content attribution, comparison, preferences, and inventory. No `vscode` or `fs` dependency. |
+| `analytics-timeline.ts`, `analytics-buckets.ts`, `analytics-utc-buckets.ts`, `analytics-currency.ts` | `[DONE]` | Pure calendar projection, aggregate math, and display currency formatting shared by the standalone CLI and Explorer. Explorer drill-down stays in the webview and uses the loaded snapshot. |
 | Analytics insights and milestone contracts | `[NEW]` | Shared `UsageInsight` and `LocalMilestoneBadge` contracts for later milestones. |
 | `rpc.ts`, `analytics-rpc.ts` | `[EXTEND]` | Validate sidebar requests including `ui:openAnalytics`, and keep the Explorer protocol separate. The editor checks saved-account IDs against the local account index before applying selection. |
 

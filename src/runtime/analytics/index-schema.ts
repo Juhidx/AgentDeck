@@ -2,7 +2,7 @@ import type { AnalyticsUtcHourIndexV1, IndexedAnalyticsProvider, UtcBucketAggreg
 import { isoTimestamp, object } from '../../shared/validation';
 import { validProjectLabel } from '../project-label';
 import { antigravityModelId } from './antigravity-usage';
-import { optionalUsageCounts } from './buckets';
+import { optionalUsageCounts } from '../../shared/analytics-buckets';
 import { claudeBranchLabel } from './claude-branch';
 import { modelId } from './pricing-rates';
 import { fingerprintBlockBytes } from './rollout-fingerprint';

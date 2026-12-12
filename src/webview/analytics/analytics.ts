@@ -1,49 +1,53 @@
 import { DEFAULT_PROVIDER_ORDER, isProvider, PROVIDER_CATALOG, type Provider } from '../../shared/providers.js';
 import { multiAccountProviders, type AccountSummary, type MultiAccountProvider } from '../../shared/accounts.js';
-import type { ProviderAnalyticsSnapshot } from '../../shared/analytics.js';
+import { defaultAnalyticsPreferences } from '../../shared/analytics-preferences.js';
+import { coreCalendarTabs, isAnalyticsCalendarTab, type AnalyticsCalendarTab } from '../../shared/analytics-rpc.js';
+import { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
+import type { IndexingProgress, ProviderAnalyticsSnapshot } from '../../shared/analytics.js';
 import type { AnalyticsExtensionToWebview, AnalyticsWebviewToExtension } from '../../shared/rpc.js';
 import { element } from '../dom.js';
 import { keyed, patch } from '../patch.js';
+import { AnalyticsTabList } from './tab-list.js';
+import { UsageFormat } from './usage-components.js';
+import { AnalyticsViewRegistry, providerOverview } from './usage-views.js';
 
 declare function acquireVsCodeApi(): {
   postMessage(message: AnalyticsWebviewToExtension): void;
-  setState(state: { provider: Provider; accountId: string }): void;
+  setState(state: { provider: Provider; accountId: string; tab: AnalyticsCalendarTab }): void;
 };
 
 class AnalyticsExplorer {
-  private readonly providers = element('providers', HTMLElement);
-  private readonly panel = element('provider-panel', HTMLElement);
   private readonly accountStrip = element('accounts', HTMLElement);
   private readonly accountScope = element('account-scope', HTMLElement);
-  private readonly providerTabs = new Map<Provider, HTMLButtonElement>();
+  private readonly providerTabs: AnalyticsTabList<Provider>;
+  private readonly viewTabs: AnalyticsTabList<AnalyticsCalendarTab>;
+  private readonly views = new AnalyticsViewRegistry();
   private readonly refresh = element('refresh', HTMLButtonElement);
   private readonly cancel = element('cancel', HTMLButtonElement);
   private readonly status = element('status', HTMLElement);
-  private readonly summary = element('summary', HTMLElement);
+  private readonly view = element('analytics-view', HTMLElement);
   private readonly snapshots = new Map<Provider, ProviderAnalyticsSnapshot>();
   private readonly number = new Intl.NumberFormat();
   private activeProvider: Provider = 'codex';
+  private activeTab: AnalyticsCalendarTab = 'today';
   private activeAccountId = 'all';
+  private preferences = defaultAnalyticsPreferences();
+  private timeline?: { snapshot: ProviderAnalyticsSnapshot; timeZone: string; projection: AnalyticsTimeline };
+  private lastScroll = -Infinity;
+  private renderQueuedAt = 0;
+  private timer: number | undefined;
   private accounts: Record<MultiAccountProvider, AccountSummary[]> = { codex: [], claude: [], antigravity: [] };
 
   constructor(private readonly vscode: ReturnType<typeof acquireVsCodeApi>) {
-    for (const id of DEFAULT_PROVIDER_ORDER) {
-      const tab = document.createElement('button');
-      tab.type = 'button';
-      tab.id = `provider-${id}`;
-      tab.textContent = PROVIDER_CATALOG[id].name;
-      tab.setAttribute('role', 'tab');
-      tab.setAttribute('aria-controls', this.panel.id);
-      tab.tabIndex = -1;
-      tab.disabled = true;
-      tab.onclick = () => this.vscode.postMessage({ type: 'analytics:selectProvider', provider: id });
-      tab.onkeydown = event => this.moveProviderFocus(event, id);
-      this.providers.append(tab);
-      this.providerTabs.set(id, tab);
-    }
+    this.providerTabs = new AnalyticsTabList(element('providers', HTMLElement), element('provider-panel', HTMLElement),
+      DEFAULT_PROVIDER_ORDER, id => PROVIDER_CATALOG[id].name,
+      provider => this.vscode.postMessage({ type: 'analytics:selectProvider', provider }));
+    this.viewTabs = new AnalyticsTabList(element('view-tabs', HTMLElement), this.view, coreCalendarTabs,
+      id => this.views.get(id).label, tab => this.vscode.postMessage({ type: 'analytics:selectTab', tab }));
     this.refresh.addEventListener('click', () => this.vscode.postMessage({ type: 'analytics:refresh' }));
     this.cancel.addEventListener('click', () => this.vscode.postMessage({ type: 'analytics:cancelIndexing' }));
     window.addEventListener('message', (event: MessageEvent<AnalyticsExtensionToWebview>) => this.receive(event.data));
+    window.addEventListener('scroll', () => { this.lastScroll = performance.now(); }, { passive: true });
     this.vscode.postMessage({ type: 'analytics:ready' });
   }
 
@@ -56,13 +60,20 @@ class AnalyticsExplorer {
           if (snapshot) this.snapshots.set(provider, snapshot);
         }
         this.accounts = message.accountsByProvider;
-        for (const tab of this.providerTabs.values()) tab.disabled = false;
+        this.preferences = message.preferences;
+        if (isAnalyticsCalendarTab(message.activeTab)) this.activeTab = message.activeTab;
         if (message.activeProvider !== 'compare') this.navigate(message.activeProvider, message.activeAccountId);
-        this.renderSummary();
+        this.renderStatus();
+        this.renderView();
         this.refresh.disabled = false;
         this.cancel.disabled = false;
         return;
       case 'analytics:navigate':
+        if (isAnalyticsCalendarTab(message.tab)) {
+          this.activeTab = message.tab;
+          this.saveState();
+          this.renderView();
+        }
         if (isProvider(message.provider)) this.navigate(message.provider, message.accountId ?? 'all');
         return;
       case 'analytics:accounts':
@@ -71,21 +82,21 @@ class AnalyticsExplorer {
         return;
       case 'analytics:snapshot':
         this.snapshots.set(message.provider, message.snapshot);
-        if (message.provider === this.activeProvider) this.renderSummary();
+        if (message.provider === this.activeProvider) {
+          this.renderStatus();
+          this.queueView();
+        }
         return;
       case 'analytics:progress':
-        if (message.provider === this.activeProvider && message.progress.state === 'indexing') {
-          this.status.textContent =
-            `Indexing ${this.number.format(message.progress.filesCompleted)} of ${this.number.format(message.progress.filesTotal)} files…`;
-        }
+        if (message.provider === this.activeProvider) this.renderProgress(message.progress);
         return;
       case 'analytics:feedback':
         this.status.textContent = message.message;
         return;
       case 'analytics:preferences':
-        if (!message.preferences.autoRefreshExplorer && !this.snapshots.has(this.activeProvider)) {
-          this.status.textContent = 'Select Refresh to index local usage.';
-        }
+        this.preferences = message.preferences;
+        if (!this.snapshots.has(this.activeProvider)) this.renderStatus();
+        this.queueView();
         return;
       case 'analytics:compare':
       case 'analytics:exportPreview':
@@ -96,32 +107,22 @@ class AnalyticsExplorer {
     }
   }
 
-  private moveProviderFocus(event: KeyboardEvent, provider: Provider): void {
-    const index = DEFAULT_PROVIDER_ORDER.indexOf(provider);
-    const count = DEFAULT_PROVIDER_ORDER.length;
-    const navigation: Record<string, number> = {
-      ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count, Home: 0, End: count - 1,
-    };
-    const next = Object.hasOwn(navigation, event.key) ? DEFAULT_PROVIDER_ORDER[navigation[event.key] ?? index] : undefined;
-    if (!next) return;
-    event.preventDefault();
-    const tab = this.providerTabs.get(next);
-    tab?.focus();
-    tab?.click();
-  }
-
   private navigate(provider: Provider, accountId: string): void {
     const changed = this.activeProvider !== provider;
     this.activeProvider = provider;
     this.activeAccountId = accountId;
-    for (const [id, tab] of this.providerTabs) {
-      tab.setAttribute('aria-selected', String(id === provider));
-      tab.tabIndex = id === provider ? 0 : -1;
-      if (id === provider) this.panel.setAttribute('aria-labelledby', tab.id);
-    }
-    this.vscode.setState({ provider, accountId });
+    this.providerTabs.activate(provider);
+    this.saveState();
     this.renderAccounts();
-    if (changed || !this.summary.textContent) this.renderSummary();
+    if (changed) {
+      this.views.reset();
+      this.renderStatus();
+      this.renderView();
+    }
+  }
+
+  private saveState(): void {
+    this.vscode.setState({ provider: this.activeProvider, accountId: this.activeAccountId, tab: this.activeTab });
   }
 
   private renderAccounts(): void {
@@ -129,7 +130,7 @@ class AnalyticsExplorer {
     const accounts = provider ? this.accounts[provider] : [];
     const entries = [{ accountId: 'all', label: 'All accounts' }, ...accounts];
     const show = accounts.length > 1 || (accounts.length === 1 && this.activeAccountId !== 'all');
-    const fallbackFocus = () => this.providerTabs.get(this.activeProvider);
+    const fallbackFocus = () => this.providerTabs.button(this.activeProvider);
     if (!show && this.accountStrip.contains(document.activeElement)) fallbackFocus()?.focus();
     patch(this.accountStrip, show ? entries.map(({ accountId, label }) => {
       const button = keyed(document.createElement('button'), accountId);
@@ -147,11 +148,57 @@ class AnalyticsExplorer {
     this.accountScope.textContent = 'Usage totals cover all sessions recorded in this provider’s local logs.';
   }
 
-  private renderSummary(): void {
+  private renderStatus(): void {
+    this.status.textContent = this.snapshots.has(this.activeProvider) ? 'Local usage' :
+      (this.preferences.autoRefreshExplorer ? 'Loading local usage…' : 'Select Refresh to index local usage.');
+  }
+
+  private renderProgress(progress: IndexingProgress): void {
+    if (progress.state === 'complete') return;
+    if (progress.state === 'cancelled') {
+      this.status.textContent = 'Indexing paused.';
+      return;
+    }
+    const prefix = this.snapshots.has(this.activeProvider) ? 'Indexed subtotal · ' : '';
+    this.status.textContent = `${prefix}Indexing ${this.number.format(progress.filesCompleted)} of ` +
+      `${this.number.format(progress.filesTotal)} files…`;
+  }
+
+  private queueView(): void {
+    if (this.timer !== undefined) return;
+    this.renderQueuedAt = performance.now();
+    const flush = () => {
+      const now = performance.now();
+      const delay = Math.min(120 - (now - this.lastScroll), 500 - (now - this.renderQueuedAt));
+      if (delay > 0) this.timer = window.setTimeout(flush, delay);
+      else this.renderView();
+    };
+    flush();
+  }
+
+  private renderView(): void {
+    window.clearTimeout(this.timer);
+    this.timer = undefined;
     const snapshot = this.snapshots.get(this.activeProvider);
-    this.status.textContent = snapshot ? 'Local usage' : 'Loading local usage…';
-    const sessions = snapshot?.activity?.sessions ?? snapshot?.sessionRows?.length;
-    this.summary.textContent = sessions === undefined ? '' : `${this.number.format(sessions)} observed sessions`;
+    const { timeZone } = this.preferences;
+    const format = new UsageFormat(this.preferences);
+    const calendar = snapshot?.capabilities.tokens ?? false;
+    this.viewTabs.setVisible(calendar, () => this.providerTabs.button(this.activeProvider)?.focus());
+    if (!snapshot?.capabilities.tokens) {
+      this.view.removeAttribute('role');
+      this.view.removeAttribute('aria-labelledby');
+      this.view.removeAttribute('tabindex');
+      patch(this.view, snapshot ? [providerOverview(snapshot, timeZone, format)] : []);
+      return;
+    }
+    this.view.setAttribute('role', 'tabpanel');
+    this.view.tabIndex = 0;
+    this.viewTabs.activate(this.activeTab);
+    if (this.timeline?.snapshot !== snapshot || this.timeline.timeZone !== timeZone) {
+      this.timeline = { snapshot, timeZone, projection: new AnalyticsTimeline(snapshot.buckets ?? {}, { timeZone }) };
+    }
+    const content = this.views.get(this.activeTab).render(this.timeline.projection, format, () => this.renderView());
+    patch(this.view, content, () => this.viewTabs.button(this.activeTab));
   }
 }
 

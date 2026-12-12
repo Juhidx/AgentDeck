@@ -9,7 +9,7 @@ import { antigravityHomes, claudeHome, codexHome } from '../paths';
 import { QuotaHistory } from '../quota-history';
 import { defaultQuotaAccount, isQuotaAccountId } from '../quota-scope';
 import { PricingCatalog, priceUsageTokens } from './pricing';
-import { utcBucketRange, utcDayMs } from './utc-buckets';
+import { utcBucketRange, utcDayMs } from '../../shared/analytics-utc-buckets';
 
 const weekMs = 7 * utcDayMs;
 const weekMinutes = weekMs / 60_000;

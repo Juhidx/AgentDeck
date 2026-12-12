@@ -1,6 +1,10 @@
 const assert = require('node:assert/strict');
 const { setImmediate } = require('node:timers/promises');
 const { test } = require('node:test');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { JSDOM } = require('jsdom');
+const { emptyUsageBucket } = require('../dist/shared/analytics-buckets');
 const { defaultAnalyticsPreferences } = require('../dist/shared/analytics-preferences');
 const { EventEmitter, loadExtensionModule } = require('./helpers/vscode.cjs');
 
@@ -75,6 +79,10 @@ test('Analytics editor mounts lazily, hydrates cached usage, and cancels work on
   opened.receive({ type: 'analytics:ready' });
   assert.deepEqual(opened.posted[0].snapshots, { claude: snapshot });
   assert.equal(opened.posted[0].activeAccountId, 'all');
+  opened.receive({ type: 'analytics:selectTab', tab: '30d' });
+  assert.deepEqual(opened.posted.at(-1), { type: 'analytics:navigate', tab: '30d' });
+  opened.receive({ type: 'analytics:selectTab', tab: 'export' });
+  assert.equal(opened.posted.at(-1).tab, '30d');
   await setImmediate();
   assert.deepEqual(opened.posted.find(message => message.type === 'analytics:accounts'),
     { type: 'analytics:accounts', provider: 'claude', accounts, activeAccountId: 'acct_work' });
@@ -107,4 +115,55 @@ test('Analytics editor mounts lazily, hydrates cached usage, and cancels work on
   await setImmediate();
   assert.deepEqual(cancelled, ['claude', 'claude']);
   assert.equal(reader.disposed, true);
+});
+
+test('Explorer calendar renders 24 hours and drills through loaded daily and monthly usage without RPC', t => {
+  const opened = panelFixture();
+  const { AnalyticsPanel } = loadExtensionModule(t, 'analytics-panel', {
+    ViewColumn: { Active: -1 }, window: { createWebviewPanel: () => opened.panel },
+  });
+  const analytics = new AnalyticsPanel('extension', () => true, () => ({ dispose() {} }));
+  t.after(() => analytics.dispose());
+  analytics.open({ tab: 'allTime' });
+
+  const { window } = new JSDOM(opened.panel.webview.html, { runScripts: 'outside-only', pretendToBeVisual: true });
+  t.after(() => window.close());
+  const requests = [];
+  window.acquireVsCodeApi = () => ({ postMessage: message => requests.push({ ...message }), setState() {} });
+  window.eval(readFileSync(join(__dirname, '../media/analytics/analytics.js'), 'utf8'));
+
+  const day = new Date().toISOString().slice(0, 10);
+  const month = day.slice(0, 7);
+  const usage = { ...emptyUsageBucket(), inputTokens: 10, outputTokens: 3, totalTokens: 13,
+    cacheReadTokens: 5, pricedTokens: 13, costUsd: 0.02, byModel: { 'fixture-model': { tokens: 13,
+      turns: 1, costUsd: 0.02, effort: 'high' } } };
+  const snapshot = { provider: 'codex', capabilities: { tokens: true }, buckets: { [`${day}T08`]: usage } };
+  const send = data => window.dispatchEvent(new window.MessageEvent('message', { data }));
+  send({ type: 'analytics:init', activeProvider: 'codex', activeAccountId: 'all', activeTab: 'today',
+    snapshots: { codex: snapshot }, accountsByProvider: { codex: [], claude: [], antigravity: [] },
+    preferences: { ...defaultAnalyticsPreferences(), timeZone: 'UTC' } });
+
+  const { document } = window;
+  assert.equal(document.querySelectorAll('.kpi-strip > div').length, 4);
+  assert.equal(document.querySelectorAll('.chart-bar').length, 24);
+  assert.match(document.querySelector('[data-focus-id="chart-08:00"]').title, /Fresh input 5, Cache read 5/);
+  send({ type: 'analytics:navigate', tab: '30d' });
+  assert.equal(document.querySelectorAll('.chart-bar').length, 30);
+  const dayButton = document.querySelector(`[data-focus-id="chart-${day}"]`);
+  dayButton.focus();
+  dayButton.click();
+  assert.equal(document.querySelectorAll('.chart-bar').length, 54);
+  assert.equal(document.activeElement, dayButton);
+  assert.equal(dayButton.getAttribute('aria-pressed'), 'true');
+
+  send({ type: 'analytics:navigate', tab: 'allTime' });
+  document.querySelector(`[data-focus-id="chart-${month}"]`).click();
+  document.querySelector(`[data-focus-id="chart-${day}"]`).click();
+  assert.match(document.getElementById('analytics-view').textContent, /Monthly usage.*Daily usage.*Hourly usage/);
+  assert.deepEqual(requests, [{ type: 'analytics:ready' }]);
+  const allTime = document.getElementById('view-tabs-allTime');
+  allTime.focus();
+  allTime.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Home', cancelable: true }));
+  assert.equal(document.activeElement.id, 'view-tabs-today');
+  assert.deepEqual(requests.at(-1), { type: 'analytics:selectTab', tab: 'today' });
 });
