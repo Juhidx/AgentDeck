@@ -22,8 +22,7 @@ class AnalyticsExplorer {
   private readonly accountScope = element('account-scope', HTMLElement);
   private readonly providerTabs: AnalyticsTabList<Provider>;
   private readonly viewTabs: AnalyticsTabList<ImplementedAnalyticsTab>;
-  private readonly views = new AnalyticsViewRegistry(sessionKey =>
-    this.vscode.postMessage({ type: 'analytics:openConversation', provider: 'claude', sessionKey }));
+  private readonly views = new AnalyticsViewRegistry(request => this.vscode.postMessage(request));
   private readonly quotaEvidence = new QuotaEvidenceView();
   private readonly refresh = element('refresh', HTMLButtonElement);
   private readonly cancel = element('cancel', HTMLButtonElement);

@@ -5,6 +5,7 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { JSDOM } = require('jsdom');
 const { ClaudeConversationReader } = require('../dist/runtime/analytics/claude-conversation');
+const { ClaudeSessionSource } = require('../dist/runtime/analytics/claude-session-source');
 const { claudeUsageHandle, claudeUsageIdentityNamespace } = require('../dist/runtime/analytics/claude-identities');
 const { AnalyticsStateStore } = require('../dist/runtime/analytics/state');
 const { tempDirectory } = require('./helpers/fixture.cjs');
@@ -40,7 +41,8 @@ test('Claude viewer opens only on request, caps rounds, redacts credentials, and
   const bytes = records.map(entry => JSON.stringify(entry)).join('\n') + '\n{"partial"';
   await mkdir(project, { recursive: true });
   await writeFile(transcript, bytes);
-  const reader = new ClaudeConversationReader(() => [join(directory, 'missing profile'), home], state);
+  const source = new ClaudeSessionSource(() => [join(directory, 'missing profile'), home], state);
+  const reader = new ClaudeConversationReader(source);
   const dispose = new EventEmitter();
   const panel = { webview: {}, viewColumn: 2, onDidDispose: dispose.event, dispose: () => dispose.fire() };
   const creations = [];

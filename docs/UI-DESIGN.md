@@ -326,7 +326,7 @@ To preserve the simplicity and instant responsiveness of the Activity Bar sideba
 | `analytics:refresh` | `{ provider?: Provider, force?: boolean }` | Trigger foreground incremental refresh. |
 | `analytics:cancelIndexing` | `{ provider?: Provider }` | Cancel active worker indexing pass cleanly (leaving last atomic checkpoint intact). |
 | `analytics:openConversation` | `{ provider: Provider, sessionKey: string }` | From Sessions, open a separate **`enableScripts: false`** Claude viewer for a current indexed handle. Read up to ten recent rounds on demand and redact credentials before rendering. |
-| `analytics:resumeSession` | `{ provider: 'claude', sessionId: string, target: 'extension' \| 'cli' }` | Resume a Claude session in the extension or terminal CLI. |
+| `analytics:resumeSession` | `{ provider: 'claude', sessionKey: string, target: 'extension' \| 'cli' }` | Resolve an indexed Claude handle on the host. Resume through the Claude Code URI for an open project in the primary profile, or run the CLI in the recorded local project with its matching profile. |
 | `analytics:patchPreferences` | `{ patch: Partial<AnalyticsPreferences> }` | Persist shared `~/.agentdeck/analytics/preferences.json` (in-memory re-projection on timezone/currency change). |
 | `analytics:refreshPricing` | `{}` | Explicit manual single-flight LiteLLM pricing catalog refresh. |
 | `analytics:previewExport` | `{ kind: 'activity-heatmap' \| 'amount-heatmap' \| 'share-card' \| 'markdown' \| 'csv' \| 'json', options: ExportOptions }` | Materialize zero-network preview from indexed aggregates and seal `previewId`. |

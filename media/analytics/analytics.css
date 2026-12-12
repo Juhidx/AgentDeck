@@ -291,9 +291,18 @@ input:focus-visible {
   color: var(--vscode-disabledForeground);
 }
 
+.session-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
 @container (max-width: 640px) {
   .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .session-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .session-actions { justify-content: flex-start; }
+  .sessions-table td[data-column="Actions"] { grid-column: 1 / -1; }
 
   .sessions-table,
   .sessions-table tbody { display: block; }

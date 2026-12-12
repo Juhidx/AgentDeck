@@ -7,12 +7,13 @@ import { AnalyticsStateStore } from '../runtime/analytics/state';
 import { agentDeckHome } from '../runtime/paths';
 import { multiAccountProviders, type AccountSummary, type MultiAccountProvider } from '../shared/accounts';
 import type { AnalyticsCapabilities, ProviderAnalyticsSnapshot } from '../shared/analytics';
-import { isImplementedAnalyticsTab, type ImplementedAnalyticsTab } from '../shared/analytics-rpc';
+import { isImplementedAnalyticsTab, type ClaudeResumeTarget, type ImplementedAnalyticsTab } from '../shared/analytics-rpc';
 import { defaultAnalyticsPreferences } from '../shared/analytics-preferences';
 import { DEFAULT_PROVIDER_ORDER, type Provider } from '../shared/providers';
 import { parseAnalyticsOpenTarget, parseAnalyticsWebviewMessage,
   type AnalyticsExtensionToWebview, type AnalyticsOpenTarget } from '../shared/rpc';
 import { ConversationViewer } from './conversation-viewer';
+import { ClaudeResume } from './claude-resume';
 
 export const analyticsViewType = 'agentDeck.usageAnalytics';
 const title = 'AgentDeck: Usage Analytics';
@@ -53,7 +54,8 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     private readonly readAccounts: (provider: MultiAccountProvider) => Promise<AccountSummary[]> =
       async provider => (await new AccountIndexStore(agentDeckHome(), provider).list()).accounts,
     private readonly evidence: Pick<AnalyticsQuotaEvidence, 'historyFor' | 'weeklyFor'> = new AnalyticsQuotaEvidence(),
-    private readonly conversations: Pick<ConversationViewer, 'open' | 'cancel' | 'dispose'> = new ConversationViewer()) {}
+    private readonly conversations: Pick<ConversationViewer, 'open' | 'cancel' | 'dispose'> = new ConversationViewer(),
+    private readonly resumes: Pick<ClaudeResume, 'open' | 'cancel'> = new ClaudeResume()) {}
 
   open(input?: unknown): void {
     if (!this.enabled()) return;
@@ -80,6 +82,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
 
   dispose(): void {
     this.conversations.dispose();
+    this.resumes.cancel();
     const session = this.session;
     if (!session) return;
     this.release(session);
@@ -109,7 +112,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
             this.startRefresh(session);
           }
         } else {
-          this.conversations.cancel();
+          this.cancelSessionActions();
           delete session.accountRead;
           delete session.quotaRead;
           delete session.weeklyRead;
@@ -126,7 +129,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private release(session: PanelSession): void {
     if (this.session !== session) return;
     this.session = undefined;
-    this.conversations.cancel();
+    this.cancelSessionActions();
     this.stopRefresh(session);
     session.reader.dispose();
     for (const disposable of session.disposables) disposable.dispose();
@@ -156,6 +159,9 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (request.type === 'analytics:openConversation' && request.provider === 'claude') {
       this.openConversation(session, request.sessionKey);
     }
+    if (request.type === 'analytics:resumeSession') {
+      this.resumeSession(session, request.sessionKey, request.target);
+    }
     if (request.type === 'analytics:refresh' && (!request.provider || request.provider === session.provider)) {
       this.loadAccounts(session);
       this.startRefresh(session, true);
@@ -171,8 +177,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   }
 
   private openConversation(session: PanelSession, sessionKey: string): void {
-    const permitted = () => this.isVisible(session) && session.provider === 'claude' && session.tab === 'sessions' &&
-      Boolean(session.reader.snapshot('claude')?.sessionRows?.some(row => row.sessionKey === sessionKey));
+    const permitted = () => this.canUseClaudeSession(session, sessionKey);
     if (!permitted()) return;
     void this.conversations.open(sessionKey, permitted).then(result => {
       if (!permitted() || result === 'opened' || result === 'cancelled') return;
@@ -182,11 +187,29 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     });
   }
 
+  private resumeSession(session: PanelSession, sessionKey: string, target: ClaudeResumeTarget): void {
+    const permitted = () => this.canUseClaudeSession(session, sessionKey);
+    if (!permitted()) return;
+    void this.resumes.open(sessionKey, target, permitted).then(message => {
+      if (message && permitted()) this.post(session, { type: 'analytics:feedback', scope: 'resume', level: 'warn', message });
+    });
+  }
+
+  private canUseClaudeSession(session: PanelSession, sessionKey: string): boolean {
+    return this.isVisible(session) && session.provider === 'claude' && session.tab === 'sessions' &&
+      Boolean(session.reader.snapshot('claude')?.sessionRows?.some(row => row.sessionKey === sessionKey));
+  }
+
+  private cancelSessionActions(): void {
+    this.conversations.cancel();
+    this.resumes.cancel();
+  }
+
   private selectProvider(session: PanelSession, provider: Provider, accountId?: string): void {
     const changed = session.provider !== provider;
     if (!changed && accountId === undefined) return;
     if (changed) {
-      this.conversations.cancel();
+      this.cancelSessionActions();
       this.stopRefresh(session);
     }
     session.provider = provider;
@@ -214,7 +237,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   }
 
   private selectTab(session: PanelSession, tab: ImplementedAnalyticsTab): void {
-    if (tab !== 'sessions') this.conversations.cancel();
+    if (tab !== 'sessions') this.cancelSessionActions();
     session.tab = tab;
     this.post(session, { type: 'analytics:navigate', tab });
     this.loadWeeklyValue(session);

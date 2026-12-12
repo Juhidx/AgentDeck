@@ -1,4 +1,5 @@
 import type { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
+import type { AnalyticsWebviewToExtension } from '../../shared/analytics-rpc.js';
 import type { AnalyticsSessionRole, ProviderAnalyticsSnapshot, SessionAnalyticsRow } from '../../shared/analytics.js';
 import { isClaudeConversationKey } from '../../shared/analytics.js';
 import { keyed } from '../patch.js';
@@ -13,6 +14,7 @@ const periods = { '7d': 'Last 7 days', '30d': 'Last 30 days', all: 'All time' } 
 const sorts = { recent: 'Last active', tokens: 'Most tokens', cost: 'Highest estimated cost' } as const;
 type Period = keyof typeof periods;
 type Sort = keyof typeof sorts;
+export type ClaudeSessionAction = Extract<AnalyticsWebviewToExtension, { type: 'analytics:openConversation' | 'analytics:resumeSession' }>;
 
 export class SessionsView extends AnalyticsView {
   readonly label = 'Sessions';
@@ -23,7 +25,7 @@ export class SessionsView extends AnalyticsView {
   private query = '';
   private page = 0;
 
-  constructor(private readonly openConversation: (sessionKey: string) => void) { super(); }
+  constructor(private readonly sendSessionAction: (request: ClaudeSessionAction) => void) { super(); }
 
   override supports(snapshot: ProviderAnalyticsSnapshot): boolean {
     return snapshot.capabilities.sessions;
@@ -66,10 +68,10 @@ export class SessionsView extends AnalyticsView {
     const showConversation = snapshot.provider === 'claude';
     const columns = ['Session', 'Last active', 'Model and effort', 'Turns', 'Tokens', 'API-equivalent estimate'];
     if (structural) columns.push('Tools / patches / compactions');
-    if (showConversation) columns.push('Conversation');
+    if (showConversation) columns.push('Actions');
     const table = this.table.render(columns, lines.slice(offset, offset + pageSize).map(line => {
       const cells = sessionCells(line, dateTime, format, structural);
-      if (showConversation) cells.push(this.conversationButton(line.row.sessionKey));
+      if (showConversation) cells.push(this.sessionActions(line.row.sessionKey));
       return cells;
     }));
     table.className = 'sessions-table';
@@ -88,15 +90,26 @@ export class SessionsView extends AnalyticsView {
     return [card];
   }
 
-  private conversationButton(sessionKey: string): HTMLElement | string {
+  private sessionActions(sessionKey: string): HTMLElement | string {
     if (!isClaudeConversationKey(sessionKey)) return '—';
-    const button = textNode('button', 'View conversation');
-    button.className = 'session-open';
-    button.type = 'button';
-    button.dataset.focusId = `conversation-${sessionKey}`;
-    button.setAttribute('aria-label', `View conversation for session ${sessionKey.slice(0, 12)}`);
-    button.onclick = () => this.openConversation(sessionKey);
-    return button;
+    const group = document.createElement('div');
+    group.className = 'session-actions';
+    const scope = { provider: 'claude', sessionKey } as const;
+    const actions = [
+      ['View conversation', { ...scope, type: 'analytics:openConversation' }],
+      ['Resume in Claude Code', { ...scope, type: 'analytics:resumeSession', target: 'extension' }],
+      ['Resume in terminal', { ...scope, type: 'analytics:resumeSession', target: 'cli' }],
+    ] as const satisfies readonly (readonly [string, ClaudeSessionAction])[];
+    for (const [label, request] of actions) {
+      const button = textNode('button', label);
+      button.className = 'session-open';
+      button.type = 'button';
+      button.dataset.focusId = `${label}-${sessionKey}`;
+      button.setAttribute('aria-label', `${label} for session ${sessionKey.slice(0, 12)}`);
+      button.onclick = () => this.sendSessionAction(request);
+      group.append(button);
+    }
+    return group;
   }
 
   private controls(provider: string, models: readonly string[], update: () => void): HTMLElement {

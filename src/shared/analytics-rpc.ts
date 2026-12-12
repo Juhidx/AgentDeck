@@ -10,6 +10,7 @@ import { object } from './validation';
 
 export const implementedAnalyticsTabs = ['today', '30d', 'allTime', 'sessions'] as const;
 export type ImplementedAnalyticsTab = (typeof implementedAnalyticsTabs)[number];
+export type ClaudeResumeTarget = 'extension' | 'cli';
 
 const viewTabs: readonly AnalyticsViewTab[] = [
   ...implementedAnalyticsTabs, 'projects', 'insights', 'branches', 'export', 'milestones', 'settings',
@@ -96,11 +97,10 @@ export function parseAnalyticsWebviewMessage(input: unknown): AnalyticsWebviewTo
       return;
     }
     case 'analytics:resumeSession': {
-      const { sessionId, target } = value;
-      if (onlyFields(value, 'provider', 'sessionId', 'target') && provider === 'claude' &&
-          (target === 'extension' || target === 'cli') &&
-          typeof sessionId === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(sessionId)) {
-        return { type, provider, sessionId, target };
+      const { sessionKey, target } = value;
+      if (onlyFields(value, 'provider', 'sessionKey', 'target') && provider === 'claude' &&
+          (target === 'extension' || target === 'cli') && isClaudeConversationKey(sessionKey)) {
+        return { type, provider, sessionKey, target };
       }
       return;
     }
@@ -155,7 +155,7 @@ export type AnalyticsWebviewToExtension =
   | { type: 'analytics:refresh'; provider?: Provider; force?: boolean }
   | { type: 'analytics:cancelIndexing'; provider?: Provider }
   | { type: 'analytics:openConversation'; provider: Provider; sessionKey: string }
-  | { type: 'analytics:resumeSession'; provider: 'claude'; sessionId: string; target: 'extension' | 'cli' }
+  | { type: 'analytics:resumeSession'; provider: 'claude'; sessionKey: string; target: ClaudeResumeTarget }
   | { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch }
   | { type: 'analytics:refreshPricing' }
   | { type: 'analytics:previewExport'; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json';

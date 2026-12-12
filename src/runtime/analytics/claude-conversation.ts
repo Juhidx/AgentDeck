@@ -1,14 +1,8 @@
-import { realpath } from 'node:fs/promises';
-import { basename } from 'node:path';
 import { eventIdentifier } from '../../shared/events';
-import { isClaudeConversationKey } from '../../shared/analytics';
 import { errorCode, object, readBoundedFile } from '../files';
-import { claudeHomes } from '../paths';
 import { redactCredentials } from '../private-text';
-import { claudeTranscriptPaths } from '../sources/claude-source';
 import { userText } from '../sources/transcript-prompt';
-import { claudeUsageHandle, claudeUsageIdentityNamespace, maxClaudeTranscriptFiles } from './claude-identities';
-import { AnalyticsStateStore } from './state';
+import { ClaudeSessionSource, claudeTranscriptRecord } from './claude-session-source';
 
 const maxTranscriptBytes = 2 * 1024 * 1024;
 const maxExcerptCharacters = 12_000;
@@ -26,39 +20,13 @@ interface TranscriptRound {
 }
 
 export class ClaudeConversationReader {
-  constructor(private readonly homes: () => readonly string[] = claudeHomes,
-    private readonly state: Pick<AnalyticsStateStore, 'handle'> = new AnalyticsStateStore()) {}
+  constructor(private readonly source: Pick<ClaudeSessionSource, 'files'> = new ClaudeSessionSource()) {}
 
   async read(sessionKey: string, signal: AbortSignal): Promise<ConversationExcerpt | undefined> {
-    if (!isClaudeConversationKey(sessionKey)) return;
-    signal.throwIfAborted();
-    const namespace = await this.state.handle('home', claudeUsageIdentityNamespace);
-    const seen = new Set<string>();
-    for (const home of this.homes()) {
-      signal.throwIfAborted();
-      const root = await existingPath(home);
-      if (!root || seen.has(root)) continue;
-      seen.add(root);
-      let examined = 0;
-      for await (const path of claudeTranscriptPaths(root)) {
-        signal.throwIfAborted();
-        if (examined++ >= maxClaudeTranscriptFiles) break;
-        const id = eventIdentifier(basename(path, '.jsonl'));
-        if (!id || claudeUsageHandle(namespace, 'session', id) !== sessionKey) continue;
-        // The configured profile can be linked. Transcript paths inside it must stay canonical.
-        if (await existingPath(path) !== path) continue;
-        const excerpt = await readExcerpt(path, id, signal);
-        if (excerpt) return excerpt;
-      }
+    for await (const { id, path } of this.source.files(sessionKey, signal)) {
+      const excerpt = await readExcerpt(path, id, signal);
+      if (excerpt) return excerpt;
     }
-  }
-}
-
-async function existingPath(path: string): Promise<string | undefined> {
-  try {
-    return await realpath(path);
-  } catch (error) {
-    if (errorCode(error) !== 'ENOENT') throw error;
   }
 }
 
@@ -76,7 +44,7 @@ async function readExcerpt(path: string, sessionId: string, signal: AbortSignal)
   let limited = tail.offset > 0;
   const rounds: TranscriptRound[] = [];
   for (const [index, line] of lines.entries()) {
-    const record = transcriptRecord(line);
+    const record = claudeTranscriptRecord(line);
     if (!record || record.sessionId !== sessionId || record.isMeta || record.isSidechain ||
         record.isCompactSummary || record.isVisibleInTranscriptOnly) continue;
     const message = object(record.message);
@@ -107,15 +75,6 @@ async function readExcerpt(path: string, sessionId: string, signal: AbortSignal)
     return { prompt: redact(prompt), ...(reply && { reply }) };
   });
   return { rounds: result, limited };
-}
-
-function transcriptRecord(line: string): Record<string, unknown> | undefined {
-  try {
-    return object(JSON.parse(line));
-  } catch (error) {
-    // The byte window and live appends can end in a partial JSON line.
-    if (!(error instanceof SyntaxError || error instanceof RangeError)) throw error;
-  }
 }
 
 function messageText(content: unknown): string {

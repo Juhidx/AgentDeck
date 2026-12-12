@@ -4,7 +4,7 @@ import { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
 import type { AnalyticsCalendarDay, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics.js';
 import { keyed } from '../patch.js';
 import { AnalyticsView } from './analytics-view.js';
-import { SessionsView } from './sessions-view.js';
+import { SessionsView, type ClaudeSessionAction } from './sessions-view.js';
 import { analyticsCard, DataTable, KpiStrip, StackedBarChart, textNode, usageMetrics, type UsageFormat,
   type UsageMetric } from './usage-components.js';
 
@@ -154,10 +154,10 @@ function paired(models: HTMLElement, detail?: HTMLElement): HTMLElement {
 export class AnalyticsViewRegistry {
   private readonly views: Record<ImplementedAnalyticsTab, AnalyticsView>;
 
-  constructor(openConversation: (sessionKey: string) => void) {
+  constructor(sendSessionAction: (request: ClaudeSessionAction) => void) {
     this.views = {
       today: new TodayView(), '30d': new ThirtyDaysView(), allTime: new AllTimeView(),
-      sessions: new SessionsView(openConversation),
+      sessions: new SessionsView(sendSessionAction),
     };
   }
 

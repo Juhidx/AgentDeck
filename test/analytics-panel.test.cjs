@@ -249,6 +249,8 @@ test('Explorer Sessions filters, sorts, and pages indexed metadata while preserv
   send({ type: 'analytics:navigate', provider: 'claude', accountId: 'all' });
   document.querySelector('.session-open').click();
   assert.deepEqual(requests.at(-1), { type: 'analytics:openConversation', provider: 'claude', sessionKey: 'a'.repeat(32) });
+  [...document.querySelectorAll('.session-open')].find(button => button.textContent === 'Resume in terminal').click();
+  assert.deepEqual(requests.at(-1), { type: 'analytics:resumeSession', provider: 'claude', sessionKey: 'a'.repeat(32), target: 'cli' });
 });
 
 test('Explorer authorizes conversation requests only for a current indexed Claude row on Sessions', async t => {
@@ -259,25 +261,35 @@ test('Explorer authorizes conversation requests only for a current indexed Claud
   const sessionKey = 'a'.repeat(32);
   const snapshot = { provider: 'claude', capabilities: { sessions: true }, sessionRows: [{ sessionKey }] };
   const accepted = [];
+  const resumed = [];
   const analytics = new AnalyticsPanel('extension', () => true, () => ({ snapshot: () => snapshot, dispose() {} }),
     { preferences: async () => ({ ...defaultAnalyticsPreferences(), autoRefreshExplorer: false }) }, async () => [],
     { historyFor: async () => [], weeklyFor: async () => undefined }, {
       open: async (key, permitted) => { accepted.push({ key, permitted }); return 'opened'; },
       cancel() {}, dispose() {},
+    }, {
+      open: async (key, target, permitted) => { resumed.push({ key, target, permitted }); },
+      cancel() {},
     });
   t.after(() => analytics.dispose());
   analytics.open({ provider: 'claude' });
   opened.receive({ type: 'analytics:ready' });
   const request = { type: 'analytics:openConversation', provider: 'claude', sessionKey };
+  const resume = { type: 'analytics:resumeSession', provider: 'claude', sessionKey, target: 'extension' };
   opened.receive(request);
+  opened.receive(resume);
   opened.receive({ type: 'analytics:selectTab', tab: 'sessions' });
   opened.receive({ ...request, sessionKey: 'f'.repeat(32) });
   opened.receive({ ...request, provider: 'codex', sessionKey: 'b'.repeat(64) });
   opened.receive(request);
+  opened.receive({ ...resume, sessionKey: 'b'.repeat(32) });
+  opened.receive(resume);
   assert.deepEqual(accepted.map(entry => entry.key), [sessionKey]);
+  assert.deepEqual(resumed.map(({ key, target }) => ({ key, target })), [{ key: sessionKey, target: 'extension' }]);
   assert.equal(accepted[0].permitted(), true);
   opened.receive({ type: 'analytics:selectTab', tab: 'today' });
   assert.equal(accepted[0].permitted(), false);
+  assert.equal(resumed[0].permitted(), false);
   await setImmediate();
   assert.equal(opened.posted.some(message => JSON.stringify(message).includes('Private prompt')), false);
 });
