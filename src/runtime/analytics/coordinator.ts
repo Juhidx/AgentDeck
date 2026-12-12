@@ -1,7 +1,7 @@
 import type { CompareAnalyticsSnapshot, IndexingProgress, ProviderAnalyticsSnapshot, WeeklyEquivalentValue } from '../../shared/analytics';
 import type { Provider } from '../../shared/providers';
 import { UsageAnalyticsRegistry } from './registry';
-import { AnalyticsTimeline, type AnalyticsTimelineOptions } from './timeline';
+import { AnalyticsTimeline, type AnalyticsTimelineOptions } from '../../shared/analytics-timeline';
 import { WeeklyValueService } from './weekly-value';
 
 interface RefreshPass {
@@ -20,6 +20,17 @@ export class UsageAnalyticsCoordinator {
 
   snapshot(provider: Provider): ProviderAnalyticsSnapshot | undefined {
     return this.snapshots.get(provider);
+  }
+
+  async hydrate(provider: Provider, signal: AbortSignal): Promise<ProviderAnalyticsSnapshot | undefined> {
+    const current = this.snapshot(provider);
+    if (this.disposed || signal.aborted || current) return current;
+    const cached = await this.registry.get(provider)?.cached?.(signal);
+    if (this.disposed || signal.aborted) return;
+    const refreshed = this.snapshot(provider);
+    if (refreshed) return refreshed;
+    if (cached) this.snapshots.set(provider, cached);
+    return cached;
   }
 
   timeline(provider: Provider, options?: AnalyticsTimelineOptions): AnalyticsTimeline | undefined {

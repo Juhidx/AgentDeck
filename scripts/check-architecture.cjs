@@ -10,6 +10,7 @@ const defaultRoot = resolve(__dirname, '..');
 const DEFAULT_ENTRYPOINTS = [
   'src/extension/extension.ts',
   'src/webview/dashboard.ts',
+  'src/webview/analytics/analytics.ts',
   'src/runtime/cli.ts',
   'src/runtime/launcher.ts',
   // H1 exposes a standalone library before H2 wires it into the CLI.

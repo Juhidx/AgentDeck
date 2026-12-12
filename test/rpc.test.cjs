@@ -1,8 +1,67 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { parseWebviewMessage } = require('../dist/shared/rpc');
+const { parseAnalyticsOpenTarget, parseAnalyticsWebviewMessage, parseWebviewMessage } = require('../dist/shared/rpc');
 const { RuntimeError } = require('../dist/runtime/files');
 const { errorFeedback } = require('../dist/extension/ui-feedback');
+
+test('Explorer navigation validates provider, account and tab together', () => {
+  assert.deepEqual(parseAnalyticsOpenTarget({}), {});
+  const target = { provider: 'claude', accountId: 'acct_fixture', tab: 'projects' };
+  assert.deepEqual(parseAnalyticsOpenTarget(target), target);
+  for (const input of [null, { provider: 'shell' }, { accountId: 'acct_fixture' },
+    { ...target, provider: 'copilot' }, { ...target, accountId: '../private' }, { ...target, tab: 'relay' },
+    { ...target, path: '../private' }]) {
+    assert.equal(parseAnalyticsOpenTarget(input), undefined);
+  }
+  const sidebar = { type: 'ui:openAnalytics', ...target };
+  assert.equal(parseAnalyticsWebviewMessage(sidebar), undefined);
+  assert.deepEqual(parseWebviewMessage(sidebar), sidebar);
+  assert.equal(parseWebviewMessage({ ...sidebar, accountId: '../private' }), undefined);
+});
+
+test('Explorer actions validate selections, identifiers and maintenance requests', () => {
+  const conversation = { type: 'analytics:openConversation', provider: 'codex', sessionKey: 'b'.repeat(64) };
+  const claudeConversation = { ...conversation, provider: 'claude', sessionKey: 'b'.repeat(32) };
+  const resume = { type: 'analytics:resumeSession', provider: 'claude',
+    sessionKey: 'c'.repeat(32), target: 'cli' };
+  const refresh = { type: 'analytics:refresh', provider: 'codex', force: false };
+  const maintain = { type: 'analytics:dataAction', action: 'rebuildIndex', provider: 'claude' };
+  const account = { type: 'analytics:selectAccount', provider: 'claude', accountId: 'all' };
+  const ready = { type: 'analytics:ready' };
+  for (const message of [conversation, claudeConversation, resume, refresh, maintain, account, ready,
+    { type: 'analytics:cancelIndexing' }, { type: 'analytics:selectProvider', provider: 'copilot' },
+    { type: 'analytics:selectTab', tab: 'allTime' }, { type: 'analytics:refreshPricing' }]) {
+    assert.deepEqual(parseAnalyticsWebviewMessage(message), message);
+    assert.equal(parseWebviewMessage(message), undefined);
+  }
+  for (const message of [null, [], { ...ready, logPath: '../private' },
+    { ...conversation, sessionKey: '../transcript.jsonl' }, { ...conversation, provider: 'compare' },
+    { ...claudeConversation, sessionKey: conversation.sessionKey }, { ...claudeConversation, path: '../private' },
+    { ...resume, sessionKey: '--help' }, { ...resume, provider: 'codex' }, { ...resume, target: 'shell' },
+    { ...resume, sessionId: '00000000-0000-4000-8000-000000000001' }, { ...resume, cwd: '../elsewhere' },
+    { ...refresh, force: 'true' }, { ...refresh, provider: null }, { ...maintain, confirmed: true },
+    { ...maintain, action: 'deleteSources' }, { ...account, accountId: '../private' },
+    { type: 'analytics:cancelIndexing', force: true }, { type: 'analytics:selectTab', tab: 'relay' },
+    { type: 'analytics:sendAdvice', sealId: 'a'.repeat(64) }]) {
+    assert.equal(parseAnalyticsWebviewMessage(message), undefined);
+  }
+});
+
+test('Explorer preference patches reject a whole message when any field is invalid', () => {
+  const patch = { timeZone: 'Europe/Helsinki', displayCurrency: 'EUR', compactNumbers: false, costDecimals: 4,
+    advice: { model: 'test-model', maxTokens: 1024, baseUrl: 'https://example.test/v1' },
+    customModelPricingJson: '{"model*":{"input":1,"output":2}}' };
+  const type = 'analytics:patchPreferences';
+  assert.deepEqual(parseAnalyticsWebviewMessage({ type, patch }), { type, patch });
+  for (const invalid of [{}, null, { schemaVersion: 1 }, { compactNumbers: true, costDecimals: 0 },
+    { timeZone: 'fictional' }, { displayCurrency: 'KRW' }, { advice: { enabled: true, apiKey: 'fixture' } },
+    { advice: {} }, { advice: { maxTokens: 8193 } }, { advice: { baseUrl: 'http://example.test' } },
+    { advice: { baseUrl: 'https://user:pass@example.test' } }, { customModelPricingJson: '[]' },
+    { customModelPricingJson: '{"model":{"input":-1,"output":2}}' },
+    { customModelPricingJson: ' '.repeat(16 * 1024 + 1) }]) {
+    assert.equal(parseAnalyticsWebviewMessage({ type, patch: invalid }), undefined);
+  }
+});
 
 test('sidebar requests use a discriminator and validate payloads before dispatch', () => {
   const ready = { type: 'ready' };

@@ -1021,6 +1021,21 @@ progress {
   overflow-wrap: anywhere;
 }
 
+.quota-analytics-link {
+  margin-inline-start: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--vscode-textLink-foreground);
+  font: inherit;
+  cursor: pointer;
+}
+
+.quota-analytics-link:hover {
+  color: var(--vscode-textLink-activeForeground);
+  text-decoration: underline;
+}
+
 .muted {
   color: var(--vscode-descriptionForeground);
   font-size: 0.86em;

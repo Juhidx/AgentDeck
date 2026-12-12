@@ -5,7 +5,7 @@ import type { AnalyticsUtcHourIndexV1, CodexAnalyticsResume, ProviderAnalyticsSn
 import { errorCode } from '../files';
 import { codexHome } from '../paths';
 import { listArchivedCodexRollouts, listCodexRollouts } from '../sources/codex-source';
-import { addModelUsage, emptyUsageBucket, mergeUsageBucket } from './buckets';
+import { addModelUsage, emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets';
 import { collectCodexLineageProofs, verifiedForks } from './codex-lineage';
 import type { CodexAnalyticsRecord } from './codex-usage';
 import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh, type AnalyticsRootScan } from './collector';

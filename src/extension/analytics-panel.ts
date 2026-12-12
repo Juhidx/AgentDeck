@@ -1,0 +1,444 @@
+import * as vscode from 'vscode';
+import { AccountIndexStore } from '../runtime/accounts/index-store';
+import { UsageAnalyticsCoordinator } from '../runtime/analytics/coordinator';
+import { AnalyticsQuotaEvidence } from '../runtime/analytics/quota-evidence';
+import { createUsageAnalyticsRegistry } from '../runtime/analytics/registry';
+import { AnalyticsStateStore } from '../runtime/analytics/state';
+import { agentDeckHome } from '../runtime/paths';
+import { multiAccountProviders, type AccountSummary, type MultiAccountProvider } from '../shared/accounts';
+import type { AnalyticsCapabilities, AnalyticsPreferences, ProviderAnalyticsSnapshot } from '../shared/analytics';
+import { isImplementedAnalyticsTab, type ClaudeResumeTarget, type ImplementedAnalyticsTab } from '../shared/analytics-rpc';
+import { defaultAnalyticsPreferences } from '../shared/analytics-preferences';
+import { DEFAULT_PROVIDER_ORDER, type Provider } from '../shared/providers';
+import { parseAnalyticsOpenTarget, parseAnalyticsWebviewMessage,
+  type AnalyticsExtensionToWebview, type AnalyticsOpenTarget } from '../shared/rpc';
+import { ConversationViewer } from './conversation-viewer';
+import { ClaudeResume } from './claude-resume';
+
+export const analyticsViewType = 'agentDeck.usageAnalytics';
+const title = 'AgentDeck: Usage Analytics';
+const refreshIntervalMs = 60_000;
+const unknownCapabilities: AnalyticsCapabilities = {
+  tokens: false, costs: false, sessions: false, projects: false, content: false, branches: false, quotaHistory: false,
+};
+
+type AnalyticsReader = Pick<UsageAnalyticsCoordinator, 'hydrate' | 'snapshot' | 'refresh' | 'invalidate' | 'cancel' | 'dispose'>;
+type RefreshReason = 'automatic' | 'manual' | 'projection';
+
+interface PanelSession {
+  panel: vscode.WebviewPanel;
+  reader: AnalyticsReader;
+  provider: Provider;
+  tab: ImplementedAnalyticsTab;
+  accountId: string;
+  preferredAccountId: string;
+  accounts: Record<MultiAccountProvider, AccountSummary[]>;
+  accountRead?: symbol;
+  quotaRead?: symbol;
+  weeklyRead?: symbol;
+  preferencesLoaded?: boolean;
+  preferences: ReturnType<typeof defaultAnalyticsPreferences>;
+  disposables: vscode.Disposable[];
+  visible: boolean;
+  ready: boolean;
+  revision: number;
+  pass?: AbortController;
+  timer?: NodeJS.Timeout;
+}
+
+export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Disposable {
+  private session: PanelSession | undefined;
+  private preferenceWrites = Promise.resolve();
+
+  constructor(private readonly extensionUri: vscode.Uri, private readonly enabled: () => boolean,
+    private readonly createReader: () => AnalyticsReader = () => new UsageAnalyticsCoordinator(createUsageAnalyticsRegistry()),
+    private readonly state: Pick<AnalyticsStateStore, 'preferences' | 'updatePreferences'> = new AnalyticsStateStore(),
+    private readonly readAccounts: (provider: MultiAccountProvider) => Promise<AccountSummary[]> =
+      async provider => (await new AccountIndexStore(agentDeckHome(), provider).list()).accounts,
+    private readonly evidence: Pick<AnalyticsQuotaEvidence, 'historyFor' | 'weeklyFor'> = new AnalyticsQuotaEvidence(),
+    private readonly conversations: Pick<ConversationViewer, 'open' | 'cancel' | 'dispose'> = new ConversationViewer(),
+    private readonly resumes: Pick<ClaudeResume, 'open' | 'cancel'> = new ClaudeResume()) {}
+
+  open(input?: unknown): void {
+    if (!this.enabled()) return;
+    const target = parseAnalyticsOpenTarget(input ?? {});
+    if (!target) return;
+    if (this.session) {
+      if (target.provider) this.selectProvider(this.session, target.provider, target.accountId);
+      if (isImplementedAnalyticsTab(target.tab)) this.selectTab(this.session, target.tab);
+      this.session.panel.reveal(this.session.panel.viewColumn);
+      return;
+    }
+    const panel = vscode.window.createWebviewPanel(analyticsViewType, title, vscode.ViewColumn.Active,
+      { retainContextWhenHidden: false });
+    this.attach(panel, target);
+  }
+
+  async deserializeWebviewPanel(panel: vscode.WebviewPanel, input: unknown): Promise<void> {
+    if (!this.enabled() || this.session) {
+      panel.dispose();
+      return;
+    }
+    this.attach(panel, parseAnalyticsOpenTarget(input) ?? {});
+  }
+
+  dispose(): void {
+    this.conversations.dispose();
+    this.resumes.cancel();
+    const session = this.session;
+    if (!session) return;
+    this.release(session);
+    session.panel.dispose();
+  }
+
+  private attach(panel: vscode.WebviewPanel, target: AnalyticsOpenTarget): void {
+    const media = vscode.Uri.joinPath(this.extensionUri, 'media', 'analytics');
+    const webview = panel.webview;
+    webview.options = { enableScripts: true, localResourceRoots: [media] };
+    const session: PanelSession = {
+      panel, reader: this.createReader(), provider: target.provider ?? 'codex',
+      tab: isImplementedAnalyticsTab(target.tab) ? target.tab : 'today',
+      accountId: 'all', preferredAccountId: target.accountId ?? 'all',
+      accounts: { codex: [], claude: [], antigravity: [] }, preferences: defaultAnalyticsPreferences(),
+      disposables: [], visible: panel.visible, ready: false, revision: 0,
+    };
+    this.session = session;
+    session.disposables = [
+      panel.onDidDispose(() => this.release(session)),
+      panel.onDidChangeViewState(() => {
+        if (session.visible === panel.visible) return;
+        session.visible = panel.visible;
+        if (panel.visible) {
+          if (session.ready) {
+            this.loadAccounts(session);
+            this.startRefresh(session);
+          }
+        } else {
+          this.cancelSessionActions();
+          delete session.accountRead;
+          delete session.quotaRead;
+          delete session.weeklyRead;
+          this.stopRefresh(session);
+        }
+      }),
+      webview.onDidReceiveMessage((input: unknown) => this.receive(session, input)),
+    ];
+    const script = webview.asWebviewUri(vscode.Uri.joinPath(media, 'analytics.js'));
+    const style = webview.asWebviewUri(vscode.Uri.joinPath(media, 'analytics.css'));
+    webview.html = analyticsHtml(webview.cspSource, script.toString(), style.toString());
+  }
+
+  private release(session: PanelSession): void {
+    if (this.session !== session) return;
+    this.session = undefined;
+    this.cancelSessionActions();
+    this.stopRefresh(session);
+    session.reader.dispose();
+    for (const disposable of session.disposables) disposable.dispose();
+  }
+
+  private receive(session: PanelSession, input: unknown): void {
+    if (!this.isVisible(session)) return;
+    const request = parseAnalyticsWebviewMessage(input);
+    if (!request) return;
+    if (request.type === 'analytics:ready') {
+      session.ready = true;
+      this.sendInit(session);
+      this.loadAccounts(session);
+      this.startRefresh(session);
+      return;
+    }
+    if (!session.ready) return;
+    if (request.type === 'analytics:selectProvider' && request.provider !== 'compare') {
+      this.selectProvider(session, request.provider);
+    }
+    if (request.type === 'analytics:selectAccount' && request.provider === session.provider) {
+      this.selectAccount(session, request.accountId);
+    }
+    if (request.type === 'analytics:selectTab' && isImplementedAnalyticsTab(request.tab)) {
+      this.selectTab(session, request.tab);
+    }
+    if (request.type === 'analytics:openConversation' && request.provider === 'claude') {
+      this.openConversation(session, request.sessionKey);
+    }
+    if (request.type === 'analytics:resumeSession') {
+      this.resumeSession(session, request.sessionKey, request.target);
+    }
+    if (request.type === 'analytics:patchPreferences' && session.provider === 'claude' && session.tab === 'projects' &&
+        request.patch.projectGrouping && Object.keys(request.patch).length === 1) {
+      this.updateProjectGrouping(session, request.patch.projectGrouping);
+    }
+    if (request.type === 'analytics:refresh' && (!request.provider || request.provider === session.provider)) {
+      this.loadAccounts(session);
+      this.startRefresh(session, 'manual');
+    }
+    if (request.type === 'analytics:cancelIndexing' && (!request.provider || request.provider === session.provider)) {
+      this.stopRefresh(session);
+      this.post(session, { type: 'analytics:feedback', scope: 'indexing', level: 'info', message: 'Indexing paused.' });
+    }
+  }
+
+  private isVisible(session: PanelSession): boolean {
+    return this.session === session && session.panel.visible && this.enabled();
+  }
+
+  private openConversation(session: PanelSession, sessionKey: string): void {
+    const permitted = () => this.canUseClaudeSession(session, sessionKey);
+    if (!permitted()) return;
+    void this.conversations.open(sessionKey, permitted).then(result => {
+      if (!permitted() || result === 'opened' || result === 'cancelled') return;
+      this.post(session, { type: 'analytics:feedback', scope: 'conversation', level: 'warn',
+        message: result === 'unavailable' ? 'No readable conversation rounds are available for this session.' :
+          'The Claude conversation could not be read.' });
+    });
+  }
+
+  private resumeSession(session: PanelSession, sessionKey: string, target: ClaudeResumeTarget): void {
+    const permitted = () => this.canUseClaudeSession(session, sessionKey);
+    if (!permitted()) return;
+    void this.resumes.open(sessionKey, target, permitted).then(message => {
+      if (message && permitted()) this.post(session, { type: 'analytics:feedback', scope: 'resume', level: 'warn', message });
+    });
+  }
+
+  private canUseClaudeSession(session: PanelSession, sessionKey: string): boolean {
+    return this.isVisible(session) && session.provider === 'claude' && session.tab === 'sessions' &&
+      Boolean(session.reader.snapshot('claude')?.sessionRows?.some(row => row.sessionKey === sessionKey));
+  }
+
+  private cancelSessionActions(): void {
+    this.conversations.cancel();
+    this.resumes.cancel();
+  }
+
+  private updateProjectGrouping(session: PanelSession, projectGrouping: AnalyticsPreferences['projectGrouping']): void {
+    this.preferenceWrites = this.preferenceWrites.then(async () => {
+      const preferences = await this.state.updatePreferences({ projectGrouping });
+      if (this.session !== session) return;
+      if (session.provider === 'claude') this.stopRefresh(session);
+      session.reader.invalidate('claude');
+      session.preferences = preferences;
+      this.post(session, { type: 'analytics:preferences', preferences });
+      if (session.provider === 'claude') this.startRefresh(session, 'projection');
+    }).catch(() => {
+      this.post(session, { type: 'analytics:preferences', preferences: session.preferences });
+      this.post(session, { type: 'analytics:feedback', scope: 'projects', level: 'warn',
+        message: 'Project grouping could not be saved.' });
+    });
+  }
+
+  private selectProvider(session: PanelSession, provider: Provider, accountId?: string): void {
+    const changed = session.provider !== provider;
+    if (!changed && accountId === undefined) return;
+    if (changed) {
+      this.cancelSessionActions();
+      this.stopRefresh(session);
+    }
+    session.provider = provider;
+    session.preferredAccountId = accountId ?? 'all';
+    session.accountId = this.hasAccount(session, session.preferredAccountId) ? session.preferredAccountId : 'all';
+    this.post(session, { type: 'analytics:navigate', provider, accountId: session.accountId });
+    const cached = session.reader.snapshot(provider);
+    if (cached) this.sendSnapshot(session, cached);
+    this.loadAccounts(session);
+    if (changed) this.startRefresh(session);
+  }
+
+  private hasAccount(session: PanelSession, accountId: string): boolean {
+    const provider = multiAccountProviders.find(candidate => candidate === session.provider);
+    return accountId === 'all' || Boolean(provider && session.accounts[provider].some(account => account.accountId === accountId));
+  }
+
+  private selectAccount(session: PanelSession, accountId: string): void {
+    if (!this.hasAccount(session, accountId)) return;
+    session.preferredAccountId = accountId;
+    session.accountId = accountId;
+    this.post(session, { type: 'analytics:navigate', provider: session.provider, accountId });
+    this.loadQuotaHistory(session);
+    this.loadWeeklyValue(session);
+  }
+
+  private selectTab(session: PanelSession, tab: ImplementedAnalyticsTab): void {
+    if (tab !== 'sessions') this.cancelSessionActions();
+    session.tab = tab;
+    this.post(session, { type: 'analytics:navigate', tab });
+    this.loadWeeklyValue(session);
+  }
+
+  private loadAccounts(session: PanelSession): void {
+    const provider = multiAccountProviders.find(candidate => candidate === session.provider);
+    if (!provider || !session.ready || !this.isVisible(session)) return;
+    const read = Symbol();
+    session.accountRead = read;
+    const current = () => session.accountRead === read && session.provider === provider && this.isVisible(session);
+    void this.readAccounts(provider).then(accounts => {
+      if (!current()) return;
+      session.accounts[provider] = accounts;
+      const { preferredAccountId } = session;
+      session.accountId = this.hasAccount(session, preferredAccountId) ? preferredAccountId : 'all';
+      session.preferredAccountId = session.accountId;
+      this.post(session, { type: 'analytics:accounts', provider, accounts, activeAccountId: session.accountId });
+      this.loadQuotaHistory(session);
+      this.loadWeeklyValue(session);
+    }).catch(() => {
+      if (!current()) return;
+      session.preferredAccountId = session.accountId;
+      this.post(session, { type: 'analytics:feedback', scope: 'accounts', level: 'warn',
+        message: 'Saved accounts could not be loaded.' });
+      this.loadQuotaHistory(session);
+      this.loadWeeklyValue(session);
+    });
+  }
+
+  private evidenceScope(session: PanelSession) {
+    const provider = multiAccountProviders.find(candidate => candidate === session.provider);
+    if (!provider || !session.ready || !this.isVisible(session) || session.accountId !== session.preferredAccountId) return;
+    return { provider, accountId: session.accountId };
+  }
+
+  private loadQuotaHistory(session: PanelSession): void {
+    const scope = this.evidenceScope(session);
+    if (!scope) return;
+    const read = Symbol();
+    session.quotaRead = read;
+    const publish = (outcome: Extract<AnalyticsExtensionToWebview, { type: 'analytics:quotaHistory' }>['outcome']) => {
+      if (session.quotaRead === read && this.matchesScope(session, scope)) {
+        this.post(session, { type: 'analytics:quotaHistory', ...scope, outcome });
+      }
+    };
+    void this.evidence.historyFor(scope.provider, scope.accountId).then(
+      samples => publish({ status: 'available', samples }), () => publish({ status: 'unreadable' }));
+  }
+
+  private loadWeeklyValue(session: PanelSession): void {
+    delete session.weeklyRead;
+    const scope = this.evidenceScope(session);
+    if (!scope || session.tab !== 'allTime' || !session.preferencesLoaded || !session.preferences.showWeeklyEquivalentValue) return;
+    const snapshot = session.reader.snapshot(scope.provider);
+    if (!snapshot?.capabilities.tokens) return;
+    const read = Symbol();
+    session.weeklyRead = read;
+    const publish = (outcome: Extract<AnalyticsExtensionToWebview, { type: 'analytics:weeklyValue' }>['outcome']) => {
+      if (session.weeklyRead === read && this.matchesScope(session, scope)) {
+        this.post(session, { type: 'analytics:weeklyValue', ...scope, outcome });
+      }
+    };
+    void this.evidence.weeklyFor(snapshot, scope.accountId).then(publish, () => publish({ status: 'unreadable' }));
+  }
+
+  private matchesScope(session: PanelSession, scope: { provider: Provider; accountId: string }): boolean {
+    return this.isVisible(session) && session.provider === scope.provider && session.accountId === scope.accountId &&
+      session.preferredAccountId === scope.accountId;
+  }
+
+  private sendInit(session: PanelSession): void {
+    const snapshots: Partial<Record<Provider, ProviderAnalyticsSnapshot>> = {};
+    for (const provider of DEFAULT_PROVIDER_ORDER) {
+      const cached = session.reader.snapshot(provider);
+      if (cached) snapshots[provider] = cached;
+    }
+    const capabilities = Object.fromEntries(DEFAULT_PROVIDER_ORDER.map(provider =>
+      [provider, snapshots[provider]?.capabilities ?? unknownCapabilities])) as Record<Provider, AnalyticsCapabilities>;
+    this.post(session, { type: 'analytics:init', activeProvider: session.provider,
+      activeAccountId: session.accountId, activeTab: session.tab, accountsByProvider: session.accounts,
+      snapshots, preferences: session.preferences, capabilities });
+  }
+
+  private sendSnapshot(session: PanelSession, snapshot: ProviderAnalyticsSnapshot): void {
+    this.post(session, { type: 'analytics:snapshot', provider: snapshot.provider, accountId: session.accountId,
+      snapshot, dataRevision: ++session.revision });
+    this.loadWeeklyValue(session);
+  }
+
+  private stopRefresh(session: PanelSession): void {
+    clearTimeout(session.timer);
+    delete session.timer;
+    if (!session.pass) return;
+    session.pass.abort();
+    delete session.pass;
+    session.reader.cancel(session.provider);
+  }
+
+  private startRefresh(session: PanelSession, reason: RefreshReason = 'automatic'): void {
+    if (!session.ready || !this.isVisible(session) || session.pass) return;
+    clearTimeout(session.timer);
+    delete session.timer;
+    const pass = new AbortController();
+    session.pass = pass;
+    const provider = session.provider;
+    const isCurrent = () => this.isVisible(session) && session.pass === pass && session.provider === provider;
+    void this.refresh(session, provider, pass.signal, isCurrent, reason).catch(() => {
+      if (isCurrent()) this.post(session, { type: 'analytics:feedback', scope: 'indexing', level: 'error',
+        message: 'Could not load usage analytics. Try refreshing.' });
+    }).finally(() => {
+      if (!isCurrent()) return;
+      delete session.pass;
+      if (session.preferences.autoRefreshExplorer) {
+        session.timer = setTimeout(() => this.startRefresh(session), refreshIntervalMs);
+      }
+    });
+  }
+
+  private async refresh(session: PanelSession, provider: Provider, signal: AbortSignal,
+    isCurrent: () => boolean, reason: RefreshReason): Promise<void> {
+    const preferences = await this.state.preferences();
+    if (!isCurrent()) return;
+    session.preferences = preferences;
+    session.preferencesLoaded = true;
+    this.post(session, { type: 'analytics:preferences', preferences });
+    if (!session.reader.snapshot(provider)) {
+      const cached = await session.reader.hydrate(provider, signal);
+      if (!isCurrent()) return;
+      if (cached) this.sendSnapshot(session, cached);
+    } else {
+      this.loadWeeklyValue(session);
+    }
+    if (reason === 'projection' || (reason === 'automatic' && !preferences.autoRefreshExplorer)) return;
+    const snapshot = await session.reader.refresh(provider, progress => {
+      if (isCurrent()) this.post(session, { type: 'analytics:progress', provider, progress });
+    });
+    if (snapshot && isCurrent()) {
+      this.sendSnapshot(session, snapshot);
+      this.loadQuotaHistory(session);
+    }
+  }
+
+  private post(session: PanelSession, message: AnalyticsExtensionToWebview): void {
+    if (session.ready && this.isVisible(session)) {
+      void Promise.resolve(session.panel.webview.postMessage(message)).catch(() => undefined);
+    }
+  }
+}
+
+function analyticsHtml(source: string, script: string, style: string): string {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${source}; style-src ${source};">
+  <link rel="stylesheet" href="${style}">
+  <title>Usage Analytics</title>
+</head>
+<body>
+  <main>
+    <header class="analytics-header">
+      <h1>Usage Analytics</h1>
+      <div class="analytics-actions">
+        <p id="status" role="status">Loading usage analytics…</p>
+        <button id="refresh" type="button" disabled>Refresh</button>
+        <button id="cancel" type="button" disabled>Pause indexing</button>
+      </div>
+    </header>
+    <div id="providers" role="tablist" aria-label="Usage provider"></div>
+    <div id="accounts" role="group" aria-label="Saved accounts" hidden></div>
+    <p id="account-scope" hidden></p>
+    <section id="provider-panel" role="tabpanel">
+      <div id="view-tabs" role="tablist" aria-label="Usage time range" hidden></div>
+      <section id="analytics-view"></section>
+    </section>
+  </main>
+  <script type="module" src="${script}"></script>
+</body>
+</html>`;
+}

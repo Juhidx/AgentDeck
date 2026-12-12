@@ -1,6 +1,8 @@
 import { constants } from 'node:fs';
 import { access, realpath, stat } from 'node:fs/promises';
-import { delimiter, isAbsolute, join, parse } from 'node:path';
+import { delimiter, isAbsolute, join, parse, resolve } from 'node:path';
+import { RuntimeError } from './files';
+import { absoluteLocalPath } from './workspace-paths';
 
 export function pathDirectories(path = process.env.PATH ?? ''): string[] {
   return path.split(delimiter).map(directory => directory.trim().replace(/^"(.*)"$/, '$1').trim())
@@ -32,4 +34,19 @@ export async function findExecutable(directories: readonly string[], names: read
       if (accepts(path) && await executablePath(path)) return path;
     }
   }
+}
+
+export async function resolveConfiguredExecutable(variable: string, label: string,
+  discover: () => Promise<string | undefined>): Promise<string | undefined> {
+  const override = process.env[variable]?.trim();
+  if (!override) {
+    const discovered = await discover();
+    return discovered && absoluteLocalPath(discovered) ? discovered : undefined;
+  }
+  const resolved = resolve(override);
+  const native = absoluteLocalPath(resolved) ? await executablePath(resolved, true) : undefined;
+  if (!native || !absoluteLocalPath(native) || (process.platform === 'win32' && !/\.exe$/i.test(native))) {
+    throw new RuntimeError(`${variable} must point to an executable ${label} binary.`);
+  }
+  return native;
 }

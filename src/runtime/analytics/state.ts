@@ -2,6 +2,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AnalyticsPreferences, AnalyticsPreferencesPatch } from '../../shared/analytics';
+import { defaultAnalyticsPreferences, readAnalyticsPreferencesPatch } from '../../shared/analytics-preferences';
 import { object } from '../../shared/validation';
 import { errorCode, json, quarantineCorruptFile, readBoundedFile, RuntimeError, writeAtomically } from '../files';
 import { withFileLock } from '../locks';
@@ -9,71 +10,12 @@ import { agentDeckHome } from '../paths';
 import { PricingOverrides } from './pricing-rates';
 
 const preferenceLimit = 128 * 1024;
-export const analyticsCurrencies = ['USD', 'EUR', 'GBP', 'JPY', 'CAD', 'AUD', 'CHF', 'CNY', 'INR'] as const;
-const booleanPreferences = [
-  'compactNumbers', 'enableContentAnalysis', 'calibrateContentFigures', 'showEfficiency',
-  'showInsights', 'showUsageDiagnostics', 'showCostliestTurns', 'showWeeklyEquivalentValue',
-  'enableAchievements', 'autoRefreshExplorer',
-] as const;
-
-export function defaultAnalyticsPreferences(): AnalyticsPreferences {
-  return {
-    schemaVersion: 1, timeZone: 'local', displayCurrency: 'USD', costDecimals: 2,
-    compactNumbers: true, claudePricingBackend: 'anthropic', projectGrouping: 'repo',
-    enableContentAnalysis: false, calibrateContentFigures: false, showEfficiency: true,
-    showInsights: true, showUsageDiagnostics: true, showCostliestTurns: true,
-    showWeeklyEquivalentValue: true, enableAchievements: true, autoRefreshExplorer: true,
-    customModelPricingJson: '', advice: {
-      enabled: false, provider: 'anthropic', model: '', maxTokens: 1024,
-    },
-  };
-}
-
-function oneOf<T extends string | number>(value: unknown, choices: readonly T[], fallback: T): T {
-  return choices.find(choice => choice === value) ?? fallback;
-}
-
-export function analyticsTimeZone(value: unknown): string | undefined {
-  if (typeof value !== 'string' || value.length > 128) return;
-  if (value === 'local') return value;
-  try {
-    return new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions().timeZone;
-  } catch {
-    return undefined;
-  }
-}
 
 function normalizePreferences(data: Record<string, unknown>, defaults = defaultAnalyticsPreferences()): AnalyticsPreferences {
-  const result = { ...defaults, advice: { ...defaults.advice } };
-  for (const key of booleanPreferences) {
-    const value = data[key];
-    if (typeof value === 'boolean') result[key] = value;
-  }
-  result.timeZone = analyticsTimeZone(data.timeZone) ?? result.timeZone;
-  result.displayCurrency = oneOf(data.displayCurrency, analyticsCurrencies, result.displayCurrency);
-  result.costDecimals = oneOf(data.costDecimals, [2, 3, 4], result.costDecimals);
-  result.claudePricingBackend = oneOf(data.claudePricingBackend, ['anthropic', 'bedrock'], result.claudePricingBackend);
-  result.projectGrouping = oneOf(data.projectGrouping, ['repo', 'folder', 'flat'], result.projectGrouping);
-  if (typeof data.customModelPricingJson === 'string') result.customModelPricingJson = data.customModelPricingJson;
+  const patch = readAnalyticsPreferencesPatch(data);
+  const result = { ...defaults, ...patch, advice: { ...defaults.advice, ...patch.advice } };
   const advice = object(data.advice);
-  if (advice) {
-    if (typeof advice.enabled === 'boolean') result.advice.enabled = advice.enabled;
-    result.advice.provider = oneOf(advice.provider, ['anthropic', 'openai-compatible'], result.advice.provider);
-    if (typeof advice.model === 'string' && advice.model.length <= 256) result.advice.model = advice.model;
-    if (typeof advice.maxTokens === 'number' && Number.isInteger(advice.maxTokens) &&
-        advice.maxTokens >= 1 && advice.maxTokens <= 8192) result.advice.maxTokens = advice.maxTokens;
-    if (Object.hasOwn(advice, 'baseUrl') && advice.baseUrl === undefined) delete result.advice.baseUrl;
-    if (typeof advice.baseUrl === 'string' && advice.baseUrl.length <= 2048) {
-      try {
-        const url = new URL(advice.baseUrl);
-        if (url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash) {
-          result.advice.baseUrl = url.href;
-        }
-      } catch {
-        // Keep the stored endpoint if a patch supplies a malformed URL.
-      }
-    }
-  }
+  if (advice && Object.hasOwn(advice, 'baseUrl') && advice.baseUrl === undefined) delete result.advice.baseUrl;
   return result;
 }
 
@@ -98,8 +40,8 @@ export class AnalyticsStateStore {
     return this.lock(async () => {
       const path = join(this.directory, 'preferences.json');
       const current = await this.readPreferences(path);
+      if (typeof patch.customModelPricingJson === 'string') new PricingOverrides(patch.customModelPricingJson);
       const next = normalizePreferences(patch, current);
-      if (typeof patch.customModelPricingJson === 'string') new PricingOverrides(next.customModelPricingJson);
       const content = json(next);
       if (Buffer.byteLength(content) > preferenceLimit) throw new RuntimeError('Analytics preferences exceed the supported size.');
       await writeAtomically(path, content);

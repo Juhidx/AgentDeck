@@ -9,7 +9,7 @@ import { redactCredentials } from '../private-text';
 import { validProjectLabel } from '../project-label';
 import { readStoredSessions } from '../session-store';
 import { scanAntigravityTranscriptRoot } from '../sources/antigravity-transcripts';
-import { addModelUsage, addProjectUsage, emptyUsageBucket } from './buckets';
+import { addModelUsage, addProjectUsage, emptyUsageBucket } from '../../shared/analytics-buckets';
 import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh, type AnalyticsRootScan } from './collector';
 import type { AnalyticsFileCheckpoint } from './index-schema';
 import type { AnalyticsIndexStore } from './index-store';

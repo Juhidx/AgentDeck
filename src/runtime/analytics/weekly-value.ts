@@ -9,7 +9,7 @@ import { antigravityHomes, claudeHome, codexHome } from '../paths';
 import { QuotaHistory } from '../quota-history';
 import { defaultQuotaAccount, isQuotaAccountId } from '../quota-scope';
 import { PricingCatalog, priceUsageTokens } from './pricing';
-import { utcBucketRange, utcDayMs } from './utc-buckets';
+import { utcBucketRange, utcDayMs } from '../../shared/analytics-utc-buckets';
 
 const weekMs = 7 * utcDayMs;
 const weekMinutes = weekMs / 60_000;
@@ -48,6 +48,7 @@ export interface WeeklyValueOptions {
   history?: Pick<QuotaHistory, 'read'>;
   pricing?: Pick<PricingCatalog, 'resolve'>;
   clock?: () => number;
+  profile?: (provider: IndexedAnalyticsProvider) => string;
 }
 
 interface PricedBucket extends CostTotals {
@@ -64,11 +65,13 @@ export class WeeklyValueService {
   private readonly history: Pick<QuotaHistory, 'read'>;
   private readonly pricing: Pick<PricingCatalog, 'resolve'>;
   private readonly clock: () => number;
+  private readonly profile: (provider: IndexedAnalyticsProvider) => string;
 
   constructor(options: WeeklyValueOptions = {}) {
     this.clock = options.clock ?? Date.now;
     this.history = options.history ?? new QuotaHistory(undefined, this.clock);
     this.pricing = options.pricing ?? new PricingCatalog();
+    this.profile = options.profile ?? (provider => weeklyProviders[provider].profile());
   }
 
   async project(source: { snapshot: ProviderAnalyticsSnapshot; scope: WeeklyUsageScope },
@@ -83,7 +86,7 @@ export class WeeklyValueService {
     const adapter = weeklyProviders[provider];
     const verified = scope.kind === 'verified-account';
     const now = this.clock();
-    const samples = await this.history.read(provider, verified ? scope.profile : adapter.profile(),
+    const samples = await this.history.read(provider, verified ? scope.profile : this.profile(provider),
       verified ? scope.accountId : defaultQuotaAccount);
     const weeklySamples = samples.filter(sample => sample.durationMinutes === weekMinutes && sample.observedAt <= now)
       .sort((left, right) => left.observedAt - right.observedAt);

@@ -1,10 +1,10 @@
-import { createHmac } from 'node:crypto';
 import type { ClaudeIndexedInput, ClaudeIndexedUsage, ClaudeProjectAttribution } from '../../shared/analytics';
 import { eventIdentifier } from '../../shared/events';
 import { object, zonedIsoTimestamp } from '../../shared/validation';
 import { claudeWorkflowSource } from '../sources/claude-source';
 import { claudeBranchLabel } from './claude-branch';
 import { claudeInputContent, claudeOutputContent } from './claude-content';
+import { claudeUsageHandle } from './claude-identities';
 import { modelId } from './pricing-rates';
 import type { ClaudeProjectResolver } from './claude-projects';
 import type { AnalyticsScannedFile } from './worker-contract';
@@ -93,7 +93,7 @@ export class ClaudeUsageDecoder {
   }
 
   private handle(kind: string, value: string): string {
-    return createHmac('sha256', this.namespace).update(kind).update('\0').update(value).digest('hex').slice(0, 32);
+    return claudeUsageHandle(this.namespace, kind, value);
   }
 }
 

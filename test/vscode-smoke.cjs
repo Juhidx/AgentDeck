@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
-const { isAbsolute, relative, sep } = require('node:path');
+const { readdir } = require('node:fs/promises');
+const { isAbsolute, join, relative, sep } = require('node:path');
 const vscode = require('vscode');
 const { eventually } = require('./helpers/fixture.cjs');
 const { verifyAccountImport, verifySavedQuotas } = require('./smoke/accounts.cjs');
@@ -35,6 +36,7 @@ exports.run = async function () {
     await vscode.commands.executeCommand('agentDeck.open');
     await eventually(() => messages.some(message => message.type === 'accounts:busy'));
     const { snapshot, profiles } = await verifyCore(api, messages, root, scenarios.has('upgrade'));
+    if (scenarios.has('analytics')) await verifyAnalytics(api);
     const needsRuntime = ['runtime', 'accounts', 'upgrade'].some(scenario => scenarios.has(scenario));
     const companion = needsRuntime ? await verifyRuntime(extension) : undefined;
     if (scenarios.has('runtime')) await verifyAccountImport(companion.node, companion.launcher);
@@ -55,3 +57,25 @@ exports.run = async function () {
     global.fetch = fetchNetwork;
   }
 };
+
+async function verifyAnalytics(api) {
+  const directory = join(process.env.AGENTDECK_HOME, 'analytics');
+  const indices = async () => {
+    try {
+      return (await readdir(directory)).filter(name => /^codex-[a-f\d]{64}\.index\.json$/.test(name));
+    } catch (error) {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }
+  };
+  const tabs = () => vscode.window.tabGroups.all.flatMap(group => group.tabs)
+    .filter(tab => tab.label === 'AgentDeck: Usage Analytics' && tab.input instanceof vscode.TabInputWebview);
+  assert.deepEqual(await indices(), [], 'Opening the sidebar must leave analytics indexing dormant.');
+  api.sendRequest({ type: 'ui:openAnalytics', provider: 'codex' });
+  await eventually(() => tabs().length === 1, { message: 'Usage Analytics editor did not open.' });
+  await eventually(async () => (await indices()).length === 1, { message: 'The Explorer did not index the Codex fixture.' });
+  await vscode.commands.executeCommand('agentDeck.openAnalytics');
+  assert.equal(tabs().length, 1, 'Reopening Usage Analytics must reveal the same editor.');
+  await vscode.window.tabGroups.close(tabs());
+  await eventually(() => tabs().length === 0);
+}

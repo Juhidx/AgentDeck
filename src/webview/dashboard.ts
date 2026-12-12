@@ -154,6 +154,9 @@ element('open-diagnostics', HTMLButtonElement).addEventListener('click', () => {
 const profileSnapshots = new Map<QuotaProviderId, DashboardQuota>();
 let savedQuotaCards: SavedQuotasUpdate['cards'] = [];
 let quotaOptIns: QuotaOptIns | undefined;
+let analyticsEnabled = false;
+const openAnalytics = element('open-analytics', HTMLButtonElement);
+openAnalytics.onclick = () => postMessage({ type: 'ui:openAnalytics' });
 let percentMode: QuotaPercentMode = 'used';
 const contextTitles = new Map<ContextTitleProvider, Record<string, string>>();
 
@@ -170,6 +173,7 @@ const cardRegistry = new QuotaCardRegistry({
   postMessage,
   percentMode: () => percentMode,
   optIns: () => quotaOptIns,
+  analyticsEnabled: () => analyticsEnabled,
   contextTitles: provider => contextTitles.get(provider),
   wireRefresh: wireCardRefresh,
   wireAccountAction: (button, request) => accountPanel.wireAction(button, request),
@@ -240,7 +244,7 @@ function renderProviderCards<P extends QuotaProviderId>(provider: P): void {
   setQuotaSectionHidden(section, hidden);
   if (section.hidden) return;
   cardRegistry.renderProvider(provider, cards, savedQuotaCards, profile, id => {
-    const prefix = id.startsWith('switch:') ? 'switch:' : id.startsWith('refresh:') ? 'refresh:' : undefined;
+    const prefix = ['switch:', 'refresh:', 'analytics:'].find(candidate => id.startsWith(candidate));
     if (prefix) {
       const cardKey = id.slice(prefix.length);
       return cardToggle(provider, cardKey) ?? refresh;
@@ -272,6 +276,12 @@ function quotaRecoveryButton(label: string, type: 'ui:showDiagnostics' | 'ui:ope
 
 window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToWebview>) => {
   switch (message?.type) {
+    case 'ui:analyticsEnabled':
+      analyticsEnabled = message.enabled;
+      if (!analyticsEnabled && document.activeElement === openAnalytics) element('refresh', HTMLButtonElement).focus();
+      openAnalytics.hidden = !analyticsEnabled;
+      renderAllProviders();
+      break;
     case 'accounts:busy':
     case 'accounts:details':
     case 'accounts:readRejected':

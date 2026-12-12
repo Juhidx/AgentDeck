@@ -1,0 +1,169 @@
+import { isSavedAccountId, multiAccountProviders, type AccountSummary, type MultiAccountProvider } from './accounts';
+import type { AdviceRecommendation, AnalyticsCapabilities, AnalyticsPreferences, AnalyticsPreferencesPatch, AnalyticsViewTab,
+  CompareAnalyticsSnapshot, ExportOptions, IndexingProgress, LocalDataInventoryEntry, ProviderAnalyticsSnapshot,
+  WeeklyEquivalentValue } from './analytics';
+import { parseAnalyticsPreferencesPatch } from './analytics-preferences';
+import { isClaudeConversationKey } from './analytics';
+import { isProvider, type Provider } from './providers';
+import type { QuotaSample } from './quotas';
+import { object } from './validation';
+
+export const implementedAnalyticsTabs = ['today', '30d', 'allTime', 'sessions', 'projects'] as const;
+export type ImplementedAnalyticsTab = (typeof implementedAnalyticsTabs)[number];
+export type ClaudeResumeTarget = 'extension' | 'cli';
+
+const viewTabs: readonly AnalyticsViewTab[] = [
+  ...implementedAnalyticsTabs, 'insights', 'branches', 'export', 'milestones', 'settings',
+];
+
+export function isImplementedAnalyticsTab(tab: unknown): tab is ImplementedAnalyticsTab {
+  return implementedAnalyticsTabs.some(candidate => candidate === tab);
+}
+
+export interface AnalyticsOpenTarget {
+  provider?: Provider;
+  accountId?: string;
+  tab?: AnalyticsViewTab;
+}
+
+function isAnalyticsAccount(provider: unknown, accountId: unknown): accountId is string {
+  return accountId === 'all' ||
+    (multiAccountProviders.some(candidate => candidate === provider) && isSavedAccountId(accountId));
+}
+
+function onlyFields(value: Record<string, unknown>, ...fields: string[]): boolean {
+  return Object.keys(value).every(key => key === 'type' || fields.includes(key));
+}
+
+export function parseAnalyticsOpenTarget(input: unknown): AnalyticsOpenTarget | undefined {
+  const value = object(input);
+  if (!value) return;
+  const { provider, accountId } = value;
+  const tab = viewTabs.find(candidate => candidate === value.tab);
+  if (!onlyFields(value, 'provider', 'accountId', 'tab') ||
+      (provider !== undefined && !isProvider(provider)) ||
+      (accountId !== undefined && (!provider || !isAnalyticsAccount(provider, accountId))) ||
+      (value.tab !== undefined && !tab)) return;
+  return { ...(provider && { provider }), ...(typeof accountId === 'string' && { accountId }), ...(tab && { tab }) };
+}
+
+type H3DataAction = 'rebuildIndex' | 'clearAllDerived';
+const dataActions: readonly H3DataAction[] = ['rebuildIndex', 'clearAllDerived'];
+
+// Inspecting the message shape does not authorize an account, session or action.
+// The panel resolves selections against its current data before using them.
+export function parseAnalyticsWebviewMessage(input: unknown): AnalyticsWebviewToExtension | undefined {
+  const value = object(input);
+  if (!value) return;
+  const { type, provider, accountId } = value;
+  switch (type) {
+    case 'analytics:ready':
+    case 'analytics:refreshPricing':
+      if (onlyFields(value)) return { type };
+      return;
+    case 'analytics:selectProvider':
+      if (onlyFields(value, 'provider') && (isProvider(provider) || provider === 'compare')) return { type, provider };
+      return;
+    case 'analytics:selectAccount':
+      if (onlyFields(value, 'provider', 'accountId') && isProvider(provider) && isAnalyticsAccount(provider, accountId)) {
+        return { type, provider, accountId };
+      }
+      return;
+    case 'analytics:selectTab': {
+      const tab = viewTabs.find(candidate => candidate === value.tab);
+      if (onlyFields(value, 'tab') && tab) return { type, tab };
+      return;
+    }
+    case 'analytics:refresh':
+    case 'analytics:cancelIndexing': {
+      if (provider !== undefined && !isProvider(provider)) return;
+      const scope = provider === undefined ? {} : { provider };
+      if (type === 'analytics:cancelIndexing') {
+        if (onlyFields(value, 'provider')) return { type, ...scope };
+        return;
+      }
+      const { force } = value;
+      if (onlyFields(value, 'provider', 'force') && (force === undefined || typeof force === 'boolean')) {
+        return { type, ...scope, ...(force !== undefined && { force }) };
+      }
+      return;
+    }
+    case 'analytics:openConversation': {
+      const { sessionKey } = value;
+      if (onlyFields(value, 'provider', 'sessionKey') && isProvider(provider) && typeof sessionKey === 'string' &&
+          (provider === 'claude' ? isClaudeConversationKey(sessionKey) : /^[a-f0-9]{64}$/.test(sessionKey))) {
+        return { type, provider, sessionKey };
+      }
+      return;
+    }
+    case 'analytics:resumeSession': {
+      const { sessionKey, target } = value;
+      if (onlyFields(value, 'provider', 'sessionKey', 'target') && provider === 'claude' &&
+          (target === 'extension' || target === 'cli') && isClaudeConversationKey(sessionKey)) {
+        return { type, provider, sessionKey, target };
+      }
+      return;
+    }
+    case 'analytics:patchPreferences': {
+      const patch = parseAnalyticsPreferencesPatch(value.patch);
+      if (onlyFields(value, 'patch') && patch) return { type, patch };
+      return;
+    }
+    case 'analytics:dataAction': {
+      const action = dataActions.find(candidate => candidate === value.action);
+      if (!onlyFields(value, 'action', 'provider') || !action || (provider !== undefined && !isProvider(provider))) return;
+      return { type, action, ...(provider && { provider }) };
+    }
+  }
+}
+
+type AnalyticsNavigation = {
+  provider?: Provider | 'compare';
+  accountId?: string;
+  tab?: AnalyticsViewTab;
+};
+
+export type AnalyticsExtensionToWebview =
+  | { type: 'analytics:init'; activeProvider: Provider | 'compare'; activeAccountId: string;
+      activeTab: AnalyticsViewTab; accountsByProvider: Record<MultiAccountProvider, AccountSummary[]>;
+      snapshots: Partial<Record<Provider, ProviderAnalyticsSnapshot>>; compare?: CompareAnalyticsSnapshot;
+      preferences: AnalyticsPreferences; capabilities: Record<Provider, AnalyticsCapabilities> }
+  | ({ type: 'analytics:navigate' } & AnalyticsNavigation)
+  | { type: 'analytics:accounts'; provider: MultiAccountProvider; accounts: AccountSummary[]; activeAccountId: string }
+  | { type: 'analytics:snapshot'; provider: Provider; accountId: string; snapshot: ProviderAnalyticsSnapshot; dataRevision: number }
+  | { type: 'analytics:progress'; provider: Provider; progress: IndexingProgress }
+  | { type: 'analytics:quotaHistory'; provider: MultiAccountProvider; accountId: string;
+      outcome: { status: 'available'; samples: readonly QuotaSample[] } | { status: 'unreadable' } }
+  | { type: 'analytics:weeklyValue'; provider: MultiAccountProvider; accountId: string;
+      outcome: WeeklyEquivalentValue | { status: 'unreadable' } }
+  | { type: 'analytics:compare'; compare: CompareAnalyticsSnapshot }
+  | { type: 'analytics:exportPreview'; previewId: string; format: 'svg-heatmap' | 'svg-amount' | 'svg-card' | 'markdown' | 'csv' | 'json';
+      content: string; dataRevision: number; pricingRevision: number }
+  | { type: 'analytics:advicePreview'; sealId: string; endpoint: string; bodyJson: string; sha256: string;
+      metricCount: number; includesPromptSamples: boolean }
+  | { type: 'analytics:adviceResult'; sealId: string; status: 'ok' | 'error' | 'invalidated';
+      recommendations?: AdviceRecommendation[]; error?: string }
+  | { type: 'analytics:inventory'; entries: LocalDataInventoryEntry[] }
+  | { type: 'analytics:preferences'; preferences: AnalyticsPreferences }
+  | { type: 'analytics:feedback'; scope: string; level: 'info' | 'warn' | 'error'; message: string };
+
+export type AnalyticsWebviewToExtension =
+  | { type: 'analytics:ready' }
+  | { type: 'analytics:selectProvider'; provider: Provider | 'compare' }
+  | { type: 'analytics:selectAccount'; provider: Provider; accountId: string }
+  | { type: 'analytics:selectTab'; tab: AnalyticsViewTab }
+  | { type: 'analytics:refresh'; provider?: Provider; force?: boolean }
+  | { type: 'analytics:cancelIndexing'; provider?: Provider }
+  | { type: 'analytics:openConversation'; provider: Provider; sessionKey: string }
+  | { type: 'analytics:resumeSession'; provider: 'claude'; sessionKey: string; target: ClaudeResumeTarget }
+  | { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch }
+  | { type: 'analytics:refreshPricing' }
+  | { type: 'analytics:previewExport'; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json';
+      options: ExportOptions }
+  | { type: 'analytics:saveExport'; previewId: string }
+  | { type: 'analytics:publishGitHub'; previewId: string; owner: string; repo: string; branch: string; path: string }
+  | { type: 'analytics:prepareAdvice'; provider: Provider; mode: 'advice' | 'optimizer'; includePromptSamples: boolean }
+  | { type: 'analytics:sendAdvice'; sealId: string }
+  | { type: 'analytics:feedbackAdvice'; adviceId: string; verdict: 'helpful' | 'not-helpful' | 'applied' | 'snooze'; snoozeDays?: number }
+  | { type: 'analytics:dataAction'; action: 'rebuildIndex' | 'clearQuotaHistory' | 'clearAdvice' | 'clearByokKey' | 'resetUi' | 'clearAllDerived';
+      provider?: Provider };
