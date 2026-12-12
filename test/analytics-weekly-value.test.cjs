@@ -7,6 +7,7 @@ const {
 const { emptyUsageBucket } = require('../dist/shared/analytics-buckets');
 const { QuotaHistory } = require('../dist/runtime/quota-history');
 const { AnalyticsQuotaEvidence } = require('../dist/runtime/analytics/quota-evidence');
+const { json } = require('../dist/runtime/files');
 const { tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
 
 const now = Date.parse('2026-04-04T20:00:00Z');
@@ -98,7 +99,7 @@ test('a later-ending daily spill can overlap a quota reading before the next hou
 
 test('Antigravity Weekly Value keeps independent pool resets and excludes a saturated pool', async t => {
   const home = await tempDirectory(t, 'AgentDeck weekly pools ');
-  const profile = JSON.stringify([join(home, 'antigravity')]);
+  const profile = json([join(home, 'antigravity')]);
   const scope = { kind: 'verified-account', provider: 'antigravity', profile, accountId: 'acct_one' };
   const history = new QuotaHistory(home, () => now);
   const service = new WeeklyValueService({ history, clock: () => now });
