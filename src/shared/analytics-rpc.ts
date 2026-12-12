@@ -3,6 +3,7 @@ import type { AdviceRecommendation, AnalyticsCapabilities, AnalyticsPreferences,
   CompareAnalyticsSnapshot, ExportOptions, IndexingProgress, LocalDataInventoryEntry, ProviderAnalyticsSnapshot,
   WeeklyEquivalentValue } from './analytics';
 import { parseAnalyticsPreferencesPatch } from './analytics-preferences';
+import { isClaudeConversationKey } from './analytics';
 import { isProvider, type Provider } from './providers';
 import type { QuotaSample } from './quotas';
 import { object } from './validation';
@@ -88,8 +89,10 @@ export function parseAnalyticsWebviewMessage(input: unknown): AnalyticsWebviewTo
     }
     case 'analytics:openConversation': {
       const { sessionKey } = value;
-      if (onlyFields(value, 'provider', 'sessionKey') && isProvider(provider) &&
-          typeof sessionKey === 'string' && /^[a-f0-9]{64}$/.test(sessionKey)) return { type, provider, sessionKey };
+      if (onlyFields(value, 'provider', 'sessionKey') && isProvider(provider) && typeof sessionKey === 'string' &&
+          (provider === 'claude' ? isClaudeConversationKey(sessionKey) : /^[a-f0-9]{64}$/.test(sessionKey))) {
+        return { type, provider, sessionKey };
+      }
       return;
     }
     case 'analytics:resumeSession': {

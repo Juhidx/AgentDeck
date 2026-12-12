@@ -46,6 +46,7 @@ body {
 #providers button,
 #accounts button,
 #view-tabs button,
+.session-open,
 .analytics-actions button {
   min-inline-size: 0;
   padding: 0.3rem 0.65rem;
@@ -60,6 +61,7 @@ body {
 #providers button:hover,
 #accounts button:hover,
 #view-tabs button:hover,
+.session-open:hover,
 .analytics-actions button:not(:disabled):hover {
   background: var(--vscode-button-secondaryHoverBackground);
 }

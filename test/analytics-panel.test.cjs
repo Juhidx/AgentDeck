@@ -202,6 +202,8 @@ test('Explorer Sessions filters, sorts, and pages indexed metadata while preserv
   const older = row(2, 14 * 86400_000, { model: 'review-model', project: 'Archive', tokens: 1000 });
   const rows = [child, parent, older, ...Array.from({ length: 49 }, (_, index) => row(index + 3, 120_000 + index))];
   const snapshots = { codex: { provider: 'codex', capabilities: { tokens: true, sessions: true }, sessionRows: rows },
+    claude: { provider: 'claude', capabilities: { tokens: true, sessions: true },
+      sessionRows: [{ ...parent, sessionKey: 'a'.repeat(32) }] },
     cursor: { provider: 'cursor', capabilities: { tokens: false, sessions: true }, activity: { sessions: 3 } } };
   send({ type: 'analytics:init', activeProvider: 'codex', activeAccountId: 'all', activeTab: 'sessions',
     snapshots, accountsByProvider: { codex: [], claude: [], antigravity: [] },
@@ -243,6 +245,41 @@ test('Explorer Sessions filters, sorts, and pages indexed metadata while preserv
   assert.match(document.getElementById('analytics-view').textContent, /3 sessions across retained hook events/);
   send({ type: 'analytics:navigate', provider: 'codex', accountId: 'all' });
   assert.equal(document.querySelector('[data-focus-id="session-search"]').value, '');
+  assert.equal(document.querySelector('.session-open'), null);
+  send({ type: 'analytics:navigate', provider: 'claude', accountId: 'all' });
+  document.querySelector('.session-open').click();
+  assert.deepEqual(requests.at(-1), { type: 'analytics:openConversation', provider: 'claude', sessionKey: 'a'.repeat(32) });
+});
+
+test('Explorer authorizes conversation requests only for a current indexed Claude row on Sessions', async t => {
+  const opened = panelFixture();
+  const { AnalyticsPanel } = loadExtensionModule(t, 'analytics-panel', {
+    ViewColumn: { Active: -1 }, window: { createWebviewPanel: () => opened.panel },
+  });
+  const sessionKey = 'a'.repeat(32);
+  const snapshot = { provider: 'claude', capabilities: { sessions: true }, sessionRows: [{ sessionKey }] };
+  const accepted = [];
+  const analytics = new AnalyticsPanel('extension', () => true, () => ({ snapshot: () => snapshot, dispose() {} }),
+    { preferences: async () => ({ ...defaultAnalyticsPreferences(), autoRefreshExplorer: false }) }, async () => [],
+    { historyFor: async () => [], weeklyFor: async () => undefined }, {
+      open: async (key, permitted) => { accepted.push({ key, permitted }); return 'opened'; },
+      cancel() {}, dispose() {},
+    });
+  t.after(() => analytics.dispose());
+  analytics.open({ provider: 'claude' });
+  opened.receive({ type: 'analytics:ready' });
+  const request = { type: 'analytics:openConversation', provider: 'claude', sessionKey };
+  opened.receive(request);
+  opened.receive({ type: 'analytics:selectTab', tab: 'sessions' });
+  opened.receive({ ...request, sessionKey: 'f'.repeat(32) });
+  opened.receive({ ...request, provider: 'codex', sessionKey: 'b'.repeat(64) });
+  opened.receive(request);
+  assert.deepEqual(accepted.map(entry => entry.key), [sessionKey]);
+  assert.equal(accepted[0].permitted(), true);
+  opened.receive({ type: 'analytics:selectTab', tab: 'today' });
+  assert.equal(accepted[0].permitted(), false);
+  await setImmediate();
+  assert.equal(opened.posted.some(message => JSON.stringify(message).includes('Private prompt')), false);
 });
 
 test('Explorer discards late quota evidence when switching saved accounts or hiding the editor', async t => {

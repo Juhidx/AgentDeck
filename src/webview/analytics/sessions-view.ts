@@ -1,5 +1,6 @@
 import type { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
 import type { AnalyticsSessionRole, ProviderAnalyticsSnapshot, SessionAnalyticsRow } from '../../shared/analytics.js';
+import { isClaudeConversationKey } from '../../shared/analytics.js';
 import { keyed } from '../patch.js';
 import { AnalyticsView } from './analytics-view.js';
 import { analyticsCard, DataTable, textNode, type UsageFormat } from './usage-components.js';
@@ -21,6 +22,8 @@ export class SessionsView extends AnalyticsView {
   private model = '';
   private query = '';
   private page = 0;
+
+  constructor(private readonly openConversation: (sessionKey: string) => void) { super(); }
 
   override supports(snapshot: ProviderAnalyticsSnapshot): boolean {
     return snapshot.capabilities.sessions;
@@ -60,10 +63,15 @@ export class SessionsView extends AnalyticsView {
     const offset = this.page * pageSize;
     const dateTime = new Intl.DateTimeFormat(undefined, { timeZone: timeline.timeZone, dateStyle: 'medium', timeStyle: 'short' });
     const structural = snapshot.provider === 'codex';
+    const showConversation = snapshot.provider === 'claude';
     const columns = ['Session', 'Last active', 'Model and effort', 'Turns', 'Tokens', 'API-equivalent estimate'];
     if (structural) columns.push('Tools / patches / compactions');
-    const table = this.table.render(columns, lines.slice(offset, offset + pageSize).map(line =>
-      sessionCells(line, dateTime, format, structural)));
+    if (showConversation) columns.push('Conversation');
+    const table = this.table.render(columns, lines.slice(offset, offset + pageSize).map(line => {
+      const cells = sessionCells(line, dateTime, format, structural);
+      if (showConversation) cells.push(this.conversationButton(line.row.sessionKey));
+      return cells;
+    }));
     table.className = 'sessions-table';
     table.setAttribute('role', 'table');
     for (const group of [table.tHead, ...table.tBodies]) group?.setAttribute('role', 'rowgroup');
@@ -78,6 +86,17 @@ export class SessionsView extends AnalyticsView {
     card.append(table);
     card.append(this.pagination(pages, lines.length, format, update));
     return [card];
+  }
+
+  private conversationButton(sessionKey: string): HTMLElement | string {
+    if (!isClaudeConversationKey(sessionKey)) return '—';
+    const button = textNode('button', 'View conversation');
+    button.className = 'session-open';
+    button.type = 'button';
+    button.dataset.focusId = `conversation-${sessionKey}`;
+    button.setAttribute('aria-label', `View conversation for session ${sessionKey.slice(0, 12)}`);
+    button.onclick = () => this.openConversation(sessionKey);
+    return button;
   }
 
   private controls(provider: string, models: readonly string[], update: () => void): HTMLElement {
@@ -197,7 +216,8 @@ function sessionLines(rows: readonly SessionAnalyticsRow[]): SessionLine[] {
   return lines;
 }
 
-function sessionCells({ row, depth }: SessionLine, calendar: Intl.DateTimeFormat, format: UsageFormat, structural: boolean) {
+function sessionCells({ row, depth }: SessionLine, calendar: Intl.DateTimeFormat, format: UsageFormat,
+  structural: boolean): (string | HTMLElement)[] {
   const title = document.createElement('div');
   title.className = 'session-identity';
   title.style.paddingInlineStart = `${depth * 0.65}rem`;
@@ -216,7 +236,7 @@ function sessionCells({ row, depth }: SessionLine, calendar: Intl.DateTimeFormat
   if (!entries.length) models.textContent = '—';
   const observed = Date.parse(row.lastActiveAt);
   const { usage } = row;
-  const cells = [title, Number.isFinite(observed) ? calendar.format(observed) : '—', models,
+  const cells: (string | HTMLElement)[] = [title, Number.isFinite(observed) ? calendar.format(observed) : '—', models,
     format.number.format(usage.turns), format.number.format(usage.totalTokens), format.cost(usage)];
   if (structural) cells.push([usage.toolCalls, usage.patchCalls, usage.compactions]
     .map(count => count === undefined ? '—' : format.number.format(count)).join(' / '));

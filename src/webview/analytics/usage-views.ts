@@ -152,9 +152,14 @@ function paired(models: HTMLElement, detail?: HTMLElement): HTMLElement {
 }
 
 export class AnalyticsViewRegistry {
-  private readonly views: Record<ImplementedAnalyticsTab, AnalyticsView> = {
-    today: new TodayView(), '30d': new ThirtyDaysView(), allTime: new AllTimeView(), sessions: new SessionsView(),
-  };
+  private readonly views: Record<ImplementedAnalyticsTab, AnalyticsView>;
+
+  constructor(openConversation: (sessionKey: string) => void) {
+    this.views = {
+      today: new TodayView(), '30d': new ThirtyDaysView(), allTime: new AllTimeView(),
+      sessions: new SessionsView(openConversation),
+    };
+  }
 
   get(tab: ImplementedAnalyticsTab): AnalyticsView {
     return this.views[tab];

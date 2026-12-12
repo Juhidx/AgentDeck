@@ -325,7 +325,7 @@ To preserve the simplicity and instant responsiveness of the Activity Bar sideba
 | `analytics:selectTab` | `{ tab: AnalyticsViewTab }` | Switch secondary analytical view tab (`today`, `30d`, `allTime`, `sessions`, `projects`, `insights`, `branches`, `export`, `milestones`, `settings`). |
 | `analytics:refresh` | `{ provider?: Provider, force?: boolean }` | Trigger foreground incremental refresh. |
 | `analytics:cancelIndexing` | `{ provider?: Provider }` | Cancel active worker indexing pass cleanly (leaving last atomic checkpoint intact). |
-| `analytics:openConversation` | `{ provider: Provider, sessionKey: string }` | Open separate **`enableScripts: false`** `ConversationViewer` panel (10-round cap, secret-redacted). |
+| `analytics:openConversation` | `{ provider: Provider, sessionKey: string }` | From Sessions, open a separate **`enableScripts: false`** Claude viewer for a current indexed handle. Read up to ten recent rounds on demand and redact credentials before rendering. |
 | `analytics:resumeSession` | `{ provider: 'claude', sessionId: string, target: 'extension' \| 'cli' }` | Resume a Claude session in the extension or terminal CLI. |
 | `analytics:patchPreferences` | `{ patch: Partial<AnalyticsPreferences> }` | Persist shared `~/.agentdeck/analytics/preferences.json` (in-memory re-projection on timezone/currency change). |
 | `analytics:refreshPricing` | `{}` | Explicit manual single-flight LiteLLM pricing catalog refresh. |

@@ -21,13 +21,14 @@ test('Explorer navigation validates provider, account and tab together', () => {
 
 test('Explorer actions validate selections, identifiers and maintenance requests', () => {
   const conversation = { type: 'analytics:openConversation', provider: 'codex', sessionKey: 'b'.repeat(64) };
+  const claudeConversation = { ...conversation, provider: 'claude', sessionKey: 'b'.repeat(32) };
   const resume = { type: 'analytics:resumeSession', provider: 'claude',
     sessionId: '00000000-0000-4000-8000-000000000001', target: 'cli' };
   const refresh = { type: 'analytics:refresh', provider: 'codex', force: false };
   const maintain = { type: 'analytics:dataAction', action: 'rebuildIndex', provider: 'claude' };
   const account = { type: 'analytics:selectAccount', provider: 'claude', accountId: 'all' };
   const ready = { type: 'analytics:ready' };
-  for (const message of [conversation, resume, refresh, maintain, account, ready,
+  for (const message of [conversation, claudeConversation, resume, refresh, maintain, account, ready,
     { type: 'analytics:cancelIndexing' }, { type: 'analytics:selectProvider', provider: 'copilot' },
     { type: 'analytics:selectTab', tab: 'allTime' }, { type: 'analytics:refreshPricing' }]) {
     assert.deepEqual(parseAnalyticsWebviewMessage(message), message);
@@ -35,6 +36,7 @@ test('Explorer actions validate selections, identifiers and maintenance requests
   }
   for (const message of [null, [], { ...ready, logPath: '../private' },
     { ...conversation, sessionKey: '../transcript.jsonl' }, { ...conversation, provider: 'compare' },
+    { ...claudeConversation, sessionKey: conversation.sessionKey }, { ...claudeConversation, path: '../private' },
     { ...resume, sessionId: '--help' }, { ...resume, provider: 'codex' }, { ...resume, target: 'shell' },
     { ...refresh, force: 'true' }, { ...refresh, provider: null }, { ...maintain, confirmed: true },
     { ...maintain, action: 'deleteSources' }, { ...account, accountId: '../private' },

@@ -2,6 +2,10 @@ import type { AntigravityQuotaPool, Provider } from './providers';
 import type { CopilotQuotaSnapshot } from './quotas';
 
 export type IndexedAnalyticsProvider = Extract<Provider, 'claude' | 'codex' | 'antigravity'>;
+
+export function isClaudeConversationKey(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
+}
 export type AnalyticsViewTab = 'today' | '30d' | 'allTime' | 'sessions' | 'projects' |
   'insights' | 'branches' | 'export' | 'milestones' | 'settings';
 
