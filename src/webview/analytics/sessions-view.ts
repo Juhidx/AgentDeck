@@ -4,7 +4,7 @@ import type { AnalyticsSessionRole, ProviderAnalyticsSnapshot, SessionAnalyticsR
 import { isClaudeConversationKey } from '../../shared/analytics.js';
 import { keyed } from '../patch.js';
 import { AnalyticsView } from './analytics-view.js';
-import { analyticsCard, DataTable, textNode, type UsageFormat } from './usage-components.js';
+import { analyticsCard, analyticsPicker, DataTable, textNode, type UsageFormat } from './usage-components.js';
 
 const pageSize = 50;
 const roles: Record<AnalyticsSessionRole, string> = {
@@ -141,23 +141,11 @@ export class SessionsView extends AnalyticsView {
 
   private picker(label: string, choices: readonly (readonly [string, string])[], selected: string,
     selectValue: (value: string) => void, update: () => void): HTMLLabelElement {
-    const field = textNode('label', label);
-    const select = document.createElement('select');
-    select.dataset.focusId = `session-${label}`;
-    for (const [value, name] of choices) {
-      const option = textNode('option', name);
-      option.value = value;
-      option.selected = value === selected;
-      select.append(option);
-    }
-    select.onchange = event => {
-      if (!(event.currentTarget instanceof HTMLSelectElement)) return;
-      selectValue(event.currentTarget.value);
+    return analyticsPicker(label, `session-${label}`, choices, selected, value => {
+      selectValue(value);
       this.page = 0;
       update();
-    };
-    field.append(select);
-    return field;
+    });
   }
 
   private pagination(pages: number, total: number, format: UsageFormat, update: () => void): HTMLElement {

@@ -8,12 +8,12 @@ import { isProvider, type Provider } from './providers';
 import type { QuotaSample } from './quotas';
 import { object } from './validation';
 
-export const implementedAnalyticsTabs = ['today', '30d', 'allTime', 'sessions'] as const;
+export const implementedAnalyticsTabs = ['today', '30d', 'allTime', 'sessions', 'projects'] as const;
 export type ImplementedAnalyticsTab = (typeof implementedAnalyticsTabs)[number];
 export type ClaudeResumeTarget = 'extension' | 'cli';
 
 const viewTabs: readonly AnalyticsViewTab[] = [
-  ...implementedAnalyticsTabs, 'projects', 'insights', 'branches', 'export', 'milestones', 'settings',
+  ...implementedAnalyticsTabs, 'insights', 'branches', 'export', 'milestones', 'settings',
 ];
 
 export function isImplementedAnalyticsTab(tab: unknown): tab is ImplementedAnalyticsTab {

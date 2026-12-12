@@ -22,7 +22,8 @@ class AnalyticsExplorer {
   private readonly accountScope = element('account-scope', HTMLElement);
   private readonly providerTabs: AnalyticsTabList<Provider>;
   private readonly viewTabs: AnalyticsTabList<ImplementedAnalyticsTab>;
-  private readonly views = new AnalyticsViewRegistry(request => this.vscode.postMessage(request));
+  private readonly views = new AnalyticsViewRegistry(request => this.vscode.postMessage(request),
+    projectGrouping => this.vscode.postMessage({ type: 'analytics:patchPreferences', patch: { projectGrouping } }));
   private readonly quotaEvidence = new QuotaEvidenceView();
   private readonly refresh = element('refresh', HTMLButtonElement);
   private readonly cancel = element('cancel', HTMLButtonElement);
@@ -224,10 +225,10 @@ class AnalyticsExplorer {
       this.timeline = { snapshot, timeZone, projection: new AnalyticsTimeline(snapshot.buckets ?? {}, { timeZone }) };
     }
     const { projection } = this.timeline;
-    const content = this.views.get(selected).render(projection, format, () => this.renderView(), snapshot);
+    const content = this.views.get(selected).render(projection, format, () => this.renderView(), snapshot, this.preferences);
     if (selected === 'sessions' && snapshot.quotaHistory) content.push(providerOverview(snapshot, timeZone, format));
     const period = selected === 'allTime' ? 'all' : selected;
-    if (period !== 'sessions' && multiAccountProviders.some(provider => provider === this.activeProvider)) {
+    if (period !== 'sessions' && period !== 'projects' && multiAccountProviders.some(provider => provider === this.activeProvider)) {
       content.push(this.quotaEvidence.history(this.quotaHistory, this.activeAccountId, projection, period, format));
       if (this.activeTab === 'allTime' && this.preferences.showWeeklyEquivalentValue) {
         content.push(this.quotaEvidence.weekly(this.weeklyValue, projection, format));

@@ -14,6 +14,24 @@ export function analyticsCard(title: string): HTMLElement {
   return card;
 }
 
+export function analyticsPicker(label: string, focusId: string, choices: readonly (readonly [string, string])[],
+  selected: string, selectValue: (value: string) => void): HTMLLabelElement {
+  const field = textNode('label', label);
+  const select = document.createElement('select');
+  select.dataset.focusId = focusId;
+  for (const [value, name] of choices) {
+    const option = textNode('option', name);
+    option.value = value;
+    option.selected = value === selected;
+    select.append(option);
+  }
+  select.onchange = event => {
+    if (event.currentTarget instanceof HTMLSelectElement) selectValue(event.currentTarget.value);
+  };
+  field.append(select);
+  return field;
+}
+
 export class UsageFormat {
   readonly number: Intl.NumberFormat;
   readonly percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });

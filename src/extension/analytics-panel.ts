@@ -6,7 +6,7 @@ import { createUsageAnalyticsRegistry } from '../runtime/analytics/registry';
 import { AnalyticsStateStore } from '../runtime/analytics/state';
 import { agentDeckHome } from '../runtime/paths';
 import { multiAccountProviders, type AccountSummary, type MultiAccountProvider } from '../shared/accounts';
-import type { AnalyticsCapabilities, ProviderAnalyticsSnapshot } from '../shared/analytics';
+import type { AnalyticsCapabilities, AnalyticsPreferences, ProviderAnalyticsSnapshot } from '../shared/analytics';
 import { isImplementedAnalyticsTab, type ClaudeResumeTarget, type ImplementedAnalyticsTab } from '../shared/analytics-rpc';
 import { defaultAnalyticsPreferences } from '../shared/analytics-preferences';
 import { DEFAULT_PROVIDER_ORDER, type Provider } from '../shared/providers';
@@ -22,7 +22,8 @@ const unknownCapabilities: AnalyticsCapabilities = {
   tokens: false, costs: false, sessions: false, projects: false, content: false, branches: false, quotaHistory: false,
 };
 
-type AnalyticsReader = Pick<UsageAnalyticsCoordinator, 'hydrate' | 'snapshot' | 'refresh' | 'cancel' | 'dispose'>;
+type AnalyticsReader = Pick<UsageAnalyticsCoordinator, 'hydrate' | 'snapshot' | 'refresh' | 'invalidate' | 'cancel' | 'dispose'>;
+type RefreshReason = 'automatic' | 'manual' | 'projection';
 
 interface PanelSession {
   panel: vscode.WebviewPanel;
@@ -47,10 +48,11 @@ interface PanelSession {
 
 export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Disposable {
   private session: PanelSession | undefined;
+  private preferenceWrites = Promise.resolve();
 
   constructor(private readonly extensionUri: vscode.Uri, private readonly enabled: () => boolean,
     private readonly createReader: () => AnalyticsReader = () => new UsageAnalyticsCoordinator(createUsageAnalyticsRegistry()),
-    private readonly state: Pick<AnalyticsStateStore, 'preferences'> = new AnalyticsStateStore(),
+    private readonly state: Pick<AnalyticsStateStore, 'preferences' | 'updatePreferences'> = new AnalyticsStateStore(),
     private readonly readAccounts: (provider: MultiAccountProvider) => Promise<AccountSummary[]> =
       async provider => (await new AccountIndexStore(agentDeckHome(), provider).list()).accounts,
     private readonly evidence: Pick<AnalyticsQuotaEvidence, 'historyFor' | 'weeklyFor'> = new AnalyticsQuotaEvidence(),
@@ -162,9 +164,13 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (request.type === 'analytics:resumeSession') {
       this.resumeSession(session, request.sessionKey, request.target);
     }
+    if (request.type === 'analytics:patchPreferences' && session.provider === 'claude' && session.tab === 'projects' &&
+        request.patch.projectGrouping && Object.keys(request.patch).length === 1) {
+      this.updateProjectGrouping(session, request.patch.projectGrouping);
+    }
     if (request.type === 'analytics:refresh' && (!request.provider || request.provider === session.provider)) {
       this.loadAccounts(session);
-      this.startRefresh(session, true);
+      this.startRefresh(session, 'manual');
     }
     if (request.type === 'analytics:cancelIndexing' && (!request.provider || request.provider === session.provider)) {
       this.stopRefresh(session);
@@ -203,6 +209,22 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private cancelSessionActions(): void {
     this.conversations.cancel();
     this.resumes.cancel();
+  }
+
+  private updateProjectGrouping(session: PanelSession, projectGrouping: AnalyticsPreferences['projectGrouping']): void {
+    this.preferenceWrites = this.preferenceWrites.then(async () => {
+      const preferences = await this.state.updatePreferences({ projectGrouping });
+      if (this.session !== session) return;
+      if (session.provider === 'claude') this.stopRefresh(session);
+      session.reader.invalidate('claude');
+      session.preferences = preferences;
+      this.post(session, { type: 'analytics:preferences', preferences });
+      if (session.provider === 'claude') this.startRefresh(session, 'projection');
+    }).catch(() => {
+      this.post(session, { type: 'analytics:preferences', preferences: session.preferences });
+      this.post(session, { type: 'analytics:feedback', scope: 'projects', level: 'warn',
+        message: 'Project grouping could not be saved.' });
+    });
   }
 
   private selectProvider(session: PanelSession, provider: Provider, accountId?: string): void {
@@ -337,7 +359,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     session.reader.cancel(session.provider);
   }
 
-  private startRefresh(session: PanelSession, manual = false): void {
+  private startRefresh(session: PanelSession, reason: RefreshReason = 'automatic'): void {
     if (!session.ready || !this.isVisible(session) || session.pass) return;
     clearTimeout(session.timer);
     delete session.timer;
@@ -345,7 +367,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     session.pass = pass;
     const provider = session.provider;
     const isCurrent = () => this.isVisible(session) && session.pass === pass && session.provider === provider;
-    void this.refresh(session, provider, pass.signal, isCurrent, manual).catch(() => {
+    void this.refresh(session, provider, pass.signal, isCurrent, reason).catch(() => {
       if (isCurrent()) this.post(session, { type: 'analytics:feedback', scope: 'indexing', level: 'error',
         message: 'Could not load usage analytics. Try refreshing.' });
     }).finally(() => {
@@ -358,7 +380,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   }
 
   private async refresh(session: PanelSession, provider: Provider, signal: AbortSignal,
-    isCurrent: () => boolean, manual: boolean): Promise<void> {
+    isCurrent: () => boolean, reason: RefreshReason): Promise<void> {
     const preferences = await this.state.preferences();
     if (!isCurrent()) return;
     session.preferences = preferences;
@@ -371,7 +393,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     } else {
       this.loadWeeklyValue(session);
     }
-    if (!manual && !preferences.autoRefreshExplorer) return;
+    if (reason === 'projection' || (reason === 'automatic' && !preferences.autoRefreshExplorer)) return;
     const snapshot = await session.reader.refresh(provider, progress => {
       if (isCurrent()) this.post(session, { type: 'analytics:progress', provider, progress });
     });

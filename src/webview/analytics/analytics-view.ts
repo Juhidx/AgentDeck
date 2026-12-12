@@ -1,5 +1,5 @@
 import type { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
-import type { ProviderAnalyticsSnapshot } from '../../shared/analytics.js';
+import type { AnalyticsPreferences, ProviderAnalyticsSnapshot } from '../../shared/analytics.js';
 import type { UsageFormat } from './usage-components.js';
 
 export abstract class AnalyticsView {
@@ -10,7 +10,7 @@ export abstract class AnalyticsView {
   }
 
   abstract render(timeline: AnalyticsTimeline, format: UsageFormat, update: () => void,
-    snapshot: ProviderAnalyticsSnapshot): HTMLElement[];
+    snapshot: ProviderAnalyticsSnapshot, preferences: AnalyticsPreferences): HTMLElement[];
 
   reset(): void {}
 }

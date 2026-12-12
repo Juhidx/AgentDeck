@@ -131,7 +131,7 @@ function explorerFixture(t) {
   const { window } = new JSDOM(opened.panel.webview.html, { runScripts: 'outside-only', pretendToBeVisual: true });
   t.after(() => window.close());
   const requests = [];
-  window.acquireVsCodeApi = () => ({ postMessage: message => requests.push({ ...message }), setState() {} });
+  window.acquireVsCodeApi = () => ({ postMessage: message => requests.push(structuredClone(message)), setState() {} });
   window.eval(readFileSync(join(__dirname, '../media/analytics/analytics.js'), 'utf8'));
   return { window, requests, send: data => window.dispatchEvent(new window.MessageEvent('message', { data })) };
 }
@@ -251,6 +251,96 @@ test('Explorer Sessions filters, sorts, and pages indexed metadata while preserv
   assert.deepEqual(requests.at(-1), { type: 'analytics:openConversation', provider: 'claude', sessionKey: 'a'.repeat(32) });
   [...document.querySelectorAll('.session-open')].find(button => button.textContent === 'Resume in terminal').click();
   assert.deepEqual(requests.at(-1), { type: 'analytics:resumeSession', provider: 'claude', sessionKey: 'a'.repeat(32), target: 'cli' });
+});
+
+test('Projects renders calendar scales and chart modes and filters identical labels by opaque handle', t => {
+  const { window, requests, send } = explorerFixture(t);
+  const { document } = window;
+  const first = 'a'.repeat(64);
+  const second = 'b'.repeat(64);
+  const now = Date.now();
+  const day = offset => new Date(now - offset * 86400_000).toISOString().slice(0, 10);
+  const project = (tokens, label) => ({ label, tokens, turns: 2, pricedTokens: tokens, costUsd: tokens / 10 });
+  const usage = byProjectHandle => ({ ...emptyUsageBucket(), byProjectHandle });
+  const snapshots = { claude: { provider: 'claude', capabilities: { tokens: true, projects: true }, buckets: {
+    [`${day(0)}T12`]: usage({ [first]: project(12, 'App'), [second]: project(19, 'App') }),
+    [`${day(55)}T12`]: usage({ [first]: project(8, 'App') }),
+  } } };
+  send({ type: 'analytics:init', activeProvider: 'claude', activeAccountId: 'all', activeTab: 'projects', snapshots,
+    accountsByProvider: { codex: [], claude: [], antigravity: [] },
+    preferences: { ...defaultAnalyticsPreferences(), compactNumbers: false, timeZone: 'UTC' } });
+  const pick = (control, value) => {
+    const select = document.querySelector(`[data-focus-id="project-${control}"]`);
+    select.value = value;
+    select.dispatchEvent(new window.Event('change', { bubbles: true }));
+  };
+  const columns = () => document.querySelectorAll('.project-heatmap thead th').length - 1;
+  const summaries = () => [...document.querySelectorAll('.projects-split > section:last-child tbody tr')];
+  assert.equal(columns(), 30);
+  assert.equal(summaries().length, 2);
+  assert.equal(document.querySelector(`[value="${first}"]`).textContent, 'App · aaaaaaa');
+  pick('range', '90');
+  assert.equal(columns(), 90);
+  pick('scale', 'week');
+  assert.ok(columns() >= 13 && columns() <= 14);
+  pick('scale', 'month');
+  assert.ok(columns() >= 3 && columns() <= 4);
+  pick('filter', first);
+  assert.equal(summaries().length, 1);
+  assert.equal(summaries()[0].cells[2].textContent, '20');
+  pick('chart', 'bars');
+  assert.ok(document.querySelector('.project-stacks [aria-label*="12 tokens"]'));
+  pick('chart', 'area');
+  assert.equal(document.querySelectorAll('.project-area polygon').length, 1);
+  const geometry = document.querySelector('.project-area polygon').getAttribute('points');
+  pick('scale', 'day');
+  assert.notEqual(document.querySelector('.project-area polygon').getAttribute('points'), geometry);
+  pick('grouping', 'folder');
+  assert.deepEqual(requests, [{ type: 'analytics:ready' },
+    { type: 'analytics:patchPreferences', patch: { projectGrouping: 'folder' } }]);
+});
+
+test('Claude project grouping saves through shared preferences and rehydrates without scanning source logs', async t => {
+  const opened = panelFixture();
+  const { AnalyticsPanel } = loadExtensionModule(t, 'analytics-panel', {
+    ViewColumn: { Active: -1 }, window: { createWebviewPanel: () => opened.panel },
+  });
+  let preferences = { ...defaultAnalyticsPreferences(), autoRefreshExplorer: false };
+  let snapshot = { provider: 'claude', capabilities: { tokens: true, projects: true }, updatedAt: '2026-03-01T00:00:00Z' };
+  const saved = [];
+  let hydrations = 0;
+  let scans = 0;
+  const reader = {
+    snapshot: () => snapshot,
+    invalidate: () => { snapshot = undefined; },
+    hydrate: async () => {
+      hydrations++;
+      snapshot = { provider: 'claude', capabilities: { tokens: true, projects: true }, updatedAt: '2026-03-02T00:00:00Z' };
+      return snapshot;
+    },
+    refresh: async () => { scans++; },
+    cancel() {}, dispose() {},
+  };
+  const analytics = new AnalyticsPanel('extension', () => true, () => reader, {
+    preferences: async () => preferences,
+    updatePreferences: async patch => {
+      saved.push(patch);
+      preferences = { ...preferences, ...patch, autoRefreshExplorer: true };
+      return preferences;
+    },
+  }, async () => [], { historyFor: async () => [], weeklyFor: async () => undefined });
+  t.after(() => analytics.dispose());
+  analytics.open({ provider: 'claude', tab: 'projects' });
+  opened.receive({ type: 'analytics:ready' });
+  await setImmediate();
+  opened.receive({ type: 'analytics:patchPreferences', patch: { projectGrouping: 'flat', enableContentAnalysis: true } });
+  opened.receive({ type: 'analytics:patchPreferences', patch: { projectGrouping: 'folder' } });
+  await setImmediate();
+  assert.deepEqual(saved, [{ projectGrouping: 'folder' }]);
+  assert.equal(hydrations, 1);
+  assert.equal(scans, 0);
+  assert.equal(opened.posted.findLast(message => message.type === 'analytics:preferences').preferences.projectGrouping, 'folder');
+  assert.equal(opened.posted.findLast(message => message.type === 'analytics:snapshot').snapshot.updatedAt, '2026-03-02T00:00:00Z');
 });
 
 test('Explorer authorizes conversation requests only for a current indexed Claude row on Sessions', async t => {

@@ -1,9 +1,10 @@
 import { emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets.js';
 import type { ImplementedAnalyticsTab } from '../../shared/analytics-rpc.js';
 import { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
-import type { AnalyticsCalendarDay, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics.js';
+import type { AnalyticsCalendarDay, AnalyticsPreferences, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics.js';
 import { keyed } from '../patch.js';
 import { AnalyticsView } from './analytics-view.js';
+import { ProjectsView } from './projects-view.js';
 import { SessionsView, type ClaudeSessionAction } from './sessions-view.js';
 import { analyticsCard, DataTable, KpiStrip, StackedBarChart, textNode, usageMetrics, type UsageFormat,
   type UsageMetric } from './usage-components.js';
@@ -154,10 +155,11 @@ function paired(models: HTMLElement, detail?: HTMLElement): HTMLElement {
 export class AnalyticsViewRegistry {
   private readonly views: Record<ImplementedAnalyticsTab, AnalyticsView>;
 
-  constructor(sendSessionAction: (request: ClaudeSessionAction) => void) {
+  constructor(sendSessionAction: (request: ClaudeSessionAction) => void,
+    setProjectGrouping: (grouping: AnalyticsPreferences['projectGrouping']) => void) {
     this.views = {
       today: new TodayView(), '30d': new ThirtyDaysView(), allTime: new AllTimeView(),
-      sessions: new SessionsView(sendSessionAction),
+      sessions: new SessionsView(sendSessionAction), projects: new ProjectsView(setProjectGrouping),
     };
   }
 
