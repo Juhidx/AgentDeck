@@ -113,6 +113,7 @@ function patchNode(node: Node, template: Node) {
   if (node.hasAttribute('style') || template.hasAttribute('style')) patchStyle(node.style, template.style);
   node.onclick = template.onclick;
   node.onchange = template.onchange;
+  if (node instanceof HTMLInputElement && template instanceof HTMLInputElement) node.oninput = template.oninput;
   if (node instanceof HTMLSelectElement && template instanceof HTMLSelectElement) {
     patchSelect(node, template);
     return;

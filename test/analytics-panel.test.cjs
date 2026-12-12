@@ -81,8 +81,10 @@ test('Analytics editor mounts lazily, hydrates cached usage, and cancels work on
   assert.equal(opened.posted[0].activeAccountId, 'all');
   opened.receive({ type: 'analytics:selectTab', tab: '30d' });
   assert.deepEqual(opened.posted.at(-1), { type: 'analytics:navigate', tab: '30d' });
+  opened.receive({ type: 'analytics:selectTab', tab: 'sessions' });
+  assert.deepEqual(opened.posted.at(-1), { type: 'analytics:navigate', tab: 'sessions' });
   opened.receive({ type: 'analytics:selectTab', tab: 'export' });
-  assert.equal(opened.posted.at(-1).tab, '30d');
+  assert.equal(opened.posted.at(-1).tab, 'sessions');
   await setImmediate();
   assert.deepEqual(opened.posted.find(message => message.type === 'analytics:accounts'),
     { type: 'analytics:accounts', provider: 'claude', accounts, activeAccountId: 'acct_work' });
@@ -117,28 +119,31 @@ test('Analytics editor mounts lazily, hydrates cached usage, and cancels work on
   assert.equal(reader.disposed, true);
 });
 
-test('Explorer calendar renders 24 hours and drills through loaded daily and monthly usage without RPC', t => {
+function explorerFixture(t) {
   const opened = panelFixture();
   const { AnalyticsPanel } = loadExtensionModule(t, 'analytics-panel', {
     ViewColumn: { Active: -1 }, window: { createWebviewPanel: () => opened.panel },
   });
   const analytics = new AnalyticsPanel('extension', () => true, () => ({ dispose() {} }));
   t.after(() => analytics.dispose());
-  analytics.open({ tab: 'allTime' });
+  analytics.open();
 
   const { window } = new JSDOM(opened.panel.webview.html, { runScripts: 'outside-only', pretendToBeVisual: true });
   t.after(() => window.close());
   const requests = [];
   window.acquireVsCodeApi = () => ({ postMessage: message => requests.push({ ...message }), setState() {} });
   window.eval(readFileSync(join(__dirname, '../media/analytics/analytics.js'), 'utf8'));
+  return { window, requests, send: data => window.dispatchEvent(new window.MessageEvent('message', { data })) };
+}
 
+test('Explorer calendar renders 24 hours and drills through loaded daily and monthly usage without RPC', t => {
+  const { window, requests, send } = explorerFixture(t);
   const day = new Date().toISOString().slice(0, 10);
   const month = day.slice(0, 7);
   const usage = { ...emptyUsageBucket(), inputTokens: 10, outputTokens: 3, totalTokens: 13,
     cacheReadTokens: 5, pricedTokens: 13, costUsd: 0.02, byModel: { 'fixture-model': { tokens: 13,
       turns: 1, costUsd: 0.02, effort: 'high' } } };
   const snapshot = { provider: 'codex', capabilities: { tokens: true }, buckets: { [`${day}T08`]: usage } };
-  const send = data => window.dispatchEvent(new window.MessageEvent('message', { data }));
   send({ type: 'analytics:init', activeProvider: 'codex', activeAccountId: 'all', activeTab: 'today',
     snapshots: { codex: snapshot }, accountsByProvider: { codex: [], claude: [], antigravity: [] },
     preferences: { ...defaultAnalyticsPreferences(), timeZone: 'UTC' } });
@@ -178,6 +183,66 @@ test('Explorer calendar renders 24 hours and drills through loaded daily and mon
   send({ type: 'analytics:preferences', preferences: { ...defaultAnalyticsPreferences(), timeZone: 'UTC',
     showWeeklyEquivalentValue: false } });
   assert.equal(document.querySelector('[data-patch-key="weekly-value"]'), null);
+});
+
+test('Explorer Sessions filters, sorts, and pages indexed metadata while preserving search focus', t => {
+  const { window, requests, send } = explorerFixture(t);
+  const { document } = window;
+  const now = Date.now();
+  const row = (index, ageMs, options = {}) => {
+    const { role = 'root', parentSessionKey, model = 'fixture-model', project = 'App', tokens = index + 10 } = options;
+    const active = new Date(now - ageMs).toISOString();
+    return { sessionKey: index.toString(16).padStart(12, '0').padEnd(64, '0'), role, parentSessionKey,
+      startedAt: active, lastActiveAt: active, usage: { ...emptyUsageBucket(), totalTokens: tokens, turns: 1,
+        byModel: { [model]: { tokens, turns: 1, costUsd: 0, effort: 'high' } },
+        byProjectHandle: { fixture: { label: project, turns: 1, tokens, costUsd: 0 } } } };
+  };
+  const parent = row(0, 60_000);
+  const child = row(1, 0, { parentSessionKey: parent.sessionKey, role: 'subagent', model: 'review-model' });
+  const older = row(2, 14 * 86400_000, { model: 'review-model', project: 'Archive', tokens: 1000 });
+  const rows = [child, parent, older, ...Array.from({ length: 49 }, (_, index) => row(index + 3, 120_000 + index))];
+  const snapshots = { codex: { provider: 'codex', capabilities: { tokens: true, sessions: true }, sessionRows: rows },
+    cursor: { provider: 'cursor', capabilities: { tokens: false, sessions: true }, activity: { sessions: 3 } } };
+  send({ type: 'analytics:init', activeProvider: 'codex', activeAccountId: 'all', activeTab: 'sessions',
+    snapshots, accountsByProvider: { codex: [], claude: [], antigravity: [] },
+    preferences: { ...defaultAnalyticsPreferences(), compactNumbers: false, timeZone: 'UTC' } });
+
+  const visibleRows = () => [...document.querySelectorAll('.sessions-table tbody tr')];
+  assert.equal(visibleRows().length, 50);
+  assert.equal(visibleRows()[0].querySelector('code').title, parent.sessionKey);
+  assert.equal(visibleRows()[1].querySelector('code').title, child.sessionKey);
+  assert.match(visibleRows()[1].textContent, /Subagent.*review-model.*high/);
+  document.querySelector('[data-focus-id="sessions-Next"]').click();
+  assert.equal(visibleRows().length, 1);
+
+  const filter = (name, value) => {
+    const select = document.querySelector(`[data-focus-id="session-${name}"]`);
+    select.value = value;
+    select.dispatchEvent(new window.Event('change', { bubbles: true }));
+  };
+  filter('Model', 'review-model');
+  assert.equal(visibleRows().length, 1);
+  filter('Period', '30d');
+  assert.equal(visibleRows().length, 2);
+  filter('Sort by', 'tokens');
+  assert.equal(visibleRows()[0].querySelector('code').title, older.sessionKey);
+  const search = document.querySelector('[data-focus-id="session-search"]');
+  search.focus();
+  search.value = 'archive';
+  search.dispatchEvent(new window.Event('input', { bubbles: true }));
+  assert.equal(document.activeElement, search);
+  assert.equal(visibleRows().length, 1);
+  assert.equal(visibleRows()[0].querySelector('code').title, older.sessionKey);
+  search.value = 'missing';
+  search.dispatchEvent(new window.Event('input', { bubbles: true }));
+  assert.match(document.getElementById('analytics-view').textContent, /No sessions match/);
+  assert.deepEqual(requests, [{ type: 'analytics:ready' }]);
+
+  send({ type: 'analytics:navigate', provider: 'cursor', accountId: 'all' });
+  assert.equal(document.getElementById('view-tabs-today').hidden, true);
+  assert.match(document.getElementById('analytics-view').textContent, /3 sessions across retained hook events/);
+  send({ type: 'analytics:navigate', provider: 'codex', accountId: 'all' });
+  assert.equal(document.querySelector('[data-focus-id="session-search"]').value, '');
 });
 
 test('Explorer discards late quota evidence when switching saved accounts or hiding the editor', async t => {

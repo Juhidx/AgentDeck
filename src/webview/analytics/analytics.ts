@@ -1,7 +1,7 @@
 import { DEFAULT_PROVIDER_ORDER, isProvider, PROVIDER_CATALOG, type Provider } from '../../shared/providers.js';
 import { multiAccountProviders, type AccountSummary, type MultiAccountProvider } from '../../shared/accounts.js';
 import { defaultAnalyticsPreferences } from '../../shared/analytics-preferences.js';
-import { coreCalendarTabs, isAnalyticsCalendarTab, type AnalyticsCalendarTab } from '../../shared/analytics-rpc.js';
+import { implementedAnalyticsTabs, isImplementedAnalyticsTab, type ImplementedAnalyticsTab } from '../../shared/analytics-rpc.js';
 import { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
 import type { IndexingProgress, ProviderAnalyticsSnapshot } from '../../shared/analytics.js';
 import type { AnalyticsExtensionToWebview, AnalyticsWebviewToExtension } from '../../shared/rpc.js';
@@ -14,14 +14,14 @@ import { AnalyticsViewRegistry, providerOverview } from './usage-views.js';
 
 declare function acquireVsCodeApi(): {
   postMessage(message: AnalyticsWebviewToExtension): void;
-  setState(state: { provider: Provider; accountId: string; tab: AnalyticsCalendarTab }): void;
+  setState(state: { provider: Provider; accountId: string; tab: ImplementedAnalyticsTab }): void;
 };
 
 class AnalyticsExplorer {
   private readonly accountStrip = element('accounts', HTMLElement);
   private readonly accountScope = element('account-scope', HTMLElement);
   private readonly providerTabs: AnalyticsTabList<Provider>;
-  private readonly viewTabs: AnalyticsTabList<AnalyticsCalendarTab>;
+  private readonly viewTabs: AnalyticsTabList<ImplementedAnalyticsTab>;
   private readonly views = new AnalyticsViewRegistry();
   private readonly quotaEvidence = new QuotaEvidenceView();
   private readonly refresh = element('refresh', HTMLButtonElement);
@@ -31,7 +31,7 @@ class AnalyticsExplorer {
   private readonly snapshots = new Map<Provider, ProviderAnalyticsSnapshot>();
   private readonly number = new Intl.NumberFormat();
   private activeProvider: Provider = 'codex';
-  private activeTab: AnalyticsCalendarTab = 'today';
+  private activeTab: ImplementedAnalyticsTab = 'today';
   private activeAccountId = 'all';
   private preferences = defaultAnalyticsPreferences();
   private timeline?: { snapshot: ProviderAnalyticsSnapshot; timeZone: string; projection: AnalyticsTimeline };
@@ -46,7 +46,7 @@ class AnalyticsExplorer {
     this.providerTabs = new AnalyticsTabList(element('providers', HTMLElement), element('provider-panel', HTMLElement),
       DEFAULT_PROVIDER_ORDER, id => PROVIDER_CATALOG[id].name,
       provider => this.vscode.postMessage({ type: 'analytics:selectProvider', provider }));
-    this.viewTabs = new AnalyticsTabList(element('view-tabs', HTMLElement), this.view, coreCalendarTabs,
+    this.viewTabs = new AnalyticsTabList(element('view-tabs', HTMLElement), this.view, implementedAnalyticsTabs,
       id => this.views.get(id).label, tab => this.vscode.postMessage({ type: 'analytics:selectTab', tab }));
     this.refresh.addEventListener('click', () => this.vscode.postMessage({ type: 'analytics:refresh' }));
     this.cancel.addEventListener('click', () => this.vscode.postMessage({ type: 'analytics:cancelIndexing' }));
@@ -65,7 +65,7 @@ class AnalyticsExplorer {
         }
         this.accounts = message.accountsByProvider;
         this.preferences = message.preferences;
-        if (isAnalyticsCalendarTab(message.activeTab)) this.activeTab = message.activeTab;
+        if (isImplementedAnalyticsTab(message.activeTab)) this.activeTab = message.activeTab;
         if (message.activeProvider !== 'compare') this.navigate(message.activeProvider, message.activeAccountId);
         this.renderStatus();
         this.renderView();
@@ -73,7 +73,7 @@ class AnalyticsExplorer {
         this.cancel.disabled = false;
         return;
       case 'analytics:navigate':
-        if (isAnalyticsCalendarTab(message.tab)) {
+        if (isImplementedAnalyticsTab(message.tab)) {
           this.activeTab = message.tab;
           this.saveState();
           this.renderView();
@@ -207,9 +207,10 @@ class AnalyticsExplorer {
     const snapshot = this.snapshots.get(this.activeProvider);
     const { timeZone } = this.preferences;
     const format = new UsageFormat(this.preferences);
-    const calendar = snapshot?.capabilities.tokens ?? false;
-    this.viewTabs.setVisible(calendar, () => this.providerTabs.button(this.activeProvider)?.focus());
-    if (!snapshot?.capabilities.tokens) {
+    const available = snapshot ? implementedAnalyticsTabs.filter(tab => this.views.get(tab).supports(snapshot)) : [];
+    const selected = available.includes(this.activeTab) ? this.activeTab : available[0];
+    this.viewTabs.setVisible(Boolean(selected), () => this.providerTabs.button(this.activeProvider)?.focus());
+    if (!snapshot || !selected) {
       this.view.removeAttribute('role');
       this.view.removeAttribute('aria-labelledby');
       this.view.removeAttribute('tabindex');
@@ -218,20 +219,21 @@ class AnalyticsExplorer {
     }
     this.view.setAttribute('role', 'tabpanel');
     this.view.tabIndex = 0;
-    this.viewTabs.activate(this.activeTab);
+    this.viewTabs.activate(selected, available);
     if (this.timeline?.snapshot !== snapshot || this.timeline.timeZone !== timeZone) {
       this.timeline = { snapshot, timeZone, projection: new AnalyticsTimeline(snapshot.buckets ?? {}, { timeZone }) };
     }
     const { projection } = this.timeline;
-    const content = this.views.get(this.activeTab).render(projection, format, () => this.renderView());
-    const period = this.activeTab === 'allTime' ? 'all' : this.activeTab;
-    if (multiAccountProviders.some(provider => provider === this.activeProvider)) {
+    const content = this.views.get(selected).render(projection, format, () => this.renderView(), snapshot);
+    if (selected === 'sessions' && snapshot.quotaHistory) content.push(providerOverview(snapshot, timeZone, format));
+    const period = selected === 'allTime' ? 'all' : selected;
+    if (period !== 'sessions' && multiAccountProviders.some(provider => provider === this.activeProvider)) {
       content.push(this.quotaEvidence.history(this.quotaHistory, this.activeAccountId, projection, period, format));
       if (this.activeTab === 'allTime' && this.preferences.showWeeklyEquivalentValue) {
         content.push(this.quotaEvidence.weekly(this.weeklyValue, projection, format));
       }
     }
-    patch(this.view, content, () => this.viewTabs.button(this.activeTab));
+    patch(this.view, content, () => this.viewTabs.button(selected));
   }
 }
 

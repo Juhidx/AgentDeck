@@ -488,6 +488,7 @@ export interface CrossProviderProjectSnapshot {
 | `analytics-panel.ts` | `[EXTEND]` | Singleton VS Code editor `WebviewPanel` with `retainContextWhenHidden: false`, provider and account restoration, cached checkpoint hydration, and worker cancellation on hide or close. H3 adds view navigation and maintenance. |
 | `conversation-viewer.ts` | `[NEW]` | Separate scriptless editor for opt-in read-only transcript inspection with a 10-round cap and secret redaction. |
 | `src/webview/*` → `media/modules/`, `media/analytics/*` | `[EXTEND]` | Strict TypeScript ES modules (`tsconfig.webview.json`) bundled into separate sidebar and Analytics Explorer assets. Both panels use strict CSP (`default-src 'none'`, zero inline scripts/handlers). H3 adds the Explorer's core views and responsive layout. |
+| `src/webview/analytics/sessions-view.ts` | `[DONE]` | Filter and page session metadata already present in the Explorer's snapshot. Period filters use civil days and last activity. Usage metrics retain whole-session scope. Recent Codex rows nest known children beneath their parent. |
 
 ---
 

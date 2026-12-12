@@ -1,19 +1,17 @@
 import { emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets.js';
-import type { AnalyticsCalendarTab } from '../../shared/analytics-rpc.js';
+import type { ImplementedAnalyticsTab } from '../../shared/analytics-rpc.js';
 import { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
 import type { AnalyticsCalendarDay, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics.js';
 import { keyed } from '../patch.js';
+import { AnalyticsView } from './analytics-view.js';
+import { SessionsView } from './sessions-view.js';
 import { analyticsCard, DataTable, KpiStrip, StackedBarChart, textNode, usageMetrics, type UsageFormat,
   type UsageMetric } from './usage-components.js';
 
-export abstract class AnalyticsView {
-  abstract readonly label: string;
+abstract class CalendarView extends AnalyticsView {
   protected readonly kpis = new KpiStrip();
   protected readonly chart = new StackedBarChart();
   protected readonly table = new DataTable();
-
-  abstract render(timeline: AnalyticsTimeline, format: UsageFormat, update: () => void): HTMLElement[];
-  reset(): void {}
 
   protected models(usage: UtcBucketAggregate, format: UsageFormat): HTMLElement {
     const card = analyticsCard('Models and reasoning effort');
@@ -52,7 +50,7 @@ class DrillDownChart {
   }
 }
 
-class TodayView extends AnalyticsView {
+class TodayView extends CalendarView {
   readonly label = 'Today';
   private readonly drillDown = new DrillDownChart(this.chart);
 
@@ -62,7 +60,7 @@ class TodayView extends AnalyticsView {
   }
 }
 
-class ThirtyDaysView extends AnalyticsView {
+class ThirtyDaysView extends CalendarView {
   readonly label = '30 Days';
   private readonly drillDown = new DrillDownChart(this.chart);
   private day: string | undefined;
@@ -107,7 +105,7 @@ class ThirtyDaysView extends AnalyticsView {
   }
 }
 
-class AllTimeView extends AnalyticsView {
+class AllTimeView extends CalendarView {
   readonly label = 'All Time';
   private readonly drillDown = new DrillDownChart(this.chart);
   private month: string | undefined;
@@ -154,11 +152,11 @@ function paired(models: HTMLElement, detail?: HTMLElement): HTMLElement {
 }
 
 export class AnalyticsViewRegistry {
-  private readonly views: Record<AnalyticsCalendarTab, AnalyticsView> = {
-    today: new TodayView(), '30d': new ThirtyDaysView(), allTime: new AllTimeView(),
+  private readonly views: Record<ImplementedAnalyticsTab, AnalyticsView> = {
+    today: new TodayView(), '30d': new ThirtyDaysView(), allTime: new AllTimeView(), sessions: new SessionsView(),
   };
 
-  get(tab: AnalyticsCalendarTab): AnalyticsView {
+  get(tab: ImplementedAnalyticsTab): AnalyticsView {
     return this.views[tab];
   }
 

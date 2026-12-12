@@ -158,7 +158,7 @@ export class StackedBarChart {
 }
 
 export class DataTable {
-  render(columns: readonly string[], rows: readonly (readonly string[])[]): HTMLTableElement {
+  render(columns: readonly string[], rows: readonly (readonly (string | HTMLElement)[])[]): HTMLTableElement {
     const table = document.createElement('table');
     const header = table.createTHead().insertRow();
     for (const title of columns) {
@@ -169,7 +169,7 @@ export class DataTable {
     const body = table.createTBody();
     for (const row of rows) {
       const element = body.insertRow();
-      for (const value of row) element.insertCell().textContent = value;
+      for (const value of row) element.insertCell().append(value);
     }
     return table;
   }

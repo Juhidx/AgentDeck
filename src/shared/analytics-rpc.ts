@@ -7,15 +7,15 @@ import { isProvider, type Provider } from './providers';
 import type { QuotaSample } from './quotas';
 import { object } from './validation';
 
-export const coreCalendarTabs = ['today', '30d', 'allTime'] as const;
-export type AnalyticsCalendarTab = (typeof coreCalendarTabs)[number];
+export const implementedAnalyticsTabs = ['today', '30d', 'allTime', 'sessions'] as const;
+export type ImplementedAnalyticsTab = (typeof implementedAnalyticsTabs)[number];
 
 const viewTabs: readonly AnalyticsViewTab[] = [
-  ...coreCalendarTabs, 'sessions', 'projects', 'insights', 'branches', 'export', 'milestones', 'settings',
+  ...implementedAnalyticsTabs, 'projects', 'insights', 'branches', 'export', 'milestones', 'settings',
 ];
 
-export function isAnalyticsCalendarTab(tab: unknown): tab is AnalyticsCalendarTab {
-  return coreCalendarTabs.some(candidate => candidate === tab);
+export function isImplementedAnalyticsTab(tab: unknown): tab is ImplementedAnalyticsTab {
+  return implementedAnalyticsTabs.some(candidate => candidate === tab);
 }
 
 export interface AnalyticsOpenTarget {

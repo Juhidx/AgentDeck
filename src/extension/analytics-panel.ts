@@ -7,7 +7,7 @@ import { AnalyticsStateStore } from '../runtime/analytics/state';
 import { agentDeckHome } from '../runtime/paths';
 import { multiAccountProviders, type AccountSummary, type MultiAccountProvider } from '../shared/accounts';
 import type { AnalyticsCapabilities, ProviderAnalyticsSnapshot } from '../shared/analytics';
-import { isAnalyticsCalendarTab, type AnalyticsCalendarTab } from '../shared/analytics-rpc';
+import { isImplementedAnalyticsTab, type ImplementedAnalyticsTab } from '../shared/analytics-rpc';
 import { defaultAnalyticsPreferences } from '../shared/analytics-preferences';
 import { DEFAULT_PROVIDER_ORDER, type Provider } from '../shared/providers';
 import { parseAnalyticsOpenTarget, parseAnalyticsWebviewMessage,
@@ -26,7 +26,7 @@ interface PanelSession {
   panel: vscode.WebviewPanel;
   reader: AnalyticsReader;
   provider: Provider;
-  tab: AnalyticsCalendarTab;
+  tab: ImplementedAnalyticsTab;
   accountId: string;
   preferredAccountId: string;
   accounts: Record<MultiAccountProvider, AccountSummary[]>;
@@ -59,7 +59,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (!target) return;
     if (this.session) {
       if (target.provider) this.selectProvider(this.session, target.provider, target.accountId);
-      if (isAnalyticsCalendarTab(target.tab)) this.selectTab(this.session, target.tab);
+      if (isImplementedAnalyticsTab(target.tab)) this.selectTab(this.session, target.tab);
       this.session.panel.reveal(this.session.panel.viewColumn);
       return;
     }
@@ -89,7 +89,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     webview.options = { enableScripts: true, localResourceRoots: [media] };
     const session: PanelSession = {
       panel, reader: this.createReader(), provider: target.provider ?? 'codex',
-      tab: isAnalyticsCalendarTab(target.tab) ? target.tab : 'today',
+      tab: isImplementedAnalyticsTab(target.tab) ? target.tab : 'today',
       accountId: 'all', preferredAccountId: target.accountId ?? 'all',
       accounts: { codex: [], claude: [], antigravity: [] }, preferences: defaultAnalyticsPreferences(),
       disposables: [], visible: panel.visible, ready: false, revision: 0,
@@ -145,7 +145,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (request.type === 'analytics:selectAccount' && request.provider === session.provider) {
       this.selectAccount(session, request.accountId);
     }
-    if (request.type === 'analytics:selectTab' && isAnalyticsCalendarTab(request.tab)) {
+    if (request.type === 'analytics:selectTab' && isImplementedAnalyticsTab(request.tab)) {
       this.selectTab(session, request.tab);
     }
     if (request.type === 'analytics:refresh' && (!request.provider || request.provider === session.provider)) {
@@ -190,7 +190,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     this.loadWeeklyValue(session);
   }
 
-  private selectTab(session: PanelSession, tab: AnalyticsCalendarTab): void {
+  private selectTab(session: PanelSession, tab: ImplementedAnalyticsTab): void {
     session.tab = tab;
     this.post(session, { type: 'analytics:navigate', tab });
     this.loadWeeklyValue(session);

@@ -20,14 +20,19 @@ export class AnalyticsTabList<Key extends string> {
     }
   }
 
-  activate(key: Key): void {
+  activate(key: Key, available: readonly Key[] = this.keys): void {
+    let recoverFocus = false;
     for (const [id, tab] of this.buttons) {
-      tab.disabled = false;
+      const supported = available.includes(id);
+      if (!supported && document.activeElement === tab) recoverFocus = true;
+      tab.hidden = !supported;
+      tab.disabled = !supported;
       tab.setAttribute('aria-selected', String(id === key));
       tab.tabIndex = id === key ? 0 : -1;
     }
     const active = this.buttons.get(key);
     if (active) this.panel.setAttribute('aria-labelledby', active.id);
+    if (recoverFocus) active?.focus();
   }
 
   setVisible(show: boolean, fallback?: () => void): void {
@@ -40,12 +45,13 @@ export class AnalyticsTabList<Key extends string> {
   }
 
   private moveFocus(event: KeyboardEvent, key: Key): void {
-    const index = this.keys.indexOf(key);
-    const count = this.keys.length;
+    const available = this.keys.filter(candidate => !this.buttons.get(candidate)?.disabled);
+    const index = available.indexOf(key);
+    const count = available.length;
     const navigation: Record<string, number> = {
       ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count, Home: 0, End: count - 1,
     };
-    const next = Object.hasOwn(navigation, event.key) ? this.keys[navigation[event.key] ?? index] : undefined;
+    const next = Object.hasOwn(navigation, event.key) ? available[navigation[event.key] ?? index] : undefined;
     if (!next) return;
     event.preventDefault();
     const tab = this.buttons.get(next);
