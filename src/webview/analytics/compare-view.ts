@@ -9,11 +9,13 @@ import { analyticsCard, DataTable, textNode, type UsageFormat } from './usage-co
 export class CompareView {
   private section: 'overview' | 'projects' = 'overview';
   private readonly table = new DataTable();
+  private readonly timelines = new WeakMap<Readonly<Record<string, UtcBucketAggregate>>, { timeZone: string; timeline: AnalyticsTimeline }>();
 
   constructor(
     private readonly openProvider: (provider: Provider) => void,
     private readonly openExport: () => void,
     private readonly exportProject: (projectKey: string) => void = () => undefined,
+    private readonly clock: () => number = () => Date.now(),
   ) {}
 
   render(
@@ -100,7 +102,7 @@ export class CompareView {
     card.append(header);
 
     if (snapshot.buckets && Object.keys(snapshot.buckets).length > 0) {
-      const timeline = new AnalyticsTimeline(snapshot.buckets, { timeZone });
+      const timeline = this.timelineFor(snapshot.buckets, timeZone);
       const today = timeline.day(timeline.asOfDay).usage;
       const days30 = timeline.recentDays(30);
       const usage30 = sumUsage(days30.map(d => d.usage));
@@ -169,6 +171,15 @@ export class CompareView {
     footer.append(open);
     card.append(footer);
     return card;
+  }
+
+  private timelineFor(buckets: Readonly<Record<string, UtcBucketAggregate>>, timeZone: string): AnalyticsTimeline {
+    const now = this.clock();
+    const cached = this.timelines.get(buckets);
+    if (cached && cached.timeZone === timeZone && cached.timeline.includes(now, 'today')) return cached.timeline;
+    const timeline = new AnalyticsTimeline(buckets, { timeZone, now });
+    this.timelines.set(buckets, { timeZone, timeline });
+    return timeline;
   }
 
   private projectsSection(projects: readonly CrossProviderProjectSnapshot[], format: UsageFormat): HTMLElement {

@@ -88,13 +88,23 @@ export function readCodexTranscriptPrompt(path: string): Promise<string | undefi
 
 export async function listCodexRollouts(sessionsDirectory: string, fileLimit = maxDiscoveredRollouts, allowZst = false): Promise<string[]> {
   const paths: string[] = [];
-  for (const year of await datedFolders(sessionsDirectory, /^\d{4}$/)) {
+  const years = await datedFolders(sessionsDirectory, /^\d{4}$/);
+  for (const year of years) {
     const yearPath = join(sessionsDirectory, year);
-    for (const month of await datedFolders(yearPath, /^\d{2}$/)) {
+    const months = await datedFolders(yearPath, /^\d{2}$/);
+    const monthDays = await Promise.all(months.map(async month => {
       const monthPath = join(yearPath, month);
-      for (const day of await datedFolders(monthPath, /^\d{2}$/)) {
-        const dayPath = join(monthPath, day);
-        for (const entry of await localDirectory(dayPath)) {
+      const days = await datedFolders(monthPath, /^\d{2}$/);
+      return days.map(day => join(monthPath, day));
+    }));
+    const dayPaths = monthDays.flat();
+    for (let index = 0; index < dayPaths.length; index += 16) {
+      const batch = await Promise.all(dayPaths.slice(index, index + 16).map(async dayPath => ({
+        dayPath,
+        entries: await localDirectory(dayPath),
+      })));
+      for (const { dayPath, entries } of batch) {
+        for (const entry of entries) {
           if (entry.isFile() && rolloutFileName(entry.name, allowZst)) {
             paths.push(join(dayPath, entry.name));
             if (paths.length >= fileLimit) return paths;
@@ -132,14 +142,18 @@ export async function recentCodexRollouts(sessions: string, limit = maxRollouts)
 async function recentRolloutFiles(sessions: string, limit: number) {
   const paths = await listCodexRollouts(sessions);
   const candidates: Array<{ path: string; modifiedAt: number; stamp: string }> = [];
-  for (let index = 0; index < paths.length; index += 32) {
-    const batch = await Promise.all(paths.slice(index, index + 32).map(async path => {
+  let next = 0;
+  const concurrency = Math.min(32, paths.length);
+  await Promise.all(Array.from({ length: concurrency }, async () => {
+    while (next < paths.length) {
+      const path = paths[next++];
+      if (!path) continue;
       const info = await lstat(path).catch(() => undefined);
-      if (info?.isFile()) return { path, modifiedAt: info.mtimeMs, stamp: statStamp(info) };
-    }));
-    candidates.push(...batch.filter(candidate => candidate !== undefined));
-  }
-  return candidates.sort((left, right) => right.modifiedAt - left.modifiedAt)
+      if (info?.isFile()) candidates.push({ path, modifiedAt: info.mtimeMs, stamp: statStamp(info) });
+    }
+  }));
+  return candidates
+    .sort((left, right) => right.modifiedAt - left.modifiedAt || left.path.localeCompare(right.path))
     .slice(0, limit);
 }
 

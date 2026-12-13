@@ -1,13 +1,12 @@
 import { AgentEvent } from '../../shared/events';
-import { GroupedHookProvider, HookProvider } from './adapter';
-import { defaultHookRegistry } from './registry';
+import { defaultHookBeatRegistry, GroupedHookProvider, HookProvider } from './beat-handlers';
 
 export type { GroupedHookProvider, HookProvider };
 
 export function isHookProvider(input: unknown): input is HookProvider {
-  return typeof input === 'string' && defaultHookRegistry.has(input);
+  return typeof input === 'string' && defaultHookBeatRegistry.has(input);
 }
 
 export function normalizeHook(provider: HookProvider, name: string, input: unknown): AgentEvent | undefined {
-  return defaultHookRegistry.get(provider).normalizeEvent(name, input);
+  return defaultHookBeatRegistry.get(provider).normalizeEvent(name, input);
 }

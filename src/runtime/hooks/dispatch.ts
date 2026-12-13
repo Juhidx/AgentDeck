@@ -4,9 +4,8 @@ import { recordBackgroundFailure } from '../background-diagnostics';
 import { storeEvent } from '../event-store';
 import { readStdinJson } from '../input';
 import { agentDeckHome } from '../paths';
-import { HookProvider } from './adapter';
+import { defaultHookBeatRegistry, HookBeatRegistry, HookProvider } from './beat-handlers';
 import { isHookProvider } from './events';
-import { defaultHookRegistry, HookProviderRegistry } from './registry';
 
 export interface HookDispatcherDependencies {
   env?: NodeJS.ProcessEnv;
@@ -28,7 +27,7 @@ export class HookDispatcher {
   private readonly notify: (event: AgentEvent) => Promise<void>;
 
   constructor(
-    private readonly registry: HookProviderRegistry = defaultHookRegistry,
+    private readonly registry: Pick<HookBeatRegistry, 'get'> = defaultHookBeatRegistry,
     dependencies: HookDispatcherDependencies = {},
   ) {
     this.env = dependencies.env ?? process.env;

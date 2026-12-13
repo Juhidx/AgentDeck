@@ -1,12 +1,17 @@
 import { isDeepStrictEqual } from 'node:util';
-import { AgentEvent, eventIdentifier } from '../../shared/events';
-import { NativeHookProvider } from '../../shared/providers';
+import { AgentEvent } from '../../shared/events';
 import { FileSnapshot, json, object, RuntimeError } from '../files';
-import { workspaceLabel } from '../project-label';
+import {
+  COMMON_GROUPED_EVENT_KINDS,
+  GroupedHookBeatHandler,
+  GroupedHookProvider,
+  HookBeatHandler,
+  HookProvider,
+} from './beat-handlers';
 import { hookStdoutResponse } from './responses';
 
-export type GroupedHookProvider = 'codex' | 'claude';
-export type HookProvider = NativeHookProvider;
+export { COMMON_GROUPED_EVENT_KINDS };
+export type { GroupedHookProvider, HookProvider };
 export type HookMode = 'plan' | 'apply' | 'remove';
 export type LegacyHookOwner = 'Frenemy' | 'Notifier';
 export type HookOwner = 'AgentDeck' | LegacyHookOwner;
@@ -46,24 +51,14 @@ export interface HookConfigUpdate {
   notice?: string;
 }
 
-export const COMMON_GROUPED_EVENT_KINDS = {
-  SessionStart: 'session.started',
-  SessionEnd: 'session.ended',
-  UserPromptSubmit: 'agent.active',
-  PostToolUse: 'agent.active',
-  PermissionRequest: 'agent.needsInput',
-  SubagentStart: 'session.started',
-  SubagentStop: 'agent.finished',
-  Stop: 'agent.finished',
-} satisfies Record<string, AgentEvent['kind']>;
-
 /**
  * Abstract base class for provider hook adapters.
  * Concrete subclasses isolate provider-specific config paths, config formats,
  * legacy ownership detection, and event normalization.
  */
-export abstract class HookProviderAdapter {
+export abstract class HookProviderAdapter implements HookBeatHandler {
   abstract readonly provider: HookProvider;
+  protected abstract readonly beat: HookBeatHandler;
   readonly supportsWorkspace: boolean = false;
 
   abstract configPath(workspace?: string): string;
@@ -73,17 +68,23 @@ export abstract class HookProviderAdapter {
   }
 
   stdoutResponse(eventName: string): string | undefined {
-    return hookStdoutResponse(this.provider, eventName);
+    const beat: HookBeatHandler | undefined = this.beat;
+    return beat ? beat.stdoutResponse(eventName) : hookStdoutResponse(this.provider, eventName);
   }
 
-  inputTimeoutMs(_eventName: string): number {
-    return 1500;
+  inputTimeoutMs(eventName: string): number {
+    const beat: HookBeatHandler | undefined = this.beat;
+    return beat ? beat.inputTimeoutMs(eventName) : 1500;
   }
 
-  abstract normalizeEvent(eventName: string, input: unknown, now?: () => string): AgentEvent | undefined;
+  normalizeEvent(eventName: string, input: unknown, now?: () => string): AgentEvent | undefined {
+    const beat: HookBeatHandler | undefined = this.beat;
+    return beat ? beat.normalizeEvent(eventName, input, now) : undefined;
+  }
 
-  resolveEvent(event: AgentEvent, _input: unknown): AgentEvent | Promise<AgentEvent> {
-    return event;
+  resolveEvent(event: AgentEvent, input: unknown): AgentEvent | Promise<AgentEvent> {
+    const beat: HookBeatHandler | undefined = this.beat;
+    return beat ? beat.resolveEvent(event, input) : event;
   }
 
   abstract planConfig(context: HookPlanContext): HookConfigUpdate;
@@ -124,7 +125,11 @@ export abstract class JsonHookAdapter extends HookProviderAdapter {
  */
 export abstract class GroupedJsonHookAdapter extends JsonHookAdapter {
   abstract override readonly provider: GroupedHookProvider;
-  protected abstract readonly eventKinds: Readonly<Record<string, AgentEvent['kind']>>;
+  protected abstract override readonly beat: GroupedHookBeatHandler;
+
+  protected get eventKinds(): Readonly<Record<string, AgentEvent['kind']>> {
+    return this.beat.eventKinds;
+  }
 
   protected registrations(): HookRegistration[] {
     return Object.keys(this.eventKinds).map(event => ({ event }));
@@ -140,51 +145,10 @@ export abstract class GroupedJsonHookAdapter extends JsonHookAdapter {
     return undefined;
   }
 
-  protected refineEvent(event: AgentEvent, _payload: Record<string, unknown>): AgentEvent | undefined {
-    return event;
-  }
-
   protected baseHandlerOptions(event: string): Record<string, unknown> {
     const timeout = event === 'SessionEnd' || event === 'Interrupt' ? 3 : 5;
     const background = event === 'UserPromptSubmit' || event === 'PostToolUse' ? { async: true } : {};
     return { type: 'command', timeout, ...background };
-  }
-
-  override normalizeEvent(
-    name: string,
-    input: unknown,
-    now: () => string = () => new Date().toISOString(),
-  ): AgentEvent | undefined {
-    const payload = object(input);
-    const kind = Object.hasOwn(this.eventKinds, name) ? this.eventKinds[name] : undefined;
-    if (!kind || payload?.hook_event_name !== name) return;
-
-    const sessionId = eventIdentifier(payload.session_id);
-    if (!sessionId) return;
-
-    const initial: AgentEvent = {
-      provider: this.provider,
-      kind,
-      sourceEvent: name,
-      occurredAt: now(),
-      sessionId,
-    };
-    const event = this.refineEvent(initial, payload);
-    if (!event) return;
-    const projectLabel = workspaceLabel(payload.cwd);
-    if (projectLabel) event.projectLabel = projectLabel;
-
-    const turnId = eventIdentifier(payload.turn_id);
-    if (turnId) event.turnId = turnId;
-    const toolCallId = eventIdentifier(payload.tool_use_id) ?? eventIdentifier(payload.call_id);
-    if (toolCallId) event.toolCallId = toolCallId;
-    if (name === 'SubagentStart' || name === 'SubagentStop') {
-      const agentId = eventIdentifier(payload.agent_id);
-      if (!agentId || sessionId === agentId) return;
-      event.sessionId = agentId;
-      event.parentSessionId = sessionId;
-    }
-    return event;
   }
 
   override planConfig({ snapshot, mode, replaceLegacy, node, launcher }: HookPlanContext): HookConfigUpdate {

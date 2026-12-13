@@ -62,8 +62,9 @@ const { metafile: launcherBundle } = buildSync({
 });
 assert.deepEqual(Object.keys(launcherBundle.inputs).sort(), ['src/runtime/hooks/responses.ts', 'src/runtime/launcher.ts']);
 const deferredModules = [
-  './alerts/router.js', './alerts/desktop.js', './sources/antigravity-transcripts.js', './vendor/smol-toml/index.js',
+  './alerts/router.js', './alerts/desktop.js', './sources/antigravity-transcripts.js',
 ];
+const forbiddenBundleSubstrings = ['smol-toml', 'jsonc-parser', 'hooks/legacy', 'hooks/adapter', 'command-line'];
 const { metafile } = buildSync({
   absWorkingDir: runtimeDirectory,
   entryPoints: ['hooks/dispatch.js'],
@@ -78,6 +79,13 @@ const { metafile } = buildSync({
   external: deferredModules,
 });
 const imports = metafile.outputs['hook-dispatch.js'].imports;
+const bundledInputs = Object.keys(metafile.inputs);
 for (const path of deferredModules) {
   assert.ok(imports.some(entry => entry.external && entry.path === path), `Hook dispatcher bundled deferred module ${path}`);
+}
+for (const forbidden of forbiddenBundleSubstrings) {
+  assert.ok(
+    !bundledInputs.some(input => input.includes(forbidden)) && !imports.some(entry => entry.path.includes(forbidden)),
+    `Hook dispatcher must not pull config-migration module matching "${forbidden}"`,
+  );
 }

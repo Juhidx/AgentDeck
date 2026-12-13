@@ -24,6 +24,7 @@ export class SessionsView extends AnalyticsView {
   private model = '';
   private query = '';
   private page = 0;
+  private cachedDateFormat?: { timeZone: string; formatter: Intl.DateTimeFormat };
 
   constructor(private readonly sendSessionAction: (request: ClaudeSessionAction) => void) { super(); }
 
@@ -63,7 +64,7 @@ export class SessionsView extends AnalyticsView {
     const pages = Math.ceil(lines.length / pageSize);
     this.page = Math.min(this.page, pages - 1);
     const offset = this.page * pageSize;
-    const dateTime = new Intl.DateTimeFormat(undefined, { timeZone: timeline.timeZone, dateStyle: 'medium', timeStyle: 'short' });
+    const dateTime = this.dateTimeFormat(timeline.timeZone);
     const structural = snapshot.provider === 'codex';
     const showConversation = snapshot.provider === 'claude';
     const columns = ['Session', 'Last active', 'Model and effort', 'Turns', 'Tokens', 'API-equivalent estimate'];
@@ -88,6 +89,13 @@ export class SessionsView extends AnalyticsView {
     card.append(table);
     card.append(this.pagination(pages, lines.length, format, update));
     return [card];
+  }
+
+  private dateTimeFormat(timeZone: string): Intl.DateTimeFormat {
+    if (this.cachedDateFormat?.timeZone === timeZone) return this.cachedDateFormat.formatter;
+    const formatter = new Intl.DateTimeFormat(undefined, { timeZone, dateStyle: 'medium', timeStyle: 'short' });
+    this.cachedDateFormat = { timeZone, formatter };
+    return formatter;
   }
 
   private sessionActions(sessionKey: string): HTMLElement | string {
