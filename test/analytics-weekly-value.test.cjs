@@ -4,8 +4,10 @@ const { test } = require('node:test');
 const {
   PricingCatalog, UsageAnalyticsCoordinator, UsageAnalyticsRegistry, WeeklyValueService,
 } = require('../dist/runtime/analytics');
-const { emptyUsageBucket } = require('../dist/runtime/analytics/buckets');
+const { emptyUsageBucket } = require('../dist/shared/analytics-buckets');
 const { QuotaHistory } = require('../dist/runtime/quota-history');
+const { AnalyticsQuotaEvidence } = require('../dist/runtime/analytics/quota-evidence');
+const { json } = require('../dist/runtime/files');
 const { tempDirectory, withEnvOverrides } = require('./helpers/fixture.cjs');
 
 const now = Date.parse('2026-04-04T20:00:00Z');
@@ -97,7 +99,7 @@ test('a later-ending daily spill can overlap a quota reading before the next hou
 
 test('Antigravity Weekly Value keeps independent pool resets and excludes a saturated pool', async t => {
   const home = await tempDirectory(t, 'AgentDeck weekly pools ');
-  const profile = JSON.stringify([join(home, 'antigravity')]);
+  const profile = json([join(home, 'antigravity')]);
   const scope = { kind: 'verified-account', provider: 'antigravity', profile, accountId: 'acct_one' };
   const history = new QuotaHistory(home, () => now);
   const service = new WeeklyValueService({ history, clock: () => now });
@@ -111,6 +113,12 @@ test('Antigravity Weekly Value keeps independent pool resets and excludes a satu
     gemini: { '2026-04-01T12': usage('gemini-2.5-flash', 1_000_000, 'freshInput') },
     'claude-gpt': { '2026-04-01T12': usage('claude-sonnet-4-5', 1_000_000) },
   } };
+  await history.record(quota('antigravity', '2026-04-02T13:00:00Z', 30, { pool: 'gemini', resetsAt: geminiReset }), profile);
+  const evidence = new AnalyticsQuotaEvidence(history, () => [join(home, 'antigravity')]);
+  assert.deepEqual((await evidence.historyFor('antigravity', 'all')).map(sample => sample.usedPercent), [30]);
+  assert.deepEqual((await evidence.historyFor('antigravity', 'acct_one')).map(sample => sample.usedPercent), [20, 99.5, 75]);
+  assert.ok((await evidence.weeklyFor(snapshot, 'all')).periods.some(week => week.pool === 'gemini' && week.endsAt === geminiReset));
+  assert.equal((await evidence.weeklyFor(snapshot, 'acct_one')).reason, 'unverified-account');
   const { periods } = await service.project({ snapshot, scope });
   const gemini = periods.find(period => period.pool === 'gemini');
   const claude = periods.find(period => period.pool === 'claude-gpt');

@@ -2,6 +2,10 @@ import type { AntigravityQuotaPool, Provider } from './providers';
 import type { CopilotQuotaSnapshot } from './quotas';
 
 export type IndexedAnalyticsProvider = Extract<Provider, 'claude' | 'codex' | 'antigravity'>;
+
+export function isClaudeConversationKey(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
+}
 export type AnalyticsViewTab = 'today' | '30d' | 'allTime' | 'sessions' | 'projects' |
   'insights' | 'branches' | 'export' | 'milestones' | 'settings';
 
@@ -146,6 +150,12 @@ export interface CodexRolloutFingerprint {
   digest?: string;
 }
 
+export interface CodexProjectIdentity {
+  handle: string;
+  folderLabel: string;
+  repository?: { handle: string; label: string };
+}
+
 export interface CodexAnalyticsResume {
   context?: { model?: string; effort?: string; turnId?: string };
   recentReplayKeys?: readonly string[];
@@ -153,6 +163,8 @@ export interface CodexAnalyticsResume {
   lineage?: CodexRolloutLineage;
   structure?: CodexStructureResume;
   pricingInputs?: true;
+  project?: CodexProjectIdentity;
+  projectAttribution?: true;
 }
 
 export type AnalyticsSessionRole = 'root' | 'subagent' | 'approval-reviewer' | 'unknown';

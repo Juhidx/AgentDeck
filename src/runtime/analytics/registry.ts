@@ -21,9 +21,10 @@ export class UsageAnalyticsRegistry {
   }
 }
 
-export function createUsageAnalyticsRegistry(): UsageAnalyticsRegistry {
+export function createUsageAnalyticsRegistry(antigravityHomes?: () => readonly string[]): UsageAnalyticsRegistry {
   return new UsageAnalyticsRegistry([
-    new AntigravityAnalyticsCollector(), new ClaudeAnalyticsCollector(), new CodexAnalyticsCollector(), new CopilotAnalyticsCollector(),
+    new AntigravityAnalyticsCollector(antigravityHomes ? { homes: antigravityHomes } : {}),
+    new ClaudeAnalyticsCollector(), new CodexAnalyticsCollector(), new CopilotAnalyticsCollector(),
     new StoredHookActivityCollector('cursor'), new StoredHookActivityCollector('kimi'),
   ]);
 }

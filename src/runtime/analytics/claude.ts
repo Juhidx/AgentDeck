@@ -5,9 +5,10 @@ import type { AnalyticsPreferences, AnalyticsUtcHourIndexV1, ClaudeIndexedInput,
 import { errorCode } from '../files';
 import { claudeHomes } from '../paths';
 import { claudeTranscriptPaths } from '../sources/claude-source';
-import { addModelUsage, addProjectUsage, emptyUsageBucket } from './buckets';
+import { addModelUsage, addProjectUsage, emptyUsageBucket } from '../../shared/analytics-buckets';
 import { ClaudeAttribution } from './claude-attribution';
 import { ClaudeContentProjection, mergeClaudeOutput, preferredClaudeInput } from './claude-content';
+import { claudeUsageIdentityNamespace, maxClaudeTranscriptFiles } from './claude-identities';
 import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh, type AnalyticsRootScan } from './collector';
 import type { AnalyticsFileCheckpoint } from './index-schema';
 import type { AnalyticsIndexStore } from './index-store';
@@ -17,7 +18,6 @@ import { AnalyticsStateStore } from './state';
 import { AnalyticsWorkerClient } from './worker-client';
 import { sameScanCursor, type AnalyticsScanFile, type AnalyticsScannedFile, type ScanCursor } from './worker-contract';
 
-const maxFiles = 16_384;
 const maxHours = 720;
 
 interface ClaudeAnalyticsOptions {
@@ -62,7 +62,7 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
     let bounded = false;
     for await (const path of claudeTranscriptPaths(root.directory, true)) {
       signal.throwIfAborted();
-      if (files.length === maxFiles) {
+      if (files.length === maxClaudeTranscriptFiles) {
         bounded = true;
         break;
       }
@@ -86,7 +86,7 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
     let changed = Object.keys(checkpoints).length !== Object.keys(current?.files ?? {}).length;
     let budgetExhausted = false;
     if (files.length) {
-      const identityNamespace = await this.state.handle('home', 'Claude analytics usage identities');
+      const identityNamespace = await this.state.handle('home', claudeUsageIdentityNamespace);
       const result = await this.worker.scan({ root: root.directory, files, previous,
         claude: { identityNamespace, ...(enableContentAnalysis && { analyzeContent: true }) } },
         signal, progress => refresh.reportProgress(progress));

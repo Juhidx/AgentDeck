@@ -1,10 +1,11 @@
 import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { IndexedAnalyticsProvider, LocalDataInventoryEntry } from '../../shared/analytics';
+import type { IndexedAnalyticsProvider, IndexingProgress, LocalDataInventoryEntry, ProviderAnalyticsSnapshot } from '../../shared/analytics';
 import { errorCode, FileReplacedError, localDirectory, readBoundedFile, unlinkWithRetry } from '../files';
 import { withFileLock } from '../locks';
 import { isIndexProvider, type AnalyticsIndexTarget } from './index-schema';
 import { analyticsDirectory, analyticsDirectoryExists, AnalyticsIndexStore } from './index-store';
+import type { UsageAnalyticsRegistry } from './registry';
 
 interface ManagedFile {
   name: string;
@@ -15,6 +16,28 @@ interface ManagedFile {
 export type AnalyticsClearScope =
   | { category: 'index' | 'quarantine'; provider?: IndexedAnalyticsProvider }
   | { category: 'preferences' | 'pricing' };
+
+export const indexedAnalyticsProviders: readonly IndexedAnalyticsProvider[] = ['codex', 'claude', 'antigravity'];
+
+export async function rebuildAnalyticsIndices(
+  registry: Pick<UsageAnalyticsRegistry, 'get'>,
+  providers: readonly IndexedAnalyticsProvider[],
+  options: { signal?: AbortSignal; onProgress?: (provider: IndexedAnalyticsProvider, progress: IndexingProgress) => void } = {},
+): Promise<{ provider: IndexedAnalyticsProvider; snapshot: ProviderAnalyticsSnapshot }[]> {
+  const signal = options.signal ?? new AbortController().signal;
+  const results: { provider: IndexedAnalyticsProvider; snapshot: ProviderAnalyticsSnapshot }[] = [];
+  for (const provider of providers) {
+    signal.throwIfAborted();
+    const collector = registry.get(provider);
+    if (!collector) continue;
+    const snapshot = await collector.refresh({
+      signal, rebuild: true,
+      reportProgress: progress => options.onProgress?.(provider, progress),
+    });
+    results.push({ provider, snapshot });
+  }
+  return results;
+}
 
 function managedFile(name: string): ManagedFile | undefined {
   const match = /^(claude|codex|antigravity)-([a-f0-9]{64})\.index\.json(?:\.corrupt-(\d{1,15}))?$/.exec(name);

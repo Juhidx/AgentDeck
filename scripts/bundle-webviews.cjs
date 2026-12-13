@@ -1,16 +1,14 @@
 const assert = require('node:assert/strict');
-const { existsSync } = require('node:fs');
 const { resolve } = require('node:path');
 const { buildSync } = require('esbuild');
 
 const root = resolve(__dirname, '..');
 const targets = [
   { entry: 'src/webview/dashboard.ts', output: 'media/modules/dashboard.js' },
-  { entry: 'src/webview/analytics/analytics.ts', output: 'media/analytics/analytics.js', optional: true },
+  { entry: 'src/webview/analytics/analytics.ts', output: 'media/analytics/analytics.js' },
 ];
 
-for (const { entry, output, optional } of targets) {
-  if (optional && !existsSync(resolve(root, entry))) continue;
+for (const { entry, output } of targets) {
   const { metafile } = buildSync({
     absWorkingDir: root,
     entryPoints: [entry],

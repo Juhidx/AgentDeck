@@ -31,12 +31,31 @@
     "agentdeck": "./dist/runtime/cli.js"
   },
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onWebviewPanel:agentDeck.usageAnalytics"
   ],
   "contributes": {
     "configuration": {
       "title": "AgentDeck",
       "properties": {
+        "agentDeck.analytics.enable": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Enable the Usage Analytics editor and on-demand local usage indexing."
+        },
+        "agentDeck.analytics.backgroundIndex": {
+          "type": "string",
+          "enum": ["off", "whenExplorerOpen", "idle"],
+          "enumDescriptions": [
+            "Never index automatically. Hydrate cached snapshots and index only on manual Refresh or Rebuild.",
+            "Index incrementally only while the Usage Analytics editor is open and visible (default). Zero background indexing when only the sidebar is open.",
+            "Periodically index incrementally in the background while VS Code is focused and idle."
+          ],
+          "default": "whenExplorerOpen",
+          "scope": "application",
+          "description": "Control when AgentDeck runs incremental usage analytics indexing."
+        },
         "agentDeck.display.percentMode": {
           "type": "string",
           "enum": ["used", "left"],
@@ -180,6 +199,26 @@
       {
         "command": "agentDeck.open",
         "title": "AgentDeck: Open Dashboard"
+      },
+      {
+        "command": "agentDeck.openAnalytics",
+        "title": "AgentDeck: Open Usage Analytics",
+        "enablement": "config.agentDeck.analytics.enable"
+      },
+      {
+        "command": "agentDeck.analytics.rebuildIndex",
+        "title": "AgentDeck: Rebuild Usage Analytics Index…",
+        "enablement": "config.agentDeck.analytics.enable"
+      },
+      {
+        "command": "agentDeck.analytics.refreshPricing",
+        "title": "AgentDeck: Refresh Token Pricing Catalog",
+        "enablement": "config.agentDeck.analytics.enable"
+      },
+      {
+        "command": "agentDeck.analytics.clearDerivedData",
+        "title": "AgentDeck: Clear Derived Usage Analytics…",
+        "enablement": "config.agentDeck.analytics.enable"
       },
       {
         "command": "agentDeck.refresh",

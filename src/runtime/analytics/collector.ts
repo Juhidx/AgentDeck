@@ -12,6 +12,7 @@ export interface AnalyticsRefresh {
 
 export interface UsageAnalyticsCollector {
   readonly provider: Provider;
+  cached?(signal: AbortSignal): Promise<ProviderAnalyticsSnapshot | undefined>;
   refresh(request: AnalyticsRefresh): Promise<ProviderAnalyticsSnapshot>;
 }
 
@@ -22,6 +23,17 @@ export interface AnalyticsRootScan {
 
 export abstract class IncrementalLogAnalyticsCollector implements UsageAnalyticsCollector {
   protected constructor(readonly provider: IndexedAnalyticsProvider, private readonly store = new AnalyticsIndexStore()) {}
+
+  async cached(signal: AbortSignal): Promise<ProviderAnalyticsSnapshot | undefined> {
+    const indices: AnalyticsUtcHourIndexV1[] = [];
+    for (const root of await this.roots(signal)) {
+      signal.throwIfAborted();
+      const index = await this.store.read({ provider: this.provider, homeHash: root.homeHash });
+      if (index) indices.push(index);
+    }
+    signal.throwIfAborted();
+    if (indices.length) return this.project(indices);
+  }
 
   async refresh(request: AnalyticsRefresh): Promise<ProviderAnalyticsSnapshot> {
     const indices: AnalyticsUtcHourIndexV1[] = [];

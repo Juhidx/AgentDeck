@@ -1,4 +1,4 @@
-import type { ProjectUsageAggregate, UtcBucketAggregate } from '../../shared/analytics';
+import type { ProjectUsageAggregate, UtcBucketAggregate } from './analytics';
 
 const counts = ['turns', 'sessions', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'pricedTokens', 'totalTokens'] as const;
 export const optionalUsageCounts = ['cacheWrite5mTokens', 'cacheWrite1hTokens', 'cacheWriteUnknownTokens', 'reasoningTokens',

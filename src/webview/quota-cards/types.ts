@@ -71,6 +71,7 @@ export interface QuotaCardHost {
   readonly postMessage: PostMessage;
   percentMode(): QuotaPercentMode;
   optIns(): QuotaOptIns | undefined;
+  analyticsEnabled(): boolean;
   contextTitles(provider: ContextTitleProvider): Record<string, string> | undefined;
   wireRefresh(button: HTMLButtonElement, target: QuotaRefreshTarget): void;
   wireAccountAction(button: HTMLButtonElement, request: () => AccountActionRequest | false): void;

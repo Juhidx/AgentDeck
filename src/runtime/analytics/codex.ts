@@ -1,17 +1,17 @@
 import { realpath } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import type { AnalyticsUtcHourIndexV1, CodexAnalyticsResume, ProviderAnalyticsSnapshot,
-  SessionAnalyticsRow, UtcBucketAggregate } from '../../shared/analytics';
+import type { AnalyticsPreferences, AnalyticsUtcHourIndexV1, CodexAnalyticsResume, CodexProjectIdentity,
+  ProviderAnalyticsSnapshot, SessionAnalyticsRow, UtcBucketAggregate } from '../../shared/analytics';
 import { errorCode } from '../files';
 import { codexHome } from '../paths';
 import { listArchivedCodexRollouts, listCodexRollouts } from '../sources/codex-source';
-import { addModelUsage, emptyUsageBucket, mergeUsageBucket } from './buckets';
+import { addModelUsage, addProjectUsage, emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets';
 import { collectCodexLineageProofs, verifiedForks } from './codex-lineage';
 import type { CodexAnalyticsRecord } from './codex-usage';
 import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh, type AnalyticsRootScan } from './collector';
 import type { AnalyticsFileCheckpoint } from './index-schema';
 import { AnalyticsIndexStore } from './index-store';
-import { PricingCatalog, projectUsagePrices } from './pricing';
+import { priceUsageTokens, PricingCatalog, projectUsagePrices } from './pricing';
 import { PricingOverrides } from './pricing-rates';
 import { AnalyticsStateStore } from './state';
 import { AnalyticsWorkerClient } from './worker-client';
@@ -81,8 +81,8 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       const checkpoint = current?.files[handle];
       if (!checkpoint) continue;
       checkpoints[handle] = checkpoint;
-      // Rebuild older V1 checkpoints to recover structure and separate per-model token categories.
-      if (!checkpoint.codex?.structure || !checkpoint.codex.pricingInputs) continue;
+      // Rebuild older V1 checkpoints to recover structure, pricing inputs, and project attribution.
+      if (!checkpoint.codex?.structure || !checkpoint.codex.pricingInputs || !checkpoint.codex.projectAttribution) continue;
       const { dev, ino, size, mtimeMs, byteOffset, discardingLine, content } = checkpoint;
       previous[handle] = { dev, ino, size, mtimeMs, byteOffset, ...(discardingLine && { discardingLine }), ...(content && { content }) };
       decoderState[handle] = checkpoint.codex;
@@ -91,8 +91,10 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
     let changed = Object.keys(checkpoints).length !== Object.keys(current?.files ?? {}).length;
     let budgetExhausted = false;
     if (files.length > 0) {
+      const projectNamespace = await this.state.handle('home', 'Codex analytics project identity');
       const result = await this.worker.scan({ root: root.directory, files, previous,
-        codex: { previous: decoderState, sessionNamespace: root.homeHash, ...(archivedHandles.size > 0 && { verifyCopies: true }) } },
+        codex: { previous: decoderState, sessionNamespace: root.homeHash, projectNamespace,
+          ...(archivedHandles.size > 0 && { verifyCopies: true }) } },
         signal, progress => refresh.reportProgress(progress));
       budgetExhausted = result.budgetExhausted;
       for (const [handle, scanned] of Object.entries(result.files)) {
@@ -108,6 +110,25 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
   }
 
   protected async project(indices: readonly AnalyticsUtcHourIndexV1[]): Promise<ProviderAnalyticsSnapshot> {
+    const policy = { mode: 'strict' } as const;
+    const { customModelPricingJson, projectGrouping } = await this.state.preferences();
+    const pricing = this.createPricing(customModelPricingJson);
+    await pricing.load();
+    const [flatHandle, unattributedHandle] = await Promise.all([
+      this.state.handle('project', 'Codex analytics all projects'),
+      this.state.handle('project', 'Codex analytics unattributed'),
+    ]);
+    const priceBucket = (bucket: UtcBucketAggregate) => {
+      let costUsd = 0;
+      let pricedTokens = 0;
+      for (const [model, usage] of Object.entries(bucket.byModel)) {
+        if (!usage.pricingTokens) continue;
+        const priced = priceUsageTokens(usage.pricingTokens, pricing.resolve(model, policy));
+        costUsd += priced.costUsd;
+        pricedTokens += priced.pricedTokens;
+      }
+      return { costUsd, pricedTokens };
+    };
     const buckets: Record<string, UtcBucketAggregate> = {};
     const sessions = new Map<string, SessionAnalyticsRow>();
     let updatedAt: string | undefined;
@@ -115,27 +136,33 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       if (!updatedAt || index.updatedAt > updatedAt) updatedAt = index.updatedAt;
       const verified = verifiedForks(index.files);
       for (const file of distinctRollouts(Object.values(index.files))) {
-        addBuckets(buckets, file.buckets);
-        if (file.inheritedUsage && !verified.has(file)) addBuckets(buckets, file.inheritedUsage);
-        addSession(sessions, file);
+        const project = codexProjectIdentity(file.codex?.project, projectGrouping, flatHandle, unattributedHandle);
+        addBuckets(buckets, file.buckets, project, priceBucket);
+        if (file.inheritedUsage && !verified.has(file)) addBuckets(buckets, file.inheritedUsage, project, priceBucket);
+        addSession(sessions, file, project, priceBucket);
       }
     }
-    const policy = { mode: 'strict' } as const;
-    const { customModelPricingJson } = await this.state.preferences();
-    const pricing = this.createPricing(customModelPricingJson);
-    await pricing.load();
     const apiEquivalentCost = projectUsagePrices(Object.values(buckets), pricing, policy);
     const sessionRows = [...sessions.values()].sort((left, right) => right.lastActiveAt.localeCompare(left.lastActiveAt) ||
       left.sessionKey.localeCompare(right.sessionKey));
     projectUsagePrices(sessionRows.map(row => row.usage), pricing, policy);
     return {
       provider: 'codex', buckets, apiEquivalentCost, sessionRows, ...(updatedAt && { updatedAt }),
-      capabilities: { tokens: true, costs: true, sessions: true, projects: false, content: false, branches: false, quotaHistory: false },
+      capabilities: { tokens: true, costs: true, sessions: true, projects: true, content: false, branches: false, quotaHistory: false },
     };
   }
 }
 
-function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsFileCheckpoint): void {
+function codexProjectIdentity(project: CodexProjectIdentity | undefined,
+  grouping: AnalyticsPreferences['projectGrouping'], flatHandle: string, unattributedHandle: string) {
+  if (!project) return { handle: unattributedHandle, label: 'Unattributed' };
+  if (grouping === 'flat') return { handle: flatHandle, label: 'All projects' };
+  if (grouping === 'repo' && project.repository) return project.repository;
+  return { handle: project.handle, label: project.folderLabel };
+}
+
+function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsFileCheckpoint,
+  project: { handle: string; label: string }, priceBucket: (bucket: UtcBucketAggregate) => { costUsd: number; pricedTokens: number }): void {
   const lineage = file.codex?.lineage;
   const lastActiveAt = file.codex?.structure?.lastActiveAt;
   if (!lineage?.session || !lineage.startedAt || !lastActiveAt) return;
@@ -146,12 +173,28 @@ function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsF
   if (row.parentSessionKey !== parentSessionKey) delete row.parentSessionKey;
   if (row.startedAt > startedAt) row.startedAt = startedAt;
   if (row.lastActiveAt < lastActiveAt) row.lastActiveAt = lastActiveAt;
-  for (const bucket of Object.values(file.buckets)) mergeUsageBucket(row.usage, bucket);
+  for (const bucket of Object.values(file.buckets)) {
+    mergeUsageBucket(row.usage, bucket);
+    if (bucket.totalTokens > 0 || bucket.turns > 0) {
+      addProjectUsage(row.usage, project.handle, {
+        label: project.label, tokens: bucket.totalTokens, turns: bucket.turns, ...priceBucket(bucket),
+      });
+    }
+  }
   sessions.set(sessionKey, row);
 }
 
-function addBuckets(target: Record<string, UtcBucketAggregate>, source: Record<string, UtcBucketAggregate>): void {
-  for (const [key, usage] of Object.entries(source)) mergeUsageBucket(target[key] ??= emptyUsageBucket(), usage);
+function addBuckets(target: Record<string, UtcBucketAggregate>, source: Record<string, UtcBucketAggregate>,
+  project: { handle: string; label: string }, priceBucket: (bucket: UtcBucketAggregate) => { costUsd: number; pricedTokens: number }): void {
+  for (const [key, usage] of Object.entries(source)) {
+    const destination = target[key] ??= emptyUsageBucket();
+    mergeUsageBucket(destination, usage);
+    if (usage.totalTokens > 0 || usage.turns > 0) {
+      addProjectUsage(destination, project.handle, {
+        label: project.label, tokens: usage.totalTokens, turns: usage.turns, ...priceBucket(usage),
+      });
+    }
+  }
 }
 
 function* distinctRollouts(files: readonly AnalyticsFileCheckpoint[]): Iterable<AnalyticsFileCheckpoint> {
@@ -177,7 +220,8 @@ function sameCursor(previous: ScanCursor | undefined, current: ScanCursor): bool
 
 function updateCheckpoint(previous: AnalyticsFileCheckpoint | undefined, scanned: AnalyticsScannedFile,
   archived: boolean): AnalyticsFileCheckpoint {
-  const baseline = !scanned.reset && previous?.codex?.structure && previous.codex.pricingInputs ? previous : undefined;
+  const baseline = !scanned.reset && previous?.codex?.structure && previous.codex.pricingInputs &&
+    previous.codex.projectAttribution ? previous : undefined;
   let granularity = baseline?.bucketGranularity ?? 'utc-hour';
   let buckets: Record<string, UtcBucketAggregate> = baseline ? structuredClone(baseline.buckets) : {};
   let inheritedUsage: Record<string, UtcBucketAggregate> = structuredClone(baseline?.inheritedUsage ?? {});
@@ -196,7 +240,8 @@ function updateCheckpoint(previous: AnalyticsFileCheckpoint | undefined, scanned
     inheritedUsage = dailyBuckets(inheritedUsage);
     granularity = 'utc-day';
   }
-  return { ...scanned.cursor, ...(archived && { archived: true }), codex: { ...scanned.codex?.state, pricingInputs: true },
+  return { ...scanned.cursor, ...(archived && { archived: true }),
+    codex: { ...scanned.codex?.state, pricingInputs: true, projectAttribution: true },
     bucketGranularity: granularity, buckets,
     ...(Object.keys(inheritedUsage).length > 0 && { inheritedUsage }), ...(baseline?.codexProofs && { codexProofs: baseline.codexProofs }) };
 }

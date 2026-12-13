@@ -63,6 +63,26 @@ const observedAt = now.toISOString();
 const resetsAt = new Date(now.getTime() + 60 * 60_000).toISOString();
 const quotaWindow = { kind: 'primary', usedPercent: 42, durationMinutes: 300, resetsAt };
 
+test('Analytics entry points open the Explorer with the exact quota card account and obey the setting', async t => {
+  const { click, document, requests, send } = await sidebar(t);
+  const toolbar = document.getElementById('open-analytics');
+  assert.equal(toolbar.hidden, true);
+  send({ type: 'ui:analyticsEnabled', enabled: true });
+  send({ type: 'quotas:update', cards: [{ provider: 'codex', accountId: 'acct_work', accountLabel: 'Work',
+    isActive: true, status: 'available', observedAt, windows: [quotaWindow] }] });
+  assert.equal(toolbar.hidden, false);
+  const deepUsage = document.querySelector('[data-patch-key="codex:acct_work"] .quota-analytics-link');
+  assert.ok(deepUsage);
+  click('open-analytics');
+  deepUsage.click();
+  assert.deepEqual(requests.slice(-2), [
+    { type: 'ui:openAnalytics' }, { type: 'ui:openAnalytics', provider: 'codex', accountId: 'acct_work' },
+  ]);
+  send({ type: 'ui:analyticsEnabled', enabled: false });
+  assert.equal(toolbar.hidden, true);
+  assert.equal(document.querySelector('.quota-analytics-link'), null);
+});
+
 test('verified active cards integrate local context while cached/unattributed readings stay in independent QuotaCards', async t => {
   const { document, send } = await sidebar(t);
   const account = { accountId: 'acct_active', accountLabel: 'Work', isActive: true, status: 'available', observedAt };

@@ -1,7 +1,7 @@
 import type { AnalyticsCalendarDay, AnalyticsCalendarMonth, AnalyticsDayDetail, AnalyticsTimelinePeriod,
-  AnalyticsTimelineProjection, UtcBucketAggregate } from '../../shared/analytics';
-import { emptyUsageBucket, mergeUsageBucket } from './buckets';
-import { utcBucketRange, utcDayMs as dayMs } from './utc-buckets';
+  AnalyticsTimelineProjection, UtcBucketAggregate } from './analytics';
+import { emptyUsageBucket, mergeUsageBucket } from './analytics-buckets';
+import { utcBucketRange, utcDayMs as dayMs } from './analytics-utc-buckets';
 
 const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
 const monthPattern = /^\d{4}-\d{2}$/;

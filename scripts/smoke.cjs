@@ -12,6 +12,7 @@ const { verifyCutover } = require('./smoke-cutover.cjs');
 const root = resolve(__dirname, '..');
 const scenarios = {
   core: 'Dashboard startup, quota and context, pace, masking, and recovery',
+  analytics: 'Usage Analytics editor opens once and indexes the isolated Codex fixture',
   runtime: 'Companion commands and Relay survival after VS Code exits',
   upgrade: 'Packaged activation upgrades an older companion without rewriting provider hooks',
   cutover: 'Legacy fixture retirement and completion and quota reset delivery after VS Code exits',

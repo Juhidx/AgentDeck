@@ -4,12 +4,13 @@ import type { AnalyticsPreferencesPatch, LocalDataInventoryEntry } from '../../s
 import { isProvider } from '../../shared/providers';
 import { analyticsDirectory } from '../analytics/index-store';
 import { isIndexProvider } from '../analytics/index-schema';
-import { AnalyticsMaintenance, type AnalyticsClearScope } from '../analytics/maintenance';
+import { AnalyticsMaintenance, rebuildAnalyticsIndices, type AnalyticsClearScope } from '../analytics/maintenance';
 import { LiteLlmPricingCache } from '../analytics/pricing-cache';
 import { builtInPrices } from '../analytics/pricing-rates';
 import { PricingCatalog } from '../analytics/pricing';
 import { createUsageAnalyticsRegistry } from '../analytics/registry';
-import { analyticsCurrencies, analyticsTimeZone, AnalyticsStateStore } from '../analytics/state';
+import { analyticsCurrencies, analyticsTimeZone } from '../../shared/analytics-preferences';
+import { AnalyticsStateStore } from '../analytics/state';
 import { errorCode, json, RuntimeError, writeAtomically } from '../files';
 import { AnalyticsReports, analyticsTable, selectedProviders, type AnalyticsReportKind, type AnalyticsReportScope } from './analytics-report';
 import { print } from './output';
@@ -198,14 +199,9 @@ async function clear(category: string, provider: AnalyticsReportScope['provider'
 
 async function rebuild(provider: AnalyticsReportScope['provider'], asJson: boolean): Promise<void> {
   if (provider !== 'all' && !isIndexProvider(provider)) return invalidArguments();
-  const registry = createUsageAnalyticsRegistry();
-  const results = [];
-  for (const selected of selectedProviders(provider).filter(isIndexProvider)) {
-    const collector = registry.get(selected);
-    if (!collector) continue;
-    const snapshot = await collector.refresh({ signal: new AbortController().signal, rebuild: true, reportProgress() {} });
-    results.push({ provider: selected, updatedAt: snapshot.updatedAt ?? null });
-  }
+  const rebuilt = await rebuildAnalyticsIndices(createUsageAnalyticsRegistry(),
+    selectedProviders(provider).filter(isIndexProvider));
+  const results = rebuilt.map(({ provider: selected, snapshot }) => ({ provider: selected, updatedAt: snapshot.updatedAt ?? null }));
   output(asJson, { providers: results }, analyticsTable(['Provider', 'Last rebuilt (UTC)'],
     results.map(result => [result.provider, result.updatedAt ?? 'No configured source root'])));
 }

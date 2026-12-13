@@ -1,4 +1,4 @@
-import { quotaReadErrorCode, type UsageResetGrant } from '../../shared/quotas.js';
+import { quotaReadErrorCode, type QuotaRefreshTarget, type UsageResetGrant } from '../../shared/quotas.js';
 import { createProviderBadge, feedbackText } from '../dom.js';
 import { keyed, patch } from '../patch.js';
 import { QuotaBarRenderer, resetGrantCountLabel } from './bars.js';
@@ -301,8 +301,8 @@ export abstract class QuotaCard {
       expanded.append(contextSection);
     }
 
-    if (footerData) {
-      expanded.append(this.#renderFooter(footerData));
+    if (footerData || this.host.analyticsEnabled()) {
+      expanded.append(this.#renderFooter(footerData, headerData.refreshTarget, headerData.title));
     }
 
     const collapsed = keyed(document.createElement('div'), 'preview');
@@ -442,15 +442,27 @@ export abstract class QuotaCard {
     return group;
   }
 
-  #renderFooter(footerData: QuotaCardFooterModel): HTMLElement {
+  #renderFooter(footerData: QuotaCardFooterModel | undefined, target: QuotaRefreshTarget, title: string): HTMLElement {
     const footer = keyed(document.createElement('footer'), 'footer');
     footer.className = 'quota-card-footer muted';
-    const observation = document.createElement('span');
-    const time = document.createElement('time');
-    time.dateTime = footerData.observedAt;
-    time.textContent = new Date(footerData.observedAt).toLocaleString();
-    observation.append(`${footerData.label} `, time);
-    footer.append(observation);
+    if (footerData) {
+      const observation = document.createElement('span');
+      const time = document.createElement('time');
+      time.dateTime = footerData.observedAt;
+      time.textContent = new Date(footerData.observedAt).toLocaleString();
+      observation.append(`${footerData.label} `, time);
+      footer.append(observation);
+    }
+    if (this.host.analyticsEnabled()) {
+      const link = keyed(document.createElement('button'), 'deep-usage');
+      link.dataset.focusId = `analytics:${this.cardKey}`;
+      link.type = 'button';
+      link.className = 'quota-analytics-link';
+      link.textContent = 'Deep Usage ↗';
+      link.setAttribute('aria-label', `Open Deep Usage for ${title}`);
+      link.onclick = () => this.host.postMessage({ type: 'ui:openAnalytics', ...target });
+      footer.append(link);
+    }
     return footer;
   }
 }

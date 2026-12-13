@@ -100,6 +100,14 @@ function patchNode(node: Node, template: Node) {
     if (node.data !== template.data) node.data = template.data;
     return;
   }
+  if (node instanceof Element && template instanceof Element && node.namespaceURI === 'http://www.w3.org/2000/svg') {
+    if (!node.isEqualNode(template)) {
+      for (const name of node.getAttributeNames()) if (!template.hasAttribute(name)) node.removeAttribute(name);
+      for (const { name, value } of template.attributes) node.setAttribute(name, value);
+      node.replaceChildren(...template.childNodes);
+    }
+    return;
+  }
   if (!(node instanceof HTMLElement) || !(template instanceof HTMLElement)) return;
   for (const name of node.getAttributeNames()) {
     if (name === 'style' || (name === 'open' && node instanceof HTMLDetailsElement)) continue;
@@ -113,6 +121,7 @@ function patchNode(node: Node, template: Node) {
   if (node.hasAttribute('style') || template.hasAttribute('style')) patchStyle(node.style, template.style);
   node.onclick = template.onclick;
   node.onchange = template.onchange;
+  if (node instanceof HTMLInputElement && template instanceof HTMLInputElement) node.oninput = template.oninput;
   if (node instanceof HTMLSelectElement && template instanceof HTMLSelectElement) {
     patchSelect(node, template);
     return;

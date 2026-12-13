@@ -4,11 +4,11 @@ import type {
 } from '../../shared/analytics';
 import type { Provider } from '../../shared/providers';
 import { DEFAULT_PROVIDER_ORDER, PROVIDER_CATALOG } from '../../shared/providers';
-import { emptyUsageBucket, mergeUsageBucket } from '../analytics/buckets';
+import { emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets';
 import { UsageAnalyticsCoordinator } from '../analytics/coordinator';
 import { formatAnalyticsCost } from '../analytics/pricing-rates';
 import { createUsageAnalyticsRegistry } from '../analytics/registry';
-import { AnalyticsTimeline } from '../analytics/timeline';
+import { AnalyticsTimeline } from '../../shared/analytics-timeline';
 
 export interface AnalyticsReportScope {
   provider: Provider | 'all';

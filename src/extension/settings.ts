@@ -16,7 +16,10 @@ export interface StatusBarSettings {
   percentMode: QuotaPercentMode;
   contextDisplay: 'auto' | 'antigravity' | 'claudeCode' | 'codex' | 'all' | 'off';
   providerOrder?: readonly Provider[];
+  analyticsEnabled?: boolean;
 }
+
+export type AnalyticsBackgroundIndexMode = 'off' | 'whenExplorerOpen' | 'idle';
 
 export interface SettingsChange {
   refreshSchedule: boolean;
@@ -25,6 +28,8 @@ export interface SettingsChange {
   chatTitles: boolean;
   antigravityData: boolean;
   quotaDisplay: boolean;
+  analytics: boolean;
+  analyticsBackgroundIndex: boolean;
 }
 
 export class ExtensionSettingsService implements vscode.Disposable {
@@ -43,6 +48,8 @@ export class ExtensionSettingsService implements vscode.Disposable {
           event.affectsConfiguration('agentDeck.antigravity') || event.affectsConfiguration('agentDeck.codex.fetchResetGrants'),
         chatTitles: event.affectsConfiguration('agentDeck.live') || event.affectsConfiguration('agentDeck.privacy.maskEmails'),
         antigravityData: event.affectsConfiguration('agentDeck.antigravity.dataDirectory'),
+        analytics: event.affectsConfiguration('agentDeck.analytics.enable'),
+        analyticsBackgroundIndex: event.affectsConfiguration('agentDeck.analytics.backgroundIndex'),
         quotaDisplay: event.affectsConfiguration('agentDeck.display') ||
           event.affectsConfiguration('agentDeck.statusBar') || event.affectsConfiguration('agentDeck.contextWindow.display'),
       };
@@ -57,6 +64,15 @@ export class ExtensionSettingsService implements vscode.Disposable {
       activeIntervalMs: Number.isFinite(interval) ? Math.min(300_000, Math.max(30_000, interval)) : 60_000,
       pauseWhenUnfocused: config.get('pauseWhenUnfocused', true),
     };
+  }
+
+  get analyticsEnabled(): boolean {
+    return this.workspace.getConfiguration('agentDeck.analytics').get('enable', true);
+  }
+
+  get analyticsBackgroundIndex(): AnalyticsBackgroundIndexMode {
+    const mode = this.workspace.getConfiguration('agentDeck.analytics').get<string>('backgroundIndex');
+    return mode === 'off' || mode === 'idle' ? mode : 'whenExplorerOpen';
   }
 
   get chatTitles(): ChatTitleSettings {
@@ -106,6 +122,7 @@ export class ExtensionSettingsService implements vscode.Disposable {
       contextDisplay: contextDisplay === 'antigravity' || contextDisplay === 'claudeCode' ||
         contextDisplay === 'codex' || contextDisplay === 'all' || contextDisplay === 'off' ? contextDisplay : 'auto',
       providerOrder: this.providerOrder,
+      analyticsEnabled: this.analyticsEnabled,
     };
   }
 
