@@ -2,18 +2,19 @@ import { isSavedAccountId, multiAccountProviders, type AccountSummary, type Mult
 import type { AdviceRecommendation, AnalyticsCapabilities, AnalyticsPreferences, AnalyticsPreferencesPatch, AnalyticsViewTab,
   CompareAnalyticsSnapshot, ExportOptions, IndexingProgress, LocalDataInventoryEntry, ProviderAnalyticsSnapshot,
   WeeklyEquivalentValue } from './analytics';
+import type { AdviceFeedbackSummary, AdviceFeedbackVerdict } from './analytics-insights';
 import { parseAnalyticsPreferencesPatch } from './analytics-preferences';
 import { isClaudeConversationKey } from './analytics';
 import { isProvider, type Provider } from './providers';
 import type { QuotaSample } from './quotas';
 import { object } from './validation';
 
-export const implementedAnalyticsTabs = ['today', '30d', 'allTime', 'sessions', 'projects', 'settings'] as const;
+export const implementedAnalyticsTabs = ['today', '30d', 'allTime', 'sessions', 'projects', 'insights', 'branches', 'settings'] as const;
 export type ImplementedAnalyticsTab = (typeof implementedAnalyticsTabs)[number];
 export type ClaudeResumeTarget = 'extension' | 'cli';
 
 const viewTabs: readonly AnalyticsViewTab[] = [
-  ...implementedAnalyticsTabs, 'insights', 'branches', 'export', 'milestones',
+  ...implementedAnalyticsTabs, 'export', 'milestones',
 ];
 
 export function isImplementedAnalyticsTab(tab: unknown): tab is ImplementedAnalyticsTab {
@@ -47,8 +48,9 @@ export function parseAnalyticsOpenTarget(input: unknown): AnalyticsOpenTarget | 
   return { ...(provider && { provider }), ...(typeof accountId === 'string' && { accountId }), ...(tab && { tab }) };
 }
 
-type H3DataAction = 'rebuildIndex' | 'resetUi' | 'clearAllDerived';
-const dataActions: readonly H3DataAction[] = ['rebuildIndex', 'resetUi', 'clearAllDerived'];
+type ImplementedDataAction = 'rebuildIndex' | 'clearAdvice' | 'clearByokKey' | 'resetUi' | 'clearAllDerived';
+const dataActions: readonly ImplementedDataAction[] = ['rebuildIndex', 'clearAdvice', 'clearByokKey', 'resetUi', 'clearAllDerived'];
+const adviceVerdicts: readonly AdviceFeedbackVerdict[] = ['helpful', 'not-helpful', 'applied', 'snooze'];
 
 // Inspecting the message shape does not authorize an account, session or action.
 // The panel resolves selections against its current data before using them.
@@ -59,6 +61,7 @@ export function parseAnalyticsWebviewMessage(input: unknown): AnalyticsWebviewTo
   switch (type) {
     case 'analytics:ready':
     case 'analytics:refreshPricing':
+    case 'analytics:configureByokKey':
       if (onlyFields(value)) return { type };
       return;
     case 'analytics:selectProvider':
@@ -114,6 +117,31 @@ export function parseAnalyticsWebviewMessage(input: unknown): AnalyticsWebviewTo
       if (!onlyFields(value, 'action', 'provider') || !action || (provider !== undefined && !isProvider(provider))) return;
       return { type, action, ...(provider && { provider }) };
     }
+    case 'analytics:prepareAdvice': {
+      const { mode, includePromptSamples } = value;
+      if (onlyFields(value, 'provider', 'mode', 'includePromptSamples') && isProvider(provider) &&
+          (mode === 'advice' || mode === 'optimizer') && typeof includePromptSamples === 'boolean') {
+        return { type, provider, mode, includePromptSamples };
+      }
+      return;
+    }
+    case 'analytics:sendAdvice': {
+      const { sealId } = value;
+      if (onlyFields(value, 'sealId') && typeof sealId === 'string' && /^[a-f0-9]{16,64}$/.test(sealId)) {
+        return { type, sealId };
+      }
+      return;
+    }
+    case 'analytics:feedbackAdvice': {
+      const { adviceId, snoozeDays } = value;
+      const verdict = adviceVerdicts.find(candidate => candidate === value.verdict);
+      if (onlyFields(value, 'adviceId', 'verdict', 'snoozeDays') &&
+          typeof adviceId === 'string' && adviceId.length > 0 && adviceId.length <= 128 && verdict &&
+          (snoozeDays === undefined || (typeof snoozeDays === 'number' && Number.isInteger(snoozeDays) && snoozeDays >= 1 && snoozeDays <= 90))) {
+        return { type, adviceId, verdict, ...(snoozeDays !== undefined && { snoozeDays }) };
+      }
+      return;
+    }
   }
 }
 
@@ -143,6 +171,7 @@ export type AnalyticsExtensionToWebview =
       metricCount: number; includesPromptSamples: boolean }
   | { type: 'analytics:adviceResult'; sealId: string; status: 'ok' | 'error' | 'invalidated';
       recommendations?: AdviceRecommendation[]; error?: string }
+  | { type: 'analytics:adviceState'; hasApiKey: boolean; feedback: AdviceFeedbackSummary }
   | { type: 'analytics:inventory'; entries: LocalDataInventoryEntry[] }
   | { type: 'analytics:preferences'; preferences: AnalyticsPreferences }
   | { type: 'analytics:feedback'; scope: string; level: 'info' | 'warn' | 'error'; message: string };
@@ -158,6 +187,7 @@ export type AnalyticsWebviewToExtension =
   | { type: 'analytics:resumeSession'; provider: 'claude'; sessionKey: string; target: ClaudeResumeTarget }
   | { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch }
   | { type: 'analytics:refreshPricing' }
+  | { type: 'analytics:configureByokKey' }
   | { type: 'analytics:previewExport'; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json';
       options: ExportOptions }
   | { type: 'analytics:saveExport'; previewId: string }

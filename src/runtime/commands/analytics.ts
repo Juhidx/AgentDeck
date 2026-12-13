@@ -37,8 +37,6 @@ const commandOptions = {
   rebuild: ['provider'], clear: ['provider', 'scope', 'yes'],
 } as const satisfies Record<string, readonly (keyof typeof optionTypes)[]>;
 
-const insightStatus = { status: 'pending', message: 'Local insights are scheduled for Milestone H4.' };
-
 export async function runAnalytics(args: string[]): Promise<void> {
   const [command, ...options] = args;
   if (!command || command === '--help' || command === '-h') {
@@ -78,8 +76,6 @@ export async function runAnalytics(args: string[]): Promise<void> {
       return clear(values.scope ?? 'index', provider, values.yes === true, asJson);
     case 'rebuild':
       return rebuild(provider, asJson);
-    case 'insights':
-      return output(asJson, insightStatus, insightStatus.message);
     default: {
       const preferences = await new AnalyticsStateStore().preferences();
       const reportScope: AnalyticsReportScope = {
@@ -182,7 +178,7 @@ async function clear(category: string, provider: AnalyticsReportScope['provider'
   if (category === 'index' || category === 'quarantine') {
     if (provider !== 'all' && !isIndexProvider(provider)) return invalidArguments();
     scope = { category, ...(provider !== 'all' && { provider }) };
-  } else if ((category === 'preferences' || category === 'pricing') && provider === 'all') {
+  } else if ((category === 'preferences' || category === 'pricing' || category === 'advice') && provider === 'all') {
     scope = { category };
   } else return invalidArguments();
   const maintenance = new AnalyticsMaintenance();
@@ -224,7 +220,7 @@ function printHelp(): void {
     '       agentdeck analytics config [get|set] [--tz <iana|local>] [--currency <code>] [--custom-pricing <json>]',
     '       agentdeck analytics inventory [--provider <provider>]',
     '       agentdeck analytics rebuild [--provider <claude|codex|antigravity|all>]',
-    '       agentdeck analytics clear [--scope <index|quarantine|preferences|pricing>] [--provider <provider>] [--yes]',
+    '       agentdeck analytics clear [--scope <index|quarantine|preferences|pricing|advice>] [--provider <provider>] [--yes]',
     'Report options: --provider <claude|codex|antigravity|copilot|cursor|kimi|all>',
     '                --period <today|7d|30d|all> --tz <iana|local> --currency <code>',
     'All commands accept --json. Read reports default to all providers and all indexed time.',

@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { isIndexProvider } from '../runtime/analytics/index-schema';
 import { AnalyticsMaintenance, indexedAnalyticsProviders, rebuildAnalyticsIndices, type AnalyticsClearScope } from '../runtime/analytics/maintenance';
+import type { ByokSecretProvider } from '../runtime/analytics/advice';
 import { PricingCatalog } from '../runtime/analytics/pricing';
 import { createUsageAnalyticsRegistry, type UsageAnalyticsRegistry } from '../runtime/analytics/registry';
 import type { IndexedAnalyticsProvider, IndexingProgress, LocalDataInventoryEntry } from '../shared/analytics';
@@ -9,6 +10,7 @@ import { PROVIDER_CATALOG, type Provider } from '../shared/providers';
 export interface AnalyticsMutationEvent {
   providers?: readonly IndexedAnalyticsProvider[];
   preferencesChanged?: boolean;
+  adviceChanged?: boolean;
   cancelOnly?: boolean;
 }
 
@@ -39,6 +41,7 @@ export class AnalyticsMaintenanceController implements vscode.Disposable {
     private readonly pricing: Pick<PricingCatalog, 'refreshLiteLlm'> = new PricingCatalog(),
     private readonly onDidMutate: (event: AnalyticsMutationEvent) => void = () => undefined,
     private readonly ui: MaintenanceUi = vscode.window,
+    private readonly byokSecrets?: Pick<ByokSecretProvider, 'delete'>,
   ) {}
 
   inventory(): Promise<LocalDataInventoryEntry[]> {
@@ -125,10 +128,24 @@ export class AnalyticsMaintenanceController implements vscode.Disposable {
     }
   }
 
-  async clearDerivedData(mode: 'pick' | 'all' | 'resetUi' = 'pick', provider?: Provider,
+  async clearDerivedData(mode: 'pick' | 'all' | 'resetUi' | 'clearAdvice' | 'clearByokKey' = 'pick', provider?: Provider,
     notify = false): Promise<AnalyticsMaintenanceOutcome> {
     if (!this.enabled() || this.disposed) {
       return { level: 'warn', message: 'Usage analytics is disabled.', changed: false };
+    }
+    if (mode === 'clearByokKey') {
+      const confirm = 'Clear BYOK Secret';
+      const choice = await this.ui.showWarningMessage(
+        'Remove the stored BYOK AI Advice API key from VS Code SecretStorage? Analytics indices and preferences will not be modified.',
+        { modal: true },
+        confirm,
+      );
+      if (choice !== confirm || this.disposed) return { level: 'info', message: 'Clear BYOK secret cancelled.', changed: false };
+      await this.byokSecrets?.delete();
+      this.onDidMutate({ adviceChanged: true });
+      const message = 'Removed BYOK API key from VS Code SecretStorage.';
+      if (notify) void this.ui.showInformationMessage(message);
+      return { level: 'info', message, changed: true };
     }
     const entries = await this.maintenance.inventory();
     if (this.disposed) return { level: 'info', message: 'Clear derived data cancelled.', changed: false };
@@ -156,7 +173,8 @@ export class AnalyticsMaintenanceController implements vscode.Disposable {
         removed += await this.maintenance.clear(scope);
       }
       if (this.disposed) return { level: 'info', message: 'Clear derived data cancelled.', changed: false };
-      this.onDidMutate({ providers: selection.providers, preferencesChanged: selection.preferencesChanged });
+      const adviceChanged = selection.scopes.some(scope => scope.category === 'advice');
+      this.onDidMutate({ providers: selection.providers, preferencesChanged: selection.preferencesChanged, adviceChanged });
       const message = removed > 0
         ? `Cleared ${removed} derived analytics ${removed === 1 ? 'file' : 'files'}.`
         : 'No matching derived analytics files were present.';
@@ -190,9 +208,19 @@ export class AnalyticsMaintenanceController implements vscode.Disposable {
     return picked?.targets;
   }
 
-  private async resolveClearSelection(mode: 'pick' | 'all' | 'resetUi', provider: Provider | undefined,
+  private async resolveClearSelection(mode: 'pick' | 'all' | 'resetUi' | 'clearAdvice', provider: Provider | undefined,
     entries: readonly LocalDataInventoryEntry[]): Promise<ClearSelection | undefined> {
     const clearable = entries.filter(entry => entry.category !== 'salt');
+    if (mode === 'clearAdvice') {
+      const adviceEntries = clearable.filter(entry => entry.category === 'advice');
+      return {
+        label: 'saved BYOK advice feedback data',
+        description: summarizeEntries(adviceEntries),
+        scopes: adviceEntries.length ? [{ category: 'advice' }] : [],
+        providers: [],
+        preferencesChanged: false,
+      };
+    }
     if (mode === 'resetUi') {
       const prefs = clearable.filter(entry => entry.category === 'preferences');
       return {
@@ -255,6 +283,7 @@ function scopesForEntries(entries: readonly LocalDataInventoryEntry[]): Analytic
   if (entries.some(entry => entry.category === 'index')) scopes.push({ category: 'index' });
   if (entries.some(entry => entry.category === 'quarantine')) scopes.push({ category: 'quarantine' });
   if (entries.some(entry => entry.category === 'pricing')) scopes.push({ category: 'pricing' });
+  if (entries.some(entry => entry.category === 'advice')) scopes.push({ category: 'advice' });
   if (entries.some(entry => entry.category === 'preferences')) scopes.push({ category: 'preferences' });
   return scopes;
 }
@@ -286,6 +315,10 @@ function entryToSelection(entry: LocalDataInventoryEntry): ClearSelection | unde
   if (entry.category === 'preferences') {
     return { label: 'Shared analytics preferences', description, scopes: [{ category: 'preferences' }],
       providers: indexedAnalyticsProviders, preferencesChanged: true };
+  }
+  if (entry.category === 'advice') {
+    return { label: 'Saved advice feedback', description, scopes: [{ category: 'advice' }],
+      providers: [], preferencesChanged: false };
   }
 }
 
