@@ -1,12 +1,15 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import {
   comparePortableEntries, comparePortableFallbacks, parsePortableBundle,
   type AnalyticsPortableBundleV1, type OverlapPolicy, type PortableBucketFallback, type PortableUsageEntry,
   type ReconciliationPreview,
 } from '../../shared/analytics-portable';
-import { compactJson, errorCode, json, localDirectory, readBoundedFile, RuntimeError, unlinkWithRetry, writeAtomically } from '../files';
+import {
+  compactJson, errorCode, isTransientFileError, json, quarantineCorruptFile, readBoundedFile, RuntimeError,
+  unlinkWithRetry, writeAtomically,
+} from '../files';
 import { withFileLock } from '../locks';
 import { analyticsDirectory, analyticsDirectoryExists } from './index-store';
 import { GitProjectResolver, type PortableProjectIdentity } from './project-identity';
@@ -14,7 +17,6 @@ import { AnalyticsReconciliationMatrix, dedupePortableEntries } from './reconcil
 
 export const maxPortableBundleBytes = 16 * 1024 * 1024; // 16 MiB
 const maxLedgersBytes = 64 * 1024;
-const maxQuarantineFiles = 3;
 const originIdPattern = /^[a-f0-9]{16}$/;
 
 export interface ImportedStoreState {
@@ -87,16 +89,13 @@ export class AnalyticsArchiveStore {
   async loadImported(): Promise<ImportedStoreState> {
     if (!await analyticsDirectoryExists(this.importedDir)) return { entries: [], bucketFallbacks: [] };
     try {
-      const { bytes } = await readBoundedFile(this.importedFile, { maxBytes: maxPortableBundleBytes });
-      const parsed = parsePortableBundle(JSON.parse(bytes.toString('utf8')) as unknown);
-      if (parsed) {
-        return { entries: parsed.entries, bucketFallbacks: parsed.bucketFallbacks ?? [] };
-      }
+      const result = await this.parseImportedFile();
+      if (result.status === 'missing') return { entries: [], bucketFallbacks: [] };
+      if (result.status === 'ok') return result.state;
     } catch (error) {
-      if (errorCode(error) === 'ENOENT') return { entries: [], bucketFallbacks: [] };
+      if (!isTransientFileError(error)) throw error;
     }
-    await this.quarantineImported();
-    return { entries: [], bucketFallbacks: [] };
+    return withFileLock(this.lockFile, () => this.readImportedLocked(), { waitMs: 2000 });
   }
 
   async readBundleFile(filePath: string): Promise<AnalyticsPortableBundleV1> {
@@ -172,10 +171,17 @@ export class AnalyticsArchiveStore {
   }
 
   async commitImport(importSealId: string, overlapPolicy: OverlapPolicy = 'keep-higher'): Promise<ReconciliationPreview> {
-    const result = this.matrix.applySealed(importSealId, overlapPolicy);
+    if (!this.matrix.hasValidSeal(importSealId)) {
+      throw new Error('Import preview seal is unknown or expired. Preview the bundle before importing.');
+    }
     const origin = await this.originId();
     await mkdir(this.importedDir, { recursive: true, mode: 0o700 });
-    await withFileLock(this.lockFile, async () => {
+    return withFileLock(this.lockFile, async () => {
+      const current = await this.readImportedLocked();
+      const result = this.matrix.applySealed(importSealId, overlapPolicy, {
+        entries: current.entries,
+        fallbacks: current.bucketFallbacks,
+      });
       const bundle: AnalyticsPortableBundleV1 = {
         schemaVersion: 1,
         scope: 'overall',
@@ -185,8 +191,8 @@ export class AnalyticsArchiveStore {
         ...(result.mergedFallbacks.length ? { bucketFallbacks: result.mergedFallbacks } : {}),
       };
       await writeVerifiedJson(this.importedFile, bundle, { compact: true });
+      return result.preview;
     }, { waitMs: 2000 });
-    return result.preview;
   }
 
   async clearImported(): Promise<boolean> {
@@ -249,53 +255,56 @@ export class AnalyticsArchiveStore {
       return { status: 'disabled', project };
     }
 
-    const ledgerPath = join(resolve(repoRoot), '.agentdeck', 'usage.json');
-    const existing = await this.readProjectLedger(repoRoot);
-    const existingEntries = existing?.entries ?? [];
-
-    // Separate foreign partitions (preserved verbatim!) from local user's partition.
-    const foreignEntries = existingEntries.filter(entry => !myAccountKeys.has(entry.ownerAccountKey));
-    const existingOwnedEntries = existingEntries.filter(entry => myAccountKeys.has(entry.ownerAccountKey));
-
-    const incomingOwned = myEntries.filter(entry =>
-      entry.projectKey === project.projectKey && myAccountKeys.has(entry.ownerAccountKey));
     const origin = await this.originId();
-    const incomingBundle: AnalyticsPortableBundleV1 = {
-      schemaVersion: 1,
-      scope: 'project',
-      exportedAt: new Date(this.clock()).toISOString(),
-      originId: origin,
-      project,
-      entries: incomingOwned,
-    };
+    await mkdir(this.directory, { recursive: true, mode: 0o700 });
+    return withFileLock(this.lockFile, async () => {
+      const ledgerPath = join(resolve(repoRoot), '.agentdeck', 'usage.json');
+      const existing = await this.readProjectLedger(repoRoot);
+      const existingEntries = existing?.entries ?? [];
 
-    const reconciled = this.matrix.reconcile({
-      bundle: incomingBundle,
-      existingEntries: existingOwnedEntries,
-      myAccountKeys,
-      allowUnattributed: false,
-    }, 'keep-higher');
+      // Separate foreign partitions (preserved verbatim!) from local user's partition.
+      const foreignEntries = existingEntries.filter(entry => !myAccountKeys.has(entry.ownerAccountKey));
+      const existingOwnedEntries = existingEntries.filter(entry => myAccountKeys.has(entry.ownerAccountKey));
 
-    const finalEntries = [...foreignEntries, ...reconciled.mergedEntries].sort(comparePortableEntries);
-    const finalBundle: AnalyticsPortableBundleV1 = {
-      schemaVersion: 1,
-      scope: 'project',
-      exportedAt: new Date(this.clock()).toISOString(),
-      originId: origin,
-      project,
-      entries: finalEntries,
-    };
+      const incomingOwned = myEntries.filter(entry =>
+        entry.projectKey === project.projectKey && myAccountKeys.has(entry.ownerAccountKey));
+      const incomingBundle: AnalyticsPortableBundleV1 = {
+        schemaVersion: 1,
+        scope: 'project',
+        exportedAt: new Date(this.clock()).toISOString(),
+        originId: origin,
+        project,
+        entries: incomingOwned,
+      };
 
-    await mkdir(dirname(ledgerPath), { recursive: true });
-    const writtenBytes = await writeVerifiedJson(ledgerPath, finalBundle);
-    return {
-      status: 'synced',
-      ledgerPath,
-      project,
-      writtenBytes,
-      ownedEntries: reconciled.mergedEntries.length,
-      preservedForeignEntries: foreignEntries.length,
-    };
+      const reconciled = this.matrix.reconcile({
+        bundle: incomingBundle,
+        existingEntries: existingOwnedEntries,
+        myAccountKeys,
+        allowUnattributed: false,
+      }, 'keep-higher');
+
+      const finalEntries = [...foreignEntries, ...reconciled.mergedEntries].sort(comparePortableEntries);
+      const finalBundle: AnalyticsPortableBundleV1 = {
+        schemaVersion: 1,
+        scope: 'project',
+        exportedAt: new Date(this.clock()).toISOString(),
+        originId: origin,
+        project,
+        entries: finalEntries,
+      };
+
+      await mkdir(dirname(ledgerPath), { recursive: true });
+      const writtenBytes = await writeVerifiedJson(ledgerPath, finalBundle);
+      return {
+        status: 'synced',
+        ledgerPath,
+        project,
+        writtenBytes,
+        ownedEntries: reconciled.mergedEntries.length,
+        preservedForeignEntries: foreignEntries.length,
+      };
+    }, { waitMs: 2000 });
   }
 
   private async loadEnabledLedgers(): Promise<Set<string>> {
@@ -312,19 +321,33 @@ export class AnalyticsArchiveStore {
     return new Set();
   }
 
-  private async quarantineImported(): Promise<void> {
+  private async parseImportedFile(): Promise<
+    | { status: 'missing' }
+    | { status: 'ok'; state: ImportedStoreState }
+    | { status: 'corrupt'; bytes: Buffer }
+  > {
+    let bytes: Buffer;
     try {
-      await rename(this.importedFile, `${this.importedFile}.corrupt-${this.clock()}`);
+      bytes = (await readBoundedFile(this.importedFile, { maxBytes: maxPortableBundleBytes, whole: true })).bytes;
     } catch (error) {
-      if (errorCode(error) !== 'ENOENT') return;
+      if (errorCode(error) === 'ENOENT') return { status: 'missing' };
+      throw error;
     }
-    const entries = await localDirectory(this.importedDir).catch(() => []);
-    const stale = entries
-      .filter(entry => entry.isFile() && /^imported-bundles\.json\.corrupt-\d{1,15}$/.test(entry.name))
-      .map(entry => entry.name)
-      .sort()
-      .slice(0, -maxQuarantineFiles);
-    await Promise.all(stale.map(name => unlinkWithRetry(join(this.importedDir, name)).catch(() => undefined)));
+    try {
+      const parsed = parsePortableBundle(JSON.parse(bytes.toString('utf8')) as unknown);
+      if (parsed) return { status: 'ok', state: { entries: parsed.entries, bucketFallbacks: parsed.bucketFallbacks ?? [] } };
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+    return { status: 'corrupt', bytes };
+  }
+
+  private async readImportedLocked(): Promise<ImportedStoreState> {
+    const result = await this.parseImportedFile();
+    if (result.status === 'missing') return { entries: [], bucketFallbacks: [] };
+    if (result.status === 'ok') return result.state;
+    await quarantineCorruptFile(this.importedFile, result.bytes, { clock: this.clock });
+    return { entries: [], bucketFallbacks: [] };
   }
 }
 

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
-import { link, lstat, open, readFile, readdir, rename, rmdir, unlink } from 'node:fs/promises';
+import { link, lstat, open, readdir, rename, rmdir, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
@@ -32,6 +32,12 @@ export async function localDirectory(path: string) {
 
 export function errorCode(error: unknown): string | undefined {
   return error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+}
+
+export function isTransientFileError(error: unknown): boolean {
+  if (error instanceof FileReplacedError) return true;
+  const code = errorCode(error);
+  return code === 'EBUSY' || code === 'EPERM' || code === 'EACCES';
 }
 
 export function diagnosticCode(value: unknown): string | undefined {
@@ -123,14 +129,22 @@ export interface FileSnapshot {
 
 export async function readSnapshot(path: string): Promise<FileSnapshot> {
   try {
-    const info = await lstat(path);
-    if (!info.isFile() || info.size > 4 * 1024 * 1024) {
+    const { file, info } = await openRegularFile(path);
+    try {
+      if (info.size > 4 * 1024 * 1024) {
+        throw new RuntimeError('Expected a regular file. No changes were made to that file.');
+      }
+      const { bytes } = await readFileSlice(file, info.size, { maxBytes: 4 * 1024 * 1024 });
+      return { content: bytes, mode: info.mode & 0o777 };
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return { content: null, mode: 0o600 };
+    if (error instanceof RuntimeError && !(error instanceof FileReplacedError)) {
       throw new RuntimeError('Expected a regular file. No changes were made to that file.');
     }
-    return { content: await readFile(path), mode: info.mode & 0o777 };
-  } catch (error) {
-    if (errorCode(error) !== 'ENOENT') throw error;
-    return { content: null, mode: 0o600 };
+    throw error;
   }
 }
 
@@ -162,7 +176,7 @@ export async function quarantineCorruptFile(path: string, content: Buffer, {
       if (errorCode(error) !== 'ENOENT') throw error;
     });
   }
-  if (!keepOriginal) await unlink(path);
+  if (!keepOriginal) await unlinkWithRetry(path);
 }
 
 interface WriteOptions {

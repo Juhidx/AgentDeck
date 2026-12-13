@@ -304,7 +304,8 @@ class AnalyticsExplorer {
       provider: this.activeProvider,
       capabilities: { tokens: false, costs: false, sessions: false, projects: false, content: false, branches: false, quotaHistory: false },
     };
-    if (this.timeline?.snapshot !== activeSnapshot || this.timeline.timeZone !== timeZone) {
+    if (this.timeline?.snapshot !== activeSnapshot || this.timeline.timeZone !== timeZone ||
+        !this.timeline.projection.includes(Date.now(), 'today')) {
       this.timeline = { snapshot: activeSnapshot, timeZone, projection: new AnalyticsTimeline(activeSnapshot.buckets ?? {}, { timeZone }) };
     }
     const { projection } = this.timeline;

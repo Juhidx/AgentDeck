@@ -2,6 +2,7 @@ import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { object, isoTimestamp } from '../../shared/validation';
 import { errorCode, json, quarantineCorruptFile, readBoundedFile, RuntimeError, writeAtomically } from '../files';
+import { readHttpBuffer } from '../http';
 import { withFileLock } from '../locks';
 import { modelId, tokenPrice, type TokenPrice } from './pricing-rates';
 
@@ -101,26 +102,13 @@ export class LiteLlmPricingCache {
       await response.body?.cancel().catch(() => undefined);
       throw new RuntimeError('Could not download the LiteLLM pricing catalog.');
     }
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let length = 0;
-    try {
-      if (Number(response.headers.get('content-length')) > maxBytes) {
-        throw new RuntimeError(`The LiteLLM pricing catalog exceeds ${maxCatalogMiB} MiB.`);
-      }
-      while (true) {
-        signal.throwIfAborted();
-        const chunk: { done: boolean; value?: unknown } = await reader.read();
-        const { done, value } = chunk;
-        if (done) return Buffer.concat(chunks, length);
-        if (!(value instanceof Uint8Array)) throw new RuntimeError('LiteLLM returned an invalid response body.');
-        length += value.byteLength;
-        if (length > maxBytes) throw new RuntimeError(`The LiteLLM pricing catalog exceeds ${maxCatalogMiB} MiB.`);
-        chunks.push(value);
-      }
-    } finally {
-      void reader.cancel().catch(() => undefined);
-    }
+    const buffer = await readHttpBuffer(response, maxBytes, {
+      signal,
+      throwOnLimit: true,
+      limitMessage: `The LiteLLM pricing catalog exceeds ${maxCatalogMiB} MiB.`,
+    });
+    if (!buffer) throw new RuntimeError('Could not download the LiteLLM pricing catalog.');
+    return buffer;
   }
 
   private async lock<T>(operation: () => Promise<T>): Promise<T> {
