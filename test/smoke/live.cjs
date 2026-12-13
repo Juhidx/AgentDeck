@@ -35,7 +35,7 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
       { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent' }], created_at: time(1000) },
       { type: 'GENERIC', content: `Subagent ${child}`, created_at: time(1200) },
     ]),
-    transcript(child, [{ type: 'USER_INPUT', source: 'SYSTEM_MESSAGE', content: 'Private fixture instructions', created_at: time(1300) }]),
+    transcript(child, [{ type: 'USER_INPUT', source: 'SYSTEM_MESSAGE', content: 'Inspect fixture subagent', created_at: time(1300) }]),
   ]);
   const jobs = join(fleet, 'jobs');
   await mkdir(jobs, { recursive: true });
@@ -96,7 +96,7 @@ async function verifyLiveSources(extension, codexContext, api, messages) {
     assert.equal(children.length, 1);
     assert.equal(children[0].parentSessionId, parent);
     assert.equal(children[0].isSubagent, true);
-    assert.equal(children[0].displayTitle, undefined);
+    assert.equal(children[0].displayTitle, 'Inspect fixture subagent');
     const antigravityParent = live.find(row => row.sessionId === parent);
     assert.equal(antigravityParent?.source, 'agyfeed');
     assert.equal(antigravityParent?.displayTitle, 'Review the fixture build');
