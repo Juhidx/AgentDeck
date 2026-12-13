@@ -48,6 +48,7 @@ export interface AnalyticsScanResult {
   files: Readonly<Record<string, AnalyticsScannedFile>>;
   bytesRead: number;
   budgetExhausted: boolean;
+  zstdUnsupported?: true;
 }
 
 export type AnalyticsWorkerMessage =

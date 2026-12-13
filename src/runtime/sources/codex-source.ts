@@ -32,7 +32,7 @@ interface RolloutTurnContext {
 }
 
 export function rolloutSessionId(path: string): string | undefined {
-  return eventIdentifier(/^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl$/.exec(basename(path))?.[1]);
+  return eventIdentifier(/^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl(?:\.zst)?$/.exec(basename(path))?.[1]);
 }
 
 const threadIndexes = new FileReadCache<Map<string, string>>(4);
@@ -86,7 +86,7 @@ export function readCodexTranscriptPrompt(path: string): Promise<string | undefi
   });
 }
 
-export async function listCodexRollouts(sessionsDirectory: string, fileLimit = maxDiscoveredRollouts): Promise<string[]> {
+export async function listCodexRollouts(sessionsDirectory: string, fileLimit = maxDiscoveredRollouts, allowZst = false): Promise<string[]> {
   const paths: string[] = [];
   for (const year of await datedFolders(sessionsDirectory, /^\d{4}$/)) {
     const yearPath = join(sessionsDirectory, year);
@@ -95,7 +95,7 @@ export async function listCodexRollouts(sessionsDirectory: string, fileLimit = m
       for (const day of await datedFolders(monthPath, /^\d{2}$/)) {
         const dayPath = join(monthPath, day);
         for (const entry of await localDirectory(dayPath)) {
-          if (entry.isFile() && rolloutFileName(entry.name)) {
+          if (entry.isFile() && rolloutFileName(entry.name, allowZst)) {
             paths.push(join(dayPath, entry.name));
             if (paths.length >= fileLimit) return paths;
           }
@@ -109,15 +109,15 @@ export async function listCodexRollouts(sessionsDirectory: string, fileLimit = m
 export async function listArchivedCodexRollouts(directory: string, fileLimit: number): Promise<string[]> {
   const paths: string[] = [];
   for (const entry of await localDirectory(directory)) {
-    if (!entry.isFile() || !rolloutFileName(entry.name)) continue;
+    if (!entry.isFile() || !rolloutFileName(entry.name, true)) continue;
     paths.push(join(directory, entry.name));
     if (paths.length >= fileLimit) return paths;
   }
-  return paths.concat(await listCodexRollouts(directory, fileLimit - paths.length));
+  return paths.concat(await listCodexRollouts(directory, fileLimit - paths.length, true));
 }
 
-function rolloutFileName(name: string): boolean {
-  return /^rollout-.+\.jsonl$/.test(name);
+function rolloutFileName(name: string, allowZst = false): boolean {
+  return allowZst ? /^rollout-.+\.jsonl(?:\.zst)?$/.test(name) : /^rollout-.+\.jsonl$/.test(name);
 }
 
 async function datedFolders(path: string, pattern: RegExp): Promise<string[]> {

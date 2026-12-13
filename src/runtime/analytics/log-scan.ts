@@ -9,6 +9,7 @@ import { ClaudeUsageDecoder } from './claude-usage';
 import { CodexUsageDecoder } from './codex-usage';
 import { RolloutFingerprint } from './rollout-fingerprint';
 import type { AnalyticsScanFile, AnalyticsScanRequest, AnalyticsScanResult, AnalyticsScannedFile, ScanCursor } from './worker-contract';
+import { hasNativeZstd, streamZstdLines } from './zstd';
 
 const scanConcurrency = 8;
 const chunkBytes = 64 * 1024;
@@ -24,15 +25,16 @@ interface ManifestFile extends AnalyticsScanFile {
   info: Stats;
 }
 
-function sourcePath(root: string, value: string): string {
+function sourcePath(root: string, value: string, allowZst: boolean): string {
   const parts = value.split(/[\\/]/);
-  if (!value.endsWith('.jsonl') || isAbsolute(value) || parts.some(part => !part || part === '.' || part === '..' || /[:\0]/.test(part))) {
+  const validExt = value.endsWith('.jsonl') || (allowZst && value.endsWith('.jsonl.zst'));
+  if (!validExt || isAbsolute(value) || parts.some(part => !part || part === '.' || part === '..' || /[:\0]/.test(part))) {
     throw new RuntimeError('Invalid analytics source path.');
   }
   return join(root, ...parts);
 }
 
-async function listSources(root: string, files: readonly AnalyticsScanFile[], signal: AbortSignal): Promise<ManifestFile[]> {
+async function listSources(root: string, files: readonly AnalyticsScanFile[], allowZst: boolean, signal: AbortSignal): Promise<ManifestFile[]> {
   const manifest: (ManifestFile | undefined)[] = new Array<ManifestFile | undefined>(files.length);
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(scanConcurrency, files.length) }, async () => {
@@ -41,7 +43,7 @@ async function listSources(root: string, files: readonly AnalyticsScanFile[], si
       const position = next++;
       const file = files[position];
       if (!file) continue;
-      const path = sourcePath(root, file.relativePath);
+      const path = sourcePath(root, file.relativePath, allowZst);
       try {
         const info = await lstat(path);
         if (!info.isFile() || relative(path, await realpath(path)) !== '') continue;
@@ -162,8 +164,57 @@ function usageScan(request: AnalyticsScanRequest, { handle, relativePath }: Mani
   if (request.antigravity) return new UsageScan(decodeAntigravityStep, records => ({ antigravity: records }));
 }
 
+async function scanZstdFile(
+  source: ManifestFile,
+  request: AnalyticsScanRequest,
+  signal: AbortSignal,
+  readProgress: (bytes: number) => void,
+  onZstdUnsupported: () => void,
+  claudeProjects?: ClaudeProjectResolver,
+): Promise<AnalyticsScannedFile | undefined> {
+  const previous = request.previous[source.handle];
+  const resume = canResume(source.info, previous) ? previous : undefined;
+  const reset = !!previous && !resume;
+  if (resume && resume.byteOffset === source.info.size) {
+    const usage = usageScan(request, source, true, claudeProjects);
+    return { cursor: cursor(source.info, source.info.size, false), completeLines: 0, reset, ...usage?.checkpoint() };
+  }
+  if (!hasNativeZstd()) {
+    onZstdUnsupported();
+    return undefined;
+  }
+  const usage = usageScan(request, source, false, claudeProjects);
+  const line = usage && new BoundedUsageLine(segment => usage.accept(segment), false);
+  const result = await streamZstdLines(
+    source.path,
+    source.info.size,
+    signal,
+    (segment, complete) => line?.accept(segment, complete),
+    readProgress,
+  );
+  if (result.status === 'zstd-unsupported-runtime') {
+    onZstdUnsupported();
+    return undefined;
+  }
+  if (result.status !== 'ok') return undefined;
+  const listed = await lstat(source.path).catch(() => undefined);
+  if (!listed || !listed.isFile() || listed.dev !== source.info.dev || listed.ino !== source.info.ino ||
+      listed.size !== source.info.size || listed.mtimeMs !== source.info.mtimeMs ||
+      relative(source.path, await realpath(source.path)) !== '') return undefined;
+  return {
+    cursor: cursor(source.info, source.info.size, false),
+    completeLines: result.completeLines,
+    reset,
+    ...usage?.checkpoint(),
+  };
+}
+
 async function scanFile(source: ManifestFile, request: AnalyticsScanRequest, limits: ScanLimits,
-  signal: AbortSignal, readProgress: (bytes: number) => void, claudeProjects?: ClaudeProjectResolver): Promise<AnalyticsScannedFile | undefined> {
+  signal: AbortSignal, readProgress: (bytes: number) => void, onZstdUnsupported: () => void,
+  claudeProjects?: ClaudeProjectResolver): Promise<AnalyticsScannedFile | undefined> {
+  if (source.relativePath.endsWith('.jsonl.zst')) {
+    return scanZstdFile(source, request, signal, readProgress, onZstdUnsupported, claudeProjects);
+  }
   const previous = request.previous[source.handle];
   const { resume, usageStart, content, hashing, readStart } = scanOffsets(source.info, previous, !!request.codex?.verifyCopies);
   const reset = !!previous && !resume;
@@ -259,7 +310,7 @@ export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: A
   if (!canonicalInfo.isDirectory() || canonicalInfo.dev !== rootInfo.dev || canonicalInfo.ino !== rootInfo.ino) {
     throw new RuntimeError('The analytics source root changed during discovery.');
   }
-  const manifest = await listSources(canonicalRoot, request.files, signal);
+  const manifest = await listSources(canonicalRoot, request.files, Boolean(request.codex), signal);
   const projectNamespace = request.claude?.identityNamespace ?? request.codex?.projectNamespace;
   const projects = projectNamespace ? new ClaudeProjectResolver(projectNamespace) : undefined;
   const files: Record<string, AnalyticsScannedFile> = {};
@@ -267,6 +318,7 @@ export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: A
   let bytesRead = 0;
   let lastReport = -Infinity;
   let budgetExhausted = false;
+  let zstdUnsupported: boolean = false;
   let remainingRecords = maxDecodedRecords;
   const progress = (state: IndexingProgress['state']) => {
     const now = performance.now();
@@ -288,7 +340,7 @@ export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: A
     const scanned = await scanFile(source, request, { bytes: available, records: remainingRecords }, signal, bytes => {
       bytesRead += bytes;
       progress('indexing');
-    }, projects);
+    }, () => { zstdUnsupported = true; }, projects);
     if (scanned) {
       files[source.handle] = scanned;
       remainingRecords -= (scanned.codex?.records.length ?? 0) + (scanned.claude?.records.length ?? 0) +
@@ -300,5 +352,7 @@ export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: A
   }
   signal.throwIfAborted();
   progress('complete');
-  return { files, bytesRead, budgetExhausted };
+  const result: AnalyticsScanResult = { files, bytesRead, budgetExhausted };
+  if (zstdUnsupported) result.zstdUnsupported = true;
+  return result;
 }
