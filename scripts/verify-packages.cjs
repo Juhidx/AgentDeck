@@ -50,6 +50,9 @@ async function verifyVsix(expected) {
       if (entry.fileName.startsWith('extension/')) {
         const path = entry.fileName.slice('extension/'.length);
         assert(allowed.has(path), `Unexpected VSIX file ${entry.fileName}`);
+        if (path.endsWith('.png')) {
+          assert.equal(path, 'media/agentdeck-icon.png', `Unexpected raster PNG asset in VSIX: ${path}`);
+        }
       } else {
         assert(['[Content_Types].xml', 'extension.vsixmanifest'].includes(entry.fileName),
           `Unexpected VSIX entry ${entry.fileName}`);
@@ -171,6 +174,7 @@ function verifyRuntime(expected) {
     const path = entry.slice('package/'.length);
     assert(entry.startsWith('package/') && (packageFiles.includes(path) || isRuntimeScript(path)),
       `Unexpected runtime package entry ${entry}`);
+    assert(!path.endsWith('.png'), `Unexpected raster PNG asset in runtime package: ${path}`);
   }
   const manifest = JSON.parse(execFileSync('tar', ['-xOf', archive, 'package/package.json'], { windowsHide: true }));
   assert.equal(manifest.name, name);
@@ -197,6 +201,7 @@ async function main() {
     readFile(join(root, 'src', 'runtime', 'relay', 'native', 'LICENSE')),
   ]);
   const expected = { license, notices: thirdParty, vendor, jsonParser, supervisorSource: nativeSource, supervisorLicense: nativeLicense };
+  assert(thirdParty.toString('utf8').includes('GrowthJack'), 'THIRD-PARTY-NOTICES.md must include GrowthJack MIT attribution.');
   await verifyVsix(expected);
   verifyRuntime(expected);
   console.log('Verified contents, entry points, licenses, and third-party notices in the VSIX and runtime package.');

@@ -29,3 +29,5 @@ export type { AdvicePreviewResult, AdviceSendResult, ByokSecretProvider, FetchLi
 export { SvgArtifactExporter } from './exporter';
 export type { ExportMaterializeInput, PreviewFormat, SealedExportPreview } from './exporter';
 export { MilestoneEvaluator } from './milestones';
+export { hasNativeZstd, maxZstdCompressedBytes, maxZstdDecodedBytes, maxZstdWindowBytes, readZstdHeader, streamZstdLines, validateZstdHeader } from './zstd';
+export type { ZstdHeaderValidation, ZstdStreamResult } from './zstd';
