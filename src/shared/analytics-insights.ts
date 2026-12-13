@@ -391,14 +391,54 @@ function buildCodexRules(usage: UtcBucketAggregate, sessions: readonly SessionAn
   return rules;
 }
 
+function estimateClaudeCacheEconomics(usage: UtcBucketAggregate): { realizedCacheSavingsUsd: number; cacheWriteCostUsd: number } {
+  const weightedInputEquivalent = (
+    fresh: number,
+    read: number,
+    write5m: number,
+    write1h: number,
+    writeUnknown: number,
+    output: number,
+  ) => fresh + 0.1 * read + 1.25 * (write5m + writeUnknown) + 2.0 * write1h + 5.0 * output;
+
+  const pricedModels = Object.values(usage.byModel).filter(entry => entry.costUsd > 0);
+  if (pricedModels.length > 0 && pricedModels.every(entry => Boolean(entry.pricingTokens))) {
+    let savings = 0;
+    let writeCost = 0;
+    for (const entry of pricedModels) {
+      const pt = entry.pricingTokens!;
+      const write5m = pt.cacheWrite5m ?? 0;
+      const write1h = pt.cacheWrite1h ?? 0;
+      const eq = weightedInputEquivalent(pt.freshInput, pt.cacheRead, write5m, write1h, 0, pt.output);
+      if (eq <= 0) continue;
+      const freshRate = entry.costUsd / eq;
+      savings += pt.cacheRead * freshRate * 0.9;
+      writeCost += (1.25 * write5m + 2.0 * write1h) * freshRate;
+    }
+    return { realizedCacheSavingsUsd: round2(savings), cacheWriteCostUsd: round2(writeCost) };
+  }
+
+  const write5m = usage.cacheWrite5mTokens ?? 0;
+  const write1h = usage.cacheWrite1hTokens ?? 0;
+  const writeUnknown = usage.cacheWriteUnknownTokens ?? 0;
+  const eq = weightedInputEquivalent(usage.inputTokens, usage.cacheReadTokens, write5m, write1h, writeUnknown, usage.outputTokens);
+  if (eq <= 0 || usage.costUsd <= 0) {
+    return { realizedCacheSavingsUsd: 0, cacheWriteCostUsd: 0 };
+  }
+  const freshRate = usage.costUsd / eq;
+  return {
+    realizedCacheSavingsUsd: round2(usage.cacheReadTokens * freshRate * 0.9),
+    cacheWriteCostUsd: round2((1.25 * (write5m + writeUnknown) + 2.0 * write1h) * freshRate),
+  };
+}
+
 function buildClaudeEfficiency(usage: UtcBucketAggregate): ClaudeEfficiencyMetrics {
   const turns = Math.max(usage.turns, 0);
   const totalInput = usage.inputTokens + usage.cacheReadTokens +
     (usage.cacheWrite5mTokens ?? 0) + (usage.cacheWrite1hTokens ?? 0) + (usage.cacheWriteUnknownTokens ?? 0);
   const cacheHitRatio = pct(usage.cacheReadTokens, totalInput);
-  // Realized cache savings: cache reads are priced at ~0.1x of fresh input, saving ~9x of their billed cost.
-  const blendedInputRate = usage.totalTokens > 0 && usage.costUsd > 0 ? usage.costUsd / usage.totalTokens : 0;
-  const realizedCacheSavingsUsd = round2(usage.cacheReadTokens * blendedInputRate * 0.9);
+  // Realized cache savings: cache reads are priced at 0.1x of fresh input (saving 0.9x of the fresh input rate).
+  const { realizedCacheSavingsUsd } = estimateClaudeCacheEconomics(usage);
   const write5m = usage.cacheWrite5mTokens ?? 0;
   const write1h = usage.cacheWrite1hTokens ?? 0;
   let empiricalCacheWarmthMinutes: number | null = null;
@@ -467,7 +507,7 @@ function buildClaudeExperimentalInsights(
   // 1. Cache-churn bill
   if (cacheWrites > 0) {
     const churnShare = pct(cacheWrites, totalInput);
-    const estChurnUsd = usage.totalTokens > 0 ? round2(usage.costUsd * (cacheWrites / usage.totalTokens)) : 0;
+    const { cacheWriteCostUsd: estChurnUsd } = estimateClaudeCacheEconomics(usage);
     cards.push({
       id: 'claude:cache-churn-bill',
       rule: 'cache-churn-bill',

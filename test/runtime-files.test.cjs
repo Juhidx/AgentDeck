@@ -308,20 +308,19 @@ test('event retention prunes old and excess records and recent reads skip corrup
   const { dismissSession } = require('../dist/runtime/live');
   const open = fs.open;
   const staged = [];
-  t.mock.method(fs, 'open', (path, ...args) => {
+  let reads = 0;
+  let interceptEvents = true;
+  t.mock.method(fs, 'open', async (path, ...args) => {
     if (/^\.agentdeck-.*\.tmp$/.test(basename(path))) staged.push(dirname(path));
+    if (interceptEvents && String(path).endsWith('.json')) {
+      reads++;
+      if (path === file(1003)) await fs.unlink(path);
+    }
     return open(path, ...args);
   });
 
-  let reads = 0;
-  const realRead = fs.readFile;
-  const reader = t.mock.method(fs, 'readFile', async (path, ...args) => {
-    if (String(path).endsWith('.json')) reads++;
-    if (path === file(1003)) await fs.unlink(path);
-    return realRead(path, ...args);
-  });
   const recent = await recentEvents(env.AGENTDECK_HOME);
-  reader.mock.restore();
+  interceptEvents = false;
   assert.equal(recent.length, 50);
   assert.equal(recent[0].sessionId, 'fixture-1002');
   assert.equal(reads, 52);

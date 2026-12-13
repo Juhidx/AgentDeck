@@ -15,7 +15,9 @@ function normalizePreferences(data: Record<string, unknown>, defaults = defaultA
   const patch = readAnalyticsPreferencesPatch(data);
   const result = { ...defaults, ...patch, advice: { ...defaults.advice, ...patch.advice } };
   const advice = object(data.advice);
-  if (advice && Object.hasOwn(advice, 'baseUrl') && advice.baseUrl === undefined) delete result.advice.baseUrl;
+  if (advice && Object.hasOwn(advice, 'baseUrl') && (advice.baseUrl === undefined || advice.baseUrl === '')) {
+    delete result.advice.baseUrl;
+  }
   return result;
 }
 

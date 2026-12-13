@@ -1,11 +1,14 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, rename } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AdviceRecommendation, AnalyticsPreferences } from '../../shared/analytics';
 import type { AdviceFeedbackEntry, AdviceFeedbackSummary, AdviceFeedbackVerdict, ProviderInsightsReport } from '../../shared/analytics-insights';
 import { isProvider, type Provider } from '../../shared/providers';
 import { object } from '../../shared/validation';
-import { errorCode, json, localDirectory, readBoundedFile, unlinkWithRetry, writeAtomically } from '../files';
+import {
+  errorCode, isTransientFileError, json, quarantineCorruptFile, readBoundedFile, unlinkWithRetry, writeAtomically,
+} from '../files';
+import { readHttpText } from '../http';
 import { withFileLock } from '../locks';
 import { redactCredentials } from '../private-text';
 import { analyticsDirectory, analyticsDirectoryExists } from './index-store';
@@ -13,7 +16,6 @@ import { UsageInsightEngine } from './insights';
 
 const maxFeedbackEntries = 100;
 const maxFeedbackBytes = 128 * 1024;
-const maxQuarantineFiles = 3;
 const maxPromptSamples = 3;
 const maxPromptSampleChars = 240;
 const requestTimeoutMs = 30_000;
@@ -72,7 +74,13 @@ export type FetchLike = (url: string, init: {
   headers: Record<string, string>;
   body: Buffer;
   signal: AbortSignal;
-}) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
+}) => Promise<{
+  ok: boolean;
+  status: number;
+  body?: ReadableStream<Uint8Array> | null;
+  headers?: Pick<Headers, 'get'>;
+  text?: () => Promise<string>;
+}>;
 
 const validCategories: readonly AdviceRecommendation['category'][] = [
   'cache', 'model-effort', 'workflow', 'context', 'tool-use',
@@ -197,9 +205,16 @@ export class AdviceOrchestrator {
         body: invocation.bodyBuffer,
         signal: controller.signal,
       });
-      const text = (await response.text()).slice(0, maxResponseBytes);
       if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
         return { sealId, status: 'error', error: `BYOK provider returned HTTP ${response.status}.` };
+      }
+      const text = response.body
+        ? await readHttpText({ body: response.body, ...(response.headers && { headers: response.headers }) },
+          maxResponseBytes, { signal: controller.signal })
+        : (typeof response.text === 'function' ? await boundedFallbackText(response.text(), maxResponseBytes) : undefined);
+      if (text === undefined) {
+        return { sealId, status: 'error', error: 'BYOK response exceeded maximum size.' };
       }
       const recommendations = parseRecommendations(invocation.apiProvider, text, this.clock());
       if (!recommendations.length) {
@@ -225,13 +240,20 @@ export class AdviceFeedbackStore {
 
   async load(): Promise<AdviceFeedbackEntry[]> {
     if (!await analyticsDirectoryExists(this.directory)) return [];
-    return this.readEntries();
+    try {
+      const parsed = await this.parseEntriesFile();
+      if (parsed.status === 'missing') return [];
+      if (parsed.status === 'ok') return parsed.entries;
+    } catch (error) {
+      if (!isTransientFileError(error)) throw error;
+    }
+    return withFileLock(this.lock, () => this.readEntriesLocked(), { waitMs: 2000 });
   }
 
   async record(entry: Omit<AdviceFeedbackEntry, 'recordedAt' | 'snoozeUntil'> & { snoozeDays?: number }): Promise<AdviceFeedbackSummary> {
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
     return withFileLock(this.lock, async () => {
-      const existing = await this.readEntries();
+      const existing = await this.readEntriesLocked();
       const now = this.clock();
       const next: AdviceFeedbackEntry = {
         adviceId: entry.adviceId,
@@ -271,35 +293,35 @@ export class AdviceFeedbackStore {
     }, { waitMs: 2000 });
   }
 
-  private async readEntries(): Promise<AdviceFeedbackEntry[]> {
+  private async parseEntriesFile(): Promise<
+    | { status: 'missing' }
+    | { status: 'ok'; entries: AdviceFeedbackEntry[] }
+    | { status: 'corrupt'; bytes: Buffer }
+  > {
+    let bytes: Buffer;
     try {
-      const { bytes } = await readBoundedFile(this.file, { maxBytes: maxFeedbackBytes });
+      bytes = (await readBoundedFile(this.file, { maxBytes: maxFeedbackBytes, whole: true })).bytes;
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') return { status: 'missing' };
+      throw error;
+    }
+    try {
       const parsed = object(JSON.parse(bytes.toString('utf8')) as unknown);
       if (parsed?.schemaVersion === 1 && Array.isArray(parsed.entries)) {
-        return parsed.entries.flatMap(parseFeedbackEntry).slice(0, maxFeedbackEntries);
+        return { status: 'ok', entries: parsed.entries.flatMap(parseFeedbackEntry).slice(0, maxFeedbackEntries) };
       }
     } catch (error) {
-      if (errorCode(error) === 'ENOENT') return [];
+      if (!(error instanceof SyntaxError)) throw error;
     }
-    await this.quarantine();
-    return [];
+    return { status: 'corrupt', bytes };
   }
 
-  private async quarantine(): Promise<void> {
-    try {
-      await rename(this.file, `${this.file}.corrupt-${this.clock()}`);
-    } catch (error) {
-      if (errorCode(error) !== 'ENOENT') return;
-    }
-    const entries = await localDirectory(this.directory).catch(() => []);
-    const stale = entries
-      .filter(entry => entry.isFile() && /^advice-feedback\.json\.corrupt-\d{1,15}$/.test(entry.name))
-      .map(entry => entry.name)
-      .sort()
-      .slice(0, -maxQuarantineFiles);
-    for (const name of stale) {
-      await unlinkWithRetry(join(this.directory, name)).catch(() => undefined);
-    }
+  private async readEntriesLocked(): Promise<AdviceFeedbackEntry[]> {
+    const parsed = await this.parseEntriesFile();
+    if (parsed.status === 'missing') return [];
+    if (parsed.status === 'ok') return parsed.entries;
+    await quarantineCorruptFile(this.file, parsed.bytes, { clock: this.clock });
+    return [];
   }
 }
 
@@ -365,7 +387,9 @@ function resolveAdviceEndpoint(advice: AnalyticsPreferences['advice']): string {
   if (advice.provider === 'anthropic') return anthropicEndpoint;
   if (advice.baseUrl) {
     const url = new URL(advice.baseUrl);
-    if (url.protocol !== 'https:') throw new Error('BYOK endpoint must use HTTPS.');
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+      throw new Error('BYOK endpoint must use HTTPS without credentials, query parameters, or fragments.');
+    }
     return url.href;
   }
   return defaultOpenAiEndpoint;
@@ -437,38 +461,90 @@ function parseRecommendations(
   } catch {
     return [];
   }
-  const match = /\{[\s\S]*\}/.exec(contentText);
-  if (!match) return [];
-  try {
-    const parsed = object(JSON.parse(match[0]) as unknown);
-    if (!Array.isArray(parsed?.recommendations)) return [];
-    const results: AdviceRecommendation[] = [];
-    for (const [index, item] of parsed.recommendations.slice(0, 6).entries()) {
-      const rec = object(item);
-      if (!rec || typeof rec.title !== 'string' || typeof rec.summary !== 'string') continue;
-      const category = validCategories.find(c => c === rec.category) ?? 'workflow';
-      const evidenceMetrics: Record<string, number | string> = {};
-      const rawEvidence = object(rec.evidenceMetrics);
-      if (rawEvidence) {
-        for (const [key, value] of Object.entries(rawEvidence).slice(0, 8)) {
-          if (typeof value === 'number' && Number.isFinite(value)) evidenceMetrics[key] = value;
-          else if (typeof value === 'string') evidenceMetrics[key] = value.slice(0, 80);
+  for (const candidate of extractJsonObjectCandidates(contentText)) {
+    try {
+      const parsed = object(JSON.parse(candidate) as unknown);
+      if (!Array.isArray(parsed?.recommendations)) continue;
+      const results: AdviceRecommendation[] = [];
+      for (const [index, item] of parsed.recommendations.slice(0, 6).entries()) {
+        const rec = object(item);
+        if (!rec || typeof rec.title !== 'string' || typeof rec.summary !== 'string') continue;
+        const category = validCategories.find(c => c === rec.category) ?? 'workflow';
+        const evidenceMetrics: Record<string, number | string> = {};
+        const rawEvidence = object(rec.evidenceMetrics);
+        if (rawEvidence) {
+          for (const [key, value] of Object.entries(rawEvidence).slice(0, 8)) {
+            if (typeof value === 'number' && Number.isFinite(value)) evidenceMetrics[key] = value;
+            else if (typeof value === 'string') evidenceMetrics[key] = value.slice(0, 80);
+          }
+        }
+        results.push({
+          id: typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim().slice(0, 64) : `advice-${now}-${index + 1}`,
+          title: rec.title.trim().slice(0, 120),
+          category,
+          summary: rec.summary.trim().slice(0, 400),
+          ...(typeof rec.estimatedImpact === 'string' && rec.estimatedImpact.trim() &&
+            { estimatedImpact: rec.estimatedImpact.trim().slice(0, 120) }),
+          evidenceMetrics,
+        });
+      }
+      if (results.length > 0) return results;
+    } catch {
+      continue;
+    }
+  }
+  return [];
+}
+
+function extractJsonObjectCandidates(text: string): string[] {
+  const candidates: string[] = [];
+  const fenced = /```(?:json)?\s*(\{[\s\S]*?\})\s*```/gi;
+  let fenceMatch: RegExpExecArray | null;
+  while ((fenceMatch = fenced.exec(text)) !== null) {
+    if (fenceMatch[1]) candidates.push(fenceMatch[1]);
+  }
+  let retries = 0;
+  for (let scan = 0; scan < text.length && retries < 16;) {
+    let start = -1;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = scan; i < text.length; i++) {
+      const ch = text[i];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+        continue;
+      }
+      if (ch === '{') {
+        if (depth === 0) start = i;
+        depth++;
+      } else if (ch === '}' && depth > 0) {
+        depth--;
+        if (depth === 0 && start >= 0) {
+          candidates.push(text.slice(start, i + 1));
+          start = -1;
         }
       }
-      results.push({
-        id: typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim().slice(0, 64) : `advice-${now}-${index + 1}`,
-        title: rec.title.trim().slice(0, 120),
-        category,
-        summary: rec.summary.trim().slice(0, 400),
-        ...(typeof rec.estimatedImpact === 'string' && rec.estimatedImpact.trim() &&
-          { estimatedImpact: rec.estimatedImpact.trim().slice(0, 120) }),
-        evidenceMetrics,
-      });
     }
-    return results;
-  } catch {
-    return [];
+    if (start >= 0 && depth > 0) {
+      scan = start + 1;
+      retries++;
+    } else {
+      break;
+    }
   }
+  return candidates;
+}
+
+async function boundedFallbackText(promise: Promise<string>, maxBytes: number): Promise<string | undefined> {
+  const text = await promise;
+  return Buffer.byteLength(text, 'utf8') <= maxBytes ? text : undefined;
 }
 
 async function defaultFetch(url: string, init: {
@@ -477,11 +553,11 @@ async function defaultFetch(url: string, init: {
   body: Buffer;
   signal: AbortSignal;
 }) {
-  const response = await fetch(url, {
+  return fetch(url, {
     method: init.method,
     headers: init.headers,
     body: new Uint8Array(init.body),
     signal: init.signal,
+    redirect: 'error',
   });
-  return { ok: response.ok, status: response.status, text: () => response.text() };
 }

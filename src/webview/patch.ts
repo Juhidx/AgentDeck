@@ -130,8 +130,22 @@ function patchNode(node: Node, template: Node) {
   if (node.hasAttribute('style') || template.hasAttribute('style')) patchStyle(node.style, template.style);
   node.onclick = template.onclick;
   node.onchange = template.onchange;
-  if (node instanceof HTMLInputElement && template instanceof HTMLInputElement) node.oninput = template.oninput;
-  if (node instanceof HTMLSelectElement && template instanceof HTMLSelectElement) {
+  if (typeof HTMLInputElement !== 'undefined' && node instanceof HTMLInputElement && template instanceof HTMLInputElement) {
+    node.oninput = template.oninput;
+    if (node.type === 'checkbox' || node.type === 'radio') {
+      if (node.checked !== template.checked) node.checked = template.checked;
+    } else if (document.activeElement !== node && node.value !== template.value) {
+      node.value = template.value;
+    }
+  } else if (typeof HTMLTextAreaElement !== 'undefined' &&
+      node instanceof HTMLTextAreaElement && template instanceof HTMLTextAreaElement) {
+    node.oninput = template.oninput;
+    if (document.activeElement !== node && node.value !== template.value) {
+      node.value = template.value;
+    }
+    return;
+  }
+  if (typeof HTMLSelectElement !== 'undefined' && node instanceof HTMLSelectElement && template instanceof HTMLSelectElement) {
     patchSelect(node, template);
     return;
   }
