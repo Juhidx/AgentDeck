@@ -37,5 +37,6 @@ export { AnalyticsReconciliationMatrix } from './reconciliation-matrix';
 export type { ReconciliationInput, ReconciliationResult } from './reconciliation-matrix';
 export { AnalyticsArchiveStore, maxPortableBundleBytes } from './portable-archive';
 export type { ImportedStoreState, LedgerSyncResult } from './portable-archive';
+export { PortableUsageExtractor } from './portable-extractor';
 export { CrossProviderProjectAggregator } from './project-aggregator';
 export type { ProjectAggregationInput } from './project-aggregator';

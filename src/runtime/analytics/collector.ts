@@ -25,13 +25,11 @@ export abstract class IncrementalLogAnalyticsCollector implements UsageAnalytics
   protected constructor(readonly provider: IndexedAnalyticsProvider, private readonly store = new AnalyticsIndexStore()) {}
 
   async cached(signal: AbortSignal): Promise<ProviderAnalyticsSnapshot | undefined> {
-    const indices: AnalyticsUtcHourIndexV1[] = [];
-    for (const root of await this.roots(signal)) {
-      signal.throwIfAborted();
-      const index = await this.store.read({ provider: this.provider, homeHash: root.homeHash });
-      if (index) indices.push(index);
-    }
+    const roots = await this.roots(signal);
     signal.throwIfAborted();
+    const loaded = await Promise.all(roots.map(root => this.store.read({ provider: this.provider, homeHash: root.homeHash })));
+    signal.throwIfAborted();
+    const indices = loaded.filter((index): index is AnalyticsUtcHourIndexV1 => index !== undefined);
     if (indices.length) return this.project(indices);
   }
 

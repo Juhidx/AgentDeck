@@ -62,26 +62,35 @@ function boundedOffset(node: Node, offset: number): number {
 function signature(node: Node): string {
   if (!(node instanceof HTMLElement)) return node.nodeName;
   const key = node.dataset.patchKey ?? node.dataset.focusId;
-  return JSON.stringify([node.tagName, key ?? null, key === undefined ? node.className : null]);
+  return key !== undefined ? `${node.tagName}\0k:${key}` : `${node.tagName}\0c:${node.className}`;
+}
+
+interface NodeQueue {
+  nodes: Node[];
+  index: number;
 }
 
 function patchChildren(parent: MovableParent, desired: Node[]) {
-  const available = new Map<string, Node[]>();
+  const available = new Map<string, NodeQueue>();
   for (const child of parent.childNodes) {
     const key = signature(child);
     const matching = available.get(key);
-    if (matching) matching.push(child);
-    else available.set(key, [child]);
+    if (matching) matching.nodes.push(child);
+    else available.set(key, { nodes: [child], index: 0 });
   }
 
   const children = desired.map(template => {
-    const match = available.get(signature(template))?.shift();
+    const queue = available.get(signature(template));
+    const match = queue && queue.index < queue.nodes.length ? queue.nodes[queue.index++] : undefined;
     if (!match) return template;
     patchNode(match, template);
     return match;
   });
-  for (const unused of available.values()) {
-    for (const node of unused) parent.removeChild(node);
+  for (const { nodes, index } of available.values()) {
+    for (let i = index; i < nodes.length; i++) {
+      const node = nodes[i];
+      if (node) parent.removeChild(node);
+    }
   }
 
   let anchor = parent.firstChild;

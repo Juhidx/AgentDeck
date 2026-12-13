@@ -23,35 +23,60 @@ export interface ReconciliationResult {
 interface SealedPlan {
   input: ReconciliationInput;
   preview: ReconciliationPreview;
+  createdAt: number;
 }
+
+const defaultSealTtlMs = 10 * 60 * 1000;
+const maxRetainedSeals = 3;
 
 export class AnalyticsReconciliationMatrix {
   private readonly seals = new Map<string, SealedPlan>();
 
+  constructor(
+    private readonly clock: () => number = Date.now,
+    private readonly sealTtlMs = defaultSealTtlMs,
+  ) {}
+
+  clearSeals(): void {
+    this.seals.clear();
+  }
+
   preview(input: ReconciliationInput): ReconciliationPreview {
+    this.evictExpired();
     const computed = this.reconcile(input, 'keep-higher');
-    const sealPayload = JSON.stringify({
+    const hash = createHash('sha256');
+    hash.update(JSON.stringify({
       scope: input.bundle.scope,
       originId: input.bundle.originId,
+      projectKey: input.bundle.project?.projectKey ?? null,
       added: computed.preview.addedCells,
       updated: computed.preview.updatedCells,
       skipped: computed.preview.skippedDuplicates,
       foreign: computed.preview.skippedForeignAccountCells,
       ambiguous: computed.preview.ambiguousOverlaps,
-      entries: input.bundle.entries.length,
-      fallbacks: input.bundle.bucketFallbacks?.length ?? 0,
-    });
-    const importSealId = createHash('sha256').update(sealPayload).digest('hex').slice(0, 32);
-    const preview: ReconciliationPreview = { ...computed.preview, importSealId };
-    if (this.seals.size >= 8) {
-      const oldest = this.seals.keys().next().value;
-      if (oldest) this.seals.delete(oldest);
+    }));
+    for (const entry of input.bundle.entries) {
+      hash.update(`\nE:${entry.ownerAccountKey}:${entry.entryDigest}:${entry.totalTokens}:${entry.costUsd}`);
     }
-    this.seals.set(importSealId, { input, preview });
+    for (const fb of input.bundle.bucketFallbacks ?? []) {
+      hash.update(`\nF:${fb.ownerAccountKey}:${fb.originId}:${fb.utcBucket}:${fb.model}:${fb.totalTokens}:${fb.costUsd}`);
+    }
+    for (const existing of input.existingEntries) {
+      hash.update(`\nX:${existing.ownerAccountKey}:${existing.entryDigest}:${existing.totalTokens}`);
+    }
+    const importSealId = hash.digest('hex').slice(0, 32);
+    const preview: ReconciliationPreview = { ...computed.preview, importSealId };
+    while (this.seals.size >= maxRetainedSeals) {
+      const oldest = this.seals.keys().next().value;
+      if (!oldest) break;
+      this.seals.delete(oldest);
+    }
+    this.seals.set(importSealId, { input, preview, createdAt: this.clock() });
     return preview;
   }
 
   applySealed(importSealId: string, overlapPolicy: OverlapPolicy = 'keep-higher'): ReconciliationResult {
+    this.evictExpired();
     const sealed = this.seals.get(importSealId);
     if (!sealed) {
       throw new Error('Import preview seal is unknown or expired. Preview the bundle before importing.');
@@ -59,6 +84,13 @@ export class AnalyticsReconciliationMatrix {
     const result = this.reconcile(sealed.input, overlapPolicy);
     this.seals.delete(importSealId);
     return { ...result, preview: { ...result.preview, importSealId } };
+  }
+
+  private evictExpired(): void {
+    const now = this.clock();
+    for (const [id, plan] of this.seals) {
+      if (now - plan.createdAt > this.sealTtlMs) this.seals.delete(id);
+    }
   }
 
   reconcile(input: ReconciliationInput, overlapPolicy: OverlapPolicy = 'keep-higher'): ReconciliationResult {

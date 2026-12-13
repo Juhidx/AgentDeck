@@ -14,6 +14,8 @@ for (const { entry, output } of targets) {
     entryPoints: [entry],
     outfile: output,
     bundle: true,
+    minify: true,
+    keepNames: true,
     metafile: true,
     platform: 'browser',
     format: 'esm',

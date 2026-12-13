@@ -6,6 +6,7 @@ import { SvgArtifactExporter } from '../runtime/analytics/exporter';
 import { UsageInsightEngine } from '../runtime/analytics/insights';
 import { MilestoneEvaluator } from '../runtime/analytics/milestones';
 import { AnalyticsArchiveStore } from '../runtime/analytics/portable-archive';
+import { PortableUsageExtractor } from '../runtime/analytics/portable-extractor';
 import { CrossProviderProjectAggregator } from '../runtime/analytics/project-aggregator';
 import { AccountOwnershipResolver } from '../runtime/analytics/project-identity';
 import { AnalyticsQuotaEvidence } from '../runtime/analytics/quota-evidence';
@@ -74,6 +75,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private readonly githubPublisher: GitHubHeatmapPublisher;
   private readonly archiveStore: AnalyticsArchiveStore;
   private readonly ownership: AccountOwnershipResolver;
+  private readonly portableExtractor = new PortableUsageExtractor();
   private readonly crossProjects = new CrossProviderProjectAggregator();
   private readonly secrets: ByokSecretProvider;
 
@@ -285,6 +287,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
           }
         } else {
           this.cancelSessionActions();
+          this.archiveStore.clearPendingSeals();
           delete session.accountRead;
           delete session.quotaRead;
           delete session.weeklyRead;
@@ -304,6 +307,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     this.session = undefined;
     this.onVisibilityChange(false);
     this.cancelSessionActions();
+    this.archiveStore.clearPendingSeals();
     this.stopRefresh(session);
     session.reader.dispose();
     for (const disposable of session.disposables) disposable.dispose();
@@ -679,41 +683,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   }
 
   private collectPortableEntries(session: PanelSession, originId: string, myAccountKeys: ReadonlySet<string>): PortableUsageEntry[] {
-    const entries: PortableUsageEntry[] = [];
-    for (const snapshot of this.collectLoadedSnapshots(session)) {
-      const ownerAccountKey = [...myAccountKeys].find(key => key.startsWith(`${snapshot.provider}:`)) ?? 'unattributed';
-      for (const [utcBucket, bucket] of Object.entries(snapshot.buckets ?? {})) {
-        const model = Object.keys(bucket.byModel)[0] ?? 'unknown';
-        const projectHandles = Object.entries(bucket.byProjectHandle ?? {}).filter(([, value]) => value.tokens > 0);
-        if (projectHandles.length > 0) {
-          for (const [handle, slice] of projectHandles) {
-            const label = slice.label || handle;
-            entries.push({
-              entryDigest: AccountOwnershipResolver.entryDigest(snapshot.provider, `${utcBucket}:${model}:${handle}`),
-              ownerAccountKey, originId, provider: snapshot.provider, utcBucket, model,
-              projectKey: handle, projectLabel: label,
-              turns: slice.turns, sessions: 1,
-              inputTokens: slice.tokens, outputTokens: 0, cacheReadTokens: 0,
-              pricedTokens: slice.pricedTokens ?? slice.tokens, totalTokens: slice.tokens, costUsd: slice.costUsd,
-            });
-          }
-          continue;
-        }
-        if (bucket.totalTokens <= 0) continue;
-        entries.push({
-          entryDigest: AccountOwnershipResolver.entryDigest(snapshot.provider, `${utcBucket}:${model}`),
-          ownerAccountKey, originId, provider: snapshot.provider, utcBucket, model,
-          projectKey: 'unattributed', projectLabel: 'Unattributed',
-          turns: bucket.turns, sessions: 1,
-          inputTokens: bucket.inputTokens, outputTokens: bucket.outputTokens, cacheReadTokens: bucket.cacheReadTokens,
-          ...(bucket.cacheWrite5mTokens ? { cacheWrite5mTokens: bucket.cacheWrite5mTokens } : {}),
-          ...(bucket.cacheWrite1hTokens ? { cacheWrite1hTokens: bucket.cacheWrite1hTokens } : {}),
-          ...(bucket.reasoningTokens ? { reasoningTokens: bucket.reasoningTokens } : {}),
-          pricedTokens: bucket.pricedTokens, totalTokens: bucket.totalTokens, costUsd: bucket.costUsd,
-        });
-      }
-    }
-    return entries;
+    return this.portableExtractor.extract(this.collectLoadedSnapshots(session), originId, myAccountKeys);
   }
 
   private loadCrossProjects(session: PanelSession): void {
