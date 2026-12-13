@@ -3,7 +3,13 @@ import type { PortableUsageEntry } from '../../shared/analytics-portable';
 import { AccountOwnershipResolver } from './project-identity';
 
 function sanitizeProjectSegment(label: string): string {
-  return label.trim().replace(/[/\\\0:\s]+/g, '_').slice(0, 80) || 'project';
+  const cleaned = label.trim().replace(/[/\\\0:\s]+/g, '_').slice(0, 80);
+  return !cleaned || cleaned === '.' || cleaned === '..' ? 'project' : cleaned;
+}
+
+function sanitizeProjectLabel(label: string): string {
+  const cleaned = label.trim().replace(/[/\\\0]+/g, '_').slice(0, 80).trim();
+  return !cleaned || cleaned === '.' || cleaned === '..' ? 'project' : cleaned;
 }
 
 function portableProjectIdentity(label: string): { projectKey: string; projectLabel: string } {
@@ -13,7 +19,7 @@ function portableProjectIdentity(label: string): { projectKey: string; projectLa
   }
   return {
     projectKey: `folder:${sanitizeProjectSegment(trimmed)}`,
-    projectLabel: trimmed,
+    projectLabel: sanitizeProjectLabel(trimmed),
   };
 }
 
@@ -77,6 +83,7 @@ export class PortableUsageExtractor {
           ? modelEntries
           : [['unknown', { tokens: bucket.totalTokens, costUsd: bucket.costUsd, turns: bucket.turns }] as const];
         const totalModelTokens = models.reduce((sum, [, m]) => sum + m.tokens, 0);
+        const totalModelTurns = models.reduce((sum, [, m]) => sum + m.turns, 0);
         const projects = normalizedProjectSlices(bucket);
         const projectList: readonly ProjectSlice[] = projects.length > 0
           ? projects
@@ -89,43 +96,56 @@ export class PortableUsageExtractor {
             turns: bucket.turns,
           }];
         const totalProjectTokens = projectList.reduce((sum, p) => sum + p.tokens, 0);
+        const totalProjectTurns = projectList.reduce((sum, p) => sum + p.turns, 0);
+        const singleSlice = projectList.length === 1 && models.length === 1;
 
         for (const project of projectList) {
-          const projectRatio = totalProjectTokens > 0 ? project.tokens / totalProjectTokens : 1 / projectList.length;
+          const projectTokenRatio = totalProjectTokens > 0
+            ? project.tokens / totalProjectTokens
+            : (totalProjectTurns > 0 ? project.turns / totalProjectTurns : 1 / projectList.length);
+          const projectTurnRatio = totalProjectTurns > 0 ? project.turns / totalProjectTurns : projectTokenRatio;
           for (const [model, modelUsage] of models) {
-            const modelRatio = totalModelTokens > 0 ? modelUsage.tokens / totalModelTokens : 1 / models.length;
-            const share = projectRatio * modelRatio;
-            const totalTokens = projects.length === 1 && models.length === 1
+            const modelTokenRatio = totalModelTokens > 0
+              ? modelUsage.tokens / totalModelTokens
+              : (totalModelTurns > 0 ? modelUsage.turns / totalModelTurns : 1 / models.length);
+            const modelTurnRatio = totalModelTurns > 0 ? modelUsage.turns / totalModelTurns : modelTokenRatio;
+            const share = projectTokenRatio * modelTokenRatio;
+            const sessionShare = share > 0 ? share : projectTurnRatio * modelTurnRatio;
+            const totalTokens = singleSlice
               ? bucket.totalTokens
-              : Math.round(project.tokens * modelRatio);
-            const turns = projects.length === 1 && models.length === 1
+              : Math.round(project.tokens * modelTokenRatio);
+            const turns = singleSlice
               ? bucket.turns
-              : Math.max(0, Math.round(project.turns * modelRatio));
+              : projectList.length === 1
+                ? modelUsage.turns
+                : models.length === 1
+                  ? project.turns
+                  : Math.max(0, Math.round(project.turns * modelTurnRatio));
             if (totalTokens <= 0 && turns <= 0) continue;
 
             const pt = 'pricingTokens' in modelUsage ? modelUsage.pricingTokens : undefined;
             const inputTokens = pt
-              ? Math.round(pt.freshInput * projectRatio)
+              ? Math.round(pt.freshInput * projectTokenRatio)
               : scaledInt(bucket.inputTokens, share);
             const outputTokens = pt
-              ? Math.round(pt.output * projectRatio)
+              ? Math.round(pt.output * projectTokenRatio)
               : scaledInt(bucket.outputTokens, share);
             const cacheReadTokens = pt
-              ? Math.round(pt.cacheRead * projectRatio)
+              ? Math.round(pt.cacheRead * projectTokenRatio)
               : scaledInt(bucket.cacheReadTokens, share);
             const cacheWrite5mTokens = pt?.cacheWrite5m !== undefined
-              ? Math.round(pt.cacheWrite5m * projectRatio)
+              ? Math.round(pt.cacheWrite5m * projectTokenRatio)
               : scaledInt(bucket.cacheWrite5mTokens, share);
             const cacheWrite1hTokens = pt?.cacheWrite1h !== undefined
-              ? Math.round(pt.cacheWrite1h * projectRatio)
+              ? Math.round(pt.cacheWrite1h * projectTokenRatio)
               : scaledInt(bucket.cacheWrite1hTokens, share);
             const reasoningTokens = scaledInt(bucket.reasoningTokens, share);
-            const pricedTokens = projects.length === 1 && models.length === 1
+            const pricedTokens = singleSlice
               ? bucket.pricedTokens
-              : Math.min(totalTokens, Math.round(project.pricedTokens * modelRatio));
-            const costUsd = projects.length === 1 && models.length === 1
+              : Math.min(totalTokens, Math.round(project.pricedTokens * modelTokenRatio));
+            const costUsd = singleSlice
               ? bucket.costUsd
-              : Number((modelUsage.costUsd * projectRatio).toFixed(8));
+              : Number((modelUsage.costUsd * projectTokenRatio).toFixed(8));
 
             entries.push({
               entryDigest: AccountOwnershipResolver.entryDigest(snapshot.provider, `${utcBucket}:${project.projectKey}:${model}`),
@@ -137,7 +157,7 @@ export class PortableUsageExtractor {
               projectKey: project.projectKey,
               projectLabel: project.projectLabel,
               turns,
-              sessions: Math.max(1, Math.round((bucket.sessions || 1) * share)),
+              sessions: Math.max(1, Math.round((bucket.sessions || 1) * sessionShare)),
               inputTokens,
               outputTokens,
               cacheReadTokens,

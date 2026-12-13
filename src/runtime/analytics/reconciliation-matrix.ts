@@ -9,6 +9,11 @@ import type { Provider } from '../../shared/providers';
 export interface ReconciliationInput {
   bundle: AnalyticsPortableBundleV1;
   existingEntries: readonly PortableUsageEntry[];
+  /**
+   * Optional read-only local live entries used strictly as a deduplication baseline
+   * during preview/reconciliation and never copied untouched into persisted imported entries.
+   */
+  liveEntries?: readonly PortableUsageEntry[];
   existingFallbacks?: readonly PortableBucketFallback[];
   myAccountKeys: ReadonlySet<string>;
   allowUnattributed?: boolean;
@@ -44,11 +49,14 @@ export class AnalyticsReconciliationMatrix {
   preview(input: ReconciliationInput): ReconciliationPreview {
     this.evictExpired();
     const computed = this.reconcile(input, 'keep-higher');
+    const allowUnattributed = input.allowUnattributed ?? (input.bundle.scope === 'overall');
     const hash = createHash('sha256');
     hash.update(JSON.stringify({
       scope: input.bundle.scope,
       originId: input.bundle.originId,
       projectKey: input.bundle.project?.projectKey ?? null,
+      allowUnattributed,
+      myAccountKeys: [...input.myAccountKeys].sort(),
       added: computed.preview.addedCells,
       updated: computed.preview.updatedCells,
       skipped: computed.preview.skippedDuplicates,
@@ -56,16 +64,23 @@ export class AnalyticsReconciliationMatrix {
       ambiguous: computed.preview.ambiguousOverlaps,
     }));
     for (const entry of input.bundle.entries) {
-      hash.update(`\nE:${entry.ownerAccountKey}:${entry.entryDigest}:${entry.totalTokens}:${entry.costUsd}`);
+      hashPortableEntry(hash, 'E', entry);
     }
     for (const fb of input.bundle.bucketFallbacks ?? []) {
-      hash.update(`\nF:${fb.ownerAccountKey}:${fb.originId}:${fb.utcBucket}:${fb.model}:${fb.totalTokens}:${fb.costUsd}`);
+      hashPortableFallback(hash, 'F', fb);
     }
     for (const existing of input.existingEntries) {
-      hash.update(`\nX:${existing.ownerAccountKey}:${existing.entryDigest}:${existing.totalTokens}`);
+      hashPortableEntry(hash, 'X', existing);
+    }
+    for (const live of input.liveEntries ?? []) {
+      hashPortableEntry(hash, 'L', live);
+    }
+    for (const existingFb of input.existingFallbacks ?? []) {
+      hashPortableFallback(hash, 'XF', existingFb);
     }
     const importSealId = hash.digest('hex').slice(0, 32);
     const preview: ReconciliationPreview = { ...computed.preview, importSealId };
+    this.seals.delete(importSealId);
     while (this.seals.size >= maxRetainedSeals) {
       const oldest = this.seals.keys().next().value;
       if (!oldest) break;
@@ -94,12 +109,20 @@ export class AnalyticsReconciliationMatrix {
   }
 
   reconcile(input: ReconciliationInput, overlapPolicy: OverlapPolicy = 'keep-higher'): ReconciliationResult {
-    const { bundle, existingEntries, existingFallbacks = [], myAccountKeys } = input;
+    const { bundle, existingEntries, liveEntries = [], existingFallbacks = [], myAccountKeys } = input;
     const allowUnattributed = input.allowUnattributed ?? (bundle.scope === 'overall');
 
     const entryMap = new Map<string, PortableUsageEntry>();
     for (const existing of existingEntries) {
-      entryMap.set(tier1Key(existing), { ...existing });
+      const key = tier1Key(existing);
+      const prev = entryMap.get(key);
+      entryMap.set(key, prev ? mergeMonotonicMax(prev, existing).value : { ...existing });
+    }
+    const liveMap = new Map<string, PortableUsageEntry>();
+    for (const live of liveEntries) {
+      const key = tier1Key(live);
+      const prev = liveMap.get(key);
+      liveMap.set(key, prev ? mergeMonotonicMax(prev, live).value : { ...live });
     }
 
     let addedCells = 0;
@@ -130,12 +153,14 @@ export class AnalyticsReconciliationMatrix {
       }
       recordMeta(incoming.provider, incoming.utcBucket);
       const key = tier1Key(incoming);
-      const existing = entryMap.get(key);
-      if (!existing) {
+      const persisted = entryMap.get(key);
+      const live = liveMap.get(key);
+      const baseline = persisted && live ? mergeMonotonicMax(persisted, live).value : (persisted ?? live);
+      if (!baseline) {
         entryMap.set(key, { ...incoming });
         addedCells++;
       } else {
-        const merged = mergeMonotonicMax(existing, incoming);
+        const merged = mergeMonotonicMax(baseline, incoming);
         if (merged.changed) {
           entryMap.set(key, merged.value);
           updatedCells++;
@@ -208,6 +233,32 @@ export class AnalyticsReconciliationMatrix {
       },
     };
   }
+}
+
+export function dedupePortableEntries(entries: readonly PortableUsageEntry[]): PortableUsageEntry[] {
+  const byKey = new Map<string, PortableUsageEntry>();
+  for (const entry of entries) {
+    const key = tier1Key(entry);
+    const existing = byKey.get(key);
+    byKey.set(key, existing ? mergeMonotonicMax(existing, entry).value : { ...entry });
+  }
+  return [...byKey.values()].sort(comparePortableEntries);
+}
+
+function hashPortableFallback(hash: ReturnType<typeof createHash>, prefix: string, entry: PortableBucketFallback): void {
+  hash.update(`\n${prefix}:`);
+  hash.update(JSON.stringify([
+    entry.ownerAccountKey, entry.originId, entry.provider, entry.utcBucket, entry.model,
+    entry.projectKey, entry.projectLabel, entry.turns, entry.sessions,
+    entry.inputTokens, entry.outputTokens, entry.cacheReadTokens,
+    entry.cacheWrite5mTokens ?? 0, entry.cacheWrite1hTokens ?? 0, entry.reasoningTokens ?? 0,
+    entry.pricedTokens, entry.totalTokens, entry.costUsd,
+  ]));
+}
+
+function hashPortableEntry(hash: ReturnType<typeof createHash>, prefix: string, entry: PortableUsageEntry): void {
+  hash.update(`\n${prefix}:${entry.entryDigest}:`);
+  hashPortableFallback(hash, prefix, entry);
 }
 
 function tier1Key(entry: Pick<PortableUsageEntry, 'ownerAccountKey' | 'provider' | 'entryDigest'>): string {

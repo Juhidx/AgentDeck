@@ -1,17 +1,20 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
-const { tmpdir } = require('node:os');
+const { mkdir, readFile, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { JSDOM } = require('jsdom');
+const { parsePortableBundle } = require('../dist/shared/analytics-portable.js');
 const { AccountOwnershipResolver, GitProjectResolver, parseOriginRemoteUrl } = require('../dist/runtime/analytics/project-identity.js');
 const { PortableUsageExtractor } = require('../dist/runtime/analytics/portable-extractor.js');
 const { AnalyticsReconciliationMatrix } = require('../dist/runtime/analytics/reconciliation-matrix.js');
+const { AnalyticsArchiveStore } = require('../dist/runtime/analytics/portable-archive.js');
+const { CrossProviderProjectAggregator } = require('../dist/runtime/analytics/project-aggregator.js');
 const { AnalyticsIndexStore } = require('../dist/runtime/analytics/index-store.js');
 const { AnalyticsStateStore } = require('../dist/runtime/analytics/state.js');
 const { PricingCatalog } = require('../dist/runtime/analytics/pricing.js');
 const { PricingOverrides } = require('../dist/runtime/analytics/pricing-rates.js');
+const { tempDirectory } = require('./helpers/fixture.cjs');
 
 test('PortableUsageExtractor emits salt-independent keys and preserves multi-model token splits', () => {
   const extractor = new PortableUsageExtractor();
@@ -142,17 +145,24 @@ test('parseOriginRemoteUrl handles CRLF, comments, and ignores unrelated remotes
   ].join('\r\n');
   assert.equal(parseOriginRemoteUrl(cfg), 'git@github.com:Juhidx/AgentDeck.git');
 
-  const root = await mkdtemp(join(tmpdir(), 'agentdeck-wave1-git-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDirectory(t, 'agentdeck-wave1-git-');
   await mkdir(join(root, '.git'), { recursive: true });
   await writeFile(join(root, '.git', 'config'), cfg, 'utf8');
   const resolved = await new GitProjectResolver().resolve(root);
   assert.equal(resolved.projectKey, GitProjectResolver.projectKeyFromRemote('https://github.com/Juhidx/AgentDeck'));
+
+  // Trailing comment on section header, case-insensitive section name, case-sensitive "origin", and quoted URLs.
+  const quotedCfg = [
+    '[remote "Origin"]',
+    '\turl = https://github.com/wrong/case.git',
+    '[REMOTE "origin"] # default remote',
+    '\turl = "https://github.com/Juhidx/AgentDeck.git" ; inline comment',
+  ].join('\n');
+  assert.equal(parseOriginRemoteUrl(quotedCfg), 'https://github.com/Juhidx/AgentDeck.git');
 });
 
 test('AnalyticsIndexStore writes compact JSON and AnalyticsStateStore reads preferences lock-free with quarantine fallback', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'agentdeck-wave1-store-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDirectory(t, 'agentdeck-wave1-store-');
 
   const indexStore = new AnalyticsIndexStore(root);
   const homeHash = 'c'.repeat(64);
@@ -195,8 +205,7 @@ test('PricingCatalog memoizes resolutions and invalidates cache on updateOverrid
 });
 
 test('patch.ts reconciles large unkeyed sibling lists in order while reusing existing DOM nodes', async t => {
-  const esmDir = await mkdtemp(join(tmpdir(), 'agentdeck-wave1-patch-'));
-  t.after(() => rm(esmDir, { recursive: true, force: true }));
+  const esmDir = await tempDirectory(t, 'agentdeck-wave1-patch-');
   await writeFile(join(esmDir, 'package.json'), '{"type":"module"}', 'utf8');
   const patchSrc = await readFile(join(__dirname, '..', 'media', 'modules', 'webview', 'patch.js'), 'utf8');
   await writeFile(join(esmDir, 'patch.js'), patchSrc, 'utf8');
@@ -248,4 +257,179 @@ test('patch.ts reconciles large unkeyed sibling lists in order while reusing exi
     globalThis.HTMLSelectElement = origHTMLSelect;
     dom.window.close();
   }
+});
+
+test('archive import never persists untouched live entries and prevents double-counting across aggregation and export', async t => {
+  const root = await tempDirectory(t, 'agentdeck-wave1-archive-');
+  const archive = new AnalyticsArchiveStore(join(root, 'analytics'));
+  const owner = AccountOwnershipResolver.ownerAccountKey('codex', 'dev-1');
+  const myAccountKeys = new Set([owner]);
+
+  const entry = (session, totalTokens, costUsd = 1) => ({
+    entryDigest: AccountOwnershipResolver.entryDigest('codex', session),
+    ownerAccountKey: owner,
+    originId: '1111111111111111',
+    provider: 'codex',
+    utcBucket: '2026-04-01T10',
+    model: 'gpt-5.3-codex',
+    projectKey: 'folder:AgentDeck',
+    projectLabel: 'AgentDeck',
+    turns: 2,
+    sessions: 1,
+    inputTokens: totalTokens,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    pricedTokens: totalTokens,
+    totalTokens,
+    costUsd,
+  });
+
+  const liveOnly = entry('live-only-session', 5000, 2.0);
+  const liveLower = entry('upgraded-session', 1000, 0.5);
+  const archiveHigher = { ...liveLower, originId: '2222222222222222', totalTokens: 3000, inputTokens: 3000, pricedTokens: 3000, costUsd: 1.5 };
+  const historical = { ...entry('historical-session', 2000, 0.8), originId: '2222222222222222' };
+
+  const inBundle = {
+    schemaVersion: 1,
+    scope: 'overall',
+    exportedAt: '2026-04-01T12:00:00.000Z',
+    originId: '2222222222222222',
+    entries: [historical, archiveHigher],
+  };
+
+  const preview = await archive.previewImport(inBundle, myAccountKeys, [liveOnly, liveLower]);
+  assert.equal(preview.addedCells, 1);
+  assert.equal(preview.updatedCells, 1);
+  assert.equal(preview.skippedDuplicates, 0);
+
+  await archive.commitImport(preview.importSealId, 'keep-higher');
+  const imported = await archive.loadImported();
+  assert.equal(imported.entries.some(e => e.entryDigest === liveOnly.entryDigest), false, 'Untouched live entry must not be persisted');
+  assert.equal(imported.entries.length, 2, 'Only historical + upgraded archive entries should be persisted');
+
+  // Aggregating live + imported must yield exact monotonic max (5000 + 3000 + 2000 = 10000), never 2x double-counted!
+  const [project] = new CrossProviderProjectAggregator().aggregate({
+    myEntries: [liveOnly, liveLower, ...imported.entries],
+    myAccountKeys,
+  });
+  assert.equal(project.myUsage.combined.processedTokens, 10_000);
+  assert.equal(project.myUsage.byProvider.codex.costUsd, 4.3);
+
+  // Subsequent overall export must deduplicate overlapping live + imported entries as well.
+  const outPath = join(root, 'reexport.json');
+  const { bundle } = await archive.exportOverall([liveOnly, liveLower, ...imported.entries], outPath);
+  assert.equal(bundle.entries.length, 3);
+  assert.equal(bundle.entries.find(e => e.entryDigest === liveLower.entryDigest).totalTokens, 3000);
+});
+
+test('PortableUsageExtractor sanitizes unsafe labels, preserves zero-token turns, and keeps unattributed single-slice exact', () => {
+  const extractor = new PortableUsageExtractor();
+  const owner = AccountOwnershipResolver.ownerAccountKey('claude', 'u1');
+  const myAccountKeys = new Set([owner]);
+
+  const entries = extractor.extract([{
+    provider: 'claude',
+    capabilities: { tokens: true, costs: true, sessions: true, projects: true, content: false, branches: false, quotaHistory: false },
+    buckets: {
+      '2026-04-01T10': {
+        turns: 5,
+        sessions: 1,
+        inputTokens: 1000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        pricedTokens: 1000,
+        totalTokens: 1000,
+        costUsd: 0.5,
+        byModel: {
+          'claude-sonnet-4-6': { tokens: 1000, costUsd: 0.5, turns: 3 },
+          'zero-token-model': { tokens: 0, costUsd: 0, turns: 2 },
+        },
+        byProjectHandle: {
+          h1: { label: `org/sub\\${'x'.repeat(90)}`, tokens: 1000, pricedTokens: 1000, costUsd: 0.5, turns: 5 },
+          h2: { label: '..', tokens: 0, pricedTokens: 0, costUsd: 0, turns: 1 },
+        },
+      },
+      '2026-04-01T11': {
+        turns: 3,
+        sessions: 1,
+        inputTokens: 777,
+        outputTokens: 222,
+        cacheReadTokens: 0,
+        pricedTokens: 999,
+        totalTokens: 999,
+        costUsd: 0.1234567,
+        byModel: { 'claude-sonnet-4-6': { tokens: 999, costUsd: 0.1234567, turns: 3 } },
+        byProjectHandle: {},
+      },
+    },
+  }], '1111111111111111', myAccountKeys);
+
+  const bundle = {
+    schemaVersion: 1,
+    scope: 'overall',
+    exportedAt: '2026-04-01T12:00:00.000Z',
+    originId: '1111111111111111',
+    entries,
+  };
+  assert.ok(parsePortableBundle(bundle), 'All extracted projectLabels must pass portable bundle validation');
+  assert.ok(entries.some(e => e.model === 'zero-token-model' && e.turns > 0), 'Zero-token model with non-zero turns must be preserved');
+
+  const unattributed = entries.find(e => e.utcBucket === '2026-04-01T11');
+  assert.equal(unattributed.projectKey, 'unattributed');
+  assert.equal(unattributed.totalTokens, 999);
+  assert.equal(unattributed.turns, 3);
+  assert.equal(unattributed.costUsd, 0.1234567);
+});
+
+test('AnalyticsReconciliationMatrix refreshes LRU order on duplicate seal ID and hashes all inputs', () => {
+  let now = 1_000_000;
+  const matrix = new AnalyticsReconciliationMatrix(() => now, 60_000);
+  const owner = AccountOwnershipResolver.ownerAccountKey('codex', 'acct-1');
+  const myAccountKeys = new Set([owner]);
+
+  const makeEntry = (id, costUsd = 0.1) => ({
+    entryDigest: AccountOwnershipResolver.entryDigest('codex', id),
+    ownerAccountKey: owner,
+    originId: 'aaaaaaaaaaaaaaaa',
+    provider: 'codex',
+    utcBucket: '2026-04-01T10',
+    model: 'gpt-5.3-codex',
+    projectKey: 'folder:AgentDeck',
+    projectLabel: 'AgentDeck',
+    turns: 1,
+    sessions: 1,
+    inputTokens: 100,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    pricedTokens: 100,
+    totalTokens: 100,
+    costUsd,
+  });
+  const makeBundle = id => ({
+    schemaVersion: 1,
+    scope: 'overall',
+    exportedAt: '2026-04-01T10:00:00.000Z',
+    originId: 'aaaaaaaaaaaaaaaa',
+    entries: [makeEntry(id)],
+  });
+
+  const pA = matrix.preview({ bundle: makeBundle('A'), existingEntries: [], myAccountKeys });
+  const pB = matrix.preview({ bundle: makeBundle('B'), existingEntries: [], myAccountKeys });
+  const pC = matrix.preview({ bundle: makeBundle('C'), existingEntries: [], myAccountKeys });
+  // Re-previewing A at capacity (3) must NOT evict B and must promote A to most-recent.
+  const pA2 = matrix.preview({ bundle: makeBundle('A'), existingEntries: [], myAccountKeys });
+  assert.equal(pA2.importSealId, pA.importSealId);
+  // Adding D now should evict B (oldest), keeping C, A, and D!
+  matrix.preview({ bundle: makeBundle('D'), existingEntries: [], myAccountKeys });
+  assert.throws(() => matrix.applySealed(pB.importSealId), /unknown or expired/i);
+  assert.ok(matrix.applySealed(pA.importSealId));
+  assert.ok(matrix.applySealed(pC.importSealId));
+
+  // Changing existingEntries.costUsd or allowUnattributed must produce a distinct seal ID.
+  const pCost1 = matrix.preview({ bundle: makeBundle('E'), existingEntries: [makeEntry('X', 0.1)], myAccountKeys });
+  const pCost2 = matrix.preview({ bundle: makeBundle('E'), existingEntries: [makeEntry('X', 0.9)], myAccountKeys });
+  assert.notEqual(pCost1.importSealId, pCost2.importSealId);
+  const pAllow1 = matrix.preview({ bundle: makeBundle('E'), existingEntries: [], myAccountKeys, allowUnattributed: true });
+  const pAllow2 = matrix.preview({ bundle: makeBundle('E'), existingEntries: [], myAccountKeys, allowUnattributed: false });
+  assert.notEqual(pAllow1.importSealId, pAllow2.importSealId);
 });

@@ -4,6 +4,7 @@ import type {
   AnalyticsPortableBundleV1, CrossProviderProjectSnapshot, PortableBucketFallback, PortableUsageEntry,
 } from '../../shared/analytics-portable';
 import type { Provider } from '../../shared/providers';
+import { dedupePortableEntries } from './reconciliation-matrix';
 
 export interface ProjectAggregationInput {
   myEntries: readonly PortableUsageEntry[];
@@ -35,7 +36,10 @@ export class CrossProviderProjectAggregator {
     };
 
     // Only include entries owned by myAccountKeys (or unattributed from personal backups, never from shared ledgers).
-    for (const entry of [...myEntries, ...myFallbacks]) {
+    // Deduplicate tier-1 entries by (ownerAccountKey, provider, entryDigest) with monotonic max so overlapping
+    // live and imported copies never double-count.
+    const deduplicatedMyEntries = dedupePortableEntries(myEntries);
+    for (const entry of [...deduplicatedMyEntries, ...myFallbacks]) {
       if (entry.ownerAccountKey !== 'unattributed' && !myAccountKeys.has(entry.ownerAccountKey)) continue;
       ensureProject(entry.projectKey, entry.projectLabel).myRecords.push(entry);
     }

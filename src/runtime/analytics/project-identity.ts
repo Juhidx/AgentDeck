@@ -170,14 +170,18 @@ export function parseOriginRemoteUrl(configText: string): string | undefined {
     const line = rawLine.trim();
     if (!line || line.startsWith('#') || line.startsWith(';')) continue;
     if (line.startsWith('[')) {
-      inOrigin = /^\[remote\s+"origin"\]$/i.test(line);
+      // Git config section names are case-insensitive while subsection names ("origin") are case-sensitive.
+      inOrigin = /^\[[rR][eE][mM][oO][tT][eE]\s+"origin"\](?:\s*[#;].*)?$/.test(line);
       continue;
     }
     if (!inOrigin) continue;
     const match = /^url\s*=\s*(.+)$/i.exec(line);
     if (match?.[1]) {
-      // Strip trailing unquoted INI comments if present after whitespace.
-      const value = match[1].replace(/\s+[#;].*$/, '').trim();
+      const rawValue = match[1].trim();
+      const quoted = /^"((?:\\.|[^"\\])*)"(?:\s*(?:[#;].*)?)?$/.exec(rawValue);
+      const value = quoted?.[1] !== undefined
+        ? quoted[1].replace(/\\(["\\])/g, '$1').trim()
+        : rawValue.replace(/\s+[#;].*$/, '').trim();
       if (value) return value;
     }
   }

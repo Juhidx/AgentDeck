@@ -10,7 +10,7 @@ import { compactJson, errorCode, json, localDirectory, readBoundedFile, RuntimeE
 import { withFileLock } from '../locks';
 import { analyticsDirectory, analyticsDirectoryExists } from './index-store';
 import { GitProjectResolver, type PortableProjectIdentity } from './project-identity';
-import { AnalyticsReconciliationMatrix } from './reconciliation-matrix';
+import { AnalyticsReconciliationMatrix, dedupePortableEntries } from './reconciliation-matrix';
 
 export const maxPortableBundleBytes = 16 * 1024 * 1024; // 16 MiB
 const maxLedgersBytes = 64 * 1024;
@@ -126,7 +126,7 @@ export class AnalyticsArchiveStore {
       scope: 'overall',
       exportedAt: new Date(this.clock()).toISOString(),
       originId: origin,
-      entries: [...entries].sort(comparePortableEntries),
+      entries: dedupePortableEntries(entries),
       ...(bucketFallbacks?.length ? { bucketFallbacks: [...bucketFallbacks].sort(comparePortableFallbacks) } : {}),
     };
     const bytesWritten = await writeVerifiedJson(resolve(outPath), bundle, options);
@@ -141,7 +141,7 @@ export class AnalyticsArchiveStore {
     options: { createOnly?: boolean } = {},
   ): Promise<{ bytesWritten: number; bundle: AnalyticsPortableBundleV1 }> {
     const origin = await this.originId();
-    const filtered = entries.filter(e => e.projectKey === project.projectKey).sort(comparePortableEntries);
+    const filtered = dedupePortableEntries(entries.filter(e => e.projectKey === project.projectKey));
     const filteredFallbacks = bucketFallbacks?.filter(e => e.projectKey === project.projectKey).sort(comparePortableFallbacks);
     const bundle: AnalyticsPortableBundleV1 = {
       schemaVersion: 1,
@@ -162,10 +162,10 @@ export class AnalyticsArchiveStore {
     liveEntries: readonly PortableUsageEntry[] = [],
   ): Promise<ReconciliationPreview> {
     const imported = await this.loadImported();
-    const existingEntries = [...liveEntries, ...imported.entries];
     return this.matrix.preview({
       bundle,
-      existingEntries,
+      existingEntries: imported.entries,
+      liveEntries,
       existingFallbacks: imported.bucketFallbacks,
       myAccountKeys,
     });
