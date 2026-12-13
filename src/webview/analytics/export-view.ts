@@ -1,4 +1,5 @@
 import type { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
+import type { OverlapPolicy, ReconciliationPreview } from '../../shared/analytics-portable.js';
 import type {
   AnalyticsPreferences, ExportOptions, ExportPalette, ExportScale, ExportTheme, ProviderAnalyticsSnapshot,
 } from '../../shared/analytics.js';
@@ -10,7 +11,10 @@ import { analyticsCard, analyticsPicker, textNode, type UsageFormat } from './us
 export type ExportAction =
   | { type: 'analytics:previewExport'; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json'; options: ExportOptions }
   | { type: 'analytics:saveExport'; previewId: string }
-  | { type: 'analytics:publishGitHub'; previewId: string; owner: string; repo: string; branch: string; path: string };
+  | { type: 'analytics:publishGitHub'; previewId: string; owner: string; repo: string; branch: string; path: string }
+  | { type: 'analytics:exportBackup'; scope: 'overall' | 'project'; projectKey?: string }
+  | { type: 'analytics:previewImportBackup' }
+  | { type: 'analytics:commitImportBackup'; importSealId: string; overlapPolicy?: OverlapPolicy };
 
 export interface ExportPreviewState {
   previewId: string;
@@ -74,6 +78,8 @@ export class ExportView extends AnalyticsView {
   private palette: ExportPalette = 'ocean';
   private theme: ExportTheme = 'dark';
   private preview: ExportPreviewState | undefined;
+  private importPreview: ReconciliationPreview | undefined;
+  private overlapPolicy: OverlapPolicy = 'keep-higher';
   private repo = '';
   private branch = 'main';
   private path = 'agentdeck/heatmap.svg';
@@ -87,12 +93,17 @@ export class ExportView extends AnalyticsView {
 
   override reset(): void {
     this.preview = undefined;
+    this.importPreview = undefined;
     this.publishError = '';
   }
 
   setPreview(preview: ExportPreviewState): void {
     this.preview = preview;
     this.publishError = '';
+  }
+
+  setImportPreview(preview: ReconciliationPreview): void {
+    this.importPreview = preview;
   }
 
   render(_timeline: AnalyticsTimeline, _format: UsageFormat, update: () => void,
@@ -103,7 +114,47 @@ export class ExportView extends AnalyticsView {
       this.controlsCard(snapshot.provider, preferences, update),
       this.previewCard(),
     );
-    return [workspace];
+    return [workspace, this.portableBackupCard(update)];
+  }
+
+  private portableBackupCard(update: () => void): HTMLElement {
+    const card = keyed(analyticsCard('Portable Backups & Matrix Import'), 'export-portable-backup');
+    card.append(textNode('p', 'Export zero-PII portable JSON backups (no paths, emails, or prompts) for cross-machine transfer or cloud backup. Matrix Compare merges only your signed-in accounts with 0% duplication.'));
+    const actions = document.createElement('div');
+    actions.className = 'analytics-actions export-actions';
+    const exportBtn = textNode('button', 'Export Overall Backup…');
+    exportBtn.type = 'button';
+    exportBtn.dataset.focusId = 'export-portable-overall';
+    exportBtn.onclick = () => this.send({ type: 'analytics:exportBackup', scope: 'overall' });
+    const importBtn = textNode('button', 'Import Backup (Matrix Preview)…');
+    importBtn.type = 'button';
+    importBtn.dataset.focusId = 'export-portable-import';
+    importBtn.onclick = () => this.send({ type: 'analytics:previewImportBackup' });
+    actions.append(exportBtn, importBtn);
+    card.append(actions);
+
+    if (this.importPreview) {
+      const p = this.importPreview;
+      card.append(textNode('p', `Matrix Preview (#${p.importSealId.slice(0, 8)}): +${p.addedCells} added · ${p.updatedCells} updated · ${p.skippedDuplicates} duplicates skipped · ${p.skippedForeignAccountCells} foreign skipped · ${p.ambiguousOverlaps} ambiguous`));
+      if (p.ambiguousOverlaps > 0) {
+        card.append(analyticsPicker('Overlap policy', 'export-overlap-policy',
+          [['keep-higher', 'Keep higher (default)'], ['combine', 'Combine distinct origins']] as const,
+          this.overlapPolicy, value => {
+            this.overlapPolicy = value === 'combine' ? 'combine' : 'keep-higher';
+            update();
+          }));
+      }
+      const commit = textNode('button', 'Confirm Matrix Import');
+      commit.type = 'button';
+      commit.dataset.focusId = 'export-portable-commit';
+      commit.onclick = () => {
+        this.send({ type: 'analytics:commitImportBackup', importSealId: p.importSealId, overlapPolicy: this.overlapPolicy });
+        this.importPreview = undefined;
+        update();
+      };
+      card.append(commit);
+    }
+    return card;
   }
 
   private controlsCard(provider: Provider, preferences: AnalyticsPreferences, update: () => void): HTMLElement {

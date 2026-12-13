@@ -358,7 +358,7 @@ export type AnalyticsTimelineProjection = { timeZone: string; asOfDay: string } 
 );
 
 export interface LocalDataInventoryEntry {
-  category: 'index' | 'preferences' | 'pricing' | 'salt' | 'quarantine' | 'advice' | 'milestones';
+  category: 'index' | 'preferences' | 'pricing' | 'salt' | 'quarantine' | 'advice' | 'milestones' | 'imported';
   location: 'agentdeck-analytics';
   schemaVersion?: number;
   fileModifiedRange?: { oldest: string; newest: string };

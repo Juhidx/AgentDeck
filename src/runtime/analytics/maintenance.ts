@@ -15,7 +15,7 @@ interface ManagedFile {
 
 export type AnalyticsClearScope =
   | { category: 'index' | 'quarantine'; provider?: IndexedAnalyticsProvider }
-  | { category: 'preferences' | 'pricing' | 'advice' | 'milestones' };
+  | { category: 'preferences' | 'pricing' | 'advice' | 'milestones' | 'imported' };
 
 export const indexedAnalyticsProviders: readonly IndexedAnalyticsProvider[] = ['codex', 'claude', 'antigravity'];
 
@@ -49,6 +49,7 @@ function managedFile(name: string): ManagedFile | undefined {
   if (name === 'pricing-cache.json') return { name, category: 'pricing' };
   if (name === 'advice-feedback.json') return { name, category: 'advice' };
   if (name === 'milestones.json') return { name, category: 'milestones' };
+  if (name === 'origin.id') return { name, category: 'salt' };
   if (/^(?:preferences|pricing-cache|advice-feedback|milestones)\.json\.corrupt-\d{1,15}$/.test(name)) {
     return { name, category: 'quarantine' };
   }
@@ -117,10 +118,22 @@ export class AnalyticsMaintenance {
 
   private async managedFiles(): Promise<ManagedFile[]> {
     if (!await analyticsDirectoryExists(this.directory)) return [];
-    return (await localDirectory(this.directory)).flatMap(entry => {
+    const top = (await localDirectory(this.directory)).flatMap(entry => {
       const file = entry.isFile() && managedFile(entry.name);
       return file ? [file] : [];
     });
+    const importedDir = join(this.directory, 'imported');
+    if (await analyticsDirectoryExists(importedDir)) {
+      for (const entry of await localDirectory(importedDir)) {
+        if (!entry.isFile()) continue;
+        if (entry.name === 'imported-bundles.json') {
+          top.push({ name: join('imported', entry.name), category: 'imported' });
+        } else if (/^imported-bundles\.json\.corrupt-\d{1,15}$/.test(entry.name)) {
+          top.push({ name: join('imported', entry.name), category: 'quarantine' });
+        }
+      }
+    }
+    return top;
   }
 
   private async clearFile(file: ManagedFile): Promise<boolean> {

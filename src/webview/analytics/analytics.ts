@@ -4,6 +4,7 @@ import { defaultAnalyticsPreferences } from '../../shared/analytics-preferences.
 import { implementedAnalyticsTabs, isImplementedAnalyticsTab, type ImplementedAnalyticsTab } from '../../shared/analytics-rpc.js';
 import { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
 import type { IndexingProgress, ProviderAnalyticsSnapshot } from '../../shared/analytics.js';
+import type { CrossProviderProjectSnapshot } from '../../shared/analytics-portable.js';
 import type { AnalyticsExtensionToWebview, AnalyticsWebviewToExtension } from '../../shared/rpc.js';
 import { element } from '../dom.js';
 import { keyed, patch } from '../patch.js';
@@ -39,6 +40,7 @@ class AnalyticsExplorer {
       this.vscode.postMessage({ type: 'analytics:selectProvider', provider: firstProvider });
       this.vscode.postMessage({ type: 'analytics:selectTab', tab: 'export' });
     },
+    projectKey => this.vscode.postMessage({ type: 'analytics:exportBackup', scope: 'project', projectKey }),
   );
   private readonly quotaEvidence = new QuotaEvidenceView();
   private readonly refresh = element('refresh', HTMLButtonElement);
@@ -46,6 +48,7 @@ class AnalyticsExplorer {
   private readonly status = element('status', HTMLElement);
   private readonly view = element('analytics-view', HTMLElement);
   private readonly snapshots = new Map<Provider, ProviderAnalyticsSnapshot>();
+  private crossProjects: readonly CrossProviderProjectSnapshot[] = [];
   private readonly number = new Intl.NumberFormat();
   private activeProvider: ExplorerProvider = 'codex';
   private activeTab: ImplementedAnalyticsTab = 'today';
@@ -161,6 +164,14 @@ class AnalyticsExplorer {
         this.views.setExportPreview(message);
         if (this.activeTab === 'export') this.queueView();
         return;
+      case 'analytics:importPreview':
+        this.views.setImportPreview(message.preview);
+        if (this.activeTab === 'export') this.queueView();
+        return;
+      case 'analytics:crossProjects':
+        this.crossProjects = message.projects;
+        if (this.activeProvider === 'compare') this.queueView();
+        return;
     }
   }
 
@@ -266,7 +277,7 @@ class AnalyticsExplorer {
       this.view.removeAttribute('role');
       this.view.removeAttribute('aria-labelledby');
       this.view.removeAttribute('tabindex');
-      patch(this.view, this.compareView.render(this.snapshots, this.preferences, format),
+      patch(this.view, this.compareView.render(this.snapshots, this.preferences, format, this.crossProjects, () => this.renderView()),
         () => this.providerTabs.button('compare'));
       return;
     }

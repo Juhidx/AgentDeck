@@ -31,3 +31,11 @@ export type { ExportMaterializeInput, PreviewFormat, SealedExportPreview } from 
 export { MilestoneEvaluator } from './milestones';
 export { hasNativeZstd, maxZstdCompressedBytes, maxZstdDecodedBytes, maxZstdWindowBytes, readZstdHeader, streamZstdLines, validateZstdHeader } from './zstd';
 export type { ZstdHeaderValidation, ZstdStreamResult } from './zstd';
+export { AccountOwnershipResolver, GitProjectResolver } from './project-identity';
+export type { PortableProjectIdentity } from './project-identity';
+export { AnalyticsReconciliationMatrix } from './reconciliation-matrix';
+export type { ReconciliationInput, ReconciliationResult } from './reconciliation-matrix';
+export { AnalyticsArchiveStore, maxPortableBundleBytes } from './portable-archive';
+export type { ImportedStoreState, LedgerSyncResult } from './portable-archive';
+export { CrossProviderProjectAggregator } from './project-aggregator';
+export type { ProjectAggregationInput } from './project-aggregator';

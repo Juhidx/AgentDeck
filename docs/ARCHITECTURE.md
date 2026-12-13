@@ -616,7 +616,7 @@ export interface CrossProviderProjectSnapshot {
 | `agentdeck accounts diagnostics` | `[DONE]` | Report credential storage compatibility and Windows vault placement as redacted JSON. |
 | `agentdeck analytics <summary\|daily\|monthly\|sessions\|projects\|insights\|compare\|pricing\|config\|inventory\|rebuild\|clear> [...]` | `[DONE]` | Standalone usage analytics (including deterministic local insights with zero BYOK network calls) with aligned tables or `--json`. Runs with VS Code closed. |
 | `agentdeck analytics export --kind summary-table --format json` | `[DONE]` | Writes the JSON summary to stdout by default. Use `--out` for a new local file. |
-| `agentdeck analytics <export\|archive\|ledger> [...]` | `[NEW]` | Pending extended export formats (H5), and H7 portable archives with project matrix deduplication and opt-in repository ledger sync. |
+| `agentdeck analytics <export\|archive\|ledger> [...]` | `[DONE]` | Preview-first SVG/MD/CSV/JSON exports (H5) and H7 portable archives with matrix deduplication and opt-in repository ledger sync. |
 | Internal launcher routes: `hook <provider> <event>`, `relay-run`, `relay-agy-worker`, `relay-agy-read`, `relay-claude-worker`, `relay-copilot-notify`, `relay-kimi-worker`, `deliver-alert <id>`, `watch-quota-resets` | `[DONE]` | Used for hooks, Relay runners and provider workers, and detached alert/reset delivery. |
 
 After a committed Codex switch or restore, **Manual** mode can write restart
@@ -644,8 +644,8 @@ account change intact.
 | `agentDeck.analytics.exportHeatmap` | `AgentDeck: Export Usage Heatmap…` | `[DONE]` | Opens Explorer directly on the `Export` tab with Activity Heatmap preview selected. |
 | `agentDeck.analytics.refreshPricing` | `AgentDeck: Refresh Token Pricing Catalog` | `[DONE]` | Explicit manual single-flight LiteLLM pricing refresh (zero background network calls). |
 | `agentDeck.analytics.clearDerivedData` | `AgentDeck: Clear Derived Usage Analytics…` | `[DONE]` | Lists exact targets under `~/.agentdeck/analytics/` and clears after modal confirmation (never deletes source logs). |
-| `agentDeck.analytics.exportBackup` | `AgentDeck: Export Portable Analytics Backup…` | Milestone H7 | Exports an Overall or Per-Project `AnalyticsPortableBundleV1` JSON file (zero PII/paths) for cloud storage, Git backup, or cross-computer transfer. |
-| `agentDeck.analytics.importBackup` | `AgentDeck: Import Portable Analytics Backup…` | Milestone H7 | Previews Matrix Compare reconciliation (`added`, `updated`, `skippedDuplicates`, `ambiguousOverlaps`) and imports a portable analytics archive without duplicating existing data. |
+| `agentDeck.analytics.exportBackup` | `AgentDeck: Export Portable Analytics Backup…` | `[DONE]` | Exports an Overall or Per-Project `AnalyticsPortableBundleV1` JSON file (zero PII/paths) for cloud storage, Git backup, or cross-computer transfer. |
+| `agentDeck.analytics.importBackup` | `AgentDeck: Import Portable Analytics Backup…` | `[DONE]` | Previews Matrix Compare reconciliation (`added`, `updated`, `skippedDuplicates`, `ambiguousOverlaps`) and imports a portable analytics archive without duplicating existing data. |
 
 ### VS Code Settings (`agentDeck.*`)
 | Setting Key | Status | Type | Default | Scope | Purpose |

@@ -211,6 +211,16 @@
         "enablement": "config.agentDeck.analytics.enable"
       },
       {
+        "command": "agentDeck.analytics.exportBackup",
+        "title": "AgentDeck: Export Portable Analytics Backup…",
+        "enablement": "config.agentDeck.analytics.enable"
+      },
+      {
+        "command": "agentDeck.analytics.importBackup",
+        "title": "AgentDeck: Import Portable Analytics Backup…",
+        "enablement": "config.agentDeck.analytics.enable"
+      },
+      {
         "command": "agentDeck.analytics.rebuildIndex",
         "title": "AgentDeck: Rebuild Usage Analytics Index…",
         "enablement": "config.agentDeck.analytics.enable"
