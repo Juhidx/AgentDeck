@@ -1,0 +1,331 @@
+import type { AdviceFeedbackSummary, AdviceFeedbackVerdict } from '../../shared/analytics-insights.js';
+import type { AdviceRecommendation, AnalyticsPreferences, AnalyticsPreferencesPatch } from '../../shared/analytics.js';
+import type { Provider } from '../../shared/providers.js';
+import { keyed } from '../patch.js';
+import { analyticsCard, analyticsPicker, textNode } from './usage-components.js';
+
+export type ByokAdviceAction =
+  | { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch }
+  | { type: 'analytics:configureByokKey' }
+  | { type: 'analytics:prepareAdvice'; provider: Provider; mode: 'advice' | 'optimizer'; includePromptSamples: boolean }
+  | { type: 'analytics:sendAdvice'; sealId: string }
+  | { type: 'analytics:feedbackAdvice'; adviceId: string; verdict: AdviceFeedbackVerdict; snoozeDays?: number };
+
+export interface AdvicePreviewState {
+  provider: Provider;
+  sealId: string;
+  endpoint: string;
+  bodyJson: string;
+  sha256: string;
+  metricCount: number;
+  includesPromptSamples: boolean;
+}
+
+export interface AdviceResultState {
+  sealId: string;
+  status: 'ok' | 'error' | 'invalidated';
+  recommendations?: readonly AdviceRecommendation[];
+  error?: string;
+}
+
+const adviceProviders = [
+  ['anthropic', 'Anthropic Messages'],
+  ['openai-compatible', 'OpenAI-compatible'],
+] as const;
+
+const adviceModes = [
+  ['advice', 'AI Advice'],
+  ['optimizer', 'Usage Optimizer'],
+] as const;
+
+/**
+ * Self-contained BYOK AI Advice & Usage Optimizer panel managing consent toggles,
+ * sealed payload inspection, recommendations, and effectiveness feedback.
+ */
+export class ByokAdvicePanel {
+  private mode: 'advice' | 'optimizer' = 'advice';
+  private includePromptSamples = false;
+  private hasApiKey = false;
+  private feedback: AdviceFeedbackSummary = { entries: [], appliedCount: 0, helpfulCount: 0, snoozedIds: [] };
+  private preview: AdvicePreviewState | undefined;
+  private result: AdviceResultState | undefined;
+  private syncedModel: string | undefined;
+  private modelDraft = '';
+  private syncedBaseUrl: string | undefined;
+  private baseUrlDraft = '';
+
+  constructor(private readonly send: (action: ByokAdviceAction) => void) {}
+
+  get snoozedIds(): readonly string[] {
+    return this.feedback.snoozedIds;
+  }
+
+  reset(): void {
+    this.preview = undefined;
+    this.result = undefined;
+  }
+
+  setState(hasApiKey: boolean, feedback: AdviceFeedbackSummary): void {
+    this.hasApiKey = hasApiKey;
+    this.feedback = feedback;
+  }
+
+  setPreview(preview: AdvicePreviewState): void {
+    this.preview = preview;
+    this.result = undefined;
+  }
+
+  setResult(result: AdviceResultState): void {
+    this.result = result;
+    if (result.status !== 'ok' || this.preview?.sealId === result.sealId) {
+      this.preview = undefined;
+    }
+  }
+
+  render(provider: Provider, preferences: AnalyticsPreferences, update: () => void): HTMLElement {
+    const { advice } = preferences;
+    if (this.syncedModel !== advice.model) {
+      this.syncedModel = advice.model;
+      this.modelDraft = advice.model;
+    }
+    const baseUrl = advice.baseUrl ?? '';
+    if (this.syncedBaseUrl !== baseUrl) {
+      this.syncedBaseUrl = baseUrl;
+      this.baseUrlDraft = baseUrl;
+    }
+
+    const card = keyed(analyticsCard('Opt-in BYOK AI Advice & Usage Optimizer'), 'insights-byok');
+    const statusBanner = textNode('p', advice.enabled
+      ? 'Opt-in · Aggregates Only · Exact Preview Sealed'
+      : 'Off by Default — Zero network requests until enabled and previewed.');
+    statusBanner.className = 'advice-banner';
+    card.append(statusBanner);
+
+    const enabledToggle = this.toggle('Enable BYOK AI Advice', 'advice-enabled', advice.enabled, checked => {
+      this.preview = undefined;
+      this.send({ type: 'analytics:patchPreferences', patch: { advice: { enabled: checked } } });
+    });
+    const samplesToggle = this.toggle('Include bounded redacted prompt samples', 'advice-samples', this.includePromptSamples, checked => {
+      this.includePromptSamples = checked;
+      this.preview = undefined;
+      update();
+    });
+    card.append(enabledToggle, samplesToggle);
+
+    const configGrid = document.createElement('div');
+    configGrid.className = 'advice-config';
+    configGrid.append(
+      analyticsPicker('Mode', 'advice-mode', adviceModes, this.mode, value => {
+        if (value === 'advice' || value === 'optimizer') {
+          this.mode = value;
+          this.preview = undefined;
+          update();
+        }
+      }),
+      analyticsPicker('BYOK Provider', 'advice-provider', adviceProviders, advice.provider, value => {
+        if (value === 'anthropic' || value === 'openai-compatible') {
+          this.preview = undefined;
+          this.send({ type: 'analytics:patchPreferences', patch: { advice: { provider: value } } });
+        }
+      }),
+    );
+    card.append(configGrid);
+
+    card.append(this.renderModelRow(advice));
+    if (advice.provider === 'openai-compatible') card.append(this.renderEndpointRow());
+    card.append(this.renderKeyRow());
+
+    const activePreview = this.preview?.provider === provider ? this.preview : undefined;
+    if (activePreview) card.append(this.renderSealedPreview(activePreview));
+
+    card.append(this.renderActionButtons(provider, advice, activePreview));
+    this.appendResultAndFeedback(card);
+    return card;
+  }
+
+  private renderModelRow(advice: AnalyticsPreferences['advice']): HTMLElement {
+    const modelRow = document.createElement('div');
+    modelRow.className = 'settings-inline';
+    const modelLabel = textNode('label', 'Model ID');
+    const modelInput = document.createElement('input');
+    modelInput.type = 'text';
+    modelInput.dataset.focusId = 'advice-model';
+    modelInput.placeholder = advice.provider === 'anthropic' ? 'claude-sonnet-4-6' : 'gpt-4.1-mini';
+    modelInput.value = this.modelDraft;
+    modelInput.oninput = () => { this.modelDraft = modelInput.value; };
+    modelLabel.append(modelInput);
+    const saveModel = textNode('button', 'Save model');
+    saveModel.type = 'button';
+    saveModel.dataset.focusId = 'advice-save-model';
+    saveModel.onclick = () => {
+      this.preview = undefined;
+      this.send({ type: 'analytics:patchPreferences', patch: { advice: { model: this.modelDraft.trim() } } });
+    };
+    modelRow.append(modelLabel, saveModel);
+    return modelRow;
+  }
+
+  private renderEndpointRow(): HTMLElement {
+    const urlRow = document.createElement('div');
+    urlRow.className = 'settings-inline';
+    const urlLabel = textNode('label', 'HTTPS endpoint (optional)');
+    const urlInput = document.createElement('input');
+    urlInput.type = 'text';
+    urlInput.dataset.focusId = 'advice-baseurl';
+    urlInput.placeholder = 'https://api.openai.com/v1/chat/completions';
+    urlInput.value = this.baseUrlDraft;
+    urlInput.oninput = () => { this.baseUrlDraft = urlInput.value; };
+    urlLabel.append(urlInput);
+    const saveUrl = textNode('button', 'Save endpoint');
+    saveUrl.type = 'button';
+    saveUrl.dataset.focusId = 'advice-save-baseurl';
+    saveUrl.onclick = () => {
+      const trimmed = this.baseUrlDraft.trim();
+      if (trimmed) {
+        this.preview = undefined;
+        this.send({ type: 'analytics:patchPreferences', patch: { advice: { baseUrl: trimmed } } });
+      }
+    };
+    urlRow.append(urlLabel, saveUrl);
+    return urlRow;
+  }
+
+  private renderKeyRow(): HTMLElement {
+    const keyRow = document.createElement('div');
+    keyRow.className = 'advice-key-row';
+    keyRow.append(textNode('span', this.hasApiKey ? 'API key: Stored in VS Code SecretStorage' : 'API key: Not configured'));
+    const keyBtn = textNode('button', this.hasApiKey ? 'Update API Key…' : 'Configure API Key…');
+    keyBtn.type = 'button';
+    keyBtn.className = 'insights-btn';
+    keyBtn.dataset.focusId = 'advice-configure-key';
+    keyBtn.onclick = () => this.send({ type: 'analytics:configureByokKey' });
+    keyRow.append(keyBtn);
+    return keyRow;
+  }
+
+  private renderSealedPreview(activePreview: AdvicePreviewState): HTMLElement {
+    const seal = document.createElement('div');
+    seal.className = 'advice-seal';
+    seal.append(
+      textNode('p', `SHA-256: ${activePreview.sha256.slice(0, 12)}… · ${activePreview.metricCount} numeric metrics · ${activePreview.includesPromptSamples ? 'redacted samples' : '0 raw prompts'}`),
+      textNode('p', `Endpoint: ${activePreview.endpoint}`),
+    );
+    const details = document.createElement('details');
+    details.append(textNode('summary', 'Inspect exact sealed UTF-8 request body'), textNode('pre', activePreview.bodyJson));
+    seal.append(details);
+    return seal;
+  }
+
+  private renderActionButtons(
+    provider: Provider,
+    advice: AnalyticsPreferences['advice'],
+    activePreview: AdvicePreviewState | undefined,
+  ): HTMLElement {
+    const actions = document.createElement('div');
+    actions.className = 'advice-actions';
+    const previewBtn = textNode('button', 'Preview Exact Request');
+    previewBtn.type = 'button';
+    previewBtn.className = 'insights-btn';
+    previewBtn.dataset.focusId = 'advice-preview';
+    previewBtn.disabled = !advice.enabled || !advice.model.trim();
+    previewBtn.onclick = () => this.send({
+      type: 'analytics:prepareAdvice',
+      provider,
+      mode: this.mode,
+      includePromptSamples: this.includePromptSamples,
+    });
+
+    const sendBtn = textNode('button', 'Send Previewed Request');
+    sendBtn.type = 'button';
+    sendBtn.className = 'insights-btn insights-btn--primary';
+    sendBtn.dataset.focusId = 'advice-send';
+    sendBtn.disabled = !activePreview || !advice.enabled;
+    sendBtn.onclick = () => {
+      if (activePreview) this.send({ type: 'analytics:sendAdvice', sealId: activePreview.sealId });
+    };
+    actions.append(previewBtn, sendBtn);
+    return actions;
+  }
+
+  private appendResultAndFeedback(card: HTMLElement): void {
+    if (this.result) {
+      if (this.result.status !== 'ok') {
+        const err = textNode('p', this.result.error ?? 'Advice request did not complete.');
+        err.className = 'settings-error';
+        err.setAttribute('role', 'alert');
+        card.append(err);
+      } else if (this.result.recommendations?.length) {
+        const list = document.createElement('div');
+        list.className = 'advice-recommendations';
+        for (const rec of this.result.recommendations) {
+          if (this.feedback.snoozedIds.includes(rec.id)) continue;
+          list.append(this.recommendationCard(rec));
+        }
+        card.append(list);
+      }
+    }
+
+    if (this.feedback.appliedCount > 0 || this.feedback.helpfulCount > 0 || this.feedback.comparableDelta) {
+      const summary = document.createElement('p');
+      summary.className = 'insights-note';
+      const parts = [`Applied: ${this.feedback.appliedCount}`, `Helpful: ${this.feedback.helpfulCount}`];
+      if (this.feedback.comparableDelta) {
+        const d = this.feedback.comparableDelta;
+        parts.push(`${d.metric}: ${d.before} → ${d.after} (${d.changePercent > 0 ? '+' : ''}${d.changePercent}%)`);
+      }
+      summary.textContent = `Effectiveness loop · ${parts.join(' · ')}`;
+      card.append(summary);
+    }
+  }
+
+  private recommendationCard(rec: AdviceRecommendation): HTMLElement {
+    const box = keyed(document.createElement('article'), `rec-${rec.id}`);
+    box.className = 'insight-rule';
+    const header = document.createElement('div');
+    header.className = 'insight-rule-head';
+    header.append(textNode('h3', rec.title), badge(rec.category));
+    box.append(header, textNode('p', rec.summary));
+    if (rec.estimatedImpact) box.append(textNode('p', `Estimated impact: ${rec.estimatedImpact}`));
+
+    const actions = document.createElement('div');
+    actions.className = 'insight-rule-actions';
+    const verbs: readonly [AdviceFeedbackVerdict, string, number?][] = [
+      ['helpful', 'Helpful'],
+      ['not-helpful', 'Not helpful'],
+      ['applied', 'Applied'],
+      ['snooze', 'Snooze 7d', 7],
+    ];
+    for (const [verdict, label, snoozeDays] of verbs) {
+      const btn = textNode('button', label);
+      btn.type = 'button';
+      btn.className = 'insights-btn';
+      btn.onclick = () => this.send({
+        type: 'analytics:feedbackAdvice',
+        adviceId: rec.id,
+        verdict,
+        ...(snoozeDays !== undefined && { snoozeDays }),
+      });
+      actions.append(btn);
+    }
+    box.append(actions);
+    return box;
+  }
+
+  private toggle(label: string, focusId: string, checked: boolean, onChange: (checked: boolean) => void): HTMLLabelElement {
+    const wrapper = document.createElement('label');
+    wrapper.className = 'settings-toggle';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = checked;
+    input.dataset.focusId = focusId;
+    input.onchange = () => onChange(input.checked);
+    wrapper.append(input, document.createTextNode(label));
+    return wrapper;
+  }
+}
+
+function badge(text: string): HTMLElement {
+  const el = textNode('span', text);
+  el.className = 'session-badge';
+  return el;
+}

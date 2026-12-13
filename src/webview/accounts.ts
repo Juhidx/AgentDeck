@@ -14,6 +14,45 @@ const signInStatus: Record<AccountSummary['authState'], string> = {
   unsupported: 'Sign-in unsupported',
 };
 
+export interface AccountProviderUiCapabilities {
+  readonly supportsCodexOAuth: boolean;
+  readonly supportsAntigravitySignIn: boolean;
+  readonly supportsLegacyImport: boolean;
+  readonly supportsBackups: boolean;
+  readonly supportsAutoSwitch: boolean;
+  readonly supportsCodexPolicyFields: boolean;
+  readonly switchableProvider?: 'codex' | 'claude';
+}
+
+export const ACCOUNT_PROVIDER_UI: Readonly<Record<MultiAccountProvider, AccountProviderUiCapabilities>> = {
+  codex: {
+    supportsCodexOAuth: true,
+    supportsAntigravitySignIn: false,
+    supportsLegacyImport: true,
+    supportsBackups: true,
+    supportsAutoSwitch: true,
+    supportsCodexPolicyFields: true,
+    switchableProvider: 'codex',
+  },
+  claude: {
+    supportsCodexOAuth: false,
+    supportsAntigravitySignIn: false,
+    supportsLegacyImport: false,
+    supportsBackups: true,
+    supportsAutoSwitch: true,
+    supportsCodexPolicyFields: false,
+    switchableProvider: 'claude',
+  },
+  antigravity: {
+    supportsCodexOAuth: false,
+    supportsAntigravitySignIn: true,
+    supportsLegacyImport: false,
+    supportsBackups: false,
+    supportsAutoSwitch: false,
+    supportsCodexPolicyFields: false,
+  },
+};
+
 export class AccountPanel {
   #panel = element('accounts-panel', HTMLElement);
   #overview = element('quota-overview', HTMLElement);
@@ -68,35 +107,45 @@ export class AccountPanel {
       }
     }
     this.#backups.addEventListener('change', () => { this.#restore.disabled = !this.#backups.value; });
-    this.wireAction(this.#signIn, () => this.#provider === 'codex' && ({ type: 'accounts:action', action: 'signIn', provider: 'codex' }));
-    this.wireAction(this.#signInAntigravity, () => this.#provider === 'antigravity' &&
+    this.wireAction(this.#signIn, () => this.#capabilities.supportsCodexOAuth && ({ type: 'accounts:action', action: 'signIn', provider: 'codex' }));
+    this.wireAction(this.#signInAntigravity, () => this.#capabilities.supportsAntigravitySignIn &&
       ({ type: 'accounts:action', action: 'signInAntigravity', provider: 'antigravity' }));
     this.wireAction(element('import-current', HTMLButtonElement), () => ({ type: 'accounts:action', action: 'importCurrent', provider: this.#provider }));
-    this.wireAction(this.#importLegacy, () => this.#provider === 'codex' && ({ type: 'accounts:action', action: 'importLegacy', provider: 'codex' }));
-    this.wireAction(element('backup-current', HTMLButtonElement), () => this.#provider !== 'antigravity' &&
-      ({ type: 'accounts:action', action: 'backup', provider: this.#provider }));
-    this.wireAction(this.#restore, () => this.#provider !== 'antigravity' && this.#backups.value !== '' && {
-      type: 'accounts:action',
-      action: 'restore', provider: this.#provider, backupId: this.#backups.value,
+    this.wireAction(this.#importLegacy, () => this.#capabilities.supportsLegacyImport && ({ type: 'accounts:action', action: 'importLegacy', provider: 'codex' }));
+    this.wireAction(element('backup-current', HTMLButtonElement), () => {
+      const provider = this.#capabilities.switchableProvider;
+      return this.#capabilities.supportsBackups && provider !== undefined && ({ type: 'accounts:action', action: 'backup', provider });
+    });
+    this.wireAction(this.#restore, () => {
+      const provider = this.#capabilities.switchableProvider;
+      return this.#capabilities.supportsBackups && provider !== undefined && this.#backups.value !== '' && {
+        type: 'accounts:action',
+        action: 'restore', provider, backupId: this.#backups.value,
+      };
     });
     this.#wireLock(this.#lockButton);
     this.#autoSwitch.addEventListener('input', () => { this.#policyDirty = true; });
     this.#autoSwitch.addEventListener('submit', event => {
       event.preventDefault();
-      if (this.#provider === 'antigravity' || this.#busy || !this.#policy || !this.#autoSwitch.reportValidity()) return;
+      const provider = this.#capabilities.switchableProvider;
+      if (!this.#capabilities.supportsAutoSwitch || !provider || this.#busy || !this.#policy || !this.#autoSwitch.reportValidity()) return;
       const { enabled, weeklyRemainingThreshold, fiveHourRemainingThreshold, lockDurationMinutes, codexDesktopRestart } = this.#policyInputs;
       const restart = codexDesktopRestart.value;
       this.#sendAction({
-        type: 'accounts:patchPolicy', provider: this.#provider,
+        type: 'accounts:patchPolicy', provider,
         settings: {
           enabled: enabled.checked, weeklyRemainingThreshold: weeklyRemainingThreshold.valueAsNumber,
           fiveHourRemainingThreshold: fiveHourRemainingThreshold.value === '' ? null : fiveHourRemainingThreshold.valueAsNumber,
           lockDurationMinutes: lockDurationMinutes.valueAsNumber,
-          ...(this.#provider === 'codex' && { codexDesktopRestart: restart === 'off' || restart === 'auto' ? restart : 'manual',
+          ...(this.#capabilities.supportsCodexPolicyFields && { codexDesktopRestart: restart === 'off' || restart === 'auto' ? restart : 'manual',
             codexBackgroundTokenRefresh: this.#policyInputs.codexBackgroundTokenRefresh.checked }),
         },
       });
     });
+  }
+
+  get #capabilities(): AccountProviderUiCapabilities {
+    return ACCOUNT_PROVIDER_UI[this.#provider];
   }
 
   wireAction(button: HTMLButtonElement, request: () => AccountAction | false) {
@@ -179,14 +228,15 @@ export class AccountPanel {
   #selectProvider(provider: MultiAccountProvider) {
     if (provider === this.#provider) return;
     this.#provider = provider;
+    const capabilities = this.#capabilities;
     this.#actionFeedback.textContent = '';
-    this.#signIn.hidden = provider !== 'codex';
-    this.#signInAntigravity.hidden = provider !== 'antigravity';
-    this.#importLegacy.hidden = provider !== 'codex';
-    this.#desktopRestartControl.hidden = provider !== 'codex';
-    this.#tokenRefreshControl.hidden = provider !== 'codex';
-    this.#backupControls.hidden = provider === 'antigravity';
-    this.#autoSwitch.hidden = provider === 'antigravity';
+    this.#signIn.hidden = !capabilities.supportsCodexOAuth;
+    this.#signInAntigravity.hidden = !capabilities.supportsAntigravitySignIn;
+    this.#importLegacy.hidden = !capabilities.supportsLegacyImport;
+    this.#desktopRestartControl.hidden = !capabilities.supportsCodexPolicyFields;
+    this.#tokenRefreshControl.hidden = !capabilities.supportsCodexPolicyFields;
+    this.#backupControls.hidden = !capabilities.supportsBackups;
+    this.#autoSwitch.hidden = !capabilities.supportsAutoSwitch;
     this.#policyDirty = false;
     for (const button of this.#providerButtons) {
       button.setAttribute('aria-pressed', String(button.dataset.provider === provider));
@@ -249,10 +299,13 @@ export class AccountPanel {
 
   #wireLock(button: HTMLButtonElement): void {
     button.setAttribute('aria-describedby', this.#lockStatus.id);
-    this.wireAction(button, () => this.#provider !== 'antigravity' && ({
-      type: 'accounts:action',
-      action: this.#lockUntil > Date.now() ? 'unlock' : 'lock', provider: this.#provider,
-    }));
+    this.wireAction(button, () => {
+      const provider = this.#capabilities.switchableProvider;
+      return this.#capabilities.supportsAutoSwitch && provider !== undefined && ({
+        type: 'accounts:action',
+        action: this.#lockUntil > Date.now() ? 'unlock' : 'lock', provider,
+      });
+    });
   }
 
   #showAccounts(accounts: AccountSummary[]) {
@@ -283,7 +336,7 @@ export class AccountPanel {
         badge.className = 'badge';
         badge.textContent = 'Active';
         row.append(badge);
-        if (account.provider !== 'antigravity') {
+        if (ACCOUNT_PROVIDER_UI[account.provider].supportsAutoSwitch) {
           const button = document.createElement('button');
           button.type = 'button';
           button.className = 'account-control';

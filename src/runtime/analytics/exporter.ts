@@ -31,6 +31,88 @@ export interface ExportMaterializeInput {
   pricingRevision: number;
 }
 
+export interface ExportRenderContext {
+  snapshots: readonly ProviderAnalyticsSnapshot[];
+  options: ExportOptions;
+  timeZone: string;
+  currency: AnalyticsPreferences['displayCurrency'];
+  costDecimals: AnalyticsPreferences['costDecimals'];
+  rangeDays: 30 | 90 | 365;
+  scale: ExportScale;
+  palette: ExportPalette;
+  theme: ExportTheme;
+  now: number;
+}
+
+export interface ExportRenderer {
+  readonly format: PreviewFormat;
+  readonly extension: string;
+  render(context: ExportRenderContext): string;
+}
+
+/**
+ * Strategy registry mapping `(format, kind)` export selections to dedicated renderers.
+ */
+export class ExportRendererRegistry {
+  private readonly renderers = new Map<string, ExportRenderer>();
+
+  register(key: string, renderer: ExportRenderer): this {
+    this.renderers.set(key, renderer);
+    return this;
+  }
+
+  resolve(options: Pick<ExportOptions, 'format' | 'kind'>): ExportRenderer {
+    const renderer =
+      this.renderers.get(`${options.format}:${options.kind}`) ??
+      this.renderers.get(options.format) ??
+      this.renderers.get('json');
+    if (!renderer) throw new Error(`No export renderer registered for ${options.format}:${options.kind}.`);
+    return renderer;
+  }
+}
+
+export function createDefaultExportRendererRegistry(): ExportRendererRegistry {
+  return new ExportRendererRegistry()
+    .register('svg:activity-heatmap', {
+      format: 'svg-heatmap',
+      extension: 'svg',
+      render: ({ snapshots, rangeDays, scale, palette, theme, timeZone, now }) =>
+        renderActivityHeatmapSvg(snapshots, { rangeDays, scale, palette, theme, timeZone, now }),
+    })
+    .register('svg:amount-heatmap', {
+      format: 'svg-amount',
+      extension: 'svg',
+      render: ({ snapshots, rangeDays, scale, palette, theme, timeZone, currency, costDecimals, now }) =>
+        renderAmountHeatmapSvg(snapshots, { rangeDays, scale, palette, theme, timeZone, currency, costDecimals, now }),
+    })
+    .register('svg:share-card', {
+      format: 'svg-card',
+      extension: 'svg',
+      render: ({ snapshots, options, theme, timeZone, currency, costDecimals, now }) =>
+        renderShareCardSvg(snapshots, { period: options.period, theme, timeZone, currency, costDecimals, now }),
+    })
+    .register('md', {
+      format: 'markdown',
+      extension: 'md',
+      render: ({ snapshots, options, timeZone, currency, costDecimals, now }) =>
+        renderMarkdownSummary(snapshots, { period: options.period, timeZone, currency, costDecimals, now }),
+    })
+    .register('csv', {
+      format: 'csv',
+      extension: 'csv',
+      render: ({ snapshots, options, timeZone, currency, costDecimals, now }) =>
+        renderCsvSummary(snapshots, { period: options.period, timeZone, currency, costDecimals, now }),
+    })
+    .register('json', {
+      format: 'json',
+      extension: 'json',
+      render: ({ snapshots, options, timeZone, currency, costDecimals, now }) =>
+        renderJsonSummary(snapshots, { period: options.period, timeZone, currency, costDecimals, now }),
+    });
+}
+
+export const defaultExportRendererRegistry = createDefaultExportRendererRegistry();
+
 const palettes: Record<ExportPalette, readonly [string, string, string, string, string]> = {
   ocean: ['#161b22', '#0e4429', '#006d32', '#26a641', '#39d353'],
   amber: ['#161b22', '#4a2c0a', '#7c470b', '#b86b11', '#f0a030'],
@@ -46,7 +128,10 @@ const lightPalettes: Record<ExportPalette, readonly [string, string, string, str
 export class SvgArtifactExporter {
   private readonly previews = new Map<string, SealedExportPreview>();
 
-  constructor(private readonly clock: () => number = Date.now) {}
+  constructor(
+    private readonly clock: () => number = Date.now,
+    private readonly renderers: ExportRendererRegistry = defaultExportRendererRegistry,
+  ) {}
 
   preview(input: ExportMaterializeInput): SealedExportPreview {
     const { snapshots, options, preferences, dataRevision, pricingRevision } = input;
@@ -63,35 +148,20 @@ export class SvgArtifactExporter {
       ? snapshots
       : snapshots.filter(snap => snap.provider === options.provider);
 
-    let format: PreviewFormat;
-    let content: string;
-    let extension: string;
-
-    if (options.format === 'svg' && options.kind === 'activity-heatmap') {
-      format = 'svg-heatmap';
-      extension = 'svg';
-      content = renderActivityHeatmapSvg(selected, { rangeDays, scale, palette, theme, timeZone, now });
-    } else if (options.format === 'svg' && options.kind === 'amount-heatmap') {
-      format = 'svg-amount';
-      extension = 'svg';
-      content = renderAmountHeatmapSvg(selected, { rangeDays, scale, palette, theme, timeZone, currency, costDecimals, now });
-    } else if (options.format === 'svg' && options.kind === 'share-card') {
-      format = 'svg-card';
-      extension = 'svg';
-      content = renderShareCardSvg(selected, { period: options.period, theme, timeZone, currency, costDecimals, now });
-    } else if (options.format === 'md') {
-      format = 'markdown';
-      extension = 'md';
-      content = renderMarkdownSummary(selected, { period: options.period, timeZone, currency, costDecimals, now });
-    } else if (options.format === 'csv') {
-      format = 'csv';
-      extension = 'csv';
-      content = renderCsvSummary(selected, { period: options.period, timeZone, currency, costDecimals, now });
-    } else {
-      format = 'json';
-      extension = 'json';
-      content = renderJsonSummary(selected, { period: options.period, timeZone, currency, costDecimals, now });
-    }
+    const renderer = this.renderers.resolve(options);
+    const { format, extension } = renderer;
+    const content = renderer.render({
+      snapshots: selected,
+      options,
+      timeZone,
+      currency,
+      costDecimals,
+      rangeDays,
+      scale,
+      palette,
+      theme,
+      now,
+    });
 
     const bytes = Buffer.from(content, 'utf8');
     const specHash = createHash('sha256')

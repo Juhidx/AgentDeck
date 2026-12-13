@@ -114,13 +114,126 @@ export interface AdviceFeedbackSummary {
   };
 }
 
+export type ResolvedInsightsPreferences = Pick<
+  AnalyticsPreferences,
+  'enableContentAnalysis' | 'calibrateContentFigures' | 'showEfficiency' | 'showInsights' | 'showUsageDiagnostics' | 'showCostliestTurns'
+>;
+
 export interface InsightsProjectionOptions {
   period?: AnalyticsTimelinePeriod;
   timeZone?: string;
   now?: number;
-  preferences?: Pick<AnalyticsPreferences, 'enableContentAnalysis' | 'calibrateContentFigures' | 'showEfficiency' |
-    'showInsights' | 'showUsageDiagnostics' | 'showCostliestTurns'>;
+  preferences?: ResolvedInsightsPreferences;
 }
+
+export interface ProviderInsightsContext {
+  readonly snapshot: ProviderAnalyticsSnapshot;
+  readonly timeline: AnalyticsTimeline;
+  readonly usage: UtcBucketAggregate;
+  readonly sessions: readonly SessionAnalyticsRow[];
+  readonly period: AnalyticsTimelinePeriod;
+  readonly timeZone: string;
+  readonly preferences: ResolvedInsightsPreferences;
+  readonly diagnostics?: UsageDiagnosticsSummary;
+}
+
+/**
+ * Provider-specific deterministic insights builder registered in `ProviderInsightsRegistry`.
+ */
+export interface ProviderInsightsBuilder {
+  readonly provider: Provider;
+  build(context: ProviderInsightsContext): ProviderInsightsReport;
+}
+
+export class CodexInsightsBuilder implements ProviderInsightsBuilder {
+  readonly provider = 'codex' as const;
+
+  build({ period, timeZone, usage, sessions, preferences, diagnostics }: ProviderInsightsContext): ProviderInsightsReport {
+    const rules = preferences.showInsights ? buildCodexRules(usage, sessions) : [];
+    return { provider: 'codex', period, timeZone, rules, ...(diagnostics && { diagnostics }) };
+  }
+}
+
+export class ClaudeInsightsBuilder implements ProviderInsightsBuilder {
+  readonly provider = 'claude' as const;
+
+  build({ snapshot, timeline, usage, sessions, period, timeZone, preferences, diagnostics }: ProviderInsightsContext): ProviderInsightsReport {
+    const claudeEfficiency = preferences.showEfficiency ? buildClaudeEfficiency(usage) : undefined;
+    const claudeTodayAttribution = buildClaudeTodayAttribution(timeline, snapshot.contentAttribution);
+    const rules = preferences.showInsights ? buildClaudeExperimentalInsights(timeline, usage, sessions, snapshot.contentAttribution) : [];
+    const claudeCostliestTurns = preferences.showCostliestTurns ? buildClaudeCostliestTurns(sessions) : undefined;
+    return {
+      provider: 'claude',
+      period,
+      timeZone,
+      rules,
+      ...(claudeEfficiency && { claudeEfficiency }),
+      ...(claudeTodayAttribution.length > 0 && { claudeTodayAttribution }),
+      ...(claudeCostliestTurns && claudeCostliestTurns.length > 0 && { claudeCostliestTurns }),
+      ...(snapshot.contentAttribution && { contentAttribution: snapshot.contentAttribution }),
+      ...(diagnostics && { diagnostics }),
+    };
+  }
+}
+
+export class AntigravityInsightsBuilder implements ProviderInsightsBuilder {
+  readonly provider = 'antigravity' as const;
+
+  build({ period, timeZone, usage, sessions, preferences, diagnostics }: ProviderInsightsContext): ProviderInsightsReport {
+    const antigravitySummary = buildAntigravitySummary(usage, sessions);
+    const rules = preferences.showInsights ? buildAntigravityRules(antigravitySummary, usage) : [];
+    return {
+      provider: 'antigravity',
+      period,
+      timeZone,
+      rules,
+      antigravitySummary,
+      ...(diagnostics && { diagnostics }),
+    };
+  }
+}
+
+/**
+ * Strategy registry mapping providers to deterministic local insight builders.
+ */
+export class ProviderInsightsRegistry {
+  private readonly builders = new Map<Provider, ProviderInsightsBuilder>();
+
+  constructor(builders: Iterable<ProviderInsightsBuilder> = []) {
+    for (const builder of builders) this.register(builder);
+  }
+
+  register(builder: ProviderInsightsBuilder): this {
+    this.builders.set(builder.provider, builder);
+    return this;
+  }
+
+  find(provider: Provider): ProviderInsightsBuilder | undefined {
+    return this.builders.get(provider);
+  }
+
+  build(context: ProviderInsightsContext): ProviderInsightsReport {
+    const builder = this.builders.get(context.snapshot.provider);
+    if (builder) return builder.build(context);
+    return {
+      provider: context.snapshot.provider,
+      period: context.period,
+      timeZone: context.timeZone,
+      rules: [],
+      ...(context.diagnostics && { diagnostics: context.diagnostics }),
+    };
+  }
+}
+
+export function createDefaultProviderInsightsRegistry(): ProviderInsightsRegistry {
+  return new ProviderInsightsRegistry([
+    new CodexInsightsBuilder(),
+    new ClaudeInsightsBuilder(),
+    new AntigravityInsightsBuilder(),
+  ]);
+}
+
+export const defaultProviderInsightsRegistry = createDefaultProviderInsightsRegistry();
 
 const pct = (part: number, total: number): number => total > 0 ? Math.round((part / total) * 1000) / 10 : 0;
 const round2 = (value: number): number => Math.round(value * 100) / 100;
@@ -129,11 +242,12 @@ const round4 = (value: number): number => Math.round(value * 10_000) / 10_000;
 export function buildProviderInsights(
   snapshot: ProviderAnalyticsSnapshot,
   options: InsightsProjectionOptions = {},
+  registry: ProviderInsightsRegistry = defaultProviderInsightsRegistry,
 ): ProviderInsightsReport {
   const period = options.period ?? '30d';
   const timeZone = options.timeZone ?? 'local';
   const now = options.now ?? Date.now();
-  const prefs = options.preferences ?? {
+  const preferences: ResolvedInsightsPreferences = options.preferences ?? {
     enableContentAnalysis: Boolean(snapshot.contentAttribution),
     calibrateContentFigures: Boolean(snapshot.contentAttribution?.calibrated),
     showEfficiency: true,
@@ -150,45 +264,18 @@ export function buildProviderInsights(
   const days = timeline.days(period);
   const usage = sumUsage(days.map(day => day.usage));
   const sessions = (snapshot.sessionRows ?? []).filter(row => timeline.includes(Date.parse(row.lastActiveAt), period));
-  const diagnostics = prefs.showUsageDiagnostics ? buildDiagnostics(timeline, usage, sessions) : undefined;
+  const diagnostics = preferences.showUsageDiagnostics ? buildDiagnostics(timeline, usage, sessions) : undefined;
 
-  if (snapshot.provider === 'codex') {
-    const rules = prefs.showInsights ? buildCodexRules(usage, sessions) : [];
-    return { provider: 'codex', period, timeZone, rules, ...(diagnostics && { diagnostics }) };
-  }
-
-  if (snapshot.provider === 'claude') {
-    const claudeEfficiency = prefs.showEfficiency ? buildClaudeEfficiency(usage) : undefined;
-    const claudeTodayAttribution = buildClaudeTodayAttribution(timeline, snapshot.contentAttribution);
-    const rules = prefs.showInsights ? buildClaudeExperimentalInsights(timeline, usage, sessions, snapshot.contentAttribution) : [];
-    const claudeCostliestTurns = prefs.showCostliestTurns ? buildClaudeCostliestTurns(sessions) : undefined;
-    return {
-      provider: 'claude',
-      period,
-      timeZone,
-      rules,
-      ...(claudeEfficiency && { claudeEfficiency }),
-      ...(claudeTodayAttribution.length > 0 && { claudeTodayAttribution }),
-      ...(claudeCostliestTurns && claudeCostliestTurns.length > 0 && { claudeCostliestTurns }),
-      ...(snapshot.contentAttribution && { contentAttribution: snapshot.contentAttribution }),
-      ...(diagnostics && { diagnostics }),
-    };
-  }
-
-  if (snapshot.provider === 'antigravity') {
-    const antigravitySummary = buildAntigravitySummary(usage, sessions);
-    const rules = prefs.showInsights ? buildAntigravityRules(antigravitySummary, usage) : [];
-    return {
-      provider: 'antigravity',
-      period,
-      timeZone,
-      rules,
-      antigravitySummary,
-      ...(diagnostics && { diagnostics }),
-    };
-  }
-
-  return { provider: snapshot.provider, period, timeZone, rules: [], ...(diagnostics && { diagnostics }) };
+  return registry.build({
+    snapshot,
+    timeline,
+    usage,
+    sessions,
+    period,
+    timeZone,
+    preferences,
+    ...(diagnostics && { diagnostics }),
+  });
 }
 
 function sumUsage(buckets: readonly UtcBucketAggregate[]): UtcBucketAggregate {
