@@ -6,6 +6,7 @@ import { SvgArtifactExporter } from '../runtime/analytics/exporter';
 import { UsageInsightEngine } from '../runtime/analytics/insights';
 import { MilestoneEvaluator } from '../runtime/analytics/milestones';
 import { AnalyticsArchiveStore } from '../runtime/analytics/portable-archive';
+import { CrossProviderProjectAggregator } from '../runtime/analytics/project-aggregator';
 import { AccountOwnershipResolver } from '../runtime/analytics/project-identity';
 import { AnalyticsQuotaEvidence } from '../runtime/analytics/quota-evidence';
 import { createUsageAnalyticsRegistry } from '../runtime/analytics/registry';
@@ -73,6 +74,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private readonly githubPublisher: GitHubHeatmapPublisher;
   private readonly archiveStore: AnalyticsArchiveStore;
   private readonly ownership: AccountOwnershipResolver;
+  private readonly crossProjects = new CrossProviderProjectAggregator();
   private readonly secrets: ByokSecretProvider;
 
   constructor(private readonly extensionUri: vscode.Uri, private readonly enabled: () => boolean,
@@ -668,6 +670,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
         message: `Imported portable backup (+${preview.addedCells} added, ${preview.updatedCells} updated, ${preview.skippedDuplicates} duplicates skipped).`,
       });
       if (session.tab === 'settings') this.loadInventory(session);
+      if (session.provider === 'compare') this.loadCrossProjects(session);
     }, error => {
       if (!this.isVisible(session)) return;
       const message = error instanceof Error ? error.message : 'Could not commit portable backup import.';
@@ -681,6 +684,21 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       const ownerAccountKey = [...myAccountKeys].find(key => key.startsWith(`${snapshot.provider}:`)) ?? 'unattributed';
       for (const [utcBucket, bucket] of Object.entries(snapshot.buckets ?? {})) {
         const model = Object.keys(bucket.byModel)[0] ?? 'unknown';
+        const projectHandles = Object.entries(bucket.byProjectHandle ?? {}).filter(([, value]) => value.tokens > 0);
+        if (projectHandles.length > 0) {
+          for (const [handle, slice] of projectHandles) {
+            const label = slice.label || handle;
+            entries.push({
+              entryDigest: AccountOwnershipResolver.entryDigest(snapshot.provider, `${utcBucket}:${model}:${handle}`),
+              ownerAccountKey, originId, provider: snapshot.provider, utcBucket, model,
+              projectKey: handle, projectLabel: label,
+              turns: slice.turns, sessions: 1,
+              inputTokens: slice.tokens, outputTokens: 0, cacheReadTokens: 0,
+              pricedTokens: slice.pricedTokens ?? slice.tokens, totalTokens: slice.tokens, costUsd: slice.costUsd,
+            });
+          }
+          continue;
+        }
         if (bucket.totalTokens <= 0) continue;
         entries.push({
           entryDigest: AccountOwnershipResolver.entryDigest(snapshot.provider, `${utcBucket}:${model}`),
@@ -696,6 +714,24 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       }
     }
     return entries;
+  }
+
+  private loadCrossProjects(session: PanelSession): void {
+    if (!session.ready || !this.isVisible(session)) return;
+    void Promise.all([
+      this.archiveStore.originId(),
+      this.ownership.resolveMyAccountKeys(),
+      this.archiveStore.loadImported(),
+    ]).then(([originId, myAccountKeys, imported]) => {
+      if (!this.isVisible(session) || session.provider !== 'compare') return;
+      const liveEntries = this.collectPortableEntries(session, originId, myAccountKeys);
+      const projects = this.crossProjects.aggregate({
+        myEntries: [...liveEntries, ...imported.entries],
+        myFallbacks: imported.bucketFallbacks,
+        myAccountKeys,
+      });
+      this.post(session, { type: 'analytics:crossProjects', projects });
+    }, () => undefined);
   }
 
   private async syncMilestones(session: PanelSession): Promise<void> {
@@ -734,6 +770,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     this.post(session, { type: 'analytics:navigate', provider, accountId: session.accountId });
     if (provider === 'compare') {
       this.post(session, { type: 'analytics:compare', compare: { providers: this.collectLoadedSnapshots(session) } });
+      this.loadCrossProjects(session);
       return;
     }
     const cached = session.reader.snapshot(provider);
@@ -843,6 +880,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     this.post(session, { type: 'analytics:init', activeProvider: session.provider,
       activeAccountId: session.accountId, activeTab: session.tab, accountsByProvider: session.accounts,
       snapshots, preferences: session.preferences, capabilities });
+    if (session.provider === 'compare') this.loadCrossProjects(session);
   }
 
   private sendSnapshot(session: PanelSession, snapshot: ProviderAnalyticsSnapshot): void {

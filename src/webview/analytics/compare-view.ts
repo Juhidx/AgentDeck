@@ -1,20 +1,27 @@
 import { emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets.js';
+import type { CrossProviderProjectSnapshot } from '../../shared/analytics-portable.js';
 import { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
 import type { AnalyticsPreferences, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics.js';
 import { DEFAULT_PROVIDER_ORDER, PROVIDER_CATALOG, type Provider } from '../../shared/providers.js';
 import { keyed } from '../patch.js';
-import { analyticsCard, textNode, type UsageFormat } from './usage-components.js';
+import { analyticsCard, DataTable, textNode, type UsageFormat } from './usage-components.js';
 
 export class CompareView {
+  private section: 'overview' | 'projects' = 'overview';
+  private readonly table = new DataTable();
+
   constructor(
     private readonly openProvider: (provider: Provider) => void,
     private readonly openExport: () => void,
+    private readonly exportProject: (projectKey: string) => void = () => undefined,
   ) {}
 
   render(
     snapshots: ReadonlyMap<Provider, ProviderAnalyticsSnapshot>,
     preferences: AnalyticsPreferences,
     format: UsageFormat,
+    crossProjects: readonly CrossProviderProjectSnapshot[] = [],
+    update: () => void = () => undefined,
   ): HTMLElement[] {
     const container = keyed(document.createElement('div'), 'compare-view');
     container.className = 'compare-view';
@@ -25,16 +32,38 @@ export class CompareView {
     bannerHead.className = 'compare-banner-head';
     const bannerText = document.createElement('div');
     bannerText.append(
-      textNode('h2', 'Side-by-Side Provider Comparison'),
-      textNode('p', 'Providers are never summed into a single USD or quota total. Each card uses its own local pricing model, coverage, and log scope.'),
+      textNode('h2', this.section === 'projects' ? 'Cross-Provider Git Projects' : 'Side-by-Side Provider Comparison'),
+      textNode('p', this.section === 'projects'
+        ? 'Personal usage combines your own accounts across providers. Whole-project API-equivalent cost is an all-accounts aggregate (not a bill) and never exposes per-teammate breakdowns.'
+        : 'Providers are never summed into a single USD or quota total. Each card uses its own local pricing model, coverage, and log scope.'),
     );
+    const actions = document.createElement('div');
+    actions.className = 'analytics-actions';
+    const overviewBtn = textNode('button', 'Overview');
+    overviewBtn.type = 'button';
+    overviewBtn.dataset.focusId = 'compare-section-overview';
+    overviewBtn.setAttribute('aria-pressed', String(this.section === 'overview'));
+    overviewBtn.onclick = () => { this.section = 'overview'; update(); };
+
+    const projectsBtn = textNode('button', `Projects (${crossProjects.length})`);
+    projectsBtn.type = 'button';
+    projectsBtn.dataset.focusId = 'compare-section-projects';
+    projectsBtn.setAttribute('aria-pressed', String(this.section === 'projects'));
+    projectsBtn.onclick = () => { this.section = 'projects'; update(); };
+
     const exportBtn = textNode('button', 'Export Combined Heatmap…');
     exportBtn.type = 'button';
     exportBtn.dataset.focusId = 'compare-open-export';
     exportBtn.onclick = () => this.openExport();
-    bannerHead.append(bannerText, exportBtn);
+    actions.append(overviewBtn, projectsBtn, exportBtn);
+    bannerHead.append(bannerText, actions);
     banner.append(bannerHead);
     container.append(banner);
+
+    if (this.section === 'projects') {
+      container.append(this.projectsSection(crossProjects, format));
+      return [container];
+    }
 
     const grid = document.createElement('div');
     grid.className = 'compare-grid';
@@ -140,6 +169,62 @@ export class CompareView {
     footer.append(open);
     card.append(footer);
     return card;
+  }
+
+  private projectsSection(projects: readonly CrossProviderProjectSnapshot[], format: UsageFormat): HTMLElement {
+    const wrap = keyed(document.createElement('div'), 'compare-projects');
+    wrap.className = 'compare-grid';
+    if (!projects.length) {
+      const empty = analyticsCard('No cross-provider Git projects yet');
+      empty.append(textNode('p', 'Index provider logs or import a portable backup to view combined personal and whole-project cost aggregates per Git project.'));
+      wrap.append(empty);
+      return wrap;
+    }
+    for (const project of projects) {
+      const card = keyed(document.createElement('section'), `cross-project-${project.projectKey}`);
+      card.className = 'analytics-card compare-card';
+      const header = document.createElement('div');
+      header.className = 'compare-card-header';
+      header.append(textNode('h3', project.label), textNode('span', project.projectKey));
+      card.append(header);
+
+      const stats = document.createElement('dl');
+      stats.className = 'compare-stats';
+      stats.append(
+        statItem('My tokens', format.number.format(project.myUsage.combined.processedTokens),
+          `${format.number.format(project.myUsage.combined.turns)} turns · ${project.myUsage.combined.activeDays} active day(s)`),
+        statItem('My providers', String(project.myUsage.combined.providersPresent.length),
+          project.myUsage.combined.providersPresent.map(id => PROVIDER_CATALOG[id]?.shortName ?? id).join(', ') || '—'),
+      );
+      if (project.wholeProjectCost) {
+        stats.append(
+          statItem('Whole-project API-equivalent', format.amount(project.wholeProjectCost.combinedEstimatedCostUsd),
+            `${project.wholeProjectCost.accountCount} account(s) · estimate, not a bill`),
+        );
+      }
+      card.append(stats);
+
+      const rows = Object.entries(project.myUsage.byProvider).map(([provider, entry]) => [
+        PROVIDER_CATALOG[provider as Provider]?.name ?? provider,
+        format.number.format(entry.processedTokens),
+        format.number.format(entry.turns),
+        entry.costUsd !== undefined ? format.amount(entry.costUsd) : '—',
+      ]);
+      if (rows.length) {
+        card.append(this.table.render(['Provider', 'My Tokens', 'Turns', 'My Cost'], rows));
+      }
+
+      const footer = document.createElement('div');
+      footer.className = 'compare-card-footer';
+      const exportBtn = textNode('button', 'Export Project File…');
+      exportBtn.type = 'button';
+      exportBtn.dataset.focusId = `compare-export-project-${project.projectKey}`;
+      exportBtn.onclick = () => this.exportProject(project.projectKey);
+      footer.append(exportBtn);
+      card.append(footer);
+      wrap.append(card);
+    }
+    return wrap;
   }
 }
 
