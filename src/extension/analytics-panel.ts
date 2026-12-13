@@ -1,12 +1,15 @@
 import * as vscode from 'vscode';
 import { AccountIndexStore } from '../runtime/accounts/index-store';
+import { AdviceFeedbackStore, AdviceOrchestrator, type ByokSecretProvider } from '../runtime/analytics/advice';
 import { UsageAnalyticsCoordinator } from '../runtime/analytics/coordinator';
+import { UsageInsightEngine } from '../runtime/analytics/insights';
 import { AnalyticsQuotaEvidence } from '../runtime/analytics/quota-evidence';
 import { createUsageAnalyticsRegistry } from '../runtime/analytics/registry';
 import { AnalyticsStateStore } from '../runtime/analytics/state';
 import { agentDeckHome } from '../runtime/paths';
 import { multiAccountProviders, type AccountSummary, type MultiAccountProvider } from '../shared/accounts';
 import type { AnalyticsCapabilities, AnalyticsPreferencesPatch, IndexedAnalyticsProvider, ProviderAnalyticsSnapshot } from '../shared/analytics';
+import type { AdviceFeedbackVerdict } from '../shared/analytics-insights';
 import { isImplementedAnalyticsTab, type ClaudeResumeTarget, type ImplementedAnalyticsTab } from '../shared/analytics-rpc';
 import { defaultAnalyticsPreferences } from '../shared/analytics-preferences';
 import { DEFAULT_PROVIDER_ORDER, type Provider } from '../shared/providers';
@@ -55,6 +58,10 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private preferenceWrites = Promise.resolve();
   private readonly maintenance: Pick<AnalyticsMaintenanceController, 'inventory' | 'refreshPricing' | 'rebuildIndex' | 'clearDerivedData'>;
   private readonly ownedMaintenance?: AnalyticsMaintenanceController;
+  private readonly advice: AdviceOrchestrator;
+  private readonly adviceFeedback: AdviceFeedbackStore;
+  private readonly insights: UsageInsightEngine;
+  private readonly secrets: ByokSecretProvider;
 
   constructor(private readonly extensionUri: vscode.Uri, private readonly enabled: () => boolean,
     private readonly createReader: () => AnalyticsReader = () => new UsageAnalyticsCoordinator(createUsageAnalyticsRegistry()),
@@ -66,12 +73,20 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     private readonly resumes: Pick<ClaudeResume, 'open' | 'cancel'> = new ClaudeResume(),
     maintenance?: Pick<AnalyticsMaintenanceController, 'inventory' | 'refreshPricing' | 'rebuildIndex' | 'clearDerivedData'>,
     private readonly backgroundIndexMode: () => AnalyticsBackgroundIndexMode = () => 'whenExplorerOpen',
-    private readonly onVisibilityChange: (visible: boolean) => void = () => undefined) {
+    private readonly onVisibilityChange: (visible: boolean) => void = () => undefined,
+    secrets?: ByokSecretProvider,
+    advice?: AdviceOrchestrator,
+    adviceFeedback?: AdviceFeedbackStore,
+    insights?: UsageInsightEngine) {
+    this.secrets = secrets ?? emptySecretProvider;
+    this.advice = advice ?? new AdviceOrchestrator(this.secrets);
+    this.adviceFeedback = adviceFeedback ?? new AdviceFeedbackStore();
+    this.insights = insights ?? new UsageInsightEngine();
     if (maintenance) {
       this.maintenance = maintenance;
     } else {
       this.ownedMaintenance = new AnalyticsMaintenanceController(
-        enabled, undefined, undefined, undefined, event => this.handleMutation(event));
+        enabled, undefined, undefined, undefined, event => this.handleMutation(event), undefined, this.secrets);
       this.maintenance = this.ownedMaintenance;
     }
   }
@@ -108,6 +123,10 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
         if (affected.has(session.provider) && this.isVisible(session)) this.startRefresh(session, 'projection');
       }, () => undefined);
       return;
+    }
+    if (event.adviceChanged) {
+      this.advice.invalidateConsent();
+      if (session.tab === 'insights') this.loadAdviceState(session);
     }
     if (session.tab === 'settings') this.loadInventory(session);
     if (affected.has(session.provider) && this.isVisible(session)) this.startRefresh(session, 'projection');
@@ -206,6 +225,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       this.sendInit(session);
       this.loadAccounts(session);
       if (session.tab === 'settings') this.loadInventory(session);
+      if (session.tab === 'insights') this.loadAdviceState(session);
       this.startRefresh(session);
       return;
     }
@@ -231,8 +251,21 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (request.type === 'analytics:refreshPricing' && session.tab === 'settings') {
       this.refreshPricing(session);
     }
+    if (request.type === 'analytics:configureByokKey' && (session.tab === 'insights' || session.tab === 'settings')) {
+      this.configureByokKey(session);
+    }
+    if (request.type === 'analytics:prepareAdvice' && session.tab === 'insights' && request.provider === session.provider) {
+      this.prepareAdvice(session, request.provider, request.mode, request.includePromptSamples);
+    }
+    if (request.type === 'analytics:sendAdvice' && session.tab === 'insights') {
+      this.sendAdvice(session, request.sealId);
+    }
+    if (request.type === 'analytics:feedbackAdvice' && session.tab === 'insights') {
+      this.recordAdviceFeedback(session, request.adviceId, request.verdict, request.snoozeDays);
+    }
     if (request.type === 'analytics:dataAction' && session.tab === 'settings' &&
-        (request.action === 'rebuildIndex' || request.action === 'resetUi' || request.action === 'clearAllDerived')) {
+        (request.action === 'rebuildIndex' || request.action === 'clearAdvice' || request.action === 'clearByokKey' ||
+          request.action === 'resetUi' || request.action === 'clearAllDerived')) {
       this.runDataAction(session, request.action, request.provider);
     }
     if (request.type === 'analytics:refresh' && (!request.provider || request.provider === session.provider)) {
@@ -286,6 +319,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       const reprojectActive = reproject.includes(session.provider as IndexedAnalyticsProvider);
       if (reprojectActive) this.stopRefresh(session);
       for (const provider of reproject) session.reader.invalidate(provider);
+      if (patch.advice) this.advice.invalidateConsent();
       session.preferences = preferences;
       session.preferencesLoaded = true;
       if (!preferences.autoRefreshExplorer) {
@@ -311,7 +345,8 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     });
   }
 
-  private runDataAction(session: PanelSession, action: 'rebuildIndex' | 'resetUi' | 'clearAllDerived',
+  private runDataAction(session: PanelSession,
+    action: 'rebuildIndex' | 'clearAdvice' | 'clearByokKey' | 'resetUi' | 'clearAllDerived',
     provider?: Provider): void {
     const task = action === 'rebuildIndex'
       ? this.maintenance.rebuildIndex(provider ?? 'all', {
@@ -321,12 +356,110 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
           }
         },
       })
-      : this.maintenance.clearDerivedData(action === 'resetUi' ? 'resetUi' : 'all', provider, false);
+      : this.maintenance.clearDerivedData(
+        action === 'resetUi' ? 'resetUi' : action === 'clearAdvice' ? 'clearAdvice' : action === 'clearByokKey' ? 'clearByokKey' : 'all',
+        provider, false);
     void task.then(outcome => {
       if (!this.isVisible(session)) return;
       this.post(session, { type: 'analytics:feedback', scope: 'maintenance', level: outcome.level, message: outcome.message });
       if (session.tab === 'settings') this.loadInventory(session);
+      if (action === 'clearAdvice' || action === 'clearByokKey') {
+        this.advice.invalidateConsent();
+        if (session.tab === 'insights') this.loadAdviceState(session);
+      }
     });
+  }
+
+  private configureByokKey(session: PanelSession): void {
+    void Promise.resolve(vscode.window.showInputBox({
+      password: true,
+      ignoreFocusOut: true,
+      prompt: 'Enter BYOK API key (stored exclusively in VS Code SecretStorage; never written to ~/.agentdeck/analytics/)',
+      placeHolder: 'sk-...',
+    })).then(async value => {
+      if (value === undefined || !this.isVisible(session)) return;
+      const trimmed = value.trim();
+      if (!trimmed) {
+        await this.secrets.delete();
+        this.advice.invalidateConsent();
+        this.post(session, { type: 'analytics:feedback', scope: 'advice', level: 'info', message: 'BYOK API key cleared.' });
+      } else {
+        await this.secrets.set(trimmed);
+        this.advice.invalidateConsent();
+        this.post(session, { type: 'analytics:feedback', scope: 'advice', level: 'info', message: 'BYOK API key saved in VS Code SecretStorage.' });
+      }
+      this.loadAdviceState(session);
+    }, () => {
+      if (this.isVisible(session)) {
+        this.post(session, { type: 'analytics:feedback', scope: 'advice', level: 'warn', message: 'Could not update BYOK API key.' });
+      }
+    });
+  }
+
+  private loadAdviceState(session: PanelSession): void {
+    if (!session.ready || !this.isVisible(session)) return;
+    void Promise.all([this.advice.hasApiKey(), this.adviceFeedback.summary()]).then(([hasApiKey, feedback]) => {
+      if (this.isVisible(session)) {
+        this.post(session, { type: 'analytics:adviceState', hasApiKey, feedback });
+      }
+    }, () => undefined);
+  }
+
+  private prepareAdvice(session: PanelSession, provider: Provider, mode: 'advice' | 'optimizer',
+    includePromptSamples: boolean): void {
+    const snapshot = session.reader.snapshot(provider);
+    if (!snapshot) {
+      this.post(session, { type: 'analytics:feedback', scope: 'advice', level: 'warn',
+        message: 'Wait for analytics data to load before previewing a BYOK request.' });
+      return;
+    }
+    try {
+      const report = this.insights.analyze(snapshot, {
+        period: '30d',
+        timeZone: session.preferences.timeZone,
+        preferences: session.preferences,
+      });
+      const preview = this.advice.prepare({
+        provider, mode, includePromptSamples, report, preferences: session.preferences, sourceRevision: session.revision,
+      });
+      this.post(session, { type: 'analytics:advicePreview', ...preview });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not prepare BYOK advice preview.';
+      this.post(session, { type: 'analytics:feedback', scope: 'advice', level: 'warn', message });
+    }
+  }
+
+  private sendAdvice(session: PanelSession, sealId: string): void {
+    void this.advice.send(sealId, session.preferences, session.revision).then(result => {
+      if (!this.isVisible(session)) return;
+      this.post(session, { type: 'analytics:adviceResult', ...result });
+      if (result.status === 'ok') {
+        this.post(session, { type: 'analytics:feedback', scope: 'advice', level: 'info',
+          message: `Received ${result.recommendations?.length ?? 0} BYOK recommendations.` });
+      }
+    });
+  }
+
+  private recordAdviceFeedback(session: PanelSession, adviceId: string, verdict: AdviceFeedbackVerdict, snoozeDays?: number): void {
+    const snapshot = session.reader.snapshot(session.provider);
+    const report = snapshot ? this.insights.analyze(snapshot, { period: '30d', timeZone: session.preferences.timeZone }) : undefined;
+    void this.adviceFeedback.record({
+      adviceId,
+      provider: session.provider,
+      category: 'workflow',
+      verdict,
+      ...(snoozeDays !== undefined && { snoozeDays }),
+      ...(report?.claudeEfficiency && {
+        baselineCostPerTurn: report.claudeEfficiency.costPerMessageUsd,
+        baselineCacheHitRatio: report.claudeEfficiency.cacheHitRatio,
+      }),
+    }).then(async feedback => {
+      if (!this.isVisible(session)) return;
+      const hasApiKey = await this.advice.hasApiKey();
+      if (!this.isVisible(session)) return;
+      this.post(session, { type: 'analytics:adviceState', hasApiKey, feedback });
+      this.post(session, { type: 'analytics:feedback', scope: 'advice', level: 'info', message: 'Recorded advice feedback.' });
+    }, () => undefined);
   }
 
   private loadInventory(session: PanelSession): void {
@@ -381,6 +514,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     session.tab = tab;
     this.post(session, { type: 'analytics:navigate', tab });
     if (tab === 'settings') this.loadInventory(session);
+    if (tab === 'insights') this.loadAdviceState(session);
     this.loadWeeklyValue(session);
   }
 
@@ -530,9 +664,21 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   }
 }
 
+const emptySecretProvider: ByokSecretProvider = {
+  get: async () => undefined,
+  set: async () => undefined,
+  delete: async () => undefined,
+};
+
+const insightsPreferenceKeys = new Set([
+  'enableContentAnalysis', 'calibrateContentFigures', 'showEfficiency', 'showInsights',
+  'showUsageDiagnostics', 'showCostliestTurns', 'advice',
+]);
+
 const settingsPreferenceKeys = new Set([
   'timeZone', 'displayCurrency', 'costDecimals', 'compactNumbers', 'claudePricingBackend',
   'projectGrouping', 'showWeeklyEquivalentValue', 'autoRefreshExplorer', 'customModelPricingJson',
+  ...insightsPreferenceKeys,
 ]);
 
 function canPatchPreferences(session: PanelSession, patch: AnalyticsPreferencesPatch): boolean {
@@ -542,12 +688,16 @@ function canPatchPreferences(session: PanelSession, patch: AnalyticsPreferencesP
     return (session.provider === 'claude' || session.provider === 'codex') &&
       keys.length === 1 && keys[0] === 'projectGrouping';
   }
+  if (session.tab === 'insights') {
+    return keys.every(key => insightsPreferenceKeys.has(key));
+  }
   return session.tab === 'settings' && keys.every(key => settingsPreferenceKeys.has(key));
 }
 
 function affectedProvidersForPatch(patch: AnalyticsPreferencesPatch): readonly IndexedAnalyticsProvider[] {
   if (patch.customModelPricingJson !== undefined || patch.projectGrouping !== undefined) return indexedAnalyticsProviders;
-  if (patch.claudePricingBackend !== undefined) return ['claude'];
+  if (patch.claudePricingBackend !== undefined || patch.enableContentAnalysis !== undefined ||
+      patch.calibrateContentFigures !== undefined) return ['claude'];
   return [];
 }
 

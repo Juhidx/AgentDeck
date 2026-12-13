@@ -289,9 +289,9 @@ test('AnalyticsPanel scopes settings mutations to the Data & Settings tab and re
   await setImmediate();
   assert.equal(scans, 1);
 
-  // Switching to Data & Settings authorizes H3 preference patches and pricing refresh, while still rejecting H4 fields.
+  // Switching to Data & Settings authorizes H3/H4 preference patches and pricing refresh, while still rejecting H5 fields.
   opened.receive({ type: 'analytics:selectTab', tab: 'settings' });
-  opened.receive({ type: 'analytics:patchPreferences', patch: { enableContentAnalysis: true } });
+  opened.receive({ type: 'analytics:patchPreferences', patch: { enableAchievements: false } });
   opened.receive({ type: 'analytics:patchPreferences', patch: { displayCurrency: 'JPY' } });
   opened.receive({ type: 'analytics:refreshPricing' });
   await setImmediate();

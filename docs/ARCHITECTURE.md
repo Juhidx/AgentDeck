@@ -614,9 +614,9 @@ export interface CrossProviderProjectSnapshot {
 | `agentdeck accounts <list\|switch\|import\|import-legacy\|backup\|restore> <provider> [...]` | `[DONE]` | List, import, and switch saved accounts, verify Antigravity sign-in after switching in Antigravity, and back up or restore file-based sign-ins. |
 | `agentdeck accounts sign-in codex [--label <label>]` | `[DONE]` | Add a saved account through the installed Codex CLI and local browser. Cancel with Ctrl+C. |
 | `agentdeck accounts diagnostics` | `[DONE]` | Report credential storage compatibility and Windows vault placement as redacted JSON. |
-| `agentdeck analytics <summary\|daily\|monthly\|sessions\|projects\|compare\|pricing\|config\|inventory\|rebuild\|clear> [...]` | `[DONE]` | Standalone usage analytics with aligned tables or `--json`. Runs with VS Code closed. |
+| `agentdeck analytics <summary\|daily\|monthly\|sessions\|projects\|insights\|compare\|pricing\|config\|inventory\|rebuild\|clear> [...]` | `[DONE]` | Standalone usage analytics (including deterministic local insights with zero BYOK network calls) with aligned tables or `--json`. Runs with VS Code closed. |
 | `agentdeck analytics export --kind summary-table --format json` | `[DONE]` | Writes the JSON summary to stdout by default. Use `--out` for a new local file. |
-| `agentdeck analytics <insights\|export\|archive\|ledger> [...]` | `[NEW]` | Pending insights, extended export formats, and H7 portable archives with project matrix deduplication and opt-in repository ledger sync. |
+| `agentdeck analytics <export\|archive\|ledger> [...]` | `[NEW]` | Pending extended export formats (H5), and H7 portable archives with project matrix deduplication and opt-in repository ledger sync. |
 | Internal launcher routes: `hook <provider> <event>`, `relay-run`, `relay-agy-worker`, `relay-agy-read`, `relay-claude-worker`, `relay-copilot-notify`, `relay-kimi-worker`, `deliver-alert <id>`, `watch-quota-resets` | `[DONE]` | Used for hooks, Relay runners and provider workers, and detached alert/reset delivery. |
 
 After a committed Codex switch or restore, **Manual** mode can write restart

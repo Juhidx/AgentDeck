@@ -521,8 +521,227 @@ input:focus-visible {
   color: var(--vscode-errorForeground, #f48771);
 }
 
+.insights-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(17rem, 1fr);
+  gap: 0.85rem;
+  align-items: start;
+}
+
+.insights-local,
+.insights-advice {
+  display: grid;
+  gap: 0.85rem;
+  min-width: 0;
+}
+
+.insights-note {
+  margin: 0.25rem 0 0.5rem;
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.9em;
+}
+
+.content-bar {
+  display: flex;
+  block-size: 1.15rem;
+  border-radius: 0.25rem;
+  overflow: hidden;
+  border: 1px solid var(--vscode-panel-border);
+  margin-block: 0.45rem;
+}
+
+.content-bar span { min-inline-size: 2px; }
+.content-tool-results { background: var(--vscode-charts-blue, #3794ff); }
+.content-prompts { background: var(--vscode-charts-green, #3fb950); }
+.content-assistant { background: var(--vscode-charts-purple, #b180d7); }
+.content-thinking { background: var(--vscode-charts-orange, #d18616); }
+.content-tool-calls { background: var(--vscode-charts-yellow, #cca700); }
+.content-skills { background: var(--vscode-charts-red, #f14c4c); }
+.content-overhead { background: var(--vscode-descriptionForeground, #8b949e); }
+
+.content-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.9rem;
+  list-style: none;
+  margin: 0.35rem 0 0;
+  padding: 0;
+  font-size: 0.88em;
+}
+
+.content-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  background: transparent;
+}
+
+.content-legend li::before {
+  content: '';
+  display: inline-block;
+  inline-size: 0.65rem;
+  block-size: 0.65rem;
+  border-radius: 0.15rem;
+}
+
+.content-legend li.content-tool-results::before { background: var(--vscode-charts-blue, #3794ff); }
+.content-legend li.content-prompts::before { background: var(--vscode-charts-green, #3fb950); }
+.content-legend li.content-assistant::before { background: var(--vscode-charts-purple, #b180d7); }
+.content-legend li.content-thinking::before { background: var(--vscode-charts-orange, #d18616); }
+.content-legend li.content-tool-calls::before { background: var(--vscode-charts-yellow, #cca700); }
+.content-legend li.content-skills::before { background: var(--vscode-charts-red, #f14c4c); }
+.content-legend li.content-overhead::before { background: var(--vscode-descriptionForeground, #8b949e); }
+
+.insight-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-block: 0.35rem;
+}
+
+.insight-chip {
+  display: inline-block;
+  padding: 0.2rem 0.5rem;
+  border-radius: 0.25rem;
+  border: 1px solid var(--vscode-panel-border);
+  background: var(--vscode-editorWidget-background, var(--vscode-sideBar-background));
+  font-size: 0.86em;
+}
+
+.insights-rules-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 0.65rem;
+  margin-block-start: 0.45rem;
+}
+
+.insight-rule {
+  padding: 0.65rem;
+  border-radius: 0.35rem;
+  border: 1px solid var(--vscode-panel-border);
+  background: var(--vscode-editor-background);
+}
+
+.insight-rule--high {
+  border-inline-start: 3px solid var(--vscode-charts-orange, #d18616);
+}
+
+.insight-rule--opportunity {
+  border-inline-start: 3px solid var(--vscode-charts-blue, #3794ff);
+}
+
+.insight-rule-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.4rem;
+  margin-block-end: 0.3rem;
+}
+
+.insight-rule-head h3 {
+  margin: 0;
+  font-size: 0.96em;
+}
+
+.insight-rule-head .session-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.insight-rule p {
+  margin: 0.25rem 0;
+  font-size: 0.9em;
+}
+
+.insight-rule-actions,
+.advice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-block-start: 0.5rem;
+}
+
+.insights-btn {
+  padding: 0.3rem 0.65rem;
+  border: 1px solid var(--vscode-contrastBorder, transparent);
+  border-radius: 0.3rem;
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+  font: inherit;
+  cursor: pointer;
+}
+
+.insights-btn:hover:not(:disabled) {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.insights-btn--primary {
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+}
+
+.insights-btn--primary:hover:not(:disabled) {
+  background: var(--vscode-button-hoverBackground);
+}
+
+.insights-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.advice-banner {
+  padding: 0.35rem 0.55rem;
+  border-radius: 0.3rem;
+  border: 1px solid var(--vscode-panel-border);
+  background: var(--vscode-editor-background);
+  font-size: 0.86em;
+  margin-block: 0.35rem 0.55rem;
+}
+
+.advice-config {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.5rem;
+  margin-block: 0.5rem;
+}
+
+.advice-key-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.4rem;
+  margin-block: 0.5rem;
+  font-size: 0.9em;
+}
+
+.advice-seal {
+  margin-block: 0.5rem;
+  padding: 0.5rem;
+  border-radius: 0.3rem;
+  border: 1px solid var(--vscode-panel-border);
+  background: var(--vscode-editor-background);
+  font-size: 0.86em;
+}
+
+.advice-seal pre {
+  margin: 0.4rem 0 0;
+  max-block-size: 14rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.85em;
+}
+
+.advice-recommendations {
+  display: grid;
+  gap: 0.55rem;
+  margin-block-start: 0.65rem;
+}
+
 @container (max-width: 860px) {
-  .projects-split { grid-template-columns: minmax(0, 1fr); }
+  .projects-split,
+  .insights-split { grid-template-columns: minmax(0, 1fr); }
 }
 
 @container (max-width: 640px) {

@@ -50,6 +50,12 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
   const antigravityContextRoots = () => antigravityTranscriptHomes(settings.antigravityDataDirectory);
   const createAnalyticsRegistry = () => createUsageAnalyticsRegistry(antigravityContextRoots);
   const analyticsHolder: { panel?: AnalyticsPanel; background?: AnalyticsBackgroundIndexer } = {};
+  const byokSecretKey = 'agentDeck.analytics.byokApiKey';
+  const byokSecrets = {
+    get: () => Promise.resolve(context.secrets.get(byokSecretKey)),
+    set: (value: string) => Promise.resolve(context.secrets.store(byokSecretKey, value)),
+    delete: () => Promise.resolve(context.secrets.delete(byokSecretKey)),
+  };
   const analyticsMaintenance = new AnalyticsMaintenanceController(
     () => settings.analyticsEnabled,
     createAnalyticsRegistry,
@@ -59,12 +65,14 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
       if (event.cancelOnly) analyticsHolder.background?.cancelActive();
       analyticsHolder.panel?.handleMutation(event);
     },
+    undefined,
+    byokSecrets,
   );
   const analytics = new AnalyticsPanel(context.extensionUri, () => settings.analyticsEnabled,
     () => new UsageAnalyticsCoordinator(createAnalyticsRegistry()),
     undefined, undefined, new AnalyticsQuotaEvidence(undefined, antigravityDataRoots),
     undefined, undefined, analyticsMaintenance, () => settings.analyticsBackgroundIndex,
-    visible => analyticsHolder.background?.setPaused(visible));
+    visible => analyticsHolder.background?.setPaused(visible), byokSecrets);
   analyticsHolder.panel = analytics;
   const output = vscode.window.createOutputChannel('AgentDeck');
   const analyticsBackground = new AnalyticsBackgroundIndexer(

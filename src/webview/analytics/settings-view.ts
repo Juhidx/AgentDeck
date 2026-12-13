@@ -10,7 +10,7 @@ import { analyticsCard, analyticsPicker, DataTable, textNode, type UsageFormat }
 export type SettingsAction =
   | { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch }
   | { type: 'analytics:refreshPricing' }
-  | { type: 'analytics:dataAction'; action: 'rebuildIndex' | 'resetUi' | 'clearAllDerived'; provider?: Provider };
+  | { type: 'analytics:dataAction'; action: 'rebuildIndex' | 'clearAdvice' | 'clearByokKey' | 'resetUi' | 'clearAllDerived'; provider?: Provider };
 
 const commonTimeZones: readonly (readonly [string, string])[] = [
   ['local', 'System local'],
@@ -158,6 +158,18 @@ export class SettingsView extends AnalyticsView {
         checked => this.send({ type: 'analytics:patchPreferences', patch: { showWeeklyEquivalentValue: checked } })),
       this.toggle('Auto-refresh Explorer while visible', 'settings-auto-refresh', preferences.autoRefreshExplorer,
         checked => this.send({ type: 'analytics:patchPreferences', patch: { autoRefreshExplorer: checked } })),
+      this.toggle('Enable Claude content analysis (numeric only)', 'settings-content-analysis', preferences.enableContentAnalysis,
+        checked => this.send({ type: 'analytics:patchPreferences', patch: { enableContentAnalysis: checked } })),
+      this.toggle('Calibrate Claude content figures to billed totals', 'settings-calibrate-content', preferences.calibrateContentFigures,
+        checked => this.send({ type: 'analytics:patchPreferences', patch: { calibrateContentFigures: checked } })),
+      this.toggle('Show efficiency chips', 'settings-efficiency', preferences.showEfficiency,
+        checked => this.send({ type: 'analytics:patchPreferences', patch: { showEfficiency: checked } })),
+      this.toggle('Show deterministic insights', 'settings-insights', preferences.showInsights,
+        checked => this.send({ type: 'analytics:patchPreferences', patch: { showInsights: checked } })),
+      this.toggle('Show usage diagnostics', 'settings-diagnostics', preferences.showUsageDiagnostics,
+        checked => this.send({ type: 'analytics:patchPreferences', patch: { showUsageDiagnostics: checked } })),
+      this.toggle('Show costliest sessions', 'settings-costliest', preferences.showCostliestTurns,
+        checked => this.send({ type: 'analytics:patchPreferences', patch: { showCostliestTurns: checked } })),
     );
     card.append(toggles);
     card.append(textNode('p', 'Converted display currencies use bundled ECB reference rates with an ≈ prefix (zero network calls). Stored values remain in USD.'));
@@ -267,11 +279,19 @@ export class SettingsView extends AnalyticsView {
     resetPrefs.type = 'button';
     resetPrefs.dataset.focusId = 'settings-reset-prefs';
     resetPrefs.onclick = () => this.send({ type: 'analytics:dataAction', action: 'resetUi' });
+    const clearAdvice = textNode('button', 'Clear advice data');
+    clearAdvice.type = 'button';
+    clearAdvice.dataset.focusId = 'settings-clear-advice';
+    clearAdvice.onclick = () => this.send({ type: 'analytics:dataAction', action: 'clearAdvice' });
+    const clearByokKey = textNode('button', 'Clear BYOK secret');
+    clearByokKey.type = 'button';
+    clearByokKey.dataset.focusId = 'settings-clear-byok-key';
+    clearByokKey.onclick = () => this.send({ type: 'analytics:dataAction', action: 'clearByokKey' });
     const clearAll = textNode('button', 'Clear all derived data');
     clearAll.type = 'button';
     clearAll.dataset.focusId = 'settings-clear-all';
     clearAll.onclick = () => this.send({ type: 'analytics:dataAction', action: 'clearAllDerived' });
-    actions.append(rebuildAll, resetPrefs, clearAll);
+    actions.append(rebuildAll, resetPrefs, clearAdvice, clearByokKey, clearAll);
     card.append(actions);
     card.append(textNode('p', 'Rebuild and clear actions require native confirmation and only touch derived files under ~/.agentdeck/analytics/. Provider source logs and credentials are never modified.'));
     return card;

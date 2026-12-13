@@ -24,6 +24,7 @@ class AnalyticsExplorer {
   private readonly viewTabs: AnalyticsTabList<ImplementedAnalyticsTab>;
   private readonly views = new AnalyticsViewRegistry(request => this.vscode.postMessage(request),
     projectGrouping => this.vscode.postMessage({ type: 'analytics:patchPreferences', patch: { projectGrouping } }),
+    request => this.vscode.postMessage(request),
     request => this.vscode.postMessage(request));
   private readonly quotaEvidence = new QuotaEvidenceView();
   private readonly refresh = element('refresh', HTMLButtonElement);
@@ -120,10 +121,20 @@ class AnalyticsExplorer {
         this.views.setInventory(message.entries);
         if (this.activeTab === 'settings') this.queueView();
         return;
+      case 'analytics:adviceState':
+        this.views.setAdviceState(message.hasApiKey, message.feedback);
+        if (this.activeTab === 'insights') this.queueView();
+        return;
+      case 'analytics:advicePreview':
+        this.views.setAdvicePreview({ ...message, provider: this.activeProvider });
+        if (this.activeTab === 'insights') this.queueView();
+        return;
+      case 'analytics:adviceResult':
+        this.views.setAdviceResult(message);
+        if (this.activeTab === 'insights') this.queueView();
+        return;
       case 'analytics:compare':
       case 'analytics:exportPreview':
-      case 'analytics:advicePreview':
-      case 'analytics:adviceResult':
         return;
     }
   }
@@ -240,7 +251,7 @@ class AnalyticsExplorer {
     const content = this.views.get(selected).render(projection, format, () => this.renderView(), activeSnapshot, this.preferences);
     if (selected === 'sessions' && activeSnapshot.quotaHistory) content.push(providerOverview(activeSnapshot, timeZone, format));
     const period = selected === 'allTime' ? 'all' : selected;
-    if (period !== 'sessions' && period !== 'projects' && period !== 'settings' &&
+    if ((period === 'today' || period === '30d' || period === 'all') &&
         multiAccountProviders.some(provider => provider === this.activeProvider)) {
       content.push(this.quotaEvidence.history(this.quotaHistory, this.activeAccountId, projection, period, format));
       if (this.activeTab === 'allTime' && this.preferences.showWeeklyEquivalentValue) {

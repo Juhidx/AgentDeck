@@ -89,7 +89,10 @@ test('standalone analytics reports scoped usage, separate provider totals and a 
   assert.deepEqual(byProvider.get('cursor').activity, { sessions: 1, turns: 1 });
   assert.deepEqual(byProvider.get('copilot').activity, { sessions: 0 });
   assert.equal(byProvider.get('kimi').usage, undefined);
-  assert.equal(analytics(env, 'insights', '--json').status, 'pending');
+  const insights = analytics(env, 'insights', '--json');
+  assert.equal(insights.providers.length, 6);
+  assert.ok(insights.providers.find(row => row.provider === 'codex').insights);
+  assert.ok(insights.providers.find(row => row.provider === 'claude').insights);
 
   const out = join(root, 'usage report.json');
   assert.equal(analytics(env, 'export', '--provider', 'claude', '--out', out, '--json').status, 'written');

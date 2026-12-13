@@ -6,6 +6,7 @@ import type { Provider } from '../../shared/providers';
 import { DEFAULT_PROVIDER_ORDER, PROVIDER_CATALOG } from '../../shared/providers';
 import { emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets';
 import { UsageAnalyticsCoordinator } from '../analytics/coordinator';
+import { UsageInsightEngine } from '../analytics/insights';
 import { formatAnalyticsCost } from '../analytics/pricing-rates';
 import { createUsageAnalyticsRegistry } from '../analytics/registry';
 import { AnalyticsTimeline } from '../../shared/analytics-timeline';
@@ -26,7 +27,7 @@ interface ProviderReport {
   readonly data: object;
 }
 
-export type AnalyticsReportKind = 'summary' | 'daily' | 'monthly' | 'sessions' | 'projects' | 'compare';
+export type AnalyticsReportKind = 'summary' | 'daily' | 'monthly' | 'sessions' | 'projects' | 'compare' | 'insights';
 
 export function selectedProviders(provider: AnalyticsReportScope['provider']): readonly Provider[] {
   return provider === 'all' ? DEFAULT_PROVIDER_ORDER : [provider];
@@ -48,7 +49,7 @@ export class AnalyticsReports {
         const snapshot = await analytics.refresh(provider);
         if (!snapshot) continue;
         const timeline = new AnalyticsTimeline(snapshot.buckets ?? {}, { timeZone, now });
-        const report = new ProviderAnalyticsReport(snapshot, timeline, scope);
+        const report = new ProviderAnalyticsReport(snapshot, timeline, scope, now);
         const weekly = scope.period === 'all' && scope.weeklyValue && (kind === 'summary' || kind === 'compare')
           ? await analytics.weeklyValue(provider) : undefined;
         providers.push({ provider, report: report.build(kind), weekly });
@@ -84,9 +85,11 @@ export class AnalyticsReports {
 class ProviderAnalyticsReport {
   constructor(private readonly snapshot: ProviderAnalyticsSnapshot,
     private readonly timeline: AnalyticsTimeline,
-    private readonly scope: AnalyticsReportScope) {}
+    private readonly scope: AnalyticsReportScope,
+    private readonly now = Date.now()) {}
 
   build(kind: AnalyticsReportKind): ProviderReport {
+    if (kind === 'insights') return this.insights();
     if (kind === 'sessions') return this.sessions();
     if (!this.snapshot.buckets) return this.activity(kind);
     if (kind === 'monthly') return this.calendar('month',
@@ -145,6 +148,26 @@ class ProviderAnalyticsReport {
         displayCost(project.costUsd, project.pricedTokens ?? 0, project.tokens, this.scope),
         coverage(project.pricedTokens ?? 0, project.tokens)]),
       ...(!projects.length && { notes: ['No project usage in this period.'] }),
+    };
+  }
+
+  private insights(): ProviderReport {
+    if (!this.snapshot.capabilities.tokens) return this.activity('insights');
+    const report = new UsageInsightEngine(() => this.now).analyze(this.snapshot, {
+      period: this.scope.period,
+      timeZone: this.scope.timeZone,
+    });
+    const notes: string[] = [];
+    if (report.claudeEfficiency) {
+      const eff = report.claudeEfficiency;
+      notes.push(`Efficiency: ${formatAnalyticsCost(eff.costPerMessageUsd, this.scope.currency, this.scope.costDecimals)}/msg · ${eff.tokensPerMessage} tok/msg · ${eff.cacheHitRatio}% cache hit`);
+    }
+    if (!report.rules.length) notes.push('No deterministic insight rules triggered in this period.');
+    return {
+      data: { insights: report },
+      columns: ['Rule', 'Category', 'Severity', 'Summary'],
+      rows: report.rules.map(rule => [rule.rule, rule.category, rule.severity, rule.summary]),
+      ...(notes.length > 0 && { notes }),
     };
   }
 

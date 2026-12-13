@@ -30,7 +30,8 @@ test('Explorer actions validate selections, identifiers and maintenance requests
   const ready = { type: 'analytics:ready' };
   for (const message of [conversation, claudeConversation, resume, refresh, maintain, account, ready,
     { type: 'analytics:cancelIndexing' }, { type: 'analytics:selectProvider', provider: 'copilot' },
-    { type: 'analytics:selectTab', tab: 'allTime' }, { type: 'analytics:refreshPricing' }]) {
+    { type: 'analytics:selectTab', tab: 'allTime' }, { type: 'analytics:refreshPricing' },
+    { type: 'analytics:sendAdvice', sealId: 'a'.repeat(32) }]) {
     assert.deepEqual(parseAnalyticsWebviewMessage(message), message);
     assert.equal(parseWebviewMessage(message), undefined);
   }
@@ -42,7 +43,7 @@ test('Explorer actions validate selections, identifiers and maintenance requests
     { ...refresh, force: 'true' }, { ...refresh, provider: null }, { ...maintain, confirmed: true },
     { ...maintain, action: 'deleteSources' }, { ...account, accountId: '../private' },
     { type: 'analytics:cancelIndexing', force: true }, { type: 'analytics:selectTab', tab: 'relay' },
-    { type: 'analytics:sendAdvice', sealId: 'a'.repeat(64) }]) {
+    { type: 'analytics:publishGitHub', previewId: 'a'.repeat(32), owner: 'o', repo: 'r', branch: 'main', path: 'h.svg' }]) {
     assert.equal(parseAnalyticsWebviewMessage(message), undefined);
   }
 });

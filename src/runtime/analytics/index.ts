@@ -23,3 +23,6 @@ export type { AnalyticsIndexTarget, AnalyticsFileCheckpoint } from './index-sche
 export type { AnalyticsClearScope } from './maintenance';
 export { AnalyticsWorkerClient } from './worker-client';
 export type { AnalyticsScanRequest, AnalyticsScanResult, AnalyticsScannedFile, ScanCursor } from './worker-contract';
+export { UsageInsightEngine } from './insights';
+export { AdviceFeedbackStore, AdviceOrchestrator } from './advice';
+export type { AdvicePreviewResult, AdviceSendResult, ByokSecretProvider, FetchLike, PrepareAdviceInput } from './advice';

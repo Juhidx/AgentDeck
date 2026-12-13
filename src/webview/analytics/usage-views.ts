@@ -4,9 +4,12 @@ import { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
 import type { AnalyticsCalendarDay, AnalyticsPreferences, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics.js';
 import { keyed } from '../patch.js';
 import { AnalyticsView } from './analytics-view.js';
+import { BranchesView } from './branches-view.js';
+import { InsightsView, type AdvicePreviewState, type AdviceResultState, type InsightsAction } from './insights-view.js';
 import { ProjectsView } from './projects-view.js';
 import { SessionsView, type ClaudeSessionAction } from './sessions-view.js';
 import { SettingsView, type SettingsAction } from './settings-view.js';
+import type { AdviceFeedbackSummary } from '../../shared/analytics-insights.js';
 import { analyticsCard, DataTable, KpiStrip, StackedBarChart, textNode, usageMetrics, type UsageFormat,
   type UsageMetric } from './usage-components.js';
 
@@ -155,21 +158,36 @@ function paired(models: HTMLElement, detail?: HTMLElement): HTMLElement {
 
 export class AnalyticsViewRegistry {
   private readonly views: Record<ImplementedAnalyticsTab, AnalyticsView>;
+  private readonly insightsView: InsightsView;
   private readonly settingsView: SettingsView;
 
   constructor(sendSessionAction: (request: ClaudeSessionAction) => void,
     setProjectGrouping: (grouping: AnalyticsPreferences['projectGrouping']) => void,
-    sendSettingsAction: (request: SettingsAction) => void) {
+    sendSettingsAction: (request: SettingsAction) => void,
+    sendInsightsAction: (request: InsightsAction) => void = () => undefined) {
+    this.insightsView = new InsightsView(sendInsightsAction);
     this.settingsView = new SettingsView(sendSettingsAction);
     this.views = {
       today: new TodayView(), '30d': new ThirtyDaysView(), allTime: new AllTimeView(),
       sessions: new SessionsView(sendSessionAction), projects: new ProjectsView(setProjectGrouping),
-      settings: this.settingsView,
+      insights: this.insightsView, branches: new BranchesView(), settings: this.settingsView,
     };
   }
 
   setInventory(entries: readonly import('../../shared/analytics.js').LocalDataInventoryEntry[]): void {
     this.settingsView.setInventory(entries);
+  }
+
+  setAdviceState(hasApiKey: boolean, feedback: AdviceFeedbackSummary): void {
+    this.insightsView.setAdviceState(hasApiKey, feedback);
+  }
+
+  setAdvicePreview(preview: AdvicePreviewState): void {
+    this.insightsView.setAdvicePreview(preview);
+  }
+
+  setAdviceResult(result: AdviceResultState): void {
+    this.insightsView.setAdviceResult(result);
   }
 
   get(tab: ImplementedAnalyticsTab): AnalyticsView {
