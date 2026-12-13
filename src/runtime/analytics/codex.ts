@@ -118,7 +118,10 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       this.state.handle('project', 'Codex analytics all projects'),
       this.state.handle('project', 'Codex analytics unattributed'),
     ]);
+    const bucketPrices = new WeakMap<UtcBucketAggregate, { costUsd: number; pricedTokens: number }>();
     const priceBucket = (bucket: UtcBucketAggregate) => {
+      const cached = bucketPrices.get(bucket);
+      if (cached) return cached;
       let costUsd = 0;
       let pricedTokens = 0;
       for (const [model, usage] of Object.entries(bucket.byModel)) {
@@ -127,7 +130,9 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
         costUsd += priced.costUsd;
         pricedTokens += priced.pricedTokens;
       }
-      return { costUsd, pricedTokens };
+      const result = { costUsd, pricedTokens };
+      bucketPrices.set(bucket, result);
+      return result;
     };
     const buckets: Record<string, UtcBucketAggregate> = {};
     const sessions = new Map<string, SessionAnalyticsRow>();

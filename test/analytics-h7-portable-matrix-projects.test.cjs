@@ -174,9 +174,14 @@ test('H7 Pass 3 & 4: Zero-duplication reinstall reconciliation and multi-compute
 
   await archive.commitImport(preview1.importSealId, 'keep-higher');
   const imported = await archive.loadImported();
-  assert.equal(imported.entries.length, 3);
-  const mergedOverlap = imported.entries.find(e => e.entryDigest === overlappingLocal.entryDigest);
-  assert.equal(mergedOverlap.totalTokens, 8000); // exact monotonic max, never 13000!
+  // Only non-live imported entries are persisted; overlappingLocal stays in live logs without duplication.
+  assert.equal(imported.entries.length, 2);
+  assert.equal(imported.entries.some(e => e.entryDigest === overlappingLocal.entryDigest), false);
+  const [combined] = new CrossProviderProjectAggregator().aggregate({
+    myEntries: [overlappingLocal, ...imported.entries],
+    myAccountKeys,
+  });
+  assert.equal(combined.myUsage.combined.processedTokens, 17_000); // 5000 + 8000 + 4000, never 25000 or 13000!
 
   // Re-importing the exact same bundle is a strict no-op.
   const preview2 = await archive.previewImport(loadedBundle, myAccountKeys, [overlappingLocal]);

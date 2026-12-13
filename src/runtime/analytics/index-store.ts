@@ -2,7 +2,7 @@ import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AnalyticsUtcHourIndexV1 } from '../../shared/analytics';
 import { object } from '../../shared/validation';
-import { errorCode, FileReplacedError, json, quarantineCorruptFile, readBoundedFile, RuntimeError, unlinkWithRetry, writeAtomically } from '../files';
+import { compactJson, errorCode, FileReplacedError, quarantineCorruptFile, readBoundedFile, RuntimeError, unlinkWithRetry, writeAtomically } from '../files';
 import { withFileLock } from '../locks';
 import { agentDeckHome } from '../paths';
 import { isAnalyticsIndex, isIndexTarget, type AnalyticsIndexTarget } from './index-schema';
@@ -83,7 +83,7 @@ export class AnalyticsIndexStore {
       signal?.throwIfAborted();
       if (!next) return current;
       if (!isAnalyticsIndex(next, target)) throw new RuntimeError('Invalid analytics checkpoint.');
-      const content = json(next);
+      const content = compactJson(next);
       if (Buffer.byteLength(content) > maxIndexBytes) throw new RuntimeError('The analytics checkpoint exceeds 64 MiB.');
       await writeAtomically(path, content, { beforePublish: async () => { signal?.throwIfAborted(); } });
       return next;

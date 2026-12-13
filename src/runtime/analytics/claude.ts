@@ -40,16 +40,22 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
   }
 
   protected async roots(signal: AbortSignal): Promise<readonly AnalyticsLogRoot[]> {
-    const roots = new Map<string, AnalyticsLogRoot>();
-    for (const home of (this.options.homes ?? claudeHomes)()) {
-      signal.throwIfAborted();
+    const homes = (this.options.homes ?? claudeHomes)();
+    signal.throwIfAborted();
+    const resolved = await Promise.all(homes.map(async home => {
       try {
         const directory = await realpath(home);
         const homeHash = await this.state.handle('home', directory);
-        roots.set(homeHash, { directory, homeHash });
+        return { directory, homeHash };
       } catch (error) {
         if (errorCode(error) !== 'ENOENT') throw error;
+        return undefined;
       }
+    }));
+    signal.throwIfAborted();
+    const roots = new Map<string, AnalyticsLogRoot>();
+    for (const root of resolved) {
+      if (root) roots.set(root.homeHash, root);
     }
     return [...roots.values()];
   }

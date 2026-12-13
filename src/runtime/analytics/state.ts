@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { AnalyticsPreferences, AnalyticsPreferencesPatch } from '../../shared/analytics';
 import { defaultAnalyticsPreferences, readAnalyticsPreferencesPatch } from '../../shared/analytics-preferences';
 import { object } from '../../shared/validation';
-import { errorCode, json, quarantineCorruptFile, readBoundedFile, RuntimeError, writeAtomically } from '../files';
+import { errorCode, FileReplacedError, json, quarantineCorruptFile, readBoundedFile, RuntimeError, writeAtomically } from '../files';
 import { withFileLock } from '../locks';
 import { agentDeckHome } from '../paths';
 import { PricingOverrides } from './pricing-rates';
@@ -25,13 +25,16 @@ export class AnalyticsStateStore {
   constructor(private readonly directory = join(agentDeckHome(), 'analytics')) {}
 
   async preferences(): Promise<AnalyticsPreferences> {
-    // A cold read need not create an analytics directory.
+    // A cold read need not create an analytics directory, and atomic writes allow lock-free reads.
     const path = join(this.directory, 'preferences.json');
     try {
-      await lstat(path);
+      const parsed = await this.parsePreferencesFile(path);
+      if (!parsed) return defaultAnalyticsPreferences();
+      if ('preferences' in parsed) return parsed.preferences;
     } catch (error) {
-      if (errorCode(error) === 'ENOENT') return defaultAnalyticsPreferences();
-      throw error;
+      const code = errorCode(error);
+      const sharingError = process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY');
+      if (!(error instanceof FileReplacedError) && !sharingError) throw error;
     }
     return this.lock(() => this.readPreferences(path));
   }
@@ -72,20 +75,27 @@ export class AnalyticsStateStore {
     });
   }
 
-  private async readPreferences(path: string): Promise<AnalyticsPreferences> {
+  private async parsePreferencesFile(path: string): Promise<{ preferences: AnalyticsPreferences } | { corrupt: Buffer } | undefined> {
     const bytes = await this.read(path, preferenceLimit);
-    if (!bytes) return defaultAnalyticsPreferences();
+    if (!bytes) return undefined;
     let data: Record<string, unknown> | undefined;
     try {
       data = object(JSON.parse(bytes.toString('utf8')));
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
     }
-    if (data?.schemaVersion === 1) return normalizePreferences(data);
+    if (data?.schemaVersion === 1) return { preferences: normalizePreferences(data) };
     if (typeof data?.schemaVersion === 'number' && data.schemaVersion > 1) {
       throw new RuntimeError('Analytics preferences require a newer AgentDeck version.');
     }
-    await quarantineCorruptFile(path, bytes);
+    return { corrupt: bytes };
+  }
+
+  private async readPreferences(path: string): Promise<AnalyticsPreferences> {
+    const parsed = await this.parsePreferencesFile(path);
+    if (!parsed) return defaultAnalyticsPreferences();
+    if ('preferences' in parsed) return parsed.preferences;
+    await quarantineCorruptFile(path, parsed.corrupt);
     return defaultAnalyticsPreferences();
   }
 

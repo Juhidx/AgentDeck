@@ -6,11 +6,11 @@ import {
   type AnalyticsPortableBundleV1, type OverlapPolicy, type PortableBucketFallback, type PortableUsageEntry,
   type ReconciliationPreview,
 } from '../../shared/analytics-portable';
-import { errorCode, json, localDirectory, readBoundedFile, RuntimeError, unlinkWithRetry, writeAtomically } from '../files';
+import { compactJson, errorCode, json, localDirectory, readBoundedFile, RuntimeError, unlinkWithRetry, writeAtomically } from '../files';
 import { withFileLock } from '../locks';
 import { analyticsDirectory, analyticsDirectoryExists } from './index-store';
 import { GitProjectResolver, type PortableProjectIdentity } from './project-identity';
-import { AnalyticsReconciliationMatrix } from './reconciliation-matrix';
+import { AnalyticsReconciliationMatrix, dedupePortableEntries } from './reconciliation-matrix';
 
 export const maxPortableBundleBytes = 16 * 1024 * 1024; // 16 MiB
 const maxLedgersBytes = 64 * 1024;
@@ -39,6 +39,7 @@ export class AnalyticsArchiveStore {
   private readonly lockFile: string;
   private readonly matrix: AnalyticsReconciliationMatrix;
   private readonly gitProjects: GitProjectResolver;
+  private cachedOriginId: Promise<string> | undefined;
 
   constructor(
     private readonly directory = analyticsDirectory(),
@@ -51,11 +52,23 @@ export class AnalyticsArchiveStore {
     this.importedFile = join(this.importedDir, 'imported-bundles.json');
     this.ledgersFile = join(directory, 'ledgers.json');
     this.lockFile = join(directory, '.state.lock');
-    this.matrix = matrix ?? new AnalyticsReconciliationMatrix();
+    this.matrix = matrix ?? new AnalyticsReconciliationMatrix(clock);
     this.gitProjects = gitProjects ?? new GitProjectResolver();
   }
 
-  async originId(): Promise<string> {
+  clearPendingSeals(): void {
+    this.matrix.clearSeals();
+  }
+
+  originId(): Promise<string> {
+    this.cachedOriginId ??= this.loadOriginId().catch(error => {
+      this.cachedOriginId = undefined;
+      throw error;
+    });
+    return this.cachedOriginId;
+  }
+
+  private async loadOriginId(): Promise<string> {
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
     return withFileLock(this.lockFile, async () => {
       try {
@@ -113,7 +126,7 @@ export class AnalyticsArchiveStore {
       scope: 'overall',
       exportedAt: new Date(this.clock()).toISOString(),
       originId: origin,
-      entries: [...entries].sort(comparePortableEntries),
+      entries: dedupePortableEntries(entries),
       ...(bucketFallbacks?.length ? { bucketFallbacks: [...bucketFallbacks].sort(comparePortableFallbacks) } : {}),
     };
     const bytesWritten = await writeVerifiedJson(resolve(outPath), bundle, options);
@@ -128,7 +141,7 @@ export class AnalyticsArchiveStore {
     options: { createOnly?: boolean } = {},
   ): Promise<{ bytesWritten: number; bundle: AnalyticsPortableBundleV1 }> {
     const origin = await this.originId();
-    const filtered = entries.filter(e => e.projectKey === project.projectKey).sort(comparePortableEntries);
+    const filtered = dedupePortableEntries(entries.filter(e => e.projectKey === project.projectKey));
     const filteredFallbacks = bucketFallbacks?.filter(e => e.projectKey === project.projectKey).sort(comparePortableFallbacks);
     const bundle: AnalyticsPortableBundleV1 = {
       schemaVersion: 1,
@@ -149,10 +162,10 @@ export class AnalyticsArchiveStore {
     liveEntries: readonly PortableUsageEntry[] = [],
   ): Promise<ReconciliationPreview> {
     const imported = await this.loadImported();
-    const existingEntries = [...liveEntries, ...imported.entries];
     return this.matrix.preview({
       bundle,
-      existingEntries,
+      existingEntries: imported.entries,
+      liveEntries,
       existingFallbacks: imported.bucketFallbacks,
       myAccountKeys,
     });
@@ -171,7 +184,7 @@ export class AnalyticsArchiveStore {
         entries: result.mergedEntries,
         ...(result.mergedFallbacks.length ? { bucketFallbacks: result.mergedFallbacks } : {}),
       };
-      await writeVerifiedJson(this.importedFile, bundle);
+      await writeVerifiedJson(this.importedFile, bundle, { compact: true });
     }, { waitMs: 2000 });
     return result.preview;
   }
@@ -315,8 +328,12 @@ export class AnalyticsArchiveStore {
   }
 }
 
-async function writeVerifiedJson(targetPath: string, value: unknown, options: { createOnly?: boolean } = {}): Promise<number> {
-  const bytes = Buffer.from(json(value), 'utf8');
+async function writeVerifiedJson(
+  targetPath: string,
+  value: unknown,
+  options: { createOnly?: boolean; compact?: boolean } = {},
+): Promise<number> {
+  const bytes = Buffer.from(options.compact ? compactJson(value) : json(value), 'utf8');
   await writeAtomically(targetPath, bytes, { ...(options.createOnly && { createOnly: true }) });
   const readBack = await readFile(targetPath);
   if (!readBack.equals(bytes)) {

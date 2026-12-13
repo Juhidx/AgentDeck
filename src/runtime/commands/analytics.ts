@@ -9,6 +9,7 @@ import { analyticsDirectory } from '../analytics/index-store';
 import { isIndexProvider } from '../analytics/index-schema';
 import { AnalyticsMaintenance, rebuildAnalyticsIndices, type AnalyticsClearScope } from '../analytics/maintenance';
 import { AnalyticsArchiveStore } from '../analytics/portable-archive';
+import { PortableUsageExtractor } from '../analytics/portable-extractor';
 import { LiteLlmPricingCache } from '../analytics/pricing-cache';
 import { builtInPrices } from '../analytics/pricing-rates';
 import { PricingCatalog } from '../analytics/pricing';
@@ -301,41 +302,7 @@ function printHelp(): void {
 
 async function collectPortableLiveEntries(originId: string, myAccountKeys: ReadonlySet<string>): Promise<PortableUsageEntry[]> {
   const snapshots = await collectExportSnapshots('all');
-  const entries: PortableUsageEntry[] = [];
-  for (const snapshot of snapshots) {
-    const ownerAccountKey = [...myAccountKeys].find(key => key.startsWith(`${snapshot.provider}:`)) ?? 'unattributed';
-    for (const [utcBucket, bucket] of Object.entries(snapshot.buckets ?? {})) {
-      const models = Object.entries(bucket.byModel);
-      const modelName = models[0]?.[0] ?? 'unknown';
-      const projects = Object.entries(bucket.byProjectHandle ?? {});
-      if (projects.length > 0) {
-        for (const [handle, project] of projects) {
-          const projectKey = `folder:${project.label.replace(/[/\\\0]/g, '_')}`;
-          entries.push({
-            entryDigest: AccountOwnershipResolver.entryDigest(snapshot.provider, `${utcBucket}:${handle}:${modelName}`),
-            ownerAccountKey, originId, provider: snapshot.provider, utcBucket, model: modelName,
-            projectKey, projectLabel: project.label,
-            turns: project.turns, sessions: 1,
-            inputTokens: project.tokens, outputTokens: 0, cacheReadTokens: 0,
-            pricedTokens: project.pricedTokens ?? project.tokens, totalTokens: project.tokens, costUsd: project.costUsd,
-          });
-        }
-      } else if (bucket.totalTokens > 0) {
-        entries.push({
-          entryDigest: AccountOwnershipResolver.entryDigest(snapshot.provider, `${utcBucket}:unattributed:${modelName}`),
-          ownerAccountKey, originId, provider: snapshot.provider, utcBucket, model: modelName,
-          projectKey: 'unattributed', projectLabel: 'Unattributed',
-          turns: bucket.turns, sessions: 1,
-          inputTokens: bucket.inputTokens, outputTokens: bucket.outputTokens, cacheReadTokens: bucket.cacheReadTokens,
-          ...(bucket.cacheWrite5mTokens ? { cacheWrite5mTokens: bucket.cacheWrite5mTokens } : {}),
-          ...(bucket.cacheWrite1hTokens ? { cacheWrite1hTokens: bucket.cacheWrite1hTokens } : {}),
-          ...(bucket.reasoningTokens ? { reasoningTokens: bucket.reasoningTokens } : {}),
-          pricedTokens: bucket.pricedTokens, totalTokens: bucket.totalTokens, costUsd: bucket.costUsd,
-        });
-      }
-    }
-  }
-  return entries;
+  return new PortableUsageExtractor().extract(snapshots, originId, myAccountKeys);
 }
 
 async function combinedProjects(projectFilter: string | undefined, asJson: boolean): Promise<void> {
@@ -388,8 +355,12 @@ async function archiveCommand(action: string | undefined,
     if (!values.in) return invalidArguments();
     const overlap: OverlapPolicy = values.overlap === 'combine' ? 'combine' : 'keep-higher';
     if (values.overlap !== undefined && values.overlap !== 'keep-higher' && values.overlap !== 'combine') return invalidArguments();
-    const bundle = await archive.readBundleFile(values.in);
-    const preview = await archive.previewImport(bundle, myAccountKeys);
+    const origin = await archive.originId();
+    const [bundle, liveEntries] = await Promise.all([
+      archive.readBundleFile(values.in),
+      collectPortableLiveEntries(origin, myAccountKeys),
+    ]);
+    const preview = await archive.previewImport(bundle, myAccountKeys, liveEntries);
     if (values['dry-run']) {
       return output(asJson, { dryRun: true, preview },
         `Dry run: +${preview.addedCells} added, ${preview.updatedCells} updated, ${preview.skippedDuplicates} duplicates skipped, ${preview.skippedForeignAccountCells} foreign skipped, ${preview.ambiguousOverlaps} ambiguous.`);

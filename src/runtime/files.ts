@@ -51,6 +51,10 @@ export function json(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
+export function compactJson(value: unknown): string {
+  return `${JSON.stringify(value)}\n`;
+}
+
 export async function openRegularFile(path: string, mode: 'read' | 'append' = 'read'): Promise<{ file: FileHandle; info: Stats }> {
   const listed = await lstat(path);
   if (!listed.isFile()) throw new RuntimeError('Expected a regular file.');
