@@ -739,9 +739,279 @@ input:focus-visible {
   margin-block-start: 0.65rem;
 }
 
+.compare-view,
+.milestones-view {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.compare-banner-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+
+.compare-banner-head button,
+.compare-card-footer button,
+.export-actions button,
+.export-github button,
+.milestones-view button {
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--vscode-contrastBorder, transparent);
+  border-radius: 0.3rem;
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+  font: inherit;
+  cursor: pointer;
+}
+
+.compare-banner-head button:hover,
+.compare-card-footer button:hover,
+.export-actions button:hover:not(:disabled),
+.export-github button:hover:not(:disabled),
+.milestones-view button:hover {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.export-actions button:disabled,
+.export-github button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17.5rem), 1fr));
+  gap: 0.75rem;
+}
+
+.compare-card {
+  display: grid;
+  gap: 0.55rem;
+  align-content: start;
+}
+
+.compare-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.compare-card-header h3 {
+  margin: 0;
+  font-size: 1.02rem;
+}
+
+.compare-badge {
+  font-size: 0.78rem;
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--vscode-panel-border);
+  color: var(--vscode-descriptionForeground);
+}
+
+.compare-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.45rem;
+  margin: 0;
+}
+
+.compare-stat {
+  min-inline-size: 0;
+}
+
+.compare-stat dt {
+  font-size: 0.78rem;
+  color: var(--vscode-descriptionForeground);
+}
+
+.compare-stat dd {
+  margin: 0.1rem 0 0;
+  font-weight: 600;
+}
+
+.compare-stat dd.compare-stat-note {
+  font-weight: 400;
+  font-size: 0.78rem;
+  color: var(--vscode-descriptionForeground);
+}
+
+.compare-spark {
+  display: grid;
+  grid-template-columns: repeat(14, minmax(0, 1fr));
+  align-items: end;
+  gap: 3px;
+  block-size: 2.5rem;
+  padding-block-start: 0.25rem;
+  border-block-end: 1px solid var(--vscode-panel-border);
+}
+
+.compare-spark-bar {
+  display: block;
+  background: var(--vscode-charts-blue, #3794ff);
+  border-radius: 2px 2px 0 0;
+  min-block-size: 2px;
+}
+
+.compare-card-footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.export-workspace {
+  display: grid;
+  grid-template-columns: minmax(17rem, 1fr) minmax(0, 1.45fr);
+  gap: 0.85rem;
+  align-items: start;
+}
+
+.export-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+  gap: 0.5rem;
+  margin-block: 0.55rem;
+}
+
+.export-controls-grid label,
+.export-github-form label {
+  display: grid;
+  gap: 0.25rem;
+  min-inline-size: 0;
+}
+
+.export-controls-grid select,
+.export-github-form input {
+  min-inline-size: 0;
+  padding: 0.3rem 0.45rem;
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
+  border-radius: 0.25rem;
+  font: inherit;
+}
+
+.export-actions {
+  margin-block: 0.65rem;
+}
+
+.export-github {
+  margin-block-start: 0.65rem;
+  padding-block-start: 0.55rem;
+  border-block-start: 1px solid var(--vscode-panel-border);
+}
+
+.export-github summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.export-github-form {
+  display: grid;
+  gap: 0.45rem;
+  margin-block: 0.55rem;
+}
+
+.export-preview-meta {
+  font-size: 0.84rem;
+  color: var(--vscode-descriptionForeground);
+  margin: 0.25rem 0 0.6rem;
+}
+
+.export-svg-frame {
+  overflow-x: auto;
+  border: 1px solid var(--vscode-panel-border);
+  border-radius: 0.35rem;
+  padding: 0.5rem;
+  background: var(--vscode-editor-background);
+}
+
+.export-svg-preview {
+  display: block;
+  max-inline-size: 100%;
+  block-size: auto;
+}
+
+.export-text-preview {
+  margin: 0;
+  padding: 0.65rem;
+  max-block-size: 24rem;
+  overflow: auto;
+  border: 1px solid var(--vscode-panel-border);
+  border-radius: 0.35rem;
+  background: var(--vscode-editor-background);
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 0.85em;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.milestones-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 0.65rem;
+}
+
+.milestone-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.65rem;
+  align-items: center;
+  opacity: 0.78;
+}
+
+.milestone-card.is-earned {
+  opacity: 1;
+  border-color: var(--vscode-charts-green, #3fb950);
+}
+
+.milestone-badge-svg {
+  inline-size: 5rem;
+  block-size: auto;
+  display: block;
+}
+
+.milestone-body {
+  display: grid;
+  gap: 0.25rem;
+  min-inline-size: 0;
+}
+
+.milestone-body h3 {
+  margin: 0;
+  font-size: 0.96rem;
+}
+
+.milestone-body p {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--vscode-descriptionForeground);
+}
+
+.milestone-status {
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.milestone-progress {
+  block-size: 0.35rem;
+  border-radius: 999px;
+  background: var(--vscode-panel-border);
+  overflow: hidden;
+}
+
+.milestone-progress-fill {
+  block-size: 100%;
+  background: var(--vscode-charts-green, #3fb950);
+}
+
 @container (max-width: 860px) {
   .projects-split,
-  .insights-split { grid-template-columns: minmax(0, 1fr); }
+  .insights-split,
+  .export-workspace { grid-template-columns: minmax(0, 1fr); }
 }
 
 @container (max-width: 640px) {

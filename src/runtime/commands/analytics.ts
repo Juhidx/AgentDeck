@@ -1,7 +1,9 @@
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import type { AnalyticsPreferencesPatch, LocalDataInventoryEntry } from '../../shared/analytics';
+import type { AnalyticsPreferences, AnalyticsPreferencesPatch, ExportOptions, LocalDataInventoryEntry, ProviderAnalyticsSnapshot } from '../../shared/analytics';
 import { isProvider } from '../../shared/providers';
+import { UsageAnalyticsCoordinator } from '../analytics/coordinator';
+import { SvgArtifactExporter } from '../analytics/exporter';
 import { analyticsDirectory } from '../analytics/index-store';
 import { isIndexProvider } from '../analytics/index-schema';
 import { AnalyticsMaintenance, rebuildAnalyticsIndices, type AnalyticsClearScope } from '../analytics/maintenance';
@@ -82,7 +84,7 @@ export async function runAnalytics(args: string[]): Promise<void> {
         provider, period, timeZone: timeZone ?? preferences.timeZone, currency: currency ?? preferences.displayCurrency,
         costDecimals: preferences.costDecimals, weeklyValue: preferences.showWeeklyEquivalentValue,
       };
-      return command === 'export' ? exportReport(values, reportScope, asJson) : report(command, reportScope, asJson);
+      return command === 'export' ? exportReport(values, reportScope, preferences, asJson) : report(command, reportScope, asJson);
     }
   }
 }
@@ -117,23 +119,68 @@ async function report(kind: AnalyticsReportKind, scope: AnalyticsReportScope, as
 }
 
 async function exportReport(values: { kind?: string; format?: string; out?: string }, scope: AnalyticsReportScope,
-  asJson: boolean): Promise<void> {
+  preferences: AnalyticsPreferences, asJson: boolean): Promise<void> {
   const kind = values.kind ?? 'summary-table';
   const format = values.format ?? 'json';
-  if (!['activity-heatmap', 'amount-heatmap', 'share-card', 'summary-table'].includes(kind) ||
-      !['json', 'svg', 'md', 'csv'].includes(format) || values.out === '') return invalidArguments();
-  if (kind !== 'summary-table' || format !== 'json') {
-    const message = 'This export format and kind are scheduled for Milestone H5. Use --kind summary-table --format json.';
-    return output(asJson, { status: 'pending', message }, message);
+  if (!isExportKind(kind) || !isExportFormat(format) || values.out === '') return invalidArguments();
+  if (kind === 'summary-table' && format === 'json') {
+    const { data } = await new AnalyticsReports().run('summary', scope);
+    const document = { schemaVersion: 1, kind, ...data };
+    if (!values.out) return print(document);
+    await writeAtomically(resolve(values.out), json(document), { createOnly: true }).catch(error => {
+      if (errorCode(error) === 'EEXIST') throw new RuntimeError('The analytics export destination already exists.');
+      throw error;
+    });
+    return output(asJson, { status: 'written', kind, format }, 'Wrote the analytics summary export.');
   }
-  const { data } = await new AnalyticsReports().run('summary', scope);
-  const document = { schemaVersion: 1, kind, ...data };
-  if (!values.out) return print(document);
-  await writeAtomically(resolve(values.out), json(document), { createOnly: true }).catch(error => {
+
+  const snapshots = await collectExportSnapshots(scope.provider);
+  const exporter = new SvgArtifactExporter();
+  const options: ExportOptions = {
+    provider: scope.provider === 'all' ? 'compare' : scope.provider,
+    period: scope.period,
+    kind,
+    format,
+    timeZone: scope.timeZone,
+    currency: scope.currency,
+    costDecimals: scope.costDecimals,
+  };
+  const sealed = exporter.preview({ snapshots, options, preferences, dataRevision: 1, pricingRevision: 1 });
+  if (!values.out) {
+    if (asJson) {
+      return print({ status: 'ok', kind, format, previewId: sealed.previewId, bytes: sealed.bytes.byteLength, content: sealed.content });
+    }
+    process.stdout.write(sealed.content.endsWith('\n') ? sealed.content : `${sealed.content}\n`);
+    return;
+  }
+  await exporter.save(sealed.previewId, resolve(values.out), 1, 1, { createOnly: true }).catch(error => {
     if (errorCode(error) === 'EEXIST') throw new RuntimeError('The analytics export destination already exists.');
     throw error;
   });
-  return output(asJson, { status: 'written', kind, format }, 'Wrote the analytics summary export.');
+  return output(asJson, { status: 'written', kind, format, bytes: sealed.bytes.byteLength, previewId: sealed.previewId },
+    `Wrote ${sealed.bytes.byteLength} bytes (${kind}, ${format}).`);
+}
+
+function isExportKind(value: string): value is ExportOptions['kind'] {
+  return value === 'activity-heatmap' || value === 'amount-heatmap' || value === 'share-card' || value === 'summary-table';
+}
+
+function isExportFormat(value: string): value is ExportOptions['format'] {
+  return value === 'svg' || value === 'md' || value === 'csv' || value === 'json';
+}
+
+async function collectExportSnapshots(provider: AnalyticsReportScope['provider']): Promise<ProviderAnalyticsSnapshot[]> {
+  const analytics = new UsageAnalyticsCoordinator(createUsageAnalyticsRegistry());
+  const snapshots: ProviderAnalyticsSnapshot[] = [];
+  try {
+    for (const selected of selectedProviders(provider)) {
+      const snapshot = await analytics.refresh(selected);
+      if (snapshot) snapshots.push(snapshot);
+    }
+  } finally {
+    analytics.dispose();
+  }
+  return snapshots;
 }
 
 async function pricing(action: string | undefined, asJson: boolean): Promise<void> {
@@ -178,7 +225,7 @@ async function clear(category: string, provider: AnalyticsReportScope['provider'
   if (category === 'index' || category === 'quarantine') {
     if (provider !== 'all' && !isIndexProvider(provider)) return invalidArguments();
     scope = { category, ...(provider !== 'all' && { provider }) };
-  } else if ((category === 'preferences' || category === 'pricing' || category === 'advice') && provider === 'all') {
+  } else if ((category === 'preferences' || category === 'pricing' || category === 'advice' || category === 'milestones') && provider === 'all') {
     scope = { category };
   } else return invalidArguments();
   const maintenance = new AnalyticsMaintenance();
@@ -215,12 +262,12 @@ function invalidArguments(): void {
 function printHelp(): void {
   process.stdout.write([
     'Usage: agentdeck analytics <summary|daily|monthly|sessions|projects|insights|compare> [report options]',
-    '       agentdeck analytics export [--kind summary-table] [--format json] [--out <new-file>] [report options]',
+    '       agentdeck analytics export [--kind <activity-heatmap|amount-heatmap|share-card|summary-table>] [--format <svg|md|csv|json>] [--out <new-file>] [report options]',
     '       agentdeck analytics pricing [status|refresh]',
     '       agentdeck analytics config [get|set] [--tz <iana|local>] [--currency <code>] [--custom-pricing <json>]',
     '       agentdeck analytics inventory [--provider <provider>]',
     '       agentdeck analytics rebuild [--provider <claude|codex|antigravity|all>]',
-    '       agentdeck analytics clear [--scope <index|quarantine|preferences|pricing|advice>] [--provider <provider>] [--yes]',
+    '       agentdeck analytics clear [--scope <index|quarantine|preferences|pricing|advice|milestones>] [--provider <provider>] [--yes]',
     'Report options: --provider <claude|codex|antigravity|copilot|cursor|kimi|all>',
     '                --period <today|7d|30d|all> --tz <iana|local> --currency <code>',
     'All commands accept --json. Read reports default to all providers and all indexed time.',

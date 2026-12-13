@@ -228,12 +228,23 @@ export type AnalyticsPreferencesPatch = Partial<Omit<AnalyticsPreferences, 'advi
   advice?: Partial<AnalyticsPreferences['advice']>;
 };
 
+export type ExportScale = 'quantile' | 'log' | 'linear';
+export type ExportPalette = 'ocean' | 'amber' | 'violet';
+export type ExportTheme = 'dark' | 'light';
+
 export interface ExportOptions {
   kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'summary-table';
   format: 'svg' | 'md' | 'csv' | 'json';
   provider: Provider | 'compare';
   period: 'today' | '7d' | '30d' | 'all';
   previewId?: string;                 // Immutable preview seal verified before writing/publishing
+  rangeDays?: 30 | 90 | 365;
+  scale?: ExportScale;
+  palette?: ExportPalette;
+  theme?: ExportTheme;
+  timeZone?: string;
+  currency?: AnalyticsPreferences['displayCurrency'];
+  costDecimals?: AnalyticsPreferences['costDecimals'];
 }
 
 export interface AdviceRecommendation {
@@ -347,7 +358,7 @@ export type AnalyticsTimelineProjection = { timeZone: string; asOfDay: string } 
 );
 
 export interface LocalDataInventoryEntry {
-  category: 'index' | 'preferences' | 'pricing' | 'salt' | 'quarantine' | 'advice';
+  category: 'index' | 'preferences' | 'pricing' | 'salt' | 'quarantine' | 'advice' | 'milestones';
   location: 'agentdeck-analytics';
   schemaVersion?: number;
   fileModifiedRange?: { oldest: string; newest: string };

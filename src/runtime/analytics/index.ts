@@ -26,3 +26,6 @@ export type { AnalyticsScanRequest, AnalyticsScanResult, AnalyticsScannedFile, S
 export { UsageInsightEngine } from './insights';
 export { AdviceFeedbackStore, AdviceOrchestrator } from './advice';
 export type { AdvicePreviewResult, AdviceSendResult, ByokSecretProvider, FetchLike, PrepareAdviceInput } from './advice';
+export { SvgArtifactExporter } from './exporter';
+export type { ExportMaterializeInput, PreviewFormat, SealedExportPreview } from './exporter';
+export { MilestoneEvaluator } from './milestones';

@@ -5,7 +5,9 @@ import type { AnalyticsCalendarDay, AnalyticsPreferences, ProviderAnalyticsSnaps
 import { keyed } from '../patch.js';
 import { AnalyticsView } from './analytics-view.js';
 import { BranchesView } from './branches-view.js';
+import { ExportView, type ExportAction, type ExportPreviewState } from './export-view.js';
 import { InsightsView, type AdvicePreviewState, type AdviceResultState, type InsightsAction } from './insights-view.js';
+import { MilestonesView, type MilestonesAction } from './milestones-view.js';
 import { ProjectsView } from './projects-view.js';
 import { SessionsView, type ClaudeSessionAction } from './sessions-view.js';
 import { SettingsView, type SettingsAction } from './settings-view.js';
@@ -159,18 +161,25 @@ function paired(models: HTMLElement, detail?: HTMLElement): HTMLElement {
 export class AnalyticsViewRegistry {
   private readonly views: Record<ImplementedAnalyticsTab, AnalyticsView>;
   private readonly insightsView: InsightsView;
+  private readonly exportView: ExportView;
+  private readonly milestonesView: MilestonesView;
   private readonly settingsView: SettingsView;
 
   constructor(sendSessionAction: (request: ClaudeSessionAction) => void,
     setProjectGrouping: (grouping: AnalyticsPreferences['projectGrouping']) => void,
     sendSettingsAction: (request: SettingsAction) => void,
-    sendInsightsAction: (request: InsightsAction) => void = () => undefined) {
+    sendInsightsAction: (request: InsightsAction) => void = () => undefined,
+    sendExportAction: (request: ExportAction) => void = () => undefined,
+    sendMilestonesAction: (request: MilestonesAction) => void = () => undefined) {
     this.insightsView = new InsightsView(sendInsightsAction);
+    this.exportView = new ExportView(sendExportAction);
+    this.milestonesView = new MilestonesView(sendMilestonesAction);
     this.settingsView = new SettingsView(sendSettingsAction);
     this.views = {
       today: new TodayView(), '30d': new ThirtyDaysView(), allTime: new AllTimeView(),
       sessions: new SessionsView(sendSessionAction), projects: new ProjectsView(setProjectGrouping),
-      insights: this.insightsView, branches: new BranchesView(), settings: this.settingsView,
+      insights: this.insightsView, branches: new BranchesView(),
+      export: this.exportView, milestones: this.milestonesView, settings: this.settingsView,
     };
   }
 
@@ -188,6 +197,10 @@ export class AnalyticsViewRegistry {
 
   setAdviceResult(result: AdviceResultState): void {
     this.insightsView.setAdviceResult(result);
+  }
+
+  setExportPreview(preview: ExportPreviewState): void {
+    this.exportView.setPreview(preview);
   }
 
   get(tab: ImplementedAnalyticsTab): AnalyticsView {

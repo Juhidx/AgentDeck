@@ -1,0 +1,318 @@
+import type { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
+import type {
+  AnalyticsPreferences, ExportOptions, ExportPalette, ExportScale, ExportTheme, ProviderAnalyticsSnapshot,
+} from '../../shared/analytics.js';
+import { PROVIDER_CATALOG, type Provider } from '../../shared/providers.js';
+import { keyed } from '../patch.js';
+import { AnalyticsView } from './analytics-view.js';
+import { analyticsCard, analyticsPicker, textNode, type UsageFormat } from './usage-components.js';
+
+export type ExportAction =
+  | { type: 'analytics:previewExport'; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json'; options: ExportOptions }
+  | { type: 'analytics:saveExport'; previewId: string }
+  | { type: 'analytics:publishGitHub'; previewId: string; owner: string; repo: string; branch: string; path: string };
+
+export interface ExportPreviewState {
+  previewId: string;
+  format: 'svg-heatmap' | 'svg-amount' | 'svg-card' | 'markdown' | 'csv' | 'json';
+  content: string;
+  dataRevision: number;
+  pricingRevision: number;
+}
+
+const kindChoices: readonly (readonly [ExportOptions['kind'], string])[] = [
+  ['activity-heatmap', 'Combined Activity Heatmap (tokens)'],
+  ['amount-heatmap', 'API-Equivalent Amount Heatmap (separate rows)'],
+  ['share-card', 'Share Card (summary SVG)'],
+  ['summary-table', 'Summary Table (data export)'],
+];
+
+const formatChoices: readonly (readonly [ExportOptions['format'], string])[] = [
+  ['svg', 'SVG (vector)'],
+  ['md', 'Markdown (.md)'],
+  ['csv', 'CSV (.csv)'],
+  ['json', 'JSON (.json)'],
+];
+
+const periodChoices: readonly (readonly [ExportOptions['period'], string])[] = [
+  ['today', 'Today'],
+  ['7d', '7 Days'],
+  ['30d', '30 Days'],
+  ['all', 'All Time'],
+];
+
+const rangeChoices: readonly (readonly ['30' | '90' | '365', string])[] = [
+  ['30', '30 days'],
+  ['90', '90 days'],
+  ['365', '365 days'],
+];
+
+const scaleChoices: readonly (readonly [ExportScale, string])[] = [
+  ['quantile', 'Quantile buckets'],
+  ['log', 'Logarithmic'],
+];
+
+const paletteChoices: readonly (readonly [ExportPalette, string])[] = [
+  ['ocean', 'Ocean'],
+  ['amber', 'Amber'],
+  ['violet', 'Violet'],
+];
+
+const themeChoices: readonly (readonly [ExportTheme, string])[] = [
+  ['dark', 'Dark'],
+  ['light', 'Light'],
+];
+
+export class ExportView extends AnalyticsView {
+  readonly label = 'Export';
+  private scope: 'provider' | 'compare' = 'compare';
+  private kind: ExportOptions['kind'] = 'activity-heatmap';
+  private format: ExportOptions['format'] = 'svg';
+  private period: ExportOptions['period'] = '30d';
+  private rangeDays: 30 | 90 | 365 = 90;
+  private scale: ExportScale = 'quantile';
+  private palette: ExportPalette = 'ocean';
+  private theme: ExportTheme = 'dark';
+  private preview: ExportPreviewState | undefined;
+  private repo = '';
+  private branch = 'main';
+  private path = 'agentdeck/heatmap.svg';
+  private publishError = '';
+
+  constructor(private readonly send: (action: ExportAction) => void) { super(); }
+
+  override supports(): boolean {
+    return true;
+  }
+
+  override reset(): void {
+    this.preview = undefined;
+    this.publishError = '';
+  }
+
+  setPreview(preview: ExportPreviewState): void {
+    this.preview = preview;
+    this.publishError = '';
+  }
+
+  render(_timeline: AnalyticsTimeline, _format: UsageFormat, update: () => void,
+    snapshot: ProviderAnalyticsSnapshot, preferences: AnalyticsPreferences): HTMLElement[] {
+    const workspace = keyed(document.createElement('div'), 'export-workspace');
+    workspace.className = 'export-workspace';
+    workspace.append(
+      this.controlsCard(snapshot.provider, preferences, update),
+      this.previewCard(),
+    );
+    return [workspace];
+  }
+
+  private controlsCard(provider: Provider, preferences: AnalyticsPreferences, update: () => void): HTMLElement {
+    const card = keyed(analyticsCard('Preview-first export'), 'export-controls');
+    card.append(textNode('p', 'Previews render locally with zero network calls. Save and GitHub Publish use the exact sealed preview bytes.'));
+
+    const scopeChoices: readonly (readonly ['compare' | 'provider', string])[] = [
+      ['compare', 'All indexed providers (Compare)'],
+      ['provider', `${PROVIDER_CATALOG[provider].name} only`],
+    ];
+
+    const grid = document.createElement('div');
+    grid.className = 'export-controls-grid';
+    grid.append(
+      analyticsPicker('Scope', 'export-scope', scopeChoices, this.scope, value => {
+        this.scope = value === 'provider' ? 'provider' : 'compare';
+        this.preview = undefined;
+        update();
+      }),
+      analyticsPicker('Artifact', 'export-kind', kindChoices, this.kind, value => {
+        const matched = kindChoices.find(([id]) => id === value)?.[0];
+        if (!matched) return;
+        this.kind = matched;
+        if (matched === 'summary-table' && this.format === 'svg') this.format = 'md';
+        if (matched !== 'summary-table' && this.format !== 'svg') this.format = 'svg';
+        this.preview = undefined;
+        update();
+      }),
+      analyticsPicker('Format', 'export-format', formatChoices, this.format, value => {
+        const matched = formatChoices.find(([id]) => id === value)?.[0];
+        if (!matched) return;
+        this.format = matched;
+        if (matched !== 'svg') this.kind = 'summary-table';
+        else if (this.kind === 'summary-table') this.kind = 'activity-heatmap';
+        this.preview = undefined;
+        update();
+      }),
+      analyticsPicker('Period', 'export-period', periodChoices, this.period, value => {
+        const matched = periodChoices.find(([id]) => id === value)?.[0];
+        if (!matched) return;
+        this.period = matched;
+        this.preview = undefined;
+        update();
+      }),
+    );
+
+    if (this.format === 'svg') {
+      grid.append(
+        analyticsPicker('Range', 'export-range', rangeChoices, String(this.rangeDays), value => {
+          this.rangeDays = value === '30' ? 30 : value === '365' ? 365 : 90;
+          this.preview = undefined;
+          update();
+        }),
+        analyticsPicker('Scale', 'export-scale', scaleChoices, this.scale, value => {
+          this.scale = value === 'log' ? 'log' : 'quantile';
+          this.preview = undefined;
+          update();
+        }),
+        analyticsPicker('Palette', 'export-palette', paletteChoices, this.palette, value => {
+          this.palette = value === 'amber' ? 'amber' : value === 'violet' ? 'violet' : 'ocean';
+          this.preview = undefined;
+          update();
+        }),
+        analyticsPicker('Theme', 'export-theme', themeChoices, this.theme, value => {
+          this.theme = value === 'light' ? 'light' : 'dark';
+          this.preview = undefined;
+          update();
+        }),
+      );
+    }
+    card.append(grid);
+
+    const actions = document.createElement('div');
+    actions.className = 'analytics-actions export-actions';
+
+    const generate = textNode('button', 'Generate Preview');
+    generate.type = 'button';
+    generate.dataset.focusId = 'export-generate';
+    generate.onclick = () => {
+      const previewKind = this.format === 'md' ? 'markdown' : this.format === 'csv' ? 'csv' : this.format === 'json' ? 'json'
+        : (this.kind === 'summary-table' ? 'activity-heatmap' : this.kind);
+      this.send({
+        type: 'analytics:previewExport',
+        kind: previewKind,
+        options: {
+          provider: this.scope === 'compare' ? 'compare' : provider,
+          period: this.period,
+          kind: this.kind,
+          format: this.format,
+          rangeDays: this.rangeDays,
+          scale: this.scale,
+          palette: this.palette,
+          theme: this.theme,
+          timeZone: preferences.timeZone,
+          currency: preferences.displayCurrency,
+          costDecimals: preferences.costDecimals,
+        },
+      });
+    };
+
+    const save = textNode('button', 'Save to File…');
+    save.type = 'button';
+    save.dataset.focusId = 'export-save';
+    save.disabled = !this.preview;
+    save.onclick = () => {
+      if (!this.preview) return;
+      this.send({ type: 'analytics:saveExport', previewId: this.preview.previewId });
+    };
+
+    actions.append(generate, save);
+    card.append(actions);
+    card.append(this.githubPublishSection(update));
+    return card;
+  }
+
+  private githubPublishSection(update: () => void): HTMLElement {
+    const details = keyed(document.createElement('details'), 'export-github-details');
+    details.className = 'export-github';
+    details.append(
+      textNode('summary', 'Publish to GitHub… (optional, public repositories only)'),
+      textNode('p', 'Uses VS Code GitHub sign-in with public_repo scope only. Private repositories are refused, and a native confirmation dialog shows the exact target before upload.'),
+    );
+
+    const form = document.createElement('div');
+    form.className = 'export-github-form';
+    form.append(
+      textField('Repository (owner/repo)', 'export-gh-repo', this.repo, 'octocat/profile', value => { this.repo = value; }),
+      textField('Branch', 'export-gh-branch', this.branch, 'main', value => { this.branch = value; }),
+      textField('File path', 'export-gh-path', this.path, 'agentdeck/heatmap.svg', value => { this.path = value; }),
+    );
+    details.append(form);
+
+    if (this.publishError) {
+      const error = textNode('p', this.publishError);
+      error.className = 'settings-error';
+      error.setAttribute('role', 'alert');
+      details.append(error);
+    }
+
+    const publish = textNode('button', 'Publish Sealed Preview…');
+    publish.type = 'button';
+    publish.dataset.focusId = 'export-github-publish';
+    publish.disabled = !this.preview;
+    publish.onclick = () => {
+      if (!this.preview) return;
+      const repo = this.repo.trim();
+      const branch = this.branch.trim();
+      const path = this.path.trim();
+      const [owner, repoName] = repo.split('/');
+      if (!owner || !repoName || !/^[A-Za-z0-9._-]+$/.test(owner) || !/^[A-Za-z0-9._-]+$/.test(repoName) ||
+          !branch || !path || path.includes('..') || path.startsWith('/')) {
+        this.publishError = 'Enter a valid owner/repo, branch, and relative file path.';
+        update();
+        return;
+      }
+      this.publishError = '';
+      this.send({ type: 'analytics:publishGitHub', previewId: this.preview.previewId, owner, repo: repoName, branch, path });
+    };
+    details.append(publish);
+    return details;
+  }
+
+  private previewCard(): HTMLElement {
+    const card = keyed(analyticsCard('Sealed preview'), 'export-preview');
+    if (!this.preview) {
+      card.append(textNode('p', 'Select export options and click Generate Preview. No files are written and no network requests are made.'));
+      return card;
+    }
+
+    const bytes = new TextEncoder().encode(this.preview.content).byteLength;
+    const meta = document.createElement('p');
+    meta.className = 'export-preview-meta';
+    meta.textContent = `Format: ${this.preview.format} · Sealed #${this.preview.previewId.slice(0, 8)} · ${bytes.toLocaleString()} bytes · Zero network`;
+    card.append(meta);
+
+    if (this.preview.format.startsWith('svg-')) {
+      const frame = document.createElement('div');
+      frame.className = 'export-svg-frame';
+      const img = document.createElement('img');
+      img.className = 'export-svg-preview';
+      img.alt = `Sealed ${this.preview.format} preview`;
+      img.src = `data:image/svg+xml;base64,${utf8ToBase64(this.preview.content)}`;
+      frame.append(img);
+      card.append(frame);
+    } else {
+      const pre = document.createElement('pre');
+      pre.className = 'export-text-preview';
+      pre.textContent = this.preview.content;
+      card.append(pre);
+    }
+    return card;
+  }
+}
+
+function textField(label: string, focusId: string, value: string, placeholder: string, onChange: (value: string) => void): HTMLLabelElement {
+  const wrap = textNode('label', label);
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.dataset.focusId = focusId;
+  input.value = value;
+  input.placeholder = placeholder;
+  input.oninput = () => onChange(input.value);
+  wrap.append(input);
+  return wrap;
+}
+
+function utf8ToBase64(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}

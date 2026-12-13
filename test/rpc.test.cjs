@@ -31,7 +31,9 @@ test('Explorer actions validate selections, identifiers and maintenance requests
   for (const message of [conversation, claudeConversation, resume, refresh, maintain, account, ready,
     { type: 'analytics:cancelIndexing' }, { type: 'analytics:selectProvider', provider: 'copilot' },
     { type: 'analytics:selectTab', tab: 'allTime' }, { type: 'analytics:refreshPricing' },
-    { type: 'analytics:sendAdvice', sealId: 'a'.repeat(32) }]) {
+    { type: 'analytics:sendAdvice', sealId: 'a'.repeat(32) },
+    { type: 'analytics:saveExport', previewId: 'b'.repeat(32) },
+    { type: 'analytics:publishGitHub', previewId: 'a'.repeat(32), owner: 'octocat', repo: 'profile', branch: 'main', path: 'agentdeck/heatmap.svg' }]) {
     assert.deepEqual(parseAnalyticsWebviewMessage(message), message);
     assert.equal(parseWebviewMessage(message), undefined);
   }
@@ -43,7 +45,8 @@ test('Explorer actions validate selections, identifiers and maintenance requests
     { ...refresh, force: 'true' }, { ...refresh, provider: null }, { ...maintain, confirmed: true },
     { ...maintain, action: 'deleteSources' }, { ...account, accountId: '../private' },
     { type: 'analytics:cancelIndexing', force: true }, { type: 'analytics:selectTab', tab: 'relay' },
-    { type: 'analytics:publishGitHub', previewId: 'a'.repeat(32), owner: 'o', repo: 'r', branch: 'main', path: 'h.svg' }]) {
+    { type: 'analytics:publishGitHub', previewId: 'not-hex', owner: 'o', repo: 'r', branch: 'main', path: 'h.svg' },
+    { type: 'analytics:publishGitHub', previewId: 'a'.repeat(32), owner: 'o', repo: 'r', branch: 'main', path: '../escape.svg' }]) {
     assert.equal(parseAnalyticsWebviewMessage(message), undefined);
   }
 });

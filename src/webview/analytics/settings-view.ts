@@ -170,6 +170,8 @@ export class SettingsView extends AnalyticsView {
         checked => this.send({ type: 'analytics:patchPreferences', patch: { showUsageDiagnostics: checked } })),
       this.toggle('Show costliest sessions', 'settings-costliest', preferences.showCostliestTurns,
         checked => this.send({ type: 'analytics:patchPreferences', patch: { showCostliestTurns: checked } })),
+      this.toggle('Enable local milestones (vector SVG only)', 'settings-milestones', preferences.enableAchievements,
+        checked => this.send({ type: 'analytics:patchPreferences', patch: { enableAchievements: checked } })),
     );
     card.append(toggles);
     card.append(textNode('p', 'Converted display currencies use bundled ECB reference rates with an ≈ prefix (zero network calls). Stored values remain in USD.'));

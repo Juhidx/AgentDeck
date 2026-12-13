@@ -1,0 +1,88 @@
+import { evaluateMilestones, renderMilestoneBadgeSvg, type LocalMilestoneBadge } from '../../shared/analytics-milestones.js';
+import type { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
+import type { AnalyticsPreferences, AnalyticsPreferencesPatch, ProviderAnalyticsSnapshot } from '../../shared/analytics.js';
+import { keyed } from '../patch.js';
+import { AnalyticsView } from './analytics-view.js';
+import { analyticsCard, textNode, type UsageFormat } from './usage-components.js';
+
+export type MilestonesAction = { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch };
+
+export class MilestonesView extends AnalyticsView {
+  readonly label = 'Milestones';
+
+  constructor(private readonly send: (action: MilestonesAction) => void) { super(); }
+
+  override supports(): boolean {
+    return true;
+  }
+
+  render(_timeline: AnalyticsTimeline, _format: UsageFormat, _update: () => void,
+    snapshot: ProviderAnalyticsSnapshot, preferences: AnalyticsPreferences): HTMLElement[] {
+    if (!preferences.enableAchievements) {
+      const card = keyed(analyticsCard('Local Milestones (Disabled)'), 'milestones-disabled');
+      card.append(
+        textNode('p', 'Local milestones are turned off. Enable them to compute programmatic vector SVG badges for streaks, token volume, cache efficiency, and model breadth.'),
+        textNode('p', 'Zero network calls, zero raster PNGs, and zero coupling to the background indexer.'),
+      );
+      const enable = textNode('button', 'Enable Local Milestones');
+      enable.type = 'button';
+      enable.dataset.focusId = 'milestones-enable';
+      enable.onclick = () => this.send({ type: 'analytics:patchPreferences', patch: { enableAchievements: true } });
+      card.append(enable);
+      return [card];
+    }
+
+    const badges = evaluateMilestones(snapshot, preferences.timeZone);
+    const earnedCount = badges.filter(badge => badge.earned).length;
+
+    const container = keyed(document.createElement('div'), 'milestones-view');
+    container.className = 'milestones-view';
+
+    const header = keyed(analyticsCard('Local Milestones'), 'milestones-header');
+    header.append(textNode('p', `Earned ${earnedCount} of ${badges.length} local milestones · Vector SVG badges · Zero network`));
+    container.append(header);
+
+    const grid = document.createElement('div');
+    grid.className = 'milestones-grid';
+    for (const badge of badges) {
+      grid.append(this.badgeCard(badge));
+    }
+    container.append(grid);
+    return [container];
+  }
+
+  private badgeCard(badge: LocalMilestoneBadge): HTMLElement {
+    const card = keyed(document.createElement('article'), `milestone-${badge.id}`);
+    card.className = `analytics-card milestone-card${badge.earned ? ' is-earned' : ''}`;
+
+    const img = document.createElement('img');
+    img.className = 'milestone-badge-svg';
+    img.alt = `${badge.title} (${badge.earned ? 'Earned' : 'In progress'})`;
+    img.src = `data:image/svg+xml;base64,${utf8ToBase64(renderMilestoneBadgeSvg(badge))}`;
+
+    const body = document.createElement('div');
+    body.className = 'milestone-body';
+    const progressText = `${badge.currentValue.toLocaleString()} / ${badge.targetValue.toLocaleString()} ${badge.unit}`;
+    const status = textNode('span', badge.earned ? 'Earned' : progressText);
+    status.className = 'milestone-status';
+
+    const progress = document.createElement('div');
+    progress.className = 'milestone-progress';
+    const fill = document.createElement('div');
+    fill.className = 'milestone-progress-fill';
+    const pct = Math.min(100, Math.round((badge.currentValue / Math.max(1, badge.targetValue)) * 100));
+    fill.style.width = `${pct}%`;
+    progress.append(fill);
+
+    body.append(textNode('h3', badge.title), textNode('p', badge.description), status, progress);
+    card.append(img, body);
+    return card;
+  }
+}
+
+function utf8ToBase64(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}

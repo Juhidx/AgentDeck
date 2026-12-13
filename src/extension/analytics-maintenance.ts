@@ -284,6 +284,7 @@ function scopesForEntries(entries: readonly LocalDataInventoryEntry[]): Analytic
   if (entries.some(entry => entry.category === 'quarantine')) scopes.push({ category: 'quarantine' });
   if (entries.some(entry => entry.category === 'pricing')) scopes.push({ category: 'pricing' });
   if (entries.some(entry => entry.category === 'advice')) scopes.push({ category: 'advice' });
+  if (entries.some(entry => entry.category === 'milestones')) scopes.push({ category: 'milestones' });
   if (entries.some(entry => entry.category === 'preferences')) scopes.push({ category: 'preferences' });
   return scopes;
 }
@@ -318,6 +319,10 @@ function entryToSelection(entry: LocalDataInventoryEntry): ClearSelection | unde
   }
   if (entry.category === 'advice') {
     return { label: 'Saved advice feedback', description, scopes: [{ category: 'advice' }],
+      providers: [], preferencesChanged: false };
+  }
+  if (entry.category === 'milestones') {
+    return { label: 'Local milestone records', description, scopes: [{ category: 'milestones' }],
       providers: [], preferencesChanged: false };
   }
 }

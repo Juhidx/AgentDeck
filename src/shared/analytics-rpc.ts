@@ -1,7 +1,8 @@
 import { isSavedAccountId, multiAccountProviders, type AccountSummary, type MultiAccountProvider } from './accounts';
 import type { AdviceRecommendation, AnalyticsCapabilities, AnalyticsPreferences, AnalyticsPreferencesPatch, AnalyticsViewTab,
-  CompareAnalyticsSnapshot, ExportOptions, IndexingProgress, LocalDataInventoryEntry, ProviderAnalyticsSnapshot,
-  WeeklyEquivalentValue } from './analytics';
+  CompareAnalyticsSnapshot, ExportOptions, ExportPalette, ExportScale, ExportTheme, IndexingProgress,
+  LocalDataInventoryEntry, ProviderAnalyticsSnapshot, WeeklyEquivalentValue } from './analytics';
+import { analyticsCurrencies, analyticsTimeZone } from './analytics-preferences';
 import type { AdviceFeedbackSummary, AdviceFeedbackVerdict } from './analytics-insights';
 import { parseAnalyticsPreferencesPatch } from './analytics-preferences';
 import { isClaudeConversationKey } from './analytics';
@@ -9,13 +10,13 @@ import { isProvider, type Provider } from './providers';
 import type { QuotaSample } from './quotas';
 import { object } from './validation';
 
-export const implementedAnalyticsTabs = ['today', '30d', 'allTime', 'sessions', 'projects', 'insights', 'branches', 'settings'] as const;
+export const implementedAnalyticsTabs = [
+  'today', '30d', 'allTime', 'sessions', 'projects', 'insights', 'branches', 'export', 'milestones', 'settings',
+] as const;
 export type ImplementedAnalyticsTab = (typeof implementedAnalyticsTabs)[number];
 export type ClaudeResumeTarget = 'extension' | 'cli';
 
-const viewTabs: readonly AnalyticsViewTab[] = [
-  ...implementedAnalyticsTabs, 'export', 'milestones',
-];
+const viewTabs: readonly AnalyticsViewTab[] = [...implementedAnalyticsTabs];
 
 export function isImplementedAnalyticsTab(tab: unknown): tab is ImplementedAnalyticsTab {
   return implementedAnalyticsTabs.some(candidate => candidate === tab);
@@ -51,6 +52,65 @@ export function parseAnalyticsOpenTarget(input: unknown): AnalyticsOpenTarget | 
 type ImplementedDataAction = 'rebuildIndex' | 'clearAdvice' | 'clearByokKey' | 'resetUi' | 'clearAllDerived';
 const dataActions: readonly ImplementedDataAction[] = ['rebuildIndex', 'clearAdvice', 'clearByokKey', 'resetUi', 'clearAllDerived'];
 const adviceVerdicts: readonly AdviceFeedbackVerdict[] = ['helpful', 'not-helpful', 'applied', 'snooze'];
+const exportPreviewKinds = ['activity-heatmap', 'amount-heatmap', 'share-card', 'markdown', 'csv', 'json'] as const;
+const exportOptionKinds: readonly ExportOptions['kind'][] = ['activity-heatmap', 'amount-heatmap', 'share-card', 'summary-table'];
+const exportFormats: readonly ExportOptions['format'][] = ['svg', 'md', 'csv', 'json'];
+const exportPeriods: readonly ExportOptions['period'][] = ['today', '7d', '30d', 'all'];
+const exportRanges = [30, 90, 365] as const;
+const exportScales: readonly ExportScale[] = ['quantile', 'log', 'linear'];
+const exportPalettes: readonly ExportPalette[] = ['ocean', 'amber', 'violet'];
+const exportThemes: readonly ExportTheme[] = ['dark', 'light'];
+
+function parseExportOptions(input: unknown): ExportOptions | undefined {
+  const data = object(input);
+  if (!data) return;
+  if (!onlyFields(data, 'kind', 'format', 'provider', 'period', 'previewId', 'rangeDays', 'scale', 'palette', 'theme',
+      'timeZone', 'currency', 'costDecimals')) return;
+  const kind = exportOptionKinds.find(k => k === data.kind);
+  const format = exportFormats.find(f => f === data.format);
+  const period = exportPeriods.find(p => p === data.period);
+  const provider = data.provider === 'compare' || isProvider(data.provider) ? data.provider : undefined;
+  if (!kind || !format || !period || !provider) return;
+  const rangeDays = data.rangeDays === undefined ? undefined : exportRanges.find(r => r === data.rangeDays);
+  if (data.rangeDays !== undefined && rangeDays === undefined) return;
+  const scale = data.scale === undefined ? undefined : exportScales.find(s => s === data.scale);
+  if (data.scale !== undefined && scale === undefined) return;
+  const palette = data.palette === undefined ? undefined : exportPalettes.find(p => p === data.palette);
+  if (data.palette !== undefined && palette === undefined) return;
+  const theme = data.theme === undefined ? undefined : exportThemes.find(t => t === data.theme);
+  if (data.theme !== undefined && theme === undefined) return;
+  const timeZone = data.timeZone === undefined ? undefined : analyticsTimeZone(data.timeZone);
+  if (data.timeZone !== undefined && timeZone === undefined) return;
+  const currency = data.currency === undefined ? undefined : analyticsCurrencies.find(c => c === data.currency);
+  if (data.currency !== undefined && currency === undefined) return;
+  const costDecimals = data.costDecimals === undefined ? undefined
+    : (data.costDecimals === 2 || data.costDecimals === 3 || data.costDecimals === 4 ? data.costDecimals : undefined);
+  if (data.costDecimals !== undefined && costDecimals === undefined) return;
+  return {
+    kind, format, provider, period,
+    ...(rangeDays !== undefined && { rangeDays }),
+    ...(scale && { scale }),
+    ...(palette && { palette }),
+    ...(theme && { theme }),
+    ...(timeZone && { timeZone }),
+    ...(currency && { currency }),
+    ...(costDecimals !== undefined && { costDecimals }),
+  };
+}
+
+function isSafeRepoSegment(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9._-]{1,100}$/.test(value) && value !== '.' && value !== '..';
+}
+
+function isSafeBranch(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9._/-]{1,128}$/.test(value) &&
+    !value.startsWith('/') && !value.endsWith('/') && !value.includes('..') && !value.includes('//');
+}
+
+function isSafeRepoPath(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9._/-]{1,200}$/.test(value) &&
+    !value.startsWith('/') && !value.endsWith('/') && !value.includes('..') && !value.includes('//');
+}
 
 // Inspecting the message shape does not authorize an account, session or action.
 // The panel resolves selections against its current data before using them.
@@ -139,6 +199,30 @@ export function parseAnalyticsWebviewMessage(input: unknown): AnalyticsWebviewTo
           typeof adviceId === 'string' && adviceId.length > 0 && adviceId.length <= 128 && verdict &&
           (snoozeDays === undefined || (typeof snoozeDays === 'number' && Number.isInteger(snoozeDays) && snoozeDays >= 1 && snoozeDays <= 90))) {
         return { type, adviceId, verdict, ...(snoozeDays !== undefined && { snoozeDays }) };
+      }
+      return;
+    }
+    case 'analytics:previewExport': {
+      const kind = exportPreviewKinds.find(candidate => candidate === value.kind);
+      const options = parseExportOptions(value.options);
+      if (onlyFields(value, 'kind', 'options') && kind && options) {
+        return { type, kind, options };
+      }
+      return;
+    }
+    case 'analytics:saveExport': {
+      const { previewId } = value;
+      if (onlyFields(value, 'previewId') && typeof previewId === 'string' && /^[a-f0-9]{16,64}$/.test(previewId)) {
+        return { type, previewId };
+      }
+      return;
+    }
+    case 'analytics:publishGitHub': {
+      const { previewId, owner, repo, branch, path } = value;
+      if (onlyFields(value, 'previewId', 'owner', 'repo', 'branch', 'path') &&
+          typeof previewId === 'string' && /^[a-f0-9]{16,64}$/.test(previewId) &&
+          isSafeRepoSegment(owner) && isSafeRepoSegment(repo) && isSafeBranch(branch) && isSafeRepoPath(path)) {
+        return { type, previewId, owner, repo, branch, path };
       }
       return;
     }
