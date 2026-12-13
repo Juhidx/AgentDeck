@@ -1,12 +1,12 @@
 import { lstat } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { join, parse, resolve } from 'node:path';
-import { AgentEvent, eventIdentifier } from '../../shared/events';
+import { AgentEvent } from '../../shared/events';
 import { matchesPosixArguments, matchesWindowsShellArguments, posixQuote, windowsShellCommand } from '../command-line';
-import { errorCode, hash, json, object, RuntimeError } from '../files';
+import { errorCode, json, object, RuntimeError } from '../files';
 import { cursorHome } from '../paths';
-import { workspaceLabel } from '../project-label';
 import { HookChange, HookConfigUpdate, HookPlanContext, JsonHookAdapter } from './adapter';
+import { CursorBeatHandler } from './beat-handlers';
 import { legacyHookMatcher, LegacyHookMatcher } from './legacy';
 
 export const cursorEvents: readonly string[] = [
@@ -21,6 +21,7 @@ const legacyOnlyEvents: readonly string[] = [
 export class CursorHookAdapter extends JsonHookAdapter {
   readonly provider = 'cursor' as const;
   override readonly supportsWorkspace = true;
+  private readonly beat = new CursorBeatHandler();
 
   constructor(private readonly legacyMatcher: LegacyHookMatcher = legacyHookMatcher) {
     super();
@@ -50,39 +51,9 @@ export class CursorHookAdapter extends JsonHookAdapter {
   override normalizeEvent(
     name: string,
     input: unknown,
-    now: () => string = () => new Date().toISOString(),
+    now?: () => string,
   ): AgentEvent | undefined {
-    const payload = object(input);
-    if (payload?.hook_event_name !== name) return;
-
-    const subagent = name === 'subagentStart' || name === 'subagentStop';
-    const conversation = eventIdentifier(payload.conversation_id) ?? eventIdentifier(payload.session_id);
-    const parent = subagent ? (eventIdentifier(payload.parent_conversation_id) ?? conversation) : undefined;
-    const sessionId = subagent ? this.subagentIdentity(payload, parent) : conversation;
-    const kind = this.eventKind(name, payload);
-    if (!sessionId || !kind || (subagent && (!parent || parent === sessionId))) return;
-
-    const event: AgentEvent = {
-      provider: this.provider,
-      kind,
-      sourceEvent: name,
-      occurredAt: now(),
-      sessionId,
-    };
-    if (parent) event.parentSessionId = parent;
-    const roots = payload.workspace_roots;
-    const projectLabel = workspaceLabel(Array.isArray(roots) && roots.length === 1 ? roots[0] : payload.cwd);
-    if (projectLabel) event.projectLabel = projectLabel;
-    const email = payload.user_email;
-    if (typeof email === 'string' && email.length <= 254 &&
-        /^[a-z\d][a-z\d._%+-]{0,63}@[a-z\d][a-z\d.-]*\.[a-z\d]{2,63}$/i.test(email)) {
-      event.accountLabel = `${email.charAt(0).toLowerCase()}…@…`;
-    }
-    const generation = eventIdentifier(payload.generation_id);
-    const toolCallId = eventIdentifier(payload.tool_use_id) ?? eventIdentifier(payload.tool_call_id);
-    if (generation) event.turnId = generation;
-    if (toolCallId) event.toolCallId = toolCallId;
-    return event;
+    return this.beat.normalizeEvent(name, input, now);
   }
 
   override planConfig({ snapshot, mode, replaceLegacy, node, launcher }: HookPlanContext): HookConfigUpdate {
@@ -146,28 +117,5 @@ export class CursorHookAdapter extends JsonHookAdapter {
     const command = handler.command;
     return (handler.type === undefined || handler.type === 'command') && typeof command === 'string' &&
       (matchesPosixArguments(command, args) || matchesWindowsShellArguments(command, args));
-  }
-
-  private subagentIdentity(payload: Record<string, unknown>, parent: string | undefined): string | undefined {
-    const explicit = eventIdentifier(payload.subagent_id);
-    if (explicit) return explicit;
-    const path = payload.agent_transcript_path;
-    // Some Cursor stop payloads identify a subagent only through its transcript path. Persist an opaque ID.
-    if (parent && typeof path === 'string' && path.length > 0 && path.length <= 4096) {
-      return `subagent:${hash(JSON.stringify([parent, path.replaceAll('\\', '/')]))}`;
-    }
-  }
-
-  private eventKind(name: string, payload: Record<string, unknown>): AgentEvent['kind'] | undefined {
-    switch (name) {
-      case 'sessionStart': case 'subagentStart': return 'session.started';
-      case 'sessionEnd': return 'session.ended';
-      case 'beforeSubmitPrompt': case 'postToolUse': return 'agent.active';
-      case 'postToolUseFailure': return payload.is_interrupt === true ? undefined : 'tool.failed';
-      case 'stop': case 'subagentStop':
-        if (payload.status === 'completed') return 'agent.finished';
-        if (payload.status === 'error') return 'agent.failed';
-        if (payload.status === 'aborted') return 'agent.interrupted';
-    }
   }
 }

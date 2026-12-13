@@ -2,20 +2,16 @@ import { join } from 'node:path';
 import { matchesPosixArguments, posixQuote, powerShellQuote } from '../command-line';
 import { codexHome } from '../paths';
 import {
-  COMMON_GROUPED_EVENT_KINDS,
   GroupedJsonHookAdapter,
   HookMode,
   LegacyHookOwner,
 } from './adapter';
+import { CodexBeatHandler } from './beat-handlers';
 import { legacyHookMatcher, LegacyHookMatcher } from './legacy';
 
 export class CodexHookAdapter extends GroupedJsonHookAdapter {
   readonly provider = 'codex' as const;
-
-  protected readonly eventKinds = {
-    ...COMMON_GROUPED_EVENT_KINDS,
-    Interrupt: 'agent.interrupted',
-  } as const;
+  protected readonly beat = new CodexBeatHandler();
 
   constructor(private readonly legacyMatcher: LegacyHookMatcher = legacyHookMatcher) {
     super();
@@ -24,10 +20,6 @@ export class CodexHookAdapter extends GroupedJsonHookAdapter {
   override configPath(workspace?: string): string {
     this.assertWorkspaceSupported(workspace);
     return join(codexHome(), 'hooks.json');
-  }
-
-  override inputTimeoutMs(eventName: string): number {
-    return eventName === 'SessionEnd' || eventName === 'Interrupt' ? 1000 : super.inputTimeoutMs(eventName);
   }
 
   protected override buildHandler(event: string, node: string, launcher: string): Record<string, unknown> {

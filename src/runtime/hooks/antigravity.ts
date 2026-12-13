@@ -1,14 +1,13 @@
 import { lstat } from 'node:fs/promises';
 import { join, parse, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { AgentEvent, eventIdentifier } from '../../shared/events';
+import { AgentEvent } from '../../shared/events';
 import { matchesPosixArguments, matchesWindowsShellArguments, posixQuote, windowsShellCommand } from '../command-line';
 import { errorCode, json, object, RuntimeError } from '../files';
-import { agentDeckHome, antigravityConfigDirectory } from '../paths';
-import { workspaceLabel } from '../project-label';
-import { readSessionEvents } from '../session-store';
+import { antigravityConfigDirectory } from '../paths';
 import type { readAntigravityStopIdentity } from '../sources/antigravity-transcripts';
 import { HookChange, HookConfigUpdate, HookPlanContext, JsonHookAdapter } from './adapter';
+import { AntigravityBeatHandler } from './beat-handlers';
 import { legacyHookMatcher, LegacyHookMatcher } from './legacy';
 
 const managedEvents = ['PreInvocation', 'PostToolUse', 'Stop'] as const;
@@ -20,35 +19,19 @@ type HookEntry = Record<string, unknown>;
 export class AntigravityHookAdapter extends JsonHookAdapter {
   readonly provider = 'antigravity' as const;
   override readonly supportsWorkspace = true;
+  private readonly beat: AntigravityBeatHandler;
 
   constructor(
     private readonly configDirectory = antigravityConfigDirectory,
     private readonly legacyMatcher: LegacyHookMatcher = legacyHookMatcher,
-    private readonly readStopIdentity?: typeof readAntigravityStopIdentity,
+    readStopIdentity?: typeof readAntigravityStopIdentity,
   ) {
     super();
+    this.beat = new AntigravityBeatHandler(readStopIdentity);
   }
 
-  override async resolveEvent(event: AgentEvent, input: unknown): Promise<AgentEvent> {
-    if (event.sourceEvent !== 'Stop' || event.turnId) return event;
-    const payload = object(input);
-    const execution = sequence(payload?.executionNum);
-    if (execution === undefined) return event;
-    const prompt = typeof payload?.lastUserInput === 'string' ? payload.lastUserInput : undefined;
-    if (!prompt?.trim()) return event;
-    const transcript = typeof payload?.transcriptPath === 'string' ? payload.transcriptPath : undefined;
-    const readIdentity = this.readStopIdentity ?? (await import('../sources/antigravity-transcripts.js')).readAntigravityStopIdentity;
-    const identity = await readIdentity(event.sessionId, execution, prompt, transcript).catch(() => undefined);
-    if (!identity) return event;
-    // A newer model invocation can precede a transcript flush when the user
-    // resubmits the same prompt. Include the observed invocation when available.
-    const history = await readSessionEvents(event, agentDeckHome()).catch(() => []);
-    let invocation: AgentEvent | undefined;
-    for (const entry of history) {
-      if (entry.sourceEvent === 'PreInvocation' && entry.toolCallId && entry.occurredAt <= event.occurredAt &&
-          (!invocation || entry.occurredAt >= invocation.occurredAt)) invocation = entry;
-    }
-    return { ...event, dedupeId: invocation ? `${identity}:${invocation.toolCallId}` : identity };
+  override resolveEvent(event: AgentEvent, input: unknown): Promise<AgentEvent> {
+    return this.beat.resolveEvent(event, input);
   }
 
   override configPath(workspace?: string): string {
@@ -73,43 +56,9 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
   override normalizeEvent(
     name: string,
     input: unknown,
-    now: () => string = () => new Date().toISOString(),
+    now?: () => string,
   ): AgentEvent | undefined {
-    const payload = object(input);
-    const sessionId = eventIdentifier(payload?.conversationId);
-    if (!payload || !sessionId || (payload.hookEventName !== undefined && payload.hookEventName !== name)) return;
-    const tool = object(payload.toolCall);
-    const failed = typeof payload.error === 'string' && payload.error.trim().length > 0;
-    let kind: AgentEvent['kind'];
-    switch (name) {
-      case 'PreInvocation': if (tool) return; kind = 'agent.active'; break;
-      case 'PostToolUse': if (!tool) return; kind = failed ? 'tool.failed' : 'agent.active'; break;
-      case 'Stop':
-        if (tool || payload.fullyIdle === false) return;
-        if (payload.terminationReason === 'USER_CANCELED') kind = 'agent.interrupted';
-        else kind = failed || payload.terminationReason === 'ERROR' ? 'agent.failed' : 'agent.finished';
-        break;
-      default: return;
-    }
-
-    const event: AgentEvent = { provider: this.provider, kind, sourceEvent: name, occurredAt: now(), sessionId };
-    const roots = payload.workspacePaths;
-    const projectLabel = workspaceLabel(Array.isArray(roots) && roots.length === 1 ? roots[0] : payload.cwd);
-    if (projectLabel) event.projectLabel = projectLabel;
-    const turnId = eventIdentifier(payload.turnId);
-    if (turnId) event.turnId = turnId;
-    if (name === 'PostToolUse') {
-      const step = sequence(payload.stepIdx);
-      const toolCallId = eventIdentifier(tool?.id) ?? (step === undefined ? undefined : `step:${step}`);
-      if (toolCallId) event.toolCallId = toolCallId;
-    }
-    if (name === 'PreInvocation') {
-      const step = sequence(payload.initialNumSteps);
-      const invocation = sequence(payload.invocationNum);
-      if (invocation !== undefined) event.startsTurn = invocation === 0;
-      if (step !== undefined && invocation !== undefined) event.toolCallId = `invocation:${step}:${invocation}`;
-    }
-    return event;
+    return this.beat.normalizeEvent(name, input, now);
   }
 
   override planConfig({ snapshot, mode, replaceLegacy, node, launcher }: HookPlanContext): HookConfigUpdate {
@@ -236,8 +185,4 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
     if (after.length) scope[event] = after;
     else delete scope[event];
   }
-}
-
-function sequence(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value;
 }

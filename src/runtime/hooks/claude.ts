@@ -1,23 +1,16 @@
 import { join } from 'node:path';
-import { AgentEvent } from '../../shared/events';
 import { claudeHome } from '../paths';
 import {
-  COMMON_GROUPED_EVENT_KINDS,
   GroupedJsonHookAdapter,
   HookRegistration,
   LegacyHookOwner,
 } from './adapter';
+import { ClaudeBeatHandler } from './beat-handlers';
 import { legacyHookMatcher, LegacyHookMatcher } from './legacy';
 
 export class ClaudeHookAdapter extends GroupedJsonHookAdapter {
   readonly provider = 'claude' as const;
-
-  protected readonly eventKinds = {
-    ...COMMON_GROUPED_EVENT_KINDS,
-    Notification: 'agent.needsInput',
-    StopFailure: 'agent.failed',
-    PostToolUseFailure: 'tool.failed',
-  } as const;
+  protected readonly beat = new ClaudeBeatHandler();
 
   constructor(private readonly legacyMatcher: LegacyHookMatcher = legacyHookMatcher) {
     super();
@@ -32,15 +25,6 @@ export class ClaudeHookAdapter extends GroupedJsonHookAdapter {
     return Object.keys(this.eventKinds).flatMap(event => event === 'Notification'
       ? [{ event, matcher: 'permission_prompt' }, { event, matcher: 'idle_prompt' }]
       : [{ event }]);
-  }
-
-  protected override refineEvent(event: AgentEvent, payload: Record<string, unknown>): AgentEvent | undefined {
-    if (event.sourceEvent !== 'Notification') return event;
-    if (payload.notification_type === 'idle_prompt') {
-      event.kind = 'agent.idle';
-      return event;
-    }
-    return payload.notification_type === 'permission_prompt' ? event : undefined;
   }
 
   protected override buildHandler(event: string, node: string, launcher: string): Record<string, unknown> {
