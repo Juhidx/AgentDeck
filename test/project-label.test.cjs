@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { mkdir, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { tempDirectory } = require('./helpers/fixture.cjs');
-const { folderLabel, repositoryRoot, workspaceLabel } = require('../dist/runtime/project-label');
+const { canonicalDirectory, folderLabel, repositoryRoot, workspaceLabel } = require('../dist/runtime/project-label');
 const { defaultHookRegistry } = require('../dist/runtime/hooks/registry');
 
 test('workspaceLabel resolves linked git worktrees and subdirectories to the parent repository name', async t => {
@@ -27,7 +27,7 @@ test('workspaceLabel resolves linked git worktrees and subdirectories to the par
   await writeFile(join(worktree, '.git'), `gitdir: ${worktreeGitDir}\n`);
   await writeFile(join(unusualWorktree, '.git'), `gitdir: ${unusualGitDir}\n`);
 
-  assert.equal(repositoryRoot(worktree), repo);
+  assert.equal(repositoryRoot(worktree), canonicalDirectory(repo));
   assert.equal(workspaceLabel(repo), 'UnrealGame');
   assert.equal(workspaceLabel(subdir), 'UnrealGame');
   assert.equal(workspaceLabel(worktree), 'UnrealGame');
