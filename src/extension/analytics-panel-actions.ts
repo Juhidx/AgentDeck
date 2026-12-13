@@ -1,0 +1,378 @@
+import * as vscode from 'vscode';
+import type { AdviceFeedbackStore, AdviceOrchestrator, ByokSecretProvider } from '../runtime/analytics/advice';
+import type { SvgArtifactExporter } from '../runtime/analytics/exporter';
+import type { UsageInsightEngine } from '../runtime/analytics/insights';
+import type { MilestoneEvaluator } from '../runtime/analytics/milestones';
+import type { AnalyticsArchiveStore } from '../runtime/analytics/portable-archive';
+import { PortableUsageExtractor } from '../runtime/analytics/portable-extractor';
+import { CrossProviderProjectAggregator } from '../runtime/analytics/project-aggregator';
+import type { AccountOwnershipResolver } from '../runtime/analytics/project-identity';
+import type { AnalyticsPreferences, ExportOptions, ProviderAnalyticsSnapshot } from '../shared/analytics';
+import type { AdviceFeedbackVerdict } from '../shared/analytics-insights';
+import type { OverlapPolicy, PortableUsageEntry } from '../shared/analytics-portable';
+import type { ImplementedAnalyticsTab } from '../shared/analytics-rpc';
+import type { Provider } from '../shared/providers';
+import type { AnalyticsExtensionToWebview } from '../shared/rpc';
+import type { GitHubHeatmapPublisher } from './github-publish';
+
+export interface AnalyticsSessionContext {
+  readonly provider: Provider | 'compare';
+  readonly tab: ImplementedAnalyticsTab;
+  readonly ready: boolean;
+  readonly revision: number;
+  readonly pricingRevision: number;
+  readonly preferences: AnalyticsPreferences;
+}
+
+export interface AnalyticsPanelActionHost {
+  isEnabled(): boolean;
+  currentSession(): AnalyticsSessionContext | undefined;
+  isVisible(session: AnalyticsSessionContext): boolean;
+  post(session: AnalyticsSessionContext, message: AnalyticsExtensionToWebview): void;
+  snapshot(session: AnalyticsSessionContext, provider: Provider): ProviderAnalyticsSnapshot | undefined;
+  collectLoadedSnapshots(session: AnalyticsSessionContext): ProviderAnalyticsSnapshot[];
+  loadInventory(session: AnalyticsSessionContext): void;
+}
+
+/**
+ * Handles BYOK API key management, advice payload previews, sealed sends,
+ * and advice effectiveness feedback for `AnalyticsPanel`.
+ */
+export class AnalyticsAdviceController {
+  constructor(
+    private readonly host: AnalyticsPanelActionHost,
+    private readonly secrets: ByokSecretProvider,
+    private readonly advice: AdviceOrchestrator,
+    private readonly adviceFeedback: AdviceFeedbackStore,
+    private readonly insights: UsageInsightEngine,
+  ) {}
+
+  invalidateConsent(): void {
+    this.advice.invalidateConsent();
+  }
+
+  configureByokKey(session: AnalyticsSessionContext): void {
+    void Promise.resolve(vscode.window.showInputBox({
+      password: true,
+      ignoreFocusOut: true,
+      prompt: 'Enter BYOK API key (stored exclusively in VS Code SecretStorage; never written to ~/.agentdeck/analytics/)',
+      placeHolder: 'sk-...',
+    })).then(async value => {
+      if (value === undefined || !this.host.isVisible(session)) return;
+      const trimmed = value.trim();
+      if (!trimmed) {
+        await this.secrets.delete();
+        this.advice.invalidateConsent();
+        this.host.post(session, { type: 'analytics:feedback', scope: 'advice', level: 'info', message: 'BYOK API key cleared.' });
+      } else {
+        await this.secrets.set(trimmed);
+        this.advice.invalidateConsent();
+        this.host.post(session, { type: 'analytics:feedback', scope: 'advice', level: 'info', message: 'BYOK API key saved in VS Code SecretStorage.' });
+      }
+      this.loadState(session);
+    }, () => {
+      if (this.host.isVisible(session)) {
+        this.host.post(session, { type: 'analytics:feedback', scope: 'advice', level: 'warn', message: 'Could not update BYOK API key.' });
+      }
+    });
+  }
+
+  loadState(session: AnalyticsSessionContext): void {
+    if (!session.ready || !this.host.isVisible(session)) return;
+    void Promise.all([this.advice.hasApiKey(), this.adviceFeedback.summary()]).then(([hasApiKey, feedback]) => {
+      if (this.host.isVisible(session)) {
+        this.host.post(session, { type: 'analytics:adviceState', hasApiKey, feedback });
+      }
+    }, () => undefined);
+  }
+
+  prepare(
+    session: AnalyticsSessionContext,
+    provider: Provider,
+    mode: 'advice' | 'optimizer',
+    includePromptSamples: boolean,
+  ): void {
+    const snapshot = this.host.snapshot(session, provider);
+    if (!snapshot) {
+      this.host.post(session, {
+        type: 'analytics:feedback',
+        scope: 'advice',
+        level: 'warn',
+        message: 'Wait for analytics data to load before previewing a BYOK request.',
+      });
+      return;
+    }
+    try {
+      const report = this.insights.analyze(snapshot, {
+        period: '30d',
+        timeZone: session.preferences.timeZone,
+        preferences: session.preferences,
+      });
+      const preview = this.advice.prepare({
+        provider, mode, includePromptSamples, report, preferences: session.preferences, sourceRevision: session.revision,
+      });
+      this.host.post(session, { type: 'analytics:advicePreview', ...preview });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not prepare BYOK advice preview.';
+      this.host.post(session, { type: 'analytics:feedback', scope: 'advice', level: 'warn', message });
+    }
+  }
+
+  send(session: AnalyticsSessionContext, sealId: string): void {
+    void this.advice.send(sealId, session.preferences, session.revision).then(result => {
+      if (!this.host.isVisible(session)) return;
+      this.host.post(session, { type: 'analytics:adviceResult', ...result });
+      if (result.status === 'ok') {
+        this.host.post(session, {
+          type: 'analytics:feedback',
+          scope: 'advice',
+          level: 'info',
+          message: `Received ${result.recommendations?.length ?? 0} BYOK recommendations.`,
+        });
+      }
+    });
+  }
+
+  recordFeedback(session: AnalyticsSessionContext, adviceId: string, verdict: AdviceFeedbackVerdict, snoozeDays?: number): void {
+    if (session.provider === 'compare') return;
+    const snapshot = this.host.snapshot(session, session.provider);
+    const report = snapshot ? this.insights.analyze(snapshot, { period: '30d', timeZone: session.preferences.timeZone }) : undefined;
+    void this.adviceFeedback.record({
+      adviceId,
+      provider: session.provider,
+      category: 'workflow',
+      verdict,
+      ...(snoozeDays !== undefined && { snoozeDays }),
+      ...(report?.claudeEfficiency && {
+        baselineCostPerTurn: report.claudeEfficiency.costPerMessageUsd,
+        baselineCacheHitRatio: report.claudeEfficiency.cacheHitRatio,
+      }),
+    }).then(async feedback => {
+      if (!this.host.isVisible(session)) return;
+      const hasApiKey = await this.advice.hasApiKey();
+      if (!this.host.isVisible(session)) return;
+      this.host.post(session, { type: 'analytics:adviceState', hasApiKey, feedback });
+      this.host.post(session, { type: 'analytics:feedback', scope: 'advice', level: 'info', message: 'Recorded advice feedback.' });
+    }, () => undefined);
+  }
+}
+
+/**
+ * Handles sealed export previews/saves, GitHub publishing, portable backup
+ * export/import reconciliation, cross-provider project aggregation, and milestones.
+ */
+export class AnalyticsExportArchiveController {
+  private readonly portableExtractor = new PortableUsageExtractor();
+  private readonly crossProjects = new CrossProviderProjectAggregator();
+
+  constructor(
+    private readonly host: AnalyticsPanelActionHost,
+    private readonly exporter: SvgArtifactExporter,
+    private readonly milestones: MilestoneEvaluator,
+    private readonly githubPublisher: GitHubHeatmapPublisher,
+    private readonly archiveStore: AnalyticsArchiveStore,
+    private readonly ownership: AccountOwnershipResolver,
+  ) {}
+
+  clearPendingSeals(): void {
+    this.archiveStore.clearPendingSeals();
+  }
+
+  previewExport(session: AnalyticsSessionContext, options: ExportOptions): void {
+    const snapshots = this.host.collectLoadedSnapshots(session);
+    const sealed = this.exporter.preview({
+      snapshots,
+      options,
+      preferences: session.preferences,
+      dataRevision: session.revision,
+      pricingRevision: session.pricingRevision,
+    });
+    this.host.post(session, {
+      type: 'analytics:exportPreview',
+      previewId: sealed.previewId,
+      format: sealed.format,
+      content: sealed.content,
+      dataRevision: sealed.dataRevision,
+      pricingRevision: sealed.pricingRevision,
+    });
+  }
+
+  saveExport(session: AnalyticsSessionContext, previewId: string): void {
+    const sealed = this.exporter.getSealed(previewId, session.revision, session.pricingRevision);
+    if (!sealed) {
+      this.host.post(session, {
+        type: 'analytics:feedback',
+        scope: 'export',
+        level: 'warn',
+        message: 'Export preview is stale because analytics data or pricing changed. Generate a fresh preview before saving.',
+      });
+      return;
+    }
+    const ext = sealed.suggestedFileName.split('.').pop() ?? 'svg';
+    void Promise.resolve(vscode.window.showSaveDialog({
+      defaultUri: vscode.Uri.file(sealed.suggestedFileName),
+      filters: { [ext.toUpperCase()]: [ext] },
+    })).then(async uri => {
+      if (!uri || !this.host.isVisible(session)) return;
+      try {
+        const result = await this.exporter.save(previewId, uri.fsPath, session.revision, session.pricingRevision);
+        if (!this.host.isVisible(session)) return;
+        this.host.post(session, {
+          type: 'analytics:feedback',
+          scope: 'export',
+          level: 'info',
+          message: `Saved ${result.bytesWritten.toLocaleString()} bytes (${result.format}).`,
+        });
+      } catch (error) {
+        if (!this.host.isVisible(session)) return;
+        const message = error instanceof Error ? error.message : 'Could not save the export file.';
+        this.host.post(session, { type: 'analytics:feedback', scope: 'export', level: 'warn', message });
+      }
+    });
+  }
+
+  publishGitHub(session: AnalyticsSessionContext, previewId: string, repo: string, branch: string, path: string): void {
+    const sealed = this.exporter.getSealed(previewId, session.revision, session.pricingRevision);
+    if (!sealed) {
+      this.host.post(session, {
+        type: 'analytics:feedback',
+        scope: 'export',
+        level: 'warn',
+        message: 'Export preview is stale. Generate a fresh preview before publishing to GitHub.',
+      });
+      return;
+    }
+    void this.githubPublisher.publish(sealed, { repo, branch, path }).then(result => {
+      if (!this.host.isVisible(session)) return;
+      this.host.post(session, {
+        type: 'analytics:feedback',
+        scope: 'export',
+        level: result.status === 'published' ? 'info' : 'warn',
+        message: result.message,
+      });
+    });
+  }
+
+  async exportPortableBackup(scope: 'overall' | 'project' = 'overall', projectKey?: string): Promise<void> {
+    if (!this.host.isEnabled()) return;
+    const uri = await vscode.window.showSaveDialog({
+      defaultUri: vscode.Uri.file(`agentdeck-analytics-${scope}-backup.json`),
+      filters: { JSON: ['json'] },
+    });
+    if (!uri) return;
+    const session = this.host.currentSession();
+    try {
+      const origin = await this.archiveStore.originId();
+      const myAccountKeys = await this.ownership.resolveMyAccountKeys();
+      const liveEntries = session ? this.collectPortableEntries(session, origin, myAccountKeys) : [];
+      const imported = await this.archiveStore.loadImported();
+      const entries = [...liveEntries, ...imported.entries];
+      const result = scope === 'project' && projectKey
+        ? await this.archiveStore.exportProject({ projectKey, label: projectKey.split(':').pop() ?? 'project' }, entries, uri.fsPath, imported.bucketFallbacks)
+        : await this.archiveStore.exportOverall(entries, uri.fsPath, imported.bucketFallbacks);
+      const message = `Exported ${result.bundle.entries.length} portable analytics entries (${result.bytesWritten.toLocaleString()} bytes).`;
+      if (session && this.host.isVisible(session)) {
+        this.host.post(session, { type: 'analytics:feedback', scope: 'export', level: 'info', message });
+      } else {
+        void vscode.window.showInformationMessage(message);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not export portable analytics backup.';
+      if (session && this.host.isVisible(session)) {
+        this.host.post(session, { type: 'analytics:feedback', scope: 'export', level: 'warn', message });
+      } else {
+        void vscode.window.showWarningMessage(message);
+      }
+    }
+  }
+
+  async importPortableBackup(): Promise<void> {
+    if (!this.host.isEnabled()) return;
+    const uris = await vscode.window.showOpenDialog({
+      canSelectMany: false,
+      filters: { JSON: ['json'] },
+      openLabel: 'Preview Portable Backup',
+    });
+    const target = uris?.[0];
+    if (!target) return;
+    const session = this.host.currentSession();
+    try {
+      const bundle = await this.archiveStore.readBundleFile(target.fsPath);
+      const myAccountKeys = await this.ownership.resolveMyAccountKeys();
+      const origin = await this.archiveStore.originId();
+      const liveEntries = session ? this.collectPortableEntries(session, origin, myAccountKeys) : [];
+      const preview = await this.archiveStore.previewImport(bundle, myAccountKeys, liveEntries);
+      if (session && this.host.isVisible(session)) {
+        this.host.post(session, { type: 'analytics:importPreview', preview });
+        return;
+      }
+      const confirm = 'Import Backup';
+      const choice = await vscode.window.showWarningMessage(
+        `Import portable backup? +${preview.addedCells} added, ${preview.updatedCells} updated, ${preview.skippedDuplicates} duplicates skipped, ${preview.skippedForeignAccountCells} foreign skipped.`,
+        { modal: true },
+        confirm,
+      );
+      if (choice !== confirm) return;
+      await this.archiveStore.commitImport(preview.importSealId, 'keep-higher');
+      void vscode.window.showInformationMessage(`Imported ${preview.addedCells} new and ${preview.updatedCells} updated analytics entries.`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not preview portable analytics backup.';
+      if (session && this.host.isVisible(session)) {
+        this.host.post(session, { type: 'analytics:feedback', scope: 'export', level: 'warn', message });
+      } else {
+        void vscode.window.showWarningMessage(message);
+      }
+    }
+  }
+
+  commitImportBackup(session: AnalyticsSessionContext, importSealId: string, overlapPolicy?: OverlapPolicy): void {
+    void this.archiveStore.commitImport(importSealId, overlapPolicy ?? 'keep-higher').then(preview => {
+      if (!this.host.isVisible(session)) return;
+      this.host.post(session, {
+        type: 'analytics:feedback',
+        scope: 'export',
+        level: 'info',
+        message: `Imported portable backup (+${preview.addedCells} added, ${preview.updatedCells} updated, ${preview.skippedDuplicates} duplicates skipped).`,
+      });
+      if (session.tab === 'settings') this.host.loadInventory(session);
+      if (session.provider === 'compare') this.loadCrossProjects(session);
+    }, error => {
+      if (!this.host.isVisible(session)) return;
+      const message = error instanceof Error ? error.message : 'Could not commit portable backup import.';
+      this.host.post(session, { type: 'analytics:feedback', scope: 'export', level: 'warn', message });
+    });
+  }
+
+  loadCrossProjects(session: AnalyticsSessionContext): void {
+    if (!session.ready || !this.host.isVisible(session)) return;
+    void Promise.all([
+      this.archiveStore.originId(),
+      this.ownership.resolveMyAccountKeys(),
+      this.archiveStore.loadImported(),
+    ]).then(([originId, myAccountKeys, imported]) => {
+      if (!this.host.isVisible(session) || session.provider !== 'compare') return;
+      const liveEntries = this.collectPortableEntries(session, originId, myAccountKeys);
+      const projects = this.crossProjects.aggregate({
+        myEntries: [...liveEntries, ...imported.entries],
+        myFallbacks: imported.bucketFallbacks,
+        myAccountKeys,
+      });
+      this.host.post(session, { type: 'analytics:crossProjects', projects });
+    }, () => undefined);
+  }
+
+  async syncMilestones(session: AnalyticsSessionContext): Promise<void> {
+    if (!session.preferences.enableAchievements) return;
+    for (const snapshot of this.host.collectLoadedSnapshots(session)) {
+      await this.milestones.evaluate(snapshot, { enabled: true, timeZone: session.preferences.timeZone }).catch(() => undefined);
+    }
+  }
+
+  private collectPortableEntries(
+    session: AnalyticsSessionContext,
+    originId: string,
+    myAccountKeys: ReadonlySet<string>,
+  ): PortableUsageEntry[] {
+    return this.portableExtractor.extract(this.host.collectLoadedSnapshots(session), originId, myAccountKeys);
+  }
+}

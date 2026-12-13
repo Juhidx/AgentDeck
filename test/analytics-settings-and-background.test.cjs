@@ -69,7 +69,7 @@ test('Data & Settings renders preferences, validates custom pricing JSON, format
   bucket.totalTokens = 1500;
   bucket.pricedTokens = 1500;
   bucket.costUsd = 2;
-  const todayHour = `${new Date().toISOString().slice(0, 10)}T00`;
+  const todayHour = new Date().toISOString().slice(0, 13);
   const snapshot = { provider: 'codex', capabilities, buckets: { [todayHour]: bucket } };
 
   send({
