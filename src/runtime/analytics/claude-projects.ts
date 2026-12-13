@@ -1,12 +1,10 @@
 import { createHmac } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
-import { basename, dirname, join, posix, resolve, win32 } from 'node:path';
+import { posix, win32 } from 'node:path';
 import type { ClaudeProjectAttribution } from '../../shared/analytics';
 import { redactCredentials } from '../private-text';
-import { workspaceLabel } from '../project-label';
+import { canonicalDirectory, folderLabel, repositoryRoot } from '../project-label';
 
 const maxDirectories = 64;
-const maxGitMarkerBytes = 4096;
 const maxCachedPaths = 4096;
 
 export class ClaudeProjectResolver {
@@ -16,7 +14,7 @@ export class ClaudeProjectResolver {
 
   resolve(value: unknown): { handle: string; attribution: ClaudeProjectAttribution } | undefined {
     if (typeof value !== 'string' || value.includes('\0')) return;
-    const label = workspaceLabel(value);
+    const label = folderLabel(value);
     if (!label || redactCredentials(label) !== label) return;
     const cached = this.folders.get(value);
     if (cached) return cached;
@@ -28,7 +26,7 @@ export class ClaudeProjectResolver {
     const canonical = local ? canonicalDirectory(path) : undefined;
     const folder = canonical ?? (local && windows ? resolveMissingWindowsFolder(path) : path);
     const root = canonical && repositoryRoot(canonical);
-    const repositoryLabel = root ? workspaceLabel(root) : undefined;
+    const repositoryLabel = root ? folderLabel(root) : undefined;
     const project = {
       handle: this.handle(`folder\0${windows ? folder.toLowerCase() : folder}`),
       attribution: {
@@ -46,16 +44,6 @@ export class ClaudeProjectResolver {
   }
 }
 
-function canonicalDirectory(path: string): string | undefined {
-  try {
-    const directory = realpathSync.native(path);
-    if (/^[/\\]{2}/.test(directory) || !lstatSync(directory).isDirectory()) return;
-    return directory;
-  } catch {
-    return;
-  }
-}
-
 function resolveMissingWindowsFolder(path: string): string {
   // An existing parent can still resolve a Windows short name or junction after the project is deleted.
   let directory = path;
@@ -69,53 +57,4 @@ function resolveMissingWindowsFolder(path: string): string {
     directory = parent;
   }
   return path;
-}
-
-function repositoryRoot(folder: string): string | undefined {
-  let directory = folder;
-  for (let depth = 0; depth < maxDirectories; depth++) {
-    const marker = join(directory, '.git');
-    const info = gitMarkerInfo(marker);
-    if (info?.isDirectory()) return directory;
-    if (info?.isFile()) {
-      const pointer = /^gitdir: (.+)$/.exec(readGitMarker(marker) ?? '')?.[1];
-      return pointer ? linkedRepository(pointer, directory) ?? directory : undefined;
-    }
-    const parent = dirname(directory);
-    if (parent === directory) return;
-    directory = parent;
-  }
-}
-
-function gitMarkerInfo(path: string) {
-  try {
-    return lstatSync(path, { throwIfNoEntry: false });
-  } catch {
-    return;
-  }
-}
-
-function linkedRepository(pointer: string, directory: string): string | undefined {
-  if (pointer.includes('\0') || /^[/\\]{2}/.test(pointer)) return;
-  const gitdir = resolve(directory, pointer);
-  const worktrees = dirname(gitdir);
-  const common = dirname(worktrees);
-  if (basename(worktrees) !== 'worktrees' || basename(common) !== '.git' || !canonicalDirectory(gitdir)) return;
-  return canonicalDirectory(dirname(common));
-}
-
-function readGitMarker(path: string): string | undefined {
-  let file: number | undefined;
-  try {
-    file = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
-    const info = fstatSync(file);
-    if (!info.isFile() || info.size > maxGitMarkerBytes) return;
-    const bytes = Buffer.alloc(maxGitMarkerBytes + 1);
-    const count = readSync(file, bytes);
-    if (count <= maxGitMarkerBytes) return bytes.toString('utf8', 0, count).trimEnd();
-  } catch {
-    return;
-  } finally {
-    if (file !== undefined) closeSync(file);
-  }
 }
