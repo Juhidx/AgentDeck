@@ -233,7 +233,7 @@ export function createDefaultProviderInsightsRegistry(): ProviderInsightsRegistr
   ]);
 }
 
-export const defaultProviderInsightsRegistry = createDefaultProviderInsightsRegistry();
+const defaultProviderInsightsRegistry = createDefaultProviderInsightsRegistry();
 
 const pct = (part: number, total: number): number => total > 0 ? Math.round((part / total) * 1000) / 10 : 0;
 const round2 = (value: number): number => Math.round(value * 100) / 100;

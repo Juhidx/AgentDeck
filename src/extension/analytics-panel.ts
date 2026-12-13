@@ -406,7 +406,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
         }
         break;
       case 'analytics:exportBackup':
-        if (session.tab === 'export' || session.tab === 'settings') {
+        if (session.tab === 'export' || session.tab === 'settings' || session.provider === 'compare') {
           void this.exportArchive.exportPortableBackup(request.scope, request.projectKey);
         }
         break;

@@ -175,17 +175,53 @@ test('AnalyticsPanel accepts structured AnalyticsPanelDependencies without posit
   assert.equal(disposedReader, true);
 });
 
-test('Explorer Compare -> Projects renders myUsage vs wholeProjectCost and exports project files', t => {
+test('Explorer Compare -> Projects renders myUsage vs wholeProjectCost and exports project files through host', async t => {
   const opened = panelFixture();
+  const saveDialogs = [];
+  const exportedProjects = [];
   const { AnalyticsPanel } = loadExtensionModule(t, 'analytics-panel', {
     ViewColumn: { Active: -1 },
-    window: { createWebviewPanel: () => opened.panel },
+    Uri: { file: fsPath => ({ fsPath }), joinPath: (...parts) => parts.join('/') },
+    window: {
+      createWebviewPanel: () => opened.panel,
+      showSaveDialog: async opts => {
+        saveDialogs.push(opts);
+        return { fsPath: '/tmp/project-export.json' };
+      },
+      showInformationMessage: () => undefined,
+      showWarningMessage: () => undefined,
+    },
   });
   const analytics = new AnalyticsPanel('extension', () => true, {
-    createReader: () => ({ dispose() {} }),
+    createReader: () => ({
+      snapshot: () => undefined,
+      hydrate: async () => undefined,
+      refresh: async provider => ({ provider, capabilities: { tokens: false, costs: false, sessions: false, projects: false, content: false, branches: false, quotaHistory: false } }),
+      invalidate: () => undefined,
+      cancel: () => undefined,
+      dispose() {},
+    }),
+    state: {
+      preferences: async () => defaultAnalyticsPreferences(),
+      updatePreferences: async () => defaultAnalyticsPreferences(),
+    },
+    readAccounts: async () => [],
+    ownership: { resolveMyAccountKeys: async () => new Set() },
+    archiveStore: {
+      originId: async () => '1111111111111111',
+      loadImported: async () => ({ entries: [], bucketFallbacks: [] }),
+      exportProject: async (project, entries, outPath) => {
+        exportedProjects.push({ project, outPath, count: entries.length });
+        return { bytesWritten: 128, bundle: { entries } };
+      },
+      clearPendingSeals: () => undefined,
+    },
   });
   t.after(() => analytics.dispose());
   analytics.open();
+  opened.receive({ type: 'analytics:ready' });
+  // Switch host session to Compare while session.tab stays on default ('today').
+  opened.receive({ type: 'analytics:selectProvider', provider: 'compare' });
 
   const { window } = new JSDOM(opened.panel.webview.html, { runScripts: 'outside-only', pretendToBeVisual: true });
   t.after(() => window.close());
@@ -255,7 +291,15 @@ test('Explorer Compare -> Projects renders myUsage vs wholeProjectCost and expor
   assert.equal(view.querySelectorAll('tbody tr').length, 2);
 
   view.querySelector('[data-focus-id="compare-export-project-git-abc123"]').click();
-  assert.deepEqual(requests.at(-1), { type: 'analytics:exportBackup', scope: 'project', projectKey: 'git-abc123' });
+  const exportRequest = requests.at(-1);
+  assert.deepEqual(exportRequest, { type: 'analytics:exportBackup', scope: 'project', projectKey: 'git-abc123' });
+
+  // Route the exact Compare -> Projects export request through AnalyticsPanel.receive() while session.tab === 'today'.
+  opened.receive(exportRequest);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(saveDialogs.length, 1, 'Compare mode must allow analytics:exportBackup even when session.tab is today');
+  assert.equal(exportedProjects.length, 1);
+  assert.equal(exportedProjects[0].project.projectKey, 'git-abc123');
 });
 
 test('AccountPanel drives provider-specific control visibility from ACCOUNT_PROVIDER_UI', async t => {
@@ -330,4 +374,38 @@ test('ByokAdvicePanel stays off by default and dispatches sealed advice actions'
   assert.match(host.textContent, /Inspect exact sealed UTF-8 request body/);
   host.querySelector('[data-focus-id="advice-send"]').click();
   assert.deepEqual(actions.at(-1), { type: 'analytics:sendAdvice', sealId: 'seal-42' });
+});
+
+test('DashboardController imports cleanly without acquireVsCodeApi and ActivityViewController.dispose clears its interval', async t => {
+  const { Dashboard } = loadExtensionModule(t, 'dashboard');
+  const dashboard = new Dashboard('https://fixture.invalid/extension', () => [], {
+    chatTitles: { enabled: true, maskEmails: true },
+  });
+  t.after(() => dashboard.dispose());
+  const { view } = webviewFixture();
+  dashboard.resolveWebviewView(view);
+
+  const { window, importModule } = await loadWebviewModules(t, view.webview.html);
+  // Import DashboardController with no acquireVsCodeApi global defined — must NOT auto-boot or throw.
+  const { DashboardController } = await importModule('webview/dashboard.js');
+  assert.equal(typeof DashboardController, 'function');
+
+  // Verify ActivityViewController.dispose() clears its 1-second interval cleanly.
+  const cleared = [];
+  const origSetInterval = window.setInterval.bind(window);
+  const origClearInterval = window.clearInterval.bind(window);
+  window.setInterval = (fn, ms) => origSetInterval(fn, ms);
+  window.clearInterval = id => {
+    cleared.push(id);
+    origClearInterval(id);
+  };
+  const { ActivityViewController } = await importModule('webview/activity.js');
+  const { DashboardState } = await importModule('webview/state.js');
+  const state = new DashboardState({ getState: () => undefined, setState: () => undefined });
+  const activity = new ActivityViewController(() => undefined, state, () => undefined);
+  activity.dispose();
+  assert.equal(cleared.length, 1);
+  // Second dispose is a safe no-op.
+  activity.dispose();
+  assert.equal(cleared.length, 1);
 });

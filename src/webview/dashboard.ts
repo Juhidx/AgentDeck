@@ -465,9 +465,11 @@ export class DashboardController {
   }
 }
 
-const dashboardController = new DashboardController(acquireVsCodeApi());
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', () => dashboardController.initialize(), { once: true });
-} else {
-  dashboardController.initialize();
+if (typeof acquireVsCodeApi === 'function') {
+  const dashboardController = new DashboardController(acquireVsCodeApi());
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => dashboardController.initialize(), { once: true });
+  } else {
+    dashboardController.initialize();
+  }
 }

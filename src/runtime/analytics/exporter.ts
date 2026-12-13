@@ -44,6 +44,8 @@ export interface ExportRenderContext {
   now: number;
 }
 
+export type ExportRendererKey = ExportOptions['format'] | `${ExportOptions['format']}:${ExportOptions['kind']}`;
+
 export interface ExportRenderer {
   readonly format: PreviewFormat;
   readonly extension: string;
@@ -54,9 +56,9 @@ export interface ExportRenderer {
  * Strategy registry mapping `(format, kind)` export selections to dedicated renderers.
  */
 export class ExportRendererRegistry {
-  private readonly renderers = new Map<string, ExportRenderer>();
+  private readonly renderers = new Map<ExportRendererKey, ExportRenderer>();
 
-  register(key: string, renderer: ExportRenderer): this {
+  register(key: ExportRendererKey, renderer: ExportRenderer): this {
     this.renderers.set(key, renderer);
     return this;
   }
@@ -111,7 +113,7 @@ export function createDefaultExportRendererRegistry(): ExportRendererRegistry {
     });
 }
 
-export const defaultExportRendererRegistry = createDefaultExportRendererRegistry();
+const defaultExportRendererRegistry = createDefaultExportRendererRegistry();
 
 const palettes: Record<ExportPalette, readonly [string, string, string, string, string]> = {
   ocean: ['#161b22', '#0e4429', '#006d32', '#26a641', '#39d353'],

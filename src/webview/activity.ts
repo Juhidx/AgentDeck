@@ -210,6 +210,7 @@ export class ActivityViewController {
   #activeCount = 0;
   #history: AlertRecord[] = [];
   #nextDismissibleAt = Infinity;
+  #liveTimer: number | undefined;
 
   constructor(
     private readonly postMessage: PostMessage,
@@ -250,7 +251,14 @@ export class ActivityViewController {
       this.#renderHistory();
     });
 
-    window.setInterval(() => this.#tickLiveTimers(), 1000);
+    this.#liveTimer = window.setInterval(() => this.#tickLiveTimers(), 1000);
+  }
+
+  dispose(): void {
+    if (this.#liveTimer !== undefined) {
+      window.clearInterval(this.#liveTimer);
+      this.#liveTimer = undefined;
+    }
   }
 
   refreshRelayActions(): void {
