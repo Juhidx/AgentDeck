@@ -152,7 +152,8 @@ async function recentRolloutFiles(sessions: string, limit: number) {
       if (info?.isFile()) candidates.push({ path, modifiedAt: info.mtimeMs, stamp: statStamp(info) });
     }
   }));
-  return candidates.sort((left, right) => right.modifiedAt - left.modifiedAt)
+  return candidates
+    .sort((left, right) => right.modifiedAt - left.modifiedAt || left.path.localeCompare(right.path))
     .slice(0, limit);
 }
 

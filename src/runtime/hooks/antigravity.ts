@@ -1,7 +1,6 @@
 import { lstat } from 'node:fs/promises';
 import { join, parse, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { AgentEvent } from '../../shared/events';
 import { matchesPosixArguments, matchesWindowsShellArguments, posixQuote, windowsShellCommand } from '../command-line';
 import { errorCode, json, object, RuntimeError } from '../files';
 import { antigravityConfigDirectory } from '../paths';
@@ -19,7 +18,7 @@ type HookEntry = Record<string, unknown>;
 export class AntigravityHookAdapter extends JsonHookAdapter {
   readonly provider = 'antigravity' as const;
   override readonly supportsWorkspace = true;
-  private readonly beat: AntigravityBeatHandler;
+  protected readonly beat: AntigravityBeatHandler;
 
   constructor(
     private readonly configDirectory = antigravityConfigDirectory,
@@ -28,10 +27,6 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
   ) {
     super();
     this.beat = new AntigravityBeatHandler(readStopIdentity);
-  }
-
-  override resolveEvent(event: AgentEvent, input: unknown): Promise<AgentEvent> {
-    return this.beat.resolveEvent(event, input);
   }
 
   override configPath(workspace?: string): string {
@@ -51,14 +46,6 @@ export class AntigravityHookAdapter extends JsonHookAdapter {
       if (errorCode(error) !== 'ENOENT') throw error;
     });
     if (agents && !agents.isDirectory()) throw new RuntimeError('The workspace .agents path must be a directory.');
-  }
-
-  override normalizeEvent(
-    name: string,
-    input: unknown,
-    now?: () => string,
-  ): AgentEvent | undefined {
-    return this.beat.normalizeEvent(name, input, now);
   }
 
   override planConfig({ snapshot, mode, replaceLegacy, node, launcher }: HookPlanContext): HookConfigUpdate {

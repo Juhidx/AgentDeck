@@ -1,6 +1,5 @@
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { AgentEvent } from '../../shared/events';
 import { matchesPosixArguments, matchesWindowsShellArguments, posixQuote, windowsShellCommand } from '../command-line';
 import { object, RuntimeError } from '../files';
 import { kimiHome } from '../paths';
@@ -12,7 +11,7 @@ export const kimiEvents: readonly string[] = Object.keys(KIMI_EVENT_KINDS);
 
 export class KimiHookAdapter extends HookProviderAdapter {
   readonly provider = 'kimi' as const;
-  private readonly beat = new KimiBeatHandler();
+  protected readonly beat = new KimiBeatHandler();
 
   constructor(private readonly legacyMatcher: LegacyHookMatcher = legacyHookMatcher) {
     super();
@@ -21,14 +20,6 @@ export class KimiHookAdapter extends HookProviderAdapter {
   override configPath(workspace?: string): string {
     this.assertWorkspaceSupported(workspace);
     return join(kimiHome(), 'config.toml');
-  }
-
-  override normalizeEvent(
-    name: string,
-    input: unknown,
-    now?: () => string,
-  ): AgentEvent | undefined {
-    return this.beat.normalizeEvent(name, input, now);
   }
 
   override planConfig({ snapshot, mode, replaceLegacy, node, launcher }: HookPlanContext): HookConfigUpdate {

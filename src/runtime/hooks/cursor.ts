@@ -1,7 +1,6 @@
 import { lstat } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { join, parse, resolve } from 'node:path';
-import { AgentEvent } from '../../shared/events';
 import { matchesPosixArguments, matchesWindowsShellArguments, posixQuote, windowsShellCommand } from '../command-line';
 import { errorCode, json, object, RuntimeError } from '../files';
 import { cursorHome } from '../paths';
@@ -21,7 +20,7 @@ const legacyOnlyEvents: readonly string[] = [
 export class CursorHookAdapter extends JsonHookAdapter {
   readonly provider = 'cursor' as const;
   override readonly supportsWorkspace = true;
-  private readonly beat = new CursorBeatHandler();
+  protected readonly beat = new CursorBeatHandler();
 
   constructor(private readonly legacyMatcher: LegacyHookMatcher = legacyHookMatcher) {
     super();
@@ -46,14 +45,6 @@ export class CursorHookAdapter extends JsonHookAdapter {
     if (cursorDirectory && !cursorDirectory.isDirectory()) {
       throw new RuntimeError('The workspace .cursor path must be a directory.');
     }
-  }
-
-  override normalizeEvent(
-    name: string,
-    input: unknown,
-    now?: () => string,
-  ): AgentEvent | undefined {
-    return this.beat.normalizeEvent(name, input, now);
   }
 
   override planConfig({ snapshot, mode, replaceLegacy, node, launcher }: HookPlanContext): HookConfigUpdate {

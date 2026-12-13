@@ -1,15 +1,19 @@
 const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
 const fs = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { Worker } = require('node:worker_threads');
+const { JSDOM } = require('jsdom');
 const { AnalyticsTimeline } = require('../dist/shared/analytics-timeline');
 const { emptyUsageBucket } = require('../dist/shared/analytics-buckets');
+const { defaultAnalyticsPreferences } = require('../dist/shared/analytics-preferences');
 const { AnalyticsWorkerClient } = require('../dist/runtime/analytics/worker-client');
 const { HookDispatcher } = require('../dist/runtime/hooks/dispatch');
 const { defaultHookBeatRegistry } = require('../dist/runtime/hooks/beat-handlers');
 const { listCodexRollouts, recentCodexRollouts } = require('../dist/runtime/sources/codex-source');
 const { temporaryHomes } = require('./helpers/hooks.cjs');
+const { EventEmitter, loadExtensionModule } = require('./helpers/vscode.cjs');
 
 function usageBucket(inputTokens, outputTokens = 10, turns = 1) {
   const totalTokens = inputTokens + outputTokens;
@@ -232,4 +236,139 @@ test('parallel Codex rollout discovery preserves newest-date order and finds res
   const recent = await recentCodexRollouts(sessions, 5);
   assert.equal(recent.length, 5);
   assert.equal(recent[0], resumed, 'resumed rollout in an older YYYY/MM/DD folder must rank first by mtime');
+
+  // Equal-mtime tie-breaking must be deterministic regardless of async lstat completion order.
+  const tieDir = join(home, 'codex-ties', '2026', '03', '10');
+  await fs.mkdir(tieDir, { recursive: true });
+  const tieA = join(tieDir, 'rollout-2026-03-10T10-00-00-a.jsonl');
+  const tieB = join(tieDir, 'rollout-2026-03-10T10-00-00-b.jsonl');
+  const tieC = join(tieDir, 'rollout-2026-03-10T10-00-00-c.jsonl');
+  const sameTime = new Date(Date.UTC(2026, 2, 10, 10, 0, 0));
+  for (const p of [tieC, tieA, tieB]) {
+    await fs.writeFile(p, '{}\n', 'utf8');
+    await fs.utimes(p, sameTime, sameTime);
+  }
+  assert.deepEqual(await recentCodexRollouts(join(home, 'codex-ties'), 2), [tieA, tieB]);
+});
+
+test('AnalyticsWorkerClient handles partial prev.content hashing and unchanged Codex .jsonl.zst warm scans', async t => {
+  const { home } = await temporaryHomes(t);
+  const root = join(home, 'codex-sessions');
+  await fs.mkdir(root, { recursive: true });
+
+  const jsonlPath = join(root, 'rollout-1.jsonl');
+  await fs.writeFile(jsonlPath, '{"type":"session_meta","payload":{"id":"s1"}}\n', 'utf8');
+  const jsonlStat = await fs.lstat(jsonlPath);
+
+  const zstPath = join(root, 'rollout-2.jsonl.zst');
+  await fs.writeFile(zstPath, Buffer.from([0x28, 0xb5, 0x2f, 0xfd]));
+  const zstStat = await fs.lstat(zstPath);
+
+  const h1 = '1'.repeat(64);
+  const h2 = '2'.repeat(64);
+  let workerSpawns = 0;
+  const client = new AnalyticsWorkerClient(undefined, (workerEntry, request) => {
+    workerSpawns++;
+    return new Worker(workerEntry, { workerData: request, env: {}, execArgv: [] });
+  });
+
+  // Unchanged Codex .jsonl.zst with byteOffset === size must use the zero-worker warm fast path.
+  const zstWarm = await client.scan({
+    root,
+    files: [{ handle: h2, relativePath: 'rollout-2.jsonl.zst' }],
+    previous: { [h2]: { dev: zstStat.dev, ino: zstStat.ino, size: zstStat.size, mtimeMs: zstStat.mtimeMs, byteOffset: zstStat.size } },
+    codex: { previous: { [h2]: { sessionId: 'archived-1' } } },
+  });
+  assert.equal(workerSpawns, 0, 'unchanged Codex .jsonl.zst should take zero-worker warm fast path');
+  assert.equal(zstWarm.files[h2].codex.state.sessionId, 'archived-1');
+
+  // Partial prev.content without digest MUST fall back to worker even when verifyCopies is false.
+  const partial = await client.scan({
+    root,
+    files: [{ handle: h1, relativePath: 'rollout-1.jsonl' }],
+    previous: {
+      [h1]: {
+        dev: jsonlStat.dev,
+        ino: jsonlStat.ino,
+        size: jsonlStat.size,
+        mtimeMs: jsonlStat.mtimeMs,
+        byteOffset: jsonlStat.size,
+        content: { offset: 0 },
+      },
+    },
+    codex: { previous: {} },
+  });
+  assert.equal(workerSpawns, 1, 'partial prev.content without digest must spawn worker to finish hashing');
+  assert.ok(partial.files[h1].cursor.content?.digest, 'worker should complete content digest');
+});
+
+test('CompareView invalidates cached AnalyticsTimeline across local midnight in non-UTC timeZones', t => {
+  const disposal = new EventEmitter();
+  const messages = new EventEmitter();
+  const viewState = new EventEmitter();
+  const panel = {
+    viewColumn: 1,
+    visible: true,
+    disposed: false,
+    reveal() {},
+    dispose() { this.disposed = true; disposal.fire(); },
+    onDidDispose: disposal.event,
+    onDidChangeViewState: viewState.event,
+    webview: {
+      cspSource: 'https://fixture.invalid',
+      asWebviewUri: path => path,
+      onDidReceiveMessage: messages.event,
+      postMessage: () => Promise.resolve(true),
+    },
+  };
+  const { AnalyticsPanel } = loadExtensionModule(t, 'analytics-panel', {
+    ViewColumn: { Active: -1 },
+    window: { createWebviewPanel: () => panel },
+  });
+  const analytics = new AnalyticsPanel('extension', () => true, () => ({ dispose() {} }));
+  t.after(() => analytics.dispose());
+  analytics.open();
+
+  const { window } = new JSDOM(panel.webview.html, { runScripts: 'outside-only', pretendToBeVisual: true });
+  t.after(() => window.close());
+  // 2026-03-08T14:59:00Z = 2026-03-08 23:59 Asia/Tokyo; 2026-03-08T15:01:00Z = 2026-03-09 00:01 Asia/Tokyo (same UTC date!).
+  let fakeNow = Date.parse('2026-03-08T14:59:00.000Z');
+  window.Date.now = () => fakeNow;
+  window.acquireVsCodeApi = () => ({ postMessage() {}, setState() {} });
+  window.eval(readFileSync(join(__dirname, '../media/analytics/analytics.js'), 'utf8'));
+  const send = data => window.dispatchEvent(new window.MessageEvent('message', { data }));
+  const { document } = window;
+
+  const buckets = {
+    '2026-03-08T10': usageBucket(111, 0, 1), // 2026-03-08 19:00 JST (day 1 in Tokyo)
+    '2026-03-08T15': usageBucket(222, 0, 1), // 2026-03-09 00:00 JST (day 2 in Tokyo, same UTC day!)
+  };
+  send({
+    type: 'analytics:init',
+    activeProvider: 'compare',
+    activeAccountId: 'all',
+    activeTab: 'today',
+    snapshots: {
+      codex: {
+        provider: 'codex',
+        capabilities: { tokens: true, costs: true, sessions: true, projects: true, content: false, branches: false, quotaHistory: false },
+        buckets,
+      },
+    },
+    accountsByProvider: { codex: [], claude: [], antigravity: [] },
+    preferences: { ...defaultAnalyticsPreferences(), compactNumbers: false, timeZone: 'Asia/Tokyo' },
+  });
+
+  const todayValue = () => {
+    const dts = [...document.querySelectorAll('.compare-stat dt')];
+    const dt = dts.find(el => el.textContent === 'Today');
+    return dt?.nextElementSibling?.textContent;
+  };
+  assert.equal(todayValue(), '111');
+
+  // Advance 2 minutes across Tokyo midnight while UTC date is still 2026-03-08, then re-render preserving buckets reference.
+  fakeNow = Date.parse('2026-03-08T15:01:00.000Z');
+  document.querySelector('[data-focus-id="compare-section-projects"]').click();
+  document.querySelector('[data-focus-id="compare-section-overview"]').click();
+  assert.equal(todayValue(), '222', 'CompareView must refresh timeline after target timeZone midnight even when UTC day is unchanged');
 });

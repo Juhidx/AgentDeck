@@ -107,8 +107,12 @@ export class AnalyticsWorkerClient {
       handles.add(file.handle);
       const prev = request.previous[file.handle];
       if (!prev || prev.discardingLine || prev.byteOffset !== prev.size) return undefined;
-      if (request.codex?.verifyCopies && !prev.content?.digest) return undefined;
-      if (file.relativePath.endsWith('.jsonl.zst')) return undefined;
+      const isZst = file.relativePath.endsWith('.jsonl.zst');
+      if (isZst) {
+        if (prev.content) return undefined;
+      } else if ((request.codex?.verifyCopies || prev.content) && !prev.content?.digest) {
+        return undefined;
+      }
       if (!safeWarmSourcePath(request.root, file.relativePath, allowZst)) return undefined;
     }
 

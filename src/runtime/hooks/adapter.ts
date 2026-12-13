@@ -58,6 +58,7 @@ export interface HookConfigUpdate {
  */
 export abstract class HookProviderAdapter implements HookBeatHandler {
   abstract readonly provider: HookProvider;
+  protected abstract readonly beat: HookBeatHandler;
   readonly supportsWorkspace: boolean = false;
 
   abstract configPath(workspace?: string): string;
@@ -67,17 +68,23 @@ export abstract class HookProviderAdapter implements HookBeatHandler {
   }
 
   stdoutResponse(eventName: string): string | undefined {
-    return hookStdoutResponse(this.provider, eventName);
+    const beat: HookBeatHandler | undefined = this.beat;
+    return beat ? beat.stdoutResponse(eventName) : hookStdoutResponse(this.provider, eventName);
   }
 
-  inputTimeoutMs(_eventName: string): number {
-    return 1500;
+  inputTimeoutMs(eventName: string): number {
+    const beat: HookBeatHandler | undefined = this.beat;
+    return beat ? beat.inputTimeoutMs(eventName) : 1500;
   }
 
-  abstract normalizeEvent(eventName: string, input: unknown, now?: () => string): AgentEvent | undefined;
+  normalizeEvent(eventName: string, input: unknown, now?: () => string): AgentEvent | undefined {
+    const beat: HookBeatHandler | undefined = this.beat;
+    return beat ? beat.normalizeEvent(eventName, input, now) : undefined;
+  }
 
-  resolveEvent(event: AgentEvent, _input: unknown): AgentEvent | Promise<AgentEvent> {
-    return event;
+  resolveEvent(event: AgentEvent, input: unknown): AgentEvent | Promise<AgentEvent> {
+    const beat: HookBeatHandler | undefined = this.beat;
+    return beat ? beat.resolveEvent(event, input) : event;
   }
 
   abstract planConfig(context: HookPlanContext): HookConfigUpdate;
@@ -118,7 +125,7 @@ export abstract class JsonHookAdapter extends HookProviderAdapter {
  */
 export abstract class GroupedJsonHookAdapter extends JsonHookAdapter {
   abstract override readonly provider: GroupedHookProvider;
-  protected abstract readonly beat: GroupedHookBeatHandler;
+  protected abstract override readonly beat: GroupedHookBeatHandler;
 
   protected get eventKinds(): Readonly<Record<string, AgentEvent['kind']>> {
     return this.beat.eventKinds;
@@ -142,18 +149,6 @@ export abstract class GroupedJsonHookAdapter extends JsonHookAdapter {
     const timeout = event === 'SessionEnd' || event === 'Interrupt' ? 3 : 5;
     const background = event === 'UserPromptSubmit' || event === 'PostToolUse' ? { async: true } : {};
     return { type: 'command', timeout, ...background };
-  }
-
-  override inputTimeoutMs(eventName: string): number {
-    return this.beat.inputTimeoutMs(eventName);
-  }
-
-  override normalizeEvent(
-    name: string,
-    input: unknown,
-    now?: () => string,
-  ): AgentEvent | undefined {
-    return this.beat.normalizeEvent(name, input, now);
   }
 
   override planConfig({ snapshot, mode, replaceLegacy, node, launcher }: HookPlanContext): HookConfigUpdate {
