@@ -18,7 +18,7 @@ export { CodexAnalyticsCollector } from './codex';
 export { ClaudeAnalyticsCollector } from './claude';
 export { AntigravityAnalyticsCollector } from './antigravity';
 export { CopilotAnalyticsCollector } from './copilot';
-export { AnalyticsMaintenance } from './maintenance';
+export { AnalyticsMaintenance, indexedAnalyticsProviders, rebuildAnalyticsIndices } from './maintenance';
 export type { AnalyticsIndexTarget, AnalyticsFileCheckpoint } from './index-schema';
 export type { AnalyticsClearScope } from './maintenance';
 export { AnalyticsWorkerClient } from './worker-client';

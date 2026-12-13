@@ -23,7 +23,8 @@ class AnalyticsExplorer {
   private readonly providerTabs: AnalyticsTabList<Provider>;
   private readonly viewTabs: AnalyticsTabList<ImplementedAnalyticsTab>;
   private readonly views = new AnalyticsViewRegistry(request => this.vscode.postMessage(request),
-    projectGrouping => this.vscode.postMessage({ type: 'analytics:patchPreferences', patch: { projectGrouping } }));
+    projectGrouping => this.vscode.postMessage({ type: 'analytics:patchPreferences', patch: { projectGrouping } }),
+    request => this.vscode.postMessage(request));
   private readonly quotaEvidence = new QuotaEvidenceView();
   private readonly refresh = element('refresh', HTMLButtonElement);
   private readonly cancel = element('cancel', HTMLButtonElement);
@@ -115,11 +116,14 @@ class AnalyticsExplorer {
         if (!this.snapshots.has(this.activeProvider)) this.renderStatus();
         this.queueView();
         return;
+      case 'analytics:inventory':
+        this.views.setInventory(message.entries);
+        if (this.activeTab === 'settings') this.queueView();
+        return;
       case 'analytics:compare':
       case 'analytics:exportPreview':
       case 'analytics:advicePreview':
       case 'analytics:adviceResult':
-      case 'analytics:inventory':
         return;
     }
   }
@@ -208,10 +212,14 @@ class AnalyticsExplorer {
     const snapshot = this.snapshots.get(this.activeProvider);
     const { timeZone } = this.preferences;
     const format = new UsageFormat(this.preferences);
-    const available = snapshot ? implementedAnalyticsTabs.filter(tab => this.views.get(tab).supports(snapshot)) : [];
-    const selected = available.includes(this.activeTab) ? this.activeTab : available[0];
+    const dataTabs = snapshot ? implementedAnalyticsTabs.filter(tab => tab !== 'settings' && this.views.get(tab).supports(snapshot)) : [];
+    const available: ImplementedAnalyticsTab[] = snapshot
+      ? [...dataTabs, 'settings']
+      : (this.activeTab === 'settings' ? ['settings'] : []);
+    const selected = this.activeTab === 'settings' ? 'settings'
+      : (dataTabs.includes(this.activeTab) ? this.activeTab : dataTabs[0]);
     this.viewTabs.setVisible(Boolean(selected), () => this.providerTabs.button(this.activeProvider)?.focus());
-    if (!snapshot || !selected) {
+    if (!selected) {
       this.view.removeAttribute('role');
       this.view.removeAttribute('aria-labelledby');
       this.view.removeAttribute('tabindex');
@@ -221,14 +229,19 @@ class AnalyticsExplorer {
     this.view.setAttribute('role', 'tabpanel');
     this.view.tabIndex = 0;
     this.viewTabs.activate(selected, available);
-    if (this.timeline?.snapshot !== snapshot || this.timeline.timeZone !== timeZone) {
-      this.timeline = { snapshot, timeZone, projection: new AnalyticsTimeline(snapshot.buckets ?? {}, { timeZone }) };
+    const activeSnapshot: ProviderAnalyticsSnapshot = snapshot ?? {
+      provider: this.activeProvider,
+      capabilities: { tokens: false, costs: false, sessions: false, projects: false, content: false, branches: false, quotaHistory: false },
+    };
+    if (this.timeline?.snapshot !== activeSnapshot || this.timeline.timeZone !== timeZone) {
+      this.timeline = { snapshot: activeSnapshot, timeZone, projection: new AnalyticsTimeline(activeSnapshot.buckets ?? {}, { timeZone }) };
     }
     const { projection } = this.timeline;
-    const content = this.views.get(selected).render(projection, format, () => this.renderView(), snapshot, this.preferences);
-    if (selected === 'sessions' && snapshot.quotaHistory) content.push(providerOverview(snapshot, timeZone, format));
+    const content = this.views.get(selected).render(projection, format, () => this.renderView(), activeSnapshot, this.preferences);
+    if (selected === 'sessions' && activeSnapshot.quotaHistory) content.push(providerOverview(activeSnapshot, timeZone, format));
     const period = selected === 'allTime' ? 'all' : selected;
-    if (period !== 'sessions' && period !== 'projects' && multiAccountProviders.some(provider => provider === this.activeProvider)) {
+    if (period !== 'sessions' && period !== 'projects' && period !== 'settings' &&
+        multiAccountProviders.some(provider => provider === this.activeProvider)) {
       content.push(this.quotaEvidence.history(this.quotaHistory, this.activeAccountId, projection, period, format));
       if (this.activeTab === 'allTime' && this.preferences.showWeeklyEquivalentValue) {
         content.push(this.quotaEvidence.weekly(this.weeklyValue, projection, format));

@@ -19,6 +19,8 @@ export interface StatusBarSettings {
   analyticsEnabled?: boolean;
 }
 
+export type AnalyticsBackgroundIndexMode = 'off' | 'whenExplorerOpen' | 'idle';
+
 export interface SettingsChange {
   refreshSchedule: boolean;
   quotas: boolean;
@@ -27,6 +29,7 @@ export interface SettingsChange {
   antigravityData: boolean;
   quotaDisplay: boolean;
   analytics: boolean;
+  analyticsBackgroundIndex: boolean;
 }
 
 export class ExtensionSettingsService implements vscode.Disposable {
@@ -46,6 +49,7 @@ export class ExtensionSettingsService implements vscode.Disposable {
         chatTitles: event.affectsConfiguration('agentDeck.live') || event.affectsConfiguration('agentDeck.privacy.maskEmails'),
         antigravityData: event.affectsConfiguration('agentDeck.antigravity.dataDirectory'),
         analytics: event.affectsConfiguration('agentDeck.analytics.enable'),
+        analyticsBackgroundIndex: event.affectsConfiguration('agentDeck.analytics.backgroundIndex'),
         quotaDisplay: event.affectsConfiguration('agentDeck.display') ||
           event.affectsConfiguration('agentDeck.statusBar') || event.affectsConfiguration('agentDeck.contextWindow.display'),
       };
@@ -64,6 +68,11 @@ export class ExtensionSettingsService implements vscode.Disposable {
 
   get analyticsEnabled(): boolean {
     return this.workspace.getConfiguration('agentDeck.analytics').get('enable', true);
+  }
+
+  get analyticsBackgroundIndex(): AnalyticsBackgroundIndexMode {
+    const mode = this.workspace.getConfiguration('agentDeck.analytics').get<string>('backgroundIndex');
+    return mode === 'off' || mode === 'idle' ? mode : 'whenExplorerOpen';
   }
 
   get chatTitles(): ChatTitleSettings {

@@ -6,6 +6,7 @@ import { keyed } from '../patch.js';
 import { AnalyticsView } from './analytics-view.js';
 import { ProjectsView } from './projects-view.js';
 import { SessionsView, type ClaudeSessionAction } from './sessions-view.js';
+import { SettingsView, type SettingsAction } from './settings-view.js';
 import { analyticsCard, DataTable, KpiStrip, StackedBarChart, textNode, usageMetrics, type UsageFormat,
   type UsageMetric } from './usage-components.js';
 
@@ -154,13 +155,21 @@ function paired(models: HTMLElement, detail?: HTMLElement): HTMLElement {
 
 export class AnalyticsViewRegistry {
   private readonly views: Record<ImplementedAnalyticsTab, AnalyticsView>;
+  private readonly settingsView: SettingsView;
 
   constructor(sendSessionAction: (request: ClaudeSessionAction) => void,
-    setProjectGrouping: (grouping: AnalyticsPreferences['projectGrouping']) => void) {
+    setProjectGrouping: (grouping: AnalyticsPreferences['projectGrouping']) => void,
+    sendSettingsAction: (request: SettingsAction) => void) {
+    this.settingsView = new SettingsView(sendSettingsAction);
     this.views = {
       today: new TodayView(), '30d': new ThirtyDaysView(), allTime: new AllTimeView(),
       sessions: new SessionsView(sendSessionAction), projects: new ProjectsView(setProjectGrouping),
+      settings: this.settingsView,
     };
+  }
+
+  setInventory(entries: readonly import('../../shared/analytics.js').LocalDataInventoryEntry[]): void {
+    this.settingsView.setInventory(entries);
   }
 
   get(tab: ImplementedAnalyticsTab): AnalyticsView {

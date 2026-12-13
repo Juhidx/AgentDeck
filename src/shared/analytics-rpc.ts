@@ -8,12 +8,12 @@ import { isProvider, type Provider } from './providers';
 import type { QuotaSample } from './quotas';
 import { object } from './validation';
 
-export const implementedAnalyticsTabs = ['today', '30d', 'allTime', 'sessions', 'projects'] as const;
+export const implementedAnalyticsTabs = ['today', '30d', 'allTime', 'sessions', 'projects', 'settings'] as const;
 export type ImplementedAnalyticsTab = (typeof implementedAnalyticsTabs)[number];
 export type ClaudeResumeTarget = 'extension' | 'cli';
 
 const viewTabs: readonly AnalyticsViewTab[] = [
-  ...implementedAnalyticsTabs, 'insights', 'branches', 'export', 'milestones', 'settings',
+  ...implementedAnalyticsTabs, 'insights', 'branches', 'export', 'milestones',
 ];
 
 export function isImplementedAnalyticsTab(tab: unknown): tab is ImplementedAnalyticsTab {
@@ -47,8 +47,8 @@ export function parseAnalyticsOpenTarget(input: unknown): AnalyticsOpenTarget | 
   return { ...(provider && { provider }), ...(typeof accountId === 'string' && { accountId }), ...(tab && { tab }) };
 }
 
-type H3DataAction = 'rebuildIndex' | 'clearAllDerived';
-const dataActions: readonly H3DataAction[] = ['rebuildIndex', 'clearAllDerived'];
+type H3DataAction = 'rebuildIndex' | 'resetUi' | 'clearAllDerived';
+const dataActions: readonly H3DataAction[] = ['rebuildIndex', 'resetUi', 'clearAllDerived'];
 
 // Inspecting the message shape does not authorize an account, session or action.
 // The panel resolves selections against its current data before using them.

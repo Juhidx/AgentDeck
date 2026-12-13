@@ -6,7 +6,7 @@ import { createUsageAnalyticsRegistry } from '../runtime/analytics/registry';
 import { AnalyticsStateStore } from '../runtime/analytics/state';
 import { agentDeckHome } from '../runtime/paths';
 import { multiAccountProviders, type AccountSummary, type MultiAccountProvider } from '../shared/accounts';
-import type { AnalyticsCapabilities, AnalyticsPreferences, ProviderAnalyticsSnapshot } from '../shared/analytics';
+import type { AnalyticsCapabilities, AnalyticsPreferencesPatch, IndexedAnalyticsProvider, ProviderAnalyticsSnapshot } from '../shared/analytics';
 import { isImplementedAnalyticsTab, type ClaudeResumeTarget, type ImplementedAnalyticsTab } from '../shared/analytics-rpc';
 import { defaultAnalyticsPreferences } from '../shared/analytics-preferences';
 import { DEFAULT_PROVIDER_ORDER, type Provider } from '../shared/providers';
@@ -14,6 +14,9 @@ import { parseAnalyticsOpenTarget, parseAnalyticsWebviewMessage,
   type AnalyticsExtensionToWebview, type AnalyticsOpenTarget } from '../shared/rpc';
 import { ConversationViewer } from './conversation-viewer';
 import { ClaudeResume } from './claude-resume';
+import { AnalyticsMaintenanceController, type AnalyticsMutationEvent } from './analytics-maintenance';
+import type { AnalyticsBackgroundIndexMode } from './settings';
+import { indexedAnalyticsProviders } from '../runtime/analytics/maintenance';
 
 export const analyticsViewType = 'agentDeck.usageAnalytics';
 const title = 'AgentDeck: Usage Analytics';
@@ -36,6 +39,7 @@ interface PanelSession {
   accountRead?: symbol;
   quotaRead?: symbol;
   weeklyRead?: symbol;
+  inventoryRead?: symbol;
   preferencesLoaded?: boolean;
   preferences: ReturnType<typeof defaultAnalyticsPreferences>;
   disposables: vscode.Disposable[];
@@ -49,6 +53,8 @@ interface PanelSession {
 export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Disposable {
   private session: PanelSession | undefined;
   private preferenceWrites = Promise.resolve();
+  private readonly maintenance: Pick<AnalyticsMaintenanceController, 'inventory' | 'refreshPricing' | 'rebuildIndex' | 'clearDerivedData'>;
+  private readonly ownedMaintenance?: AnalyticsMaintenanceController;
 
   constructor(private readonly extensionUri: vscode.Uri, private readonly enabled: () => boolean,
     private readonly createReader: () => AnalyticsReader = () => new UsageAnalyticsCoordinator(createUsageAnalyticsRegistry()),
@@ -57,7 +63,55 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       async provider => (await new AccountIndexStore(agentDeckHome(), provider).list()).accounts,
     private readonly evidence: Pick<AnalyticsQuotaEvidence, 'historyFor' | 'weeklyFor'> = new AnalyticsQuotaEvidence(),
     private readonly conversations: Pick<ConversationViewer, 'open' | 'cancel' | 'dispose'> = new ConversationViewer(),
-    private readonly resumes: Pick<ClaudeResume, 'open' | 'cancel'> = new ClaudeResume()) {}
+    private readonly resumes: Pick<ClaudeResume, 'open' | 'cancel'> = new ClaudeResume(),
+    maintenance?: Pick<AnalyticsMaintenanceController, 'inventory' | 'refreshPricing' | 'rebuildIndex' | 'clearDerivedData'>,
+    private readonly backgroundIndexMode: () => AnalyticsBackgroundIndexMode = () => 'whenExplorerOpen',
+    private readonly onVisibilityChange: (visible: boolean) => void = () => undefined) {
+    if (maintenance) {
+      this.maintenance = maintenance;
+    } else {
+      this.ownedMaintenance = new AnalyticsMaintenanceController(
+        enabled, undefined, undefined, undefined, event => this.handleMutation(event));
+      this.maintenance = this.ownedMaintenance;
+    }
+  }
+
+  reconfigureBackgroundIndex(): void {
+    const session = this.session;
+    if (!session) return;
+    if (this.backgroundIndexMode() === 'off') {
+      clearTimeout(session.timer);
+      delete session.timer;
+    } else if (session.ready && this.isVisible(session) && !session.pass && session.preferences.autoRefreshExplorer) {
+      this.startRefresh(session);
+    }
+  }
+
+  handleMutation(event: AnalyticsMutationEvent): void {
+    const session = this.session;
+    if (!session) return;
+    const affected = new Set<Provider>(event.providers ?? []);
+    if (event.cancelOnly) {
+      if (affected.has(session.provider)) this.stopRefresh(session);
+      for (const provider of affected) session.reader.cancel(provider);
+      return;
+    }
+    if (affected.has(session.provider)) this.stopRefresh(session);
+    for (const provider of affected) session.reader.invalidate(provider);
+    if (event.preferencesChanged) {
+      void this.state.preferences().then(preferences => {
+        if (this.session !== session) return;
+        session.preferences = preferences;
+        session.preferencesLoaded = true;
+        this.post(session, { type: 'analytics:preferences', preferences });
+        if (session.tab === 'settings') this.loadInventory(session);
+        if (affected.has(session.provider) && this.isVisible(session)) this.startRefresh(session, 'projection');
+      }, () => undefined);
+      return;
+    }
+    if (session.tab === 'settings') this.loadInventory(session);
+    if (affected.has(session.provider) && this.isVisible(session)) this.startRefresh(session, 'projection');
+  }
 
   open(input?: unknown): void {
     if (!this.enabled()) return;
@@ -85,6 +139,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   dispose(): void {
     this.conversations.dispose();
     this.resumes.cancel();
+    this.ownedMaintenance?.dispose();
     const session = this.session;
     if (!session) return;
     this.release(session);
@@ -103,14 +158,17 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       disposables: [], visible: panel.visible, ready: false, revision: 0,
     };
     this.session = session;
+    if (panel.visible) this.onVisibilityChange(true);
     session.disposables = [
       panel.onDidDispose(() => this.release(session)),
       panel.onDidChangeViewState(() => {
         if (session.visible === panel.visible) return;
         session.visible = panel.visible;
+        this.onVisibilityChange(panel.visible);
         if (panel.visible) {
           if (session.ready) {
             this.loadAccounts(session);
+            if (session.tab === 'settings') this.loadInventory(session);
             this.startRefresh(session);
           }
         } else {
@@ -118,6 +176,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
           delete session.accountRead;
           delete session.quotaRead;
           delete session.weeklyRead;
+          delete session.inventoryRead;
           this.stopRefresh(session);
         }
       }),
@@ -131,6 +190,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private release(session: PanelSession): void {
     if (this.session !== session) return;
     this.session = undefined;
+    this.onVisibilityChange(false);
     this.cancelSessionActions();
     this.stopRefresh(session);
     session.reader.dispose();
@@ -145,6 +205,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       session.ready = true;
       this.sendInit(session);
       this.loadAccounts(session);
+      if (session.tab === 'settings') this.loadInventory(session);
       this.startRefresh(session);
       return;
     }
@@ -164,9 +225,15 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (request.type === 'analytics:resumeSession') {
       this.resumeSession(session, request.sessionKey, request.target);
     }
-    if (request.type === 'analytics:patchPreferences' && session.provider === 'claude' && session.tab === 'projects' &&
-        request.patch.projectGrouping && Object.keys(request.patch).length === 1) {
-      this.updateProjectGrouping(session, request.patch.projectGrouping);
+    if (request.type === 'analytics:patchPreferences' && canPatchPreferences(session, request.patch)) {
+      this.patchPreferences(session, request.patch);
+    }
+    if (request.type === 'analytics:refreshPricing' && session.tab === 'settings') {
+      this.refreshPricing(session);
+    }
+    if (request.type === 'analytics:dataAction' && session.tab === 'settings' &&
+        (request.action === 'rebuildIndex' || request.action === 'resetUi' || request.action === 'clearAllDerived')) {
+      this.runDataAction(session, request.action, request.provider);
     }
     if (request.type === 'analytics:refresh' && (!request.provider || request.provider === session.provider)) {
       this.loadAccounts(session);
@@ -211,19 +278,70 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     this.resumes.cancel();
   }
 
-  private updateProjectGrouping(session: PanelSession, projectGrouping: AnalyticsPreferences['projectGrouping']): void {
+  private patchPreferences(session: PanelSession, patch: AnalyticsPreferencesPatch): void {
     this.preferenceWrites = this.preferenceWrites.then(async () => {
-      const preferences = await this.state.updatePreferences({ projectGrouping });
+      const preferences = await this.state.updatePreferences(patch);
       if (this.session !== session) return;
-      if (session.provider === 'claude') this.stopRefresh(session);
-      session.reader.invalidate('claude');
+      const reproject = affectedProvidersForPatch(patch);
+      const reprojectActive = reproject.includes(session.provider as IndexedAnalyticsProvider);
+      if (reprojectActive) this.stopRefresh(session);
+      for (const provider of reproject) session.reader.invalidate(provider);
       session.preferences = preferences;
+      session.preferencesLoaded = true;
+      if (!preferences.autoRefreshExplorer) {
+        clearTimeout(session.timer);
+        delete session.timer;
+      }
       this.post(session, { type: 'analytics:preferences', preferences });
-      if (session.provider === 'claude') this.startRefresh(session, 'projection');
+      if (reprojectActive) this.startRefresh(session, 'projection');
+      else if (patch.showWeeklyEquivalentValue !== undefined) this.loadWeeklyValue(session);
+      if (session.tab === 'settings') this.loadInventory(session);
     }).catch(() => {
       this.post(session, { type: 'analytics:preferences', preferences: session.preferences });
-      this.post(session, { type: 'analytics:feedback', scope: 'projects', level: 'warn',
-        message: 'Project grouping could not be saved.' });
+      this.post(session, { type: 'analytics:feedback', scope: 'settings', level: 'warn',
+        message: 'Analytics preferences could not be saved.' });
+    });
+  }
+
+  private refreshPricing(session: PanelSession): void {
+    void this.maintenance.refreshPricing(false).then(outcome => {
+      if (!this.isVisible(session)) return;
+      this.post(session, { type: 'analytics:feedback', scope: 'pricing', level: outcome.level, message: outcome.message });
+      if (session.tab === 'settings') this.loadInventory(session);
+    });
+  }
+
+  private runDataAction(session: PanelSession, action: 'rebuildIndex' | 'resetUi' | 'clearAllDerived',
+    provider?: Provider): void {
+    const task = action === 'rebuildIndex'
+      ? this.maintenance.rebuildIndex(provider ?? 'all', {
+        onProgress: (target, progress) => {
+          if (this.isVisible(session) && session.provider === target) {
+            this.post(session, { type: 'analytics:progress', provider: target, progress });
+          }
+        },
+      })
+      : this.maintenance.clearDerivedData(action === 'resetUi' ? 'resetUi' : 'all', provider, false);
+    void task.then(outcome => {
+      if (!this.isVisible(session)) return;
+      this.post(session, { type: 'analytics:feedback', scope: 'maintenance', level: outcome.level, message: outcome.message });
+      if (session.tab === 'settings') this.loadInventory(session);
+    });
+  }
+
+  private loadInventory(session: PanelSession): void {
+    if (!session.ready || !this.isVisible(session)) return;
+    const read = Symbol();
+    session.inventoryRead = read;
+    void this.maintenance.inventory().then(entries => {
+      if (session.inventoryRead === read && this.isVisible(session)) {
+        this.post(session, { type: 'analytics:inventory', entries });
+      }
+    }, () => {
+      if (session.inventoryRead === read && this.isVisible(session)) {
+        this.post(session, { type: 'analytics:feedback', scope: 'inventory', level: 'warn',
+          message: 'Local data inventory could not be read.' });
+      }
     });
   }
 
@@ -262,6 +380,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (tab !== 'sessions') this.cancelSessionActions();
     session.tab = tab;
     this.post(session, { type: 'analytics:navigate', tab });
+    if (tab === 'settings') this.loadInventory(session);
     this.loadWeeklyValue(session);
   }
 
@@ -373,7 +492,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     }).finally(() => {
       if (!isCurrent()) return;
       delete session.pass;
-      if (session.preferences.autoRefreshExplorer) {
+      if (session.preferences.autoRefreshExplorer && this.backgroundIndexMode() !== 'off') {
         session.timer = setTimeout(() => this.startRefresh(session), refreshIntervalMs);
       }
     });
@@ -393,7 +512,8 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     } else {
       this.loadWeeklyValue(session);
     }
-    if (reason === 'projection' || (reason === 'automatic' && !preferences.autoRefreshExplorer)) return;
+    if (reason === 'projection' ||
+        (reason === 'automatic' && (!preferences.autoRefreshExplorer || this.backgroundIndexMode() === 'off'))) return;
     const snapshot = await session.reader.refresh(provider, progress => {
       if (isCurrent()) this.post(session, { type: 'analytics:progress', provider, progress });
     });
@@ -408,6 +528,27 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       void Promise.resolve(session.panel.webview.postMessage(message)).catch(() => undefined);
     }
   }
+}
+
+const settingsPreferenceKeys = new Set([
+  'timeZone', 'displayCurrency', 'costDecimals', 'compactNumbers', 'claudePricingBackend',
+  'projectGrouping', 'showWeeklyEquivalentValue', 'autoRefreshExplorer', 'customModelPricingJson',
+]);
+
+function canPatchPreferences(session: PanelSession, patch: AnalyticsPreferencesPatch): boolean {
+  const keys = Object.keys(patch);
+  if (!keys.length) return false;
+  if (session.tab === 'projects') {
+    return (session.provider === 'claude' || session.provider === 'codex') &&
+      keys.length === 1 && keys[0] === 'projectGrouping';
+  }
+  return session.tab === 'settings' && keys.every(key => settingsPreferenceKeys.has(key));
+}
+
+function affectedProvidersForPatch(patch: AnalyticsPreferencesPatch): readonly IndexedAnalyticsProvider[] {
+  if (patch.customModelPricingJson !== undefined || patch.projectGrouping !== undefined) return indexedAnalyticsProviders;
+  if (patch.claudePricingBackend !== undefined) return ['claude'];
+  return [];
 }
 
 function analyticsHtml(source: string, script: string, style: string): string {
