@@ -1,12 +1,12 @@
 # AgentDeck Verification & Acceptance Contract
 
-This document tracks completed milestones on `main` (Milestones A–G), retains completed milestone invariants as permanent regression gates, and defines objective **pass/fail acceptance gates** for the remaining Milestone H (Deep Usage Analytics) sub-phases.
+This document tracks completed milestones on `main` (Milestones A–H) and retains all milestone invariants as permanent regression gates.
 
 ---
 
 ## 1. Current Implementation Audit Snapshot
 
-**Already completed & well-tested on `main`** (Milestones A `1c78858`, B `fff1aaf`, C `fe41606`, D `594ef0d`, Debt Paydown Waves 1–3 `34bd056` / `7f90411` / `050b274` / `ec61e31`, Milestone E `80bbae3`, Neutral Status Bar spec `1adc23d`, Pre-Milestone G hardening `1218bf6`, Milestone F `0243721` + UI/account/Live refinements `a90ea18` / `3dd8a80` / `32157ca` / `eb2e3c9`, and Milestone G `5859bf4`):
+**Already completed & well-tested on `main`** (Milestones A `1c78858`, B `fff1aaf`, C `fe41606`, D `594ef0d`, Debt Paydown Waves 1–3 `34bd056` / `7f90411` / `050b274` / `ec61e31`, Milestone E `80bbae3`, Neutral Status Bar spec `1adc23d`, Pre-Milestone G hardening `1218bf6`, Milestone F `0243721` + UI/account/Live refinements `a90ea18` / `3dd8a80` / `32157ca` / `eb2e3c9`, Milestone G `5859bf4`, and Milestone H `1d06c01` [H1] / `e0667b4` [H2] / `3f141f4` [H3] / `778d46b` [H4] / `6f228f0` [H5] / `d99a52b` [H6] / `268c330` [H7]):
 - Strict TypeScript dual-entry scaffold (`src/shared/`, `src/runtime/`, `src/extension/`, `src/webview/` → `media/modules/`), clean `dist/` builds (`scripts/clean-build.cjs`), ESLint (`--max-warnings 0`), AST boundary/cycle verification (`scripts/check-architecture.cjs`), VSIX + runtime tarball packaging (`scripts/verify-packages.cjs`), and bundled `THIRD-PARTY-NOTICES.md`.
 - Stable per-user launcher (`~/.agentdeck/launcher.cjs`), VSIX standalone-Node runtime bootstrap & `agentdeck uninstall`, hashed immutable releases, 7-day release pruning, version-downgrade guard.
 - Resilient Windows file primitives (`files.ts`: `fs.link` fallback on restricted FS, `renameWithRetry` on `EPERM`/`EACCES`/`EBUSY`, optional `tempDir` for watched dirs) and directory-rename locks (`locks.ts` always throwing `LockBusyError` with dead-PID recovery).
@@ -390,30 +390,30 @@ All 18 Milestone A defects (`A1`–`A12g`) were resolved in `1c78858`. Preserve 
 
 ---
 
-## 4. Remaining Work & Acceptance Gates
+## 4. Milestone H Acceptance & Regression Gates (`[DONE]` on `main`)
 
-### Pre-Milestone H Preparation (Complete Before Starting H1)
-Before implementing `src/runtime/analytics/` and the Main Editor Explorer, complete these focused prerequisites so Milestone H starts cleanly:
+### Pre-Milestone H Preparation `[DONE]`
+Before implementing `src/runtime/analytics/` and the Main Editor Explorer, these focused prerequisites were completed so Milestone H started cleanly:
 1. **Unify source reader caching** — completed in Milestone G. `AntigravitySubagentReader` (`src/runtime/sources/antigravity-transcripts.ts`) now uses `FileReadCache` (`src/runtime/read-cache.ts`), sharing the incremental reader pattern used by Codex and Claude.
 2. **Confirm second webview bundle target**: `tsconfig.webview.json` and the bundler accept a separate analytics entry and emit `media/analytics/analytics.js`. In a temporary build, a TypeScript analytics fixture typechecked, appeared in the analytics bundle, and left `media/modules/dashboard.js` byte-identical.
 3. **Follow the canonical Milestone H contracts pinned in `docs/ARCHITECTURE.md` (§3.1 & §5)**: `UtcBucketAggregate`, `AnalyticsPreferences`, `ExportOptions`, `AdviceRecommendation`, per-root `CLAUDE_CONFIG_DIR` indexing (`claude-{homeHash}.index.json` per root from `claudeHomes()`, merged in memory), VS Code-only `SecretStorage` BYOK Advice (Anthropic Messages & OpenAI-compatible Chat Completions; CLI runs deterministic local insights only), manual LiteLLM / `customModelPricingJson` precedence, VS Code-only `public_repo` GitHub session isolation, and the `agentdeck analytics` CLI subcommand flags.
 
-### Milestone H — Deep Usage Analytics & Historical Insights (`Claude Code Usage 2.5.2` Parity)
+### Milestone H `[DONE]` — Deep Usage Analytics & Historical Insights (`Claude Code Usage 2.5.2` Parity)
 
-Execute Milestone H as **7 sequential, PR-sized sub-phases (`H1`–`H7`)** after completing `Pre-Milestone H Preparation`. Each sub-phase must land green on CI (including `npm run check:arch` and `npm run check:docs`; flip corresponding `Milestone H` / `[NEW]` rows in [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) to `[DONE]` in the same PR whenever adding CLI routes, VS Code commands, or settings).
+Milestone H landed across **7 sequential, PR-sized sub-phases (`H1`–`H7`)** after `Pre-Milestone H Preparation`. All sub-phases are merged on `main` and retained below as permanent regression gates.
 
-| Sub-Phase | PR Focus | Primary Modules | Depends On |
-| :--- | :--- | :--- | :--- |
-| **Pre-H** | Reader cache unification & second webview bundle target | `src/runtime/sources/antigravity-transcripts.ts`, build/bundle scripts | Milestone G |
-| **H1** | Shared contracts, OOP engine base, pricing catalog, preferences/inventory & worker runtime | `src/shared/{analytics,rpc}.ts`, `src/runtime/analytics/{collector,registry,pricing,worker,worker-client,coordinator}.ts` | Pre-H |
-| **H2** | 6-provider collectors, UTC-hour projections, Weekly Value & standalone CLI (`agentdeck analytics`) | `src/runtime/analytics/{claude,codex,antigravity,copilot,hook-activity}.ts`, `src/runtime/commands/analytics.ts`, `src/runtime/cli.ts` | H1 |
-| **H3** | Main Editor Explorer shell, core views (`Today`/`30d`/`All Time`/`Sessions`/`Projects`/`Data & Settings`) & sandboxed `ConversationViewer` | `src/extension/{analytics-panel,conversation-viewer}.ts`, `src/webview/analytics/*` → `media/analytics/*`, `package.json` | H2 |
-| **H4** | Deterministic insights, Claude Content/Branches/Workflows & opt-in `WeakMap`-sealed BYOK AI Advice | `src/runtime/analytics/{insights,advice}.ts`, Explorer `Insights`/`Branches` views | H3 |
-| **H5** | Non-summing Compare, preview-first SVG/MD/CSV/JSON Exports, optional `public_repo` GitHub publish & vector Local Milestones | `src/runtime/analytics/{exporter,milestones}.ts`, Explorer `Compare`/`Export`/`Milestones` views, `package.json` | H3 |
-| **H6** | Native Node `>=22.15` Codex `.jsonl.zst` archives, benchmarks, security/a11y sweep & smoke verification | `src/runtime/sources/codex-source.ts`, `src/runtime/analytics/codex.ts`, `test/vscode-smoke.cjs`, packaging/verify scripts | H4, H5 |
-| **H7** | Cross-Provider Git Project View, Portable Overall/Project Backups & Matrix Compare Deduplication | `src/runtime/analytics/{project-identity,reconciliation-matrix,portable-archive,project-aggregator}.ts`, Explorer `Compare` → `Projects` & Backup UI, `src/runtime/commands/analytics.ts` | H6 |
+| Sub-Phase | Status | PR Focus | Primary Modules | Depends On |
+| :--- | :--- | :--- | :--- | :--- |
+| **Pre-H** | `[DONE]` | Reader cache unification & second webview bundle target | `src/runtime/sources/antigravity-transcripts.ts`, build/bundle scripts | Milestone G |
+| **H1** | `[DONE]` (`1d06c01`) | Shared contracts, OOP engine base, pricing catalog, preferences/inventory & worker runtime | `src/shared/{analytics,rpc}.ts`, `src/runtime/analytics/{collector,registry,pricing,worker,worker-client,coordinator}.ts` | Pre-H |
+| **H2** | `[DONE]` (`e0667b4`) | 6-provider collectors, UTC-hour projections, Weekly Value & standalone CLI (`agentdeck analytics`) | `src/runtime/analytics/{claude,codex,antigravity,copilot,hook-activity}.ts`, `src/runtime/commands/analytics.ts`, `src/runtime/cli.ts` | H1 |
+| **H3** | `[DONE]` (`3f141f4`) | Main Editor Explorer shell, core views (`Today`/`30d`/`All Time`/`Sessions`/`Projects`/`Data & Settings`) & sandboxed `ConversationViewer` | `src/extension/{analytics-panel,conversation-viewer}.ts`, `src/webview/analytics/*` → `media/analytics/*`, `package.json` | H2 |
+| **H4** | `[DONE]` (`778d46b`) | Deterministic insights, Claude Content/Branches/Workflows & opt-in `WeakMap`-sealed BYOK AI Advice | `src/runtime/analytics/{insights,advice}.ts`, Explorer `Insights`/`Branches` views | H3 |
+| **H5** | `[DONE]` (`6f228f0`) | Non-summing Compare, preview-first SVG/MD/CSV/JSON Exports, optional `public_repo` GitHub publish & vector Local Milestones | `src/runtime/analytics/{exporter,milestones}.ts`, Explorer `Compare`/`Export`/`Milestones` views, `package.json` | H3 |
+| **H6** | `[DONE]` (`d99a52b`) | Native Node `>=22.15` Codex `.jsonl.zst` archives, benchmarks, security/a11y sweep & smoke verification | `src/runtime/sources/codex-source.ts`, `src/runtime/analytics/codex.ts`, `test/vscode-smoke.cjs`, packaging/verify scripts | H4, H5 |
+| **H7** | `[DONE]` (`268c330`) | Cross-Provider Git Project View, Portable Overall/Project Backups & Matrix Compare Deduplication | `src/runtime/analytics/{project-identity,reconciliation-matrix,portable-archive,project-aggregator}.ts`, Explorer `Compare` → `Projects` & Backup UI, `src/runtime/commands/analytics.ts` | H6 |
 
-#### H1 — Analytics Core, Pricing Catalog, Shared State & Worker Infrastructure
+#### H1 `[DONE]` (`1d06c01`) — Analytics Core, Pricing Catalog, Shared State & Worker Infrastructure
 - **Scope**:
   - Define canonical pure contracts in `src/shared/analytics.ts` (`UtcBucketAggregate`, `AnalyticsUtcHourIndexV1`, `AnalyticsPreferences`, `AnalyticsCapabilities`, `ProviderAnalyticsSnapshot`, `CompareAnalyticsSnapshot`, `ExportOptions`, `AdviceRecommendation`, `LocalDataInventoryEntry`, `IndexingProgress`) and scoped Explorer RPC unions in `src/shared/rpc.ts` (`AnalyticsExtensionToWebview`, `AnalyticsWebviewToExtension`) per [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) §3.1 and [`docs/UI-DESIGN.md`](./UI-DESIGN.md) §7.3.
   - Build the OOP runtime foundation under `src/runtime/analytics/`: `UsageAnalyticsCollector` → `IncrementalLogAnalyticsCollector` / `HookActivityAnalyticsCollector`, `UsageAnalyticsRegistry`, and `UsageAnalyticsCoordinator` (single-flight refresh, generation fence, in-memory snapshot cache).
@@ -423,7 +423,7 @@ Execute Milestone H as **7 sequential, PR-sized sub-phases (`H1`–`H7`)** after
 - **Non-goals**: No provider-specific log parsers, CLI subcommands, or VS Code UI panels yet.
 - **Pass criteria**: Unit tests verify `salt.key` HMAC stability (zero raw paths in index keys), corrupt `preferences.json`/`index.json` quarantine & recovery, all 4 `PricingCatalog` modes + wildcard precedence + manual LiteLLM timeout/size guards, worker cancel/checkpoint recovery, and `npm run check:arch` reports zero boundary/cycle violations.
 
-#### H2 — 6-Provider Collectors, Timezone Projections, Weekly Value & Standalone CLI
+#### H2 `[DONE]` (`e0667b4`) — 6-Provider Collectors, Timezone Projections, Weekly Value & Standalone CLI
 - **Scope**:
   - Implement concrete collectors sharing `src/runtime/sources/{codex,claude,antigravity}-source.ts`:
     - `claude.ts`: 4 disjoint buckets (`input`, `cache_write 5m` @ `1.25x` & `1h` @ `2.0x`, `cache_read` @ `0.1x`, `output`), cross-file `(messageId, requestId)` max-vector dedup, per-root `CLAUDE_CONFIG_DIR` indexing (`claude-{homeHash}.index.json` per `claudeHomes()` root, merged in memory), numeric content buckets (never persisting prompt text), Git branch & workflow aggregates, strictly read-only on Claude credentials.
@@ -435,7 +435,7 @@ Execute Milestone H as **7 sequential, PR-sized sub-phases (`H1`–`H7`)** after
 - **Non-goals**: No `.jsonl.zst` decompression (deferred to H6), no VS Code `WebviewPanel` (H3), no BYOK Advice (H4), no SVG heatmap/GitHub publish (H5).
 - **Pass criteria**: Fixture tests verify all 3 provider token/dedup accounting formulas, multi-root `CLAUDE_CONFIG_DIR` isolation, degraded Copilot/Cursor/Kimi zero-fabrication guards, warm unchanged refresh reading `0` JSONL bytes, in-memory `timeZone` re-projection reading `0` bytes, Weekly Value overage exclusion & account-attribution guard, and standalone `agentdeck analytics ...` CLI working with VS Code closed.
 
-#### H3 — Main Editor Explorer Shell, Core Views & Sandboxed `ConversationViewer`
+#### H3 `[DONE]` (`3f141f4`) — Main Editor Explorer Shell, Core Views & Sandboxed `ConversationViewer`
 - **Scope**:
   - Implement `src/extension/analytics-panel.ts`: singleton Main Editor `WebviewPanel` (`"AgentDeck: Usage Analytics"`, `viewType: 'agentDeck.usageAnalytics'`, `retainContextWhenHidden: false`, `WebviewPanelSerializer`, visibility-aware refresh pause, deterministic worker cancellation & memory cache disposal on `Ctrl+W`/`onDidDispose`).
   - Parse incoming Explorer messages before dispatch. Validate the message discriminator and each payload against `AnalyticsWebviewToExtension`, including the shared `AnalyticsPreferencesPatch`, and test that invalid messages cannot trigger actions or write preferences.
@@ -447,7 +447,7 @@ Execute Milestone H as **7 sequential, PR-sized sub-phases (`H1`–`H7`)** after
 - **Non-goals**: No Insights/Branches/BYOK Advice views (H4) and no Compare/Export/Milestones views (H5).
 - **Pass criteria**: Extension + webview unit tests verify `<100ms` cached `analytics:init` hydration, zero `UsageAnalyticsCoordinator` calls when opening the sidebar (`Quotas`), `Ctrl+W` disposal cancelling active workers, scroll-deferred DOM patching, `ConversationViewer` enforcing `enableScripts: false` + 10-round cap + redaction, strict CSP, `npm run check:docs` parity, OOP `AnalyticsView` + reusable chart/KPI component structure, and a **rendered visual verification** (in VS Code or headless browser — not JSDOM alone) confirming visual fidelity to `docs/mockups/analytics-overview.jpg` and `docs/mockups/analytics-projects-and-insights.jpg` at full editor width and `~500px` split width.
 
-#### H4 — Deterministic Insights, Claude Content/Branches/Workflows & Opt-In BYOK AI Advice
+#### H4 `[DONE]` (`778d46b`) — Deterministic Insights, Claude Content/Branches/Workflows & Opt-In BYOK AI Advice
 - **Scope**:
   - Implement `src/runtime/analytics/insights.ts` (`UsageInsightEngine`):
     - **Codex**: all 5 purely numeric structural rules (`multi-agent-share`, `effort-comparison`, `post-patch-tool-intensity`, `cache-context`, `approval-reviewer-share`) with quantified evidence pills and paste-ready constraint prompts.
@@ -457,7 +457,7 @@ Execute Milestone H as **7 sequential, PR-sized sub-phases (`H1`–`H7`)** after
   - Wire Explorer **Insights** & **Branches** tabs (`analytics:prepareAdvice`, `analytics:sendAdvice`, `analytics:feedbackAdvice`) and complete `agentdeck analytics insights` CLI (deterministic local insights only; never invokes BYOK network calls).
 - **Pass criteria**: Fixture tests cover all 5 Codex rules, Claude calibrated attribution/efficiency/branches/workflows, `WeakMap` seal rejection on tampered consent or stale `dataRevision`, `SecretStorage`-only key isolation (zero key bytes in `analytics/` or diagnostics), zero network calls when `advice.enabled === false` or via CLI, Explorer Insights/Branches registered through `AnalyticsViewRegistry` with DOM/RPC tests, and rendered visual verification against `docs/mockups/analytics-projects-and-insights.jpg`.
 
-#### H5 — Side-by-Side Compare, Preview-First Exports, GitHub Publish & Vector Local Milestones
+#### H5 `[DONE]` (`6f228f0`) — Side-by-Side Compare, Preview-First Exports, GitHub Publish & Vector Local Milestones
 - **Scope**:
   - Implement `src/runtime/analytics/exporter.ts` (`SvgArtifactExporter`): preview-first, **zero-network** materialization sealing an immutable `previewId` (`dataRevision + pricingRevision + specHash`) for Combined Activity Heatmap (processed tokens only with caveat — never summing USD), stacked-panel API-Equivalent Amount Heatmap (`30d`/`90d`/`1y`, quantile/log/linear scales, palettes), Share Card SVG (themes & section toggles), Markdown snippet, CSV, and JSON; local saves verify `previewId` freshness, write via `writeAtomically`, and confirm post-write `Buffer.equals` read-back.
   - Implement optional explicit **Publish Heatmap to GitHub** (VS Code-only): requests `vscode.authentication.getSession('github', ['public_repo'], { createIfNone: true })` isolated from Copilot's read-only session, verifies repository `private === false`, and requires exact `owner/repo/branch/path` modal confirmation before publishing the sealed preview bytes.
@@ -465,7 +465,7 @@ Execute Milestone H as **7 sequential, PR-sized sub-phases (`H1`–`H7`)** after
   - Wire Explorer **Compare** (visible when `>=2` providers have indexed data; non-summing side-by-side KPI cards + per-provider Weekly Value timelines), **Export**, and **Milestones** tabs, add `agentDeck.analytics.exportHeatmap` command, and complete `agentdeck analytics compare` and `agentdeck analytics export` CLI parity.
 - **Pass criteria**: Unit tests verify Compare never sums cross-provider USD or subscription quotas, preview/local export executes `0` network calls, stale `previewId` refuses save/publish, `Buffer.equals` read-back catches corrupted writes, GitHub publish rejects private repos and cancelled modals, Milestones produce vector-only SVG with zero raster PNGs, Compare/Export/Milestones views register through `AnalyticsViewRegistry`, rendered visual layout matches `docs/mockups/analytics-compare-and-export.jpg`, and `npm run check:docs` passes.
 
-#### H6 — Native Codex `.jsonl.zst` Archives, Benchmarks & Milestone H Release Verification
+#### H6 `[DONE]` (`d99a52b`) — Native Codex `.jsonl.zst` Archives, Benchmarks & Milestone H Release Verification
 - **Scope**:
   - Add native Node `>=22.15` Codex `.jsonl.zst` streaming (`typeof zlib.createZstdDecompress === 'function'`) with 18-byte RFC 8878 header validation (single explicit-size frame, no dictionary ID, hard ceilings `2 GiB` compressed / `4 GiB` decoded / `64 MiB` window), graceful `zstd-unsupported-runtime` degradation on Node `20.x` (preserving `.jsonl` accuracy), and optional delegation to `installedRuntime().node` when the VS Code Electron host lacks Zstd.
   - Add automated large-corpus streaming & warm-zero-read benchmarks (500-file unchanged fixture + timezone switch + mid-backfill cancel).
@@ -478,7 +478,7 @@ Execute Milestone H as **7 sequential, PR-sized sub-phases (`H1`–`H7`)** after
   4. **Zero-leakage & strict security**: Recursive grep over `AGENTDECK_HOME/analytics/` and exported SVGs asserts `0` raw prompts, secrets, emails, or full paths; Claude credentials stay strictly read-only (`mtime`/bytes untouched); BYOK send rejects modified consent/payloads; `ConversationViewer` enforces `enableScripts: false`; Explorer passes strict CSP (`default-src 'none'`).
   5. **Packaging & attribution**: `dist/runtime/analytics/worker.js` and GrowthJack MIT attribution (`THIRD-PARTY-NOTICES.md`) appear in repo, VSIX, runtime tarball, and staged `~/.agentdeck/runtime/releases/{sha256}/`, with zero raster PNG emblems bundled.
 
-#### H7 — Cross-Provider Git Project View, Account-Owned Portable Backups & Matrix Deduplication
+#### H7 `[DONE]` (`268c330`) — Cross-Provider Git Project View, Account-Owned Portable Backups & Matrix Deduplication
 - **Scope**:
   - **Portable Account Ownership & Cross-Machine Git Project Identity (`src/runtime/analytics/project-identity.ts` — `GitProjectResolver` & `AccountOwnershipResolver`)**:
     - Derive a deterministic, zero-PII portable `ownerAccountKey` (`<provider>:<24-hex sha256("agentdeck-account:v1:" + provider + ":" + canonicalAccountId)>`) from each provider's canonical immutable account identity (preferring opaque provider IDs such as Codex `account_id`/`sub`, Claude `account_uuid`, Antigravity OAuth `sub`, Copilot GitHub numeric ID; never persisting raw emails, usernames, or tokens). Because `ownerAccountKey` does not depend on machine-local `salt.key` or `origin.id`, logging into your account on any computer resolves the exact same `ownerAccountKey`.
