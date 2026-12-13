@@ -1,15 +1,19 @@
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import type { AnalyticsPreferences, AnalyticsPreferencesPatch, ExportOptions, LocalDataInventoryEntry, ProviderAnalyticsSnapshot } from '../../shared/analytics';
+import type { OverlapPolicy, PortableUsageEntry } from '../../shared/analytics-portable';
 import { isProvider } from '../../shared/providers';
 import { UsageAnalyticsCoordinator } from '../analytics/coordinator';
 import { SvgArtifactExporter } from '../analytics/exporter';
 import { analyticsDirectory } from '../analytics/index-store';
 import { isIndexProvider } from '../analytics/index-schema';
 import { AnalyticsMaintenance, rebuildAnalyticsIndices, type AnalyticsClearScope } from '../analytics/maintenance';
+import { AnalyticsArchiveStore } from '../analytics/portable-archive';
 import { LiteLlmPricingCache } from '../analytics/pricing-cache';
 import { builtInPrices } from '../analytics/pricing-rates';
 import { PricingCatalog } from '../analytics/pricing';
+import { CrossProviderProjectAggregator } from '../analytics/project-aggregator';
+import { AccountOwnershipResolver, GitProjectResolver } from '../analytics/project-identity';
 import { createUsageAnalyticsRegistry } from '../analytics/registry';
 import { analyticsCurrencies, analyticsTimeZone } from '../../shared/analytics-preferences';
 import { AnalyticsStateStore } from '../analytics/state';
@@ -26,6 +30,12 @@ const optionTypes = {
   kind: { type: 'string' },
   format: { type: 'string' },
   out: { type: 'string' },
+  in: { type: 'string' },
+  project: { type: 'string' },
+  repo: { type: 'string' },
+  combined: { type: 'boolean' },
+  'dry-run': { type: 'boolean' },
+  overlap: { type: 'string' },
   scope: { type: 'string' },
   yes: { type: 'boolean' },
   'custom-pricing': { type: 'string' },
@@ -33,8 +43,11 @@ const optionTypes = {
 
 const readOptions = ['provider', 'period', 'tz', 'currency'] as const;
 const commandOptions = {
-  summary: readOptions, daily: readOptions, monthly: readOptions, sessions: readOptions, projects: readOptions,
+  summary: readOptions, daily: readOptions, monthly: readOptions, sessions: readOptions,
+  projects: [...readOptions, 'combined', 'project'],
   compare: readOptions, insights: readOptions, export: [...readOptions, 'kind', 'format', 'out'],
+  archive: ['out', 'in', 'project', 'dry-run', 'overlap'],
+  ledger: ['repo'],
   pricing: [], config: ['tz', 'currency', 'custom-pricing'], inventory: ['provider'],
   rebuild: ['provider'], clear: ['provider', 'scope', 'yes'],
 } as const satisfies Record<string, readonly (keyof typeof optionTypes)[]>;
@@ -53,7 +66,8 @@ export async function runAnalytics(args: string[]): Promise<void> {
   const allowed: readonly string[] = commandOptions[command];
   if (Object.keys(values).some(key => key !== 'json' && !allowed.includes(key))) return invalidArguments();
   const [action] = positionals;
-  if (positionals.length > 1 || (action !== undefined && command !== 'pricing' && command !== 'config')) return invalidArguments();
+  if (positionals.length > 1 || (action !== undefined && command !== 'pricing' && command !== 'config' &&
+      command !== 'archive' && command !== 'ledger')) return invalidArguments();
   const provider = values.provider ?? 'all';
   const period = values.period ?? 'all';
   const timeZone = values.tz === undefined ? undefined : analyticsTimeZone(values.tz);
@@ -78,7 +92,14 @@ export async function runAnalytics(args: string[]): Promise<void> {
       return clear(values.scope ?? 'index', provider, values.yes === true, asJson);
     case 'rebuild':
       return rebuild(provider, asJson);
+    case 'archive':
+      return archiveCommand(action, values, asJson);
+    case 'ledger':
+      return ledgerCommand(action, values.repo, asJson);
     default: {
+      if (command === 'projects' && values.combined) {
+        return combinedProjects(values.project, asJson);
+      }
       const preferences = await new AnalyticsStateStore().preferences();
       const reportScope: AnalyticsReportScope = {
         provider, period, timeZone: timeZone ?? preferences.timeZone, currency: currency ?? preferences.displayCurrency,
@@ -225,7 +246,7 @@ async function clear(category: string, provider: AnalyticsReportScope['provider'
   if (category === 'index' || category === 'quarantine') {
     if (provider !== 'all' && !isIndexProvider(provider)) return invalidArguments();
     scope = { category, ...(provider !== 'all' && { provider }) };
-  } else if ((category === 'preferences' || category === 'pricing' || category === 'advice' || category === 'milestones') && provider === 'all') {
+  } else if ((category === 'preferences' || category === 'pricing' || category === 'advice' || category === 'milestones' || category === 'imported') && provider === 'all') {
     scope = { category };
   } else return invalidArguments();
   const maintenance = new AnalyticsMaintenance();
@@ -262,14 +283,152 @@ function invalidArguments(): void {
 function printHelp(): void {
   process.stdout.write([
     'Usage: agentdeck analytics <summary|daily|monthly|sessions|projects|insights|compare> [report options]',
+    '       agentdeck analytics projects --combined [--project <name>] [--json]',
     '       agentdeck analytics export [--kind <activity-heatmap|amount-heatmap|share-card|summary-table>] [--format <svg|md|csv|json>] [--out <new-file>] [report options]',
+    '       agentdeck analytics archive export --out <file> [--project <path-or-name>]',
+    '       agentdeck analytics archive import --in <file> [--dry-run] [--overlap <keep-higher|combine>]',
+    '       agentdeck analytics ledger <enable|disable|sync|status> [--repo <path>]',
     '       agentdeck analytics pricing [status|refresh]',
     '       agentdeck analytics config [get|set] [--tz <iana|local>] [--currency <code>] [--custom-pricing <json>]',
     '       agentdeck analytics inventory [--provider <provider>]',
     '       agentdeck analytics rebuild [--provider <claude|codex|antigravity|all>]',
-    '       agentdeck analytics clear [--scope <index|quarantine|preferences|pricing|advice|milestones>] [--provider <provider>] [--yes]',
+    '       agentdeck analytics clear [--scope <index|quarantine|preferences|pricing|advice|milestones|imported>] [--provider <provider>] [--yes]',
     'Report options: --provider <claude|codex|antigravity|copilot|cursor|kimi|all>',
     '                --period <today|7d|30d|all> --tz <iana|local> --currency <code>',
     'All commands accept --json. Read reports default to all providers and all indexed time.',
   ].join('\n') + '\n');
+}
+
+async function collectPortableLiveEntries(originId: string, myAccountKeys: ReadonlySet<string>): Promise<PortableUsageEntry[]> {
+  const snapshots = await collectExportSnapshots('all');
+  const entries: PortableUsageEntry[] = [];
+  for (const snapshot of snapshots) {
+    const ownerAccountKey = [...myAccountKeys].find(key => key.startsWith(`${snapshot.provider}:`)) ?? 'unattributed';
+    for (const [utcBucket, bucket] of Object.entries(snapshot.buckets ?? {})) {
+      const models = Object.entries(bucket.byModel);
+      const modelName = models[0]?.[0] ?? 'unknown';
+      const projects = Object.entries(bucket.byProjectHandle ?? {});
+      if (projects.length > 0) {
+        for (const [handle, project] of projects) {
+          const projectKey = `folder:${project.label.replace(/[/\\\0]/g, '_')}`;
+          entries.push({
+            entryDigest: AccountOwnershipResolver.entryDigest(snapshot.provider, `${utcBucket}:${handle}:${modelName}`),
+            ownerAccountKey, originId, provider: snapshot.provider, utcBucket, model: modelName,
+            projectKey, projectLabel: project.label,
+            turns: project.turns, sessions: 1,
+            inputTokens: project.tokens, outputTokens: 0, cacheReadTokens: 0,
+            pricedTokens: project.pricedTokens ?? project.tokens, totalTokens: project.tokens, costUsd: project.costUsd,
+          });
+        }
+      } else if (bucket.totalTokens > 0) {
+        entries.push({
+          entryDigest: AccountOwnershipResolver.entryDigest(snapshot.provider, `${utcBucket}:unattributed:${modelName}`),
+          ownerAccountKey, originId, provider: snapshot.provider, utcBucket, model: modelName,
+          projectKey: 'unattributed', projectLabel: 'Unattributed',
+          turns: bucket.turns, sessions: 1,
+          inputTokens: bucket.inputTokens, outputTokens: bucket.outputTokens, cacheReadTokens: bucket.cacheReadTokens,
+          ...(bucket.cacheWrite5mTokens ? { cacheWrite5mTokens: bucket.cacheWrite5mTokens } : {}),
+          ...(bucket.cacheWrite1hTokens ? { cacheWrite1hTokens: bucket.cacheWrite1hTokens } : {}),
+          ...(bucket.reasoningTokens ? { reasoningTokens: bucket.reasoningTokens } : {}),
+          pricedTokens: bucket.pricedTokens, totalTokens: bucket.totalTokens, costUsd: bucket.costUsd,
+        });
+      }
+    }
+  }
+  return entries;
+}
+
+async function combinedProjects(projectFilter: string | undefined, asJson: boolean): Promise<void> {
+  const archive = new AnalyticsArchiveStore();
+  const origin = await archive.originId();
+  const myAccountKeys = await new AccountOwnershipResolver().resolveMyAccountKeys();
+  const [live, imported] = await Promise.all([
+    collectPortableLiveEntries(origin, myAccountKeys),
+    archive.loadImported(),
+  ]);
+  const aggregator = new CrossProviderProjectAggregator();
+  const all = aggregator.aggregate({
+    myEntries: [...live, ...imported.entries],
+    myFallbacks: imported.bucketFallbacks,
+    myAccountKeys,
+  });
+  const projects = projectFilter
+    ? all.filter(p => p.label.toLowerCase() === projectFilter.toLowerCase() || p.projectKey === projectFilter)
+    : all;
+  output(asJson, { projects }, projects.length
+    ? analyticsTable(['Project', 'Providers', 'Turns', 'Processed Tokens'], projects.map(p => [
+      p.label, p.myUsage.combined.providersPresent.join(', '), String(p.myUsage.combined.turns), String(p.myUsage.combined.processedTokens),
+    ]))
+    : 'No combined cross-provider projects found.');
+}
+
+async function archiveCommand(action: string | undefined,
+  values: { out?: string; in?: string; project?: string; 'dry-run'?: boolean; overlap?: string }, asJson: boolean): Promise<void> {
+  const archive = new AnalyticsArchiveStore();
+  const myAccountKeys = await new AccountOwnershipResolver().resolveMyAccountKeys();
+  if (action === 'export') {
+    if (!values.out) return invalidArguments();
+    const origin = await archive.originId();
+    const [live, imported] = await Promise.all([
+      collectPortableLiveEntries(origin, myAccountKeys),
+      archive.loadImported(),
+    ]);
+    const entries = [...live, ...imported.entries];
+    if (values.project) {
+      const identity = await new GitProjectResolver().resolve(values.project);
+      const result = await archive.exportProject(identity, entries, values.out, imported.bucketFallbacks, { createOnly: true });
+      return output(asJson, { status: 'exported', scope: 'project', project: identity, entries: result.bundle.entries.length, bytes: result.bytesWritten },
+        `Exported ${result.bundle.entries.length} entries (${result.bytesWritten} bytes) for ${identity.label}.`);
+    }
+    const result = await archive.exportOverall(entries, values.out, imported.bucketFallbacks, { createOnly: true });
+    return output(asJson, { status: 'exported', scope: 'overall', entries: result.bundle.entries.length, bytes: result.bytesWritten },
+      `Exported ${result.bundle.entries.length} portable entries (${result.bytesWritten} bytes).`);
+  }
+  if (action === 'import') {
+    if (!values.in) return invalidArguments();
+    const overlap: OverlapPolicy = values.overlap === 'combine' ? 'combine' : 'keep-higher';
+    if (values.overlap !== undefined && values.overlap !== 'keep-higher' && values.overlap !== 'combine') return invalidArguments();
+    const bundle = await archive.readBundleFile(values.in);
+    const preview = await archive.previewImport(bundle, myAccountKeys);
+    if (values['dry-run']) {
+      return output(asJson, { dryRun: true, preview },
+        `Dry run: +${preview.addedCells} added, ${preview.updatedCells} updated, ${preview.skippedDuplicates} duplicates skipped, ${preview.skippedForeignAccountCells} foreign skipped, ${preview.ambiguousOverlaps} ambiguous.`);
+    }
+    const committed = await archive.commitImport(preview.importSealId, overlap);
+    return output(asJson, { dryRun: false, preview: committed },
+      `Imported portable archive: +${committed.addedCells} added, ${committed.updatedCells} updated, ${committed.skippedDuplicates} duplicates skipped.`);
+  }
+  return invalidArguments();
+}
+
+async function ledgerCommand(action: string | undefined, repoPath: string | undefined, asJson: boolean): Promise<void> {
+  const repo = resolve(repoPath ?? process.cwd());
+  const archive = new AnalyticsArchiveStore();
+  if (action === 'enable' || action === 'disable') {
+    const project = await archive.setLedgerEnabled(repo, action === 'enable');
+    return output(asJson, { enabled: action === 'enable', project },
+      `${action === 'enable' ? 'Enabled' : 'Disabled'} portable project ledger for ${project.label} (${project.projectKey}).`);
+  }
+  if (action === 'status') {
+    const project = await new GitProjectResolver().resolve(repo);
+    const enabled = await archive.isLedgerEnabled(repo);
+    const existing = await archive.readProjectLedger(repo).catch(() => undefined);
+    return output(asJson, { enabled, project, entries: existing?.entries.length ?? 0 },
+      `Ledger for ${project.label}: ${enabled ? 'enabled' : 'disabled'} (${existing?.entries.length ?? 0} entries in .agentdeck/usage.json).`);
+  }
+  if (action === 'sync') {
+    const origin = await archive.originId();
+    const myAccountKeys = await new AccountOwnershipResolver().resolveMyAccountKeys();
+    const [live, imported] = await Promise.all([
+      collectPortableLiveEntries(origin, myAccountKeys),
+      archive.loadImported(),
+    ]);
+    const result = await archive.syncProjectLedger(repo, [...live, ...imported.entries], myAccountKeys);
+    if (result.status === 'disabled') {
+      return output(asJson, result, 'Portable project ledger is disabled for this repository. Run agentdeck analytics ledger enable first.');
+    }
+    return output(asJson, result,
+      `Synced ${result.ownedEntries ?? 0} owned entries (preserved ${result.preservedForeignEntries ?? 0} foreign entries) to ${result.ledgerPath}.`);
+  }
+  return invalidArguments();
 }

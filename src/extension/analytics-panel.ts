@@ -5,6 +5,8 @@ import { UsageAnalyticsCoordinator } from '../runtime/analytics/coordinator';
 import { SvgArtifactExporter } from '../runtime/analytics/exporter';
 import { UsageInsightEngine } from '../runtime/analytics/insights';
 import { MilestoneEvaluator } from '../runtime/analytics/milestones';
+import { AnalyticsArchiveStore } from '../runtime/analytics/portable-archive';
+import { AccountOwnershipResolver } from '../runtime/analytics/project-identity';
 import { AnalyticsQuotaEvidence } from '../runtime/analytics/quota-evidence';
 import { createUsageAnalyticsRegistry } from '../runtime/analytics/registry';
 import { AnalyticsStateStore } from '../runtime/analytics/state';
@@ -12,6 +14,7 @@ import { agentDeckHome } from '../runtime/paths';
 import { multiAccountProviders, type AccountSummary, type MultiAccountProvider } from '../shared/accounts';
 import type { AnalyticsCapabilities, AnalyticsPreferencesPatch, ExportOptions, IndexedAnalyticsProvider, ProviderAnalyticsSnapshot } from '../shared/analytics';
 import type { AdviceFeedbackVerdict } from '../shared/analytics-insights';
+import type { OverlapPolicy, PortableUsageEntry } from '../shared/analytics-portable';
 import { isImplementedAnalyticsTab, type ClaudeResumeTarget, type ImplementedAnalyticsTab } from '../shared/analytics-rpc';
 import { defaultAnalyticsPreferences } from '../shared/analytics-preferences';
 import { DEFAULT_PROVIDER_ORDER, type Provider } from '../shared/providers';
@@ -68,6 +71,8 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private readonly exporter: SvgArtifactExporter;
   private readonly milestones: MilestoneEvaluator;
   private readonly githubPublisher: GitHubHeatmapPublisher;
+  private readonly archiveStore: AnalyticsArchiveStore;
+  private readonly ownership: AccountOwnershipResolver;
   private readonly secrets: ByokSecretProvider;
 
   constructor(private readonly extensionUri: vscode.Uri, private readonly enabled: () => boolean,
@@ -95,6 +100,8 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     this.exporter = exporter ?? new SvgArtifactExporter();
     this.milestones = milestones ?? new MilestoneEvaluator();
     this.githubPublisher = githubPublisher ?? new GitHubHeatmapPublisher();
+    this.archiveStore = new AnalyticsArchiveStore();
+    this.ownership = new AccountOwnershipResolver();
     if (maintenance) {
       this.maintenance = maintenance;
     } else {
@@ -177,6 +184,76 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (!session) return;
     this.release(session);
     session.panel.dispose();
+  }
+
+  async exportPortableBackup(scope: 'overall' | 'project' = 'overall', projectKey?: string): Promise<void> {
+    if (!this.enabled()) return;
+    const uri = await vscode.window.showSaveDialog({
+      defaultUri: vscode.Uri.file(`agentdeck-analytics-${scope}-backup.json`),
+      filters: { JSON: ['json'] },
+    });
+    if (!uri) return;
+    try {
+      const origin = await this.archiveStore.originId();
+      const myAccountKeys = await this.ownership.resolveMyAccountKeys();
+      const liveEntries = this.session ? this.collectPortableEntries(this.session, origin, myAccountKeys) : [];
+      const imported = await this.archiveStore.loadImported();
+      const entries = [...liveEntries, ...imported.entries];
+      const result = scope === 'project' && projectKey
+        ? await this.archiveStore.exportProject({ projectKey, label: projectKey.split(':').pop() ?? 'project' }, entries, uri.fsPath, imported.bucketFallbacks)
+        : await this.archiveStore.exportOverall(entries, uri.fsPath, imported.bucketFallbacks);
+      const message = `Exported ${result.bundle.entries.length} portable analytics entries (${result.bytesWritten.toLocaleString()} bytes).`;
+      if (this.session && this.isVisible(this.session)) {
+        this.post(this.session, { type: 'analytics:feedback', scope: 'export', level: 'info', message });
+      } else {
+        void vscode.window.showInformationMessage(message);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not export portable analytics backup.';
+      if (this.session && this.isVisible(this.session)) {
+        this.post(this.session, { type: 'analytics:feedback', scope: 'export', level: 'warn', message });
+      } else {
+        void vscode.window.showWarningMessage(message);
+      }
+    }
+  }
+
+  async importPortableBackup(): Promise<void> {
+    if (!this.enabled()) return;
+    const uris = await vscode.window.showOpenDialog({
+      canSelectMany: false,
+      filters: { JSON: ['json'] },
+      openLabel: 'Preview Portable Backup',
+    });
+    const target = uris?.[0];
+    if (!target) return;
+    try {
+      const bundle = await this.archiveStore.readBundleFile(target.fsPath);
+      const myAccountKeys = await this.ownership.resolveMyAccountKeys();
+      const origin = await this.archiveStore.originId();
+      const liveEntries = this.session ? this.collectPortableEntries(this.session, origin, myAccountKeys) : [];
+      const preview = await this.archiveStore.previewImport(bundle, myAccountKeys, liveEntries);
+      if (this.session && this.isVisible(this.session)) {
+        this.post(this.session, { type: 'analytics:importPreview', preview });
+        return;
+      }
+      const confirm = 'Import Backup';
+      const choice = await vscode.window.showWarningMessage(
+        `Import portable backup? +${preview.addedCells} added, ${preview.updatedCells} updated, ${preview.skippedDuplicates} duplicates skipped, ${preview.skippedForeignAccountCells} foreign skipped.`,
+        { modal: true },
+        confirm,
+      );
+      if (choice !== confirm) return;
+      await this.archiveStore.commitImport(preview.importSealId, 'keep-higher');
+      void vscode.window.showInformationMessage(`Imported ${preview.addedCells} new and ${preview.updatedCells} updated analytics entries.`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not preview portable analytics backup.';
+      if (this.session && this.isVisible(this.session)) {
+        this.post(this.session, { type: 'analytics:feedback', scope: 'export', level: 'warn', message });
+      } else {
+        void vscode.window.showWarningMessage(message);
+      }
+    }
   }
 
   private attach(panel: vscode.WebviewPanel, target: AnalyticsOpenTarget): void {
@@ -286,9 +363,18 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (request.type === 'analytics:publishGitHub' && session.tab === 'export') {
       this.publishGitHub(session, request.previewId, `${request.owner}/${request.repo}`, request.branch, request.path);
     }
+    if (request.type === 'analytics:exportBackup' && (session.tab === 'export' || session.tab === 'settings')) {
+      void this.exportPortableBackup(request.scope, request.projectKey);
+    }
+    if (request.type === 'analytics:previewImportBackup' && (session.tab === 'export' || session.tab === 'settings')) {
+      void this.importPortableBackup();
+    }
+    if (request.type === 'analytics:commitImportBackup' && (session.tab === 'export' || session.tab === 'settings')) {
+      this.commitImportBackup(session, request.importSealId, request.overlapPolicy);
+    }
     if (request.type === 'analytics:dataAction' && session.tab === 'settings' &&
         (request.action === 'rebuildIndex' || request.action === 'clearAdvice' || request.action === 'clearByokKey' ||
-          request.action === 'resetUi' || request.action === 'clearAllDerived')) {
+          request.action === 'clearImportedBackups' || request.action === 'resetUi' || request.action === 'clearAllDerived')) {
       this.runDataAction(session, request.action, request.provider);
     }
     if (request.type === 'analytics:refresh' && (!request.provider || request.provider === session.provider)) {
@@ -373,7 +459,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   }
 
   private runDataAction(session: PanelSession,
-    action: 'rebuildIndex' | 'clearAdvice' | 'clearByokKey' | 'resetUi' | 'clearAllDerived',
+    action: 'rebuildIndex' | 'clearAdvice' | 'clearByokKey' | 'clearImportedBackups' | 'resetUi' | 'clearAllDerived',
     provider?: Provider): void {
     const task = action === 'rebuildIndex'
       ? this.maintenance.rebuildIndex(provider ?? 'all', {
@@ -384,7 +470,11 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
         },
       })
       : this.maintenance.clearDerivedData(
-        action === 'resetUi' ? 'resetUi' : action === 'clearAdvice' ? 'clearAdvice' : action === 'clearByokKey' ? 'clearByokKey' : 'all',
+        action === 'resetUi' ? 'resetUi'
+          : action === 'clearAdvice' ? 'clearAdvice'
+            : action === 'clearByokKey' ? 'clearByokKey'
+              : action === 'clearImportedBackups' ? 'clearImportedBackups'
+                : 'all',
         provider, false);
     void task.then(outcome => {
       if (!this.isVisible(session)) return;
@@ -566,6 +656,46 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       if (snap) snapshots.push(snap);
     }
     return snapshots;
+  }
+
+  private commitImportBackup(session: PanelSession, importSealId: string, overlapPolicy?: OverlapPolicy): void {
+    void this.archiveStore.commitImport(importSealId, overlapPolicy ?? 'keep-higher').then(preview => {
+      if (!this.isVisible(session)) return;
+      this.post(session, {
+        type: 'analytics:feedback',
+        scope: 'export',
+        level: 'info',
+        message: `Imported portable backup (+${preview.addedCells} added, ${preview.updatedCells} updated, ${preview.skippedDuplicates} duplicates skipped).`,
+      });
+      if (session.tab === 'settings') this.loadInventory(session);
+    }, error => {
+      if (!this.isVisible(session)) return;
+      const message = error instanceof Error ? error.message : 'Could not commit portable backup import.';
+      this.post(session, { type: 'analytics:feedback', scope: 'export', level: 'warn', message });
+    });
+  }
+
+  private collectPortableEntries(session: PanelSession, originId: string, myAccountKeys: ReadonlySet<string>): PortableUsageEntry[] {
+    const entries: PortableUsageEntry[] = [];
+    for (const snapshot of this.collectLoadedSnapshots(session)) {
+      const ownerAccountKey = [...myAccountKeys].find(key => key.startsWith(`${snapshot.provider}:`)) ?? 'unattributed';
+      for (const [utcBucket, bucket] of Object.entries(snapshot.buckets ?? {})) {
+        const model = Object.keys(bucket.byModel)[0] ?? 'unknown';
+        if (bucket.totalTokens <= 0) continue;
+        entries.push({
+          entryDigest: AccountOwnershipResolver.entryDigest(snapshot.provider, `${utcBucket}:${model}`),
+          ownerAccountKey, originId, provider: snapshot.provider, utcBucket, model,
+          projectKey: 'unattributed', projectLabel: 'Unattributed',
+          turns: bucket.turns, sessions: 1,
+          inputTokens: bucket.inputTokens, outputTokens: bucket.outputTokens, cacheReadTokens: bucket.cacheReadTokens,
+          ...(bucket.cacheWrite5mTokens ? { cacheWrite5mTokens: bucket.cacheWrite5mTokens } : {}),
+          ...(bucket.cacheWrite1hTokens ? { cacheWrite1hTokens: bucket.cacheWrite1hTokens } : {}),
+          ...(bucket.reasoningTokens ? { reasoningTokens: bucket.reasoningTokens } : {}),
+          pricedTokens: bucket.pricedTokens, totalTokens: bucket.totalTokens, costUsd: bucket.costUsd,
+        });
+      }
+    }
+    return entries;
   }
 
   private async syncMilestones(session: PanelSession): Promise<void> {

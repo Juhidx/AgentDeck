@@ -10,7 +10,7 @@ import { analyticsCard, analyticsPicker, DataTable, textNode, type UsageFormat }
 export type SettingsAction =
   | { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch }
   | { type: 'analytics:refreshPricing' }
-  | { type: 'analytics:dataAction'; action: 'rebuildIndex' | 'clearAdvice' | 'clearByokKey' | 'resetUi' | 'clearAllDerived'; provider?: Provider };
+  | { type: 'analytics:dataAction'; action: 'rebuildIndex' | 'clearAdvice' | 'clearByokKey' | 'clearImportedBackups' | 'resetUi' | 'clearAllDerived'; provider?: Provider };
 
 const commonTimeZones: readonly (readonly [string, string])[] = [
   ['local', 'System local'],
@@ -289,11 +289,15 @@ export class SettingsView extends AnalyticsView {
     clearByokKey.type = 'button';
     clearByokKey.dataset.focusId = 'settings-clear-byok-key';
     clearByokKey.onclick = () => this.send({ type: 'analytics:dataAction', action: 'clearByokKey' });
+    const clearImported = textNode('button', 'Clear imported backups');
+    clearImported.type = 'button';
+    clearImported.dataset.focusId = 'settings-clear-imported';
+    clearImported.onclick = () => this.send({ type: 'analytics:dataAction', action: 'clearImportedBackups' });
     const clearAll = textNode('button', 'Clear all derived data');
     clearAll.type = 'button';
     clearAll.dataset.focusId = 'settings-clear-all';
     clearAll.onclick = () => this.send({ type: 'analytics:dataAction', action: 'clearAllDerived' });
-    actions.append(rebuildAll, resetPrefs, clearAdvice, clearByokKey, clearAll);
+    actions.append(rebuildAll, resetPrefs, clearAdvice, clearByokKey, clearImported, clearAll);
     card.append(actions);
     card.append(textNode('p', 'Rebuild and clear actions require native confirmation and only touch derived files under ~/.agentdeck/analytics/. Provider source logs and credentials are never modified.'));
     return card;

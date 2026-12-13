@@ -128,7 +128,7 @@ export class AnalyticsMaintenanceController implements vscode.Disposable {
     }
   }
 
-  async clearDerivedData(mode: 'pick' | 'all' | 'resetUi' | 'clearAdvice' | 'clearByokKey' = 'pick', provider?: Provider,
+  async clearDerivedData(mode: 'pick' | 'all' | 'resetUi' | 'clearAdvice' | 'clearByokKey' | 'clearImportedBackups' = 'pick', provider?: Provider,
     notify = false): Promise<AnalyticsMaintenanceOutcome> {
     if (!this.enabled() || this.disposed) {
       return { level: 'warn', message: 'Usage analytics is disabled.', changed: false };
@@ -208,9 +208,19 @@ export class AnalyticsMaintenanceController implements vscode.Disposable {
     return picked?.targets;
   }
 
-  private async resolveClearSelection(mode: 'pick' | 'all' | 'resetUi' | 'clearAdvice', provider: Provider | undefined,
+  private async resolveClearSelection(mode: 'pick' | 'all' | 'resetUi' | 'clearAdvice' | 'clearImportedBackups', provider: Provider | undefined,
     entries: readonly LocalDataInventoryEntry[]): Promise<ClearSelection | undefined> {
     const clearable = entries.filter(entry => entry.category !== 'salt');
+    if (mode === 'clearImportedBackups') {
+      const imported = clearable.filter(entry => entry.category === 'imported');
+      return {
+        label: 'imported portable analytics backups',
+        description: summarizeEntries(imported),
+        scopes: imported.length ? [{ category: 'imported' }] : [],
+        providers: [],
+        preferencesChanged: false,
+      };
+    }
     if (mode === 'clearAdvice') {
       const adviceEntries = clearable.filter(entry => entry.category === 'advice');
       return {
@@ -285,6 +295,7 @@ function scopesForEntries(entries: readonly LocalDataInventoryEntry[]): Analytic
   if (entries.some(entry => entry.category === 'pricing')) scopes.push({ category: 'pricing' });
   if (entries.some(entry => entry.category === 'advice')) scopes.push({ category: 'advice' });
   if (entries.some(entry => entry.category === 'milestones')) scopes.push({ category: 'milestones' });
+  if (entries.some(entry => entry.category === 'imported')) scopes.push({ category: 'imported' });
   if (entries.some(entry => entry.category === 'preferences')) scopes.push({ category: 'preferences' });
   return scopes;
 }
@@ -323,6 +334,10 @@ function entryToSelection(entry: LocalDataInventoryEntry): ClearSelection | unde
   }
   if (entry.category === 'milestones') {
     return { label: 'Local milestone records', description, scopes: [{ category: 'milestones' }],
+      providers: [], preferencesChanged: false };
+  }
+  if (entry.category === 'imported') {
+    return { label: 'Imported portable analytics backups', description, scopes: [{ category: 'imported' }],
       providers: [], preferencesChanged: false };
   }
 }

@@ -203,6 +203,10 @@ export class AnalyticsViewRegistry {
     this.exportView.setPreview(preview);
   }
 
+  setImportPreview(preview: import('../../shared/analytics-portable.js').ReconciliationPreview): void {
+    this.exportView.setImportPreview(preview);
+  }
+
   get(tab: ImplementedAnalyticsTab): AnalyticsView {
     return this.views[tab];
   }

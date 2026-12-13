@@ -4,6 +4,7 @@ import type { AdviceRecommendation, AnalyticsCapabilities, AnalyticsPreferences,
   LocalDataInventoryEntry, ProviderAnalyticsSnapshot, WeeklyEquivalentValue } from './analytics';
 import { analyticsCurrencies, analyticsTimeZone } from './analytics-preferences';
 import type { AdviceFeedbackSummary, AdviceFeedbackVerdict } from './analytics-insights';
+import type { CrossProviderProjectSnapshot, OverlapPolicy, ReconciliationPreview } from './analytics-portable';
 import { parseAnalyticsPreferencesPatch } from './analytics-preferences';
 import { isClaudeConversationKey } from './analytics';
 import { isProvider, type Provider } from './providers';
@@ -49,8 +50,10 @@ export function parseAnalyticsOpenTarget(input: unknown): AnalyticsOpenTarget | 
   return { ...(provider && { provider }), ...(typeof accountId === 'string' && { accountId }), ...(tab && { tab }) };
 }
 
-type ImplementedDataAction = 'rebuildIndex' | 'clearAdvice' | 'clearByokKey' | 'resetUi' | 'clearAllDerived';
-const dataActions: readonly ImplementedDataAction[] = ['rebuildIndex', 'clearAdvice', 'clearByokKey', 'resetUi', 'clearAllDerived'];
+type ImplementedDataAction = 'rebuildIndex' | 'clearAdvice' | 'clearByokKey' | 'clearImportedBackups' | 'resetUi' | 'clearAllDerived';
+const dataActions: readonly ImplementedDataAction[] = [
+  'rebuildIndex', 'clearAdvice', 'clearByokKey', 'clearImportedBackups', 'resetUi', 'clearAllDerived',
+];
 const adviceVerdicts: readonly AdviceFeedbackVerdict[] = ['helpful', 'not-helpful', 'applied', 'snooze'];
 const exportPreviewKinds = ['activity-heatmap', 'amount-heatmap', 'share-card', 'markdown', 'csv', 'json'] as const;
 const exportOptionKinds: readonly ExportOptions['kind'][] = ['activity-heatmap', 'amount-heatmap', 'share-card', 'summary-table'];
@@ -226,6 +229,28 @@ export function parseAnalyticsWebviewMessage(input: unknown): AnalyticsWebviewTo
       }
       return;
     }
+    case 'analytics:exportBackup': {
+      const scope = value.scope === 'overall' || value.scope === 'project' ? value.scope : undefined;
+      const projectKey = typeof value.projectKey === 'string' && value.projectKey.length > 0 && value.projectKey.length <= 120
+        ? value.projectKey : undefined;
+      if (onlyFields(value, 'scope', 'projectKey') && scope && (value.projectKey === undefined || projectKey !== undefined)) {
+        return { type, scope, ...(projectKey && { projectKey }) };
+      }
+      return;
+    }
+    case 'analytics:previewImportBackup':
+      return onlyFields(value) ? { type } : undefined;
+    case 'analytics:commitImportBackup': {
+      const { importSealId } = value;
+      const overlapPolicy: OverlapPolicy | undefined = value.overlapPolicy === undefined ? undefined
+        : (value.overlapPolicy === 'keep-higher' || value.overlapPolicy === 'combine' ? value.overlapPolicy : undefined);
+      if (onlyFields(value, 'importSealId', 'overlapPolicy') &&
+          typeof importSealId === 'string' && /^[a-f0-9]{16,64}$/.test(importSealId) &&
+          (value.overlapPolicy === undefined || overlapPolicy !== undefined)) {
+        return { type, importSealId, ...(overlapPolicy && { overlapPolicy }) };
+      }
+      return;
+    }
   }
 }
 
@@ -257,6 +282,8 @@ export type AnalyticsExtensionToWebview =
       recommendations?: AdviceRecommendation[]; error?: string }
   | { type: 'analytics:adviceState'; hasApiKey: boolean; feedback: AdviceFeedbackSummary }
   | { type: 'analytics:inventory'; entries: LocalDataInventoryEntry[] }
+  | { type: 'analytics:importPreview'; preview: ReconciliationPreview }
+  | { type: 'analytics:crossProjects'; projects: CrossProviderProjectSnapshot[] }
   | { type: 'analytics:preferences'; preferences: AnalyticsPreferences }
   | { type: 'analytics:feedback'; scope: string; level: 'info' | 'warn' | 'error'; message: string };
 
@@ -276,8 +303,11 @@ export type AnalyticsWebviewToExtension =
       options: ExportOptions }
   | { type: 'analytics:saveExport'; previewId: string }
   | { type: 'analytics:publishGitHub'; previewId: string; owner: string; repo: string; branch: string; path: string }
+  | { type: 'analytics:exportBackup'; scope: 'overall' | 'project'; projectKey?: string }
+  | { type: 'analytics:previewImportBackup' }
+  | { type: 'analytics:commitImportBackup'; importSealId: string; overlapPolicy?: OverlapPolicy }
   | { type: 'analytics:prepareAdvice'; provider: Provider; mode: 'advice' | 'optimizer'; includePromptSamples: boolean }
   | { type: 'analytics:sendAdvice'; sealId: string }
   | { type: 'analytics:feedbackAdvice'; adviceId: string; verdict: 'helpful' | 'not-helpful' | 'applied' | 'snooze'; snoozeDays?: number }
-  | { type: 'analytics:dataAction'; action: 'rebuildIndex' | 'clearQuotaHistory' | 'clearAdvice' | 'clearByokKey' | 'resetUi' | 'clearAllDerived';
+  | { type: 'analytics:dataAction'; action: 'rebuildIndex' | 'clearQuotaHistory' | 'clearAdvice' | 'clearByokKey' | 'clearImportedBackups' | 'resetUi' | 'clearAllDerived';
       provider?: Provider };

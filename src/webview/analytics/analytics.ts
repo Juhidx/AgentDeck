@@ -161,6 +161,12 @@ class AnalyticsExplorer {
         this.views.setExportPreview(message);
         if (this.activeTab === 'export') this.queueView();
         return;
+      case 'analytics:importPreview':
+        this.views.setImportPreview(message.preview);
+        if (this.activeTab === 'export') this.queueView();
+        return;
+      case 'analytics:crossProjects':
+        return;
     }
   }
 
