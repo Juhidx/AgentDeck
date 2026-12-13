@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import type { CodexAnalyticsResume, CodexRolloutLineage } from '../../shared/analytics';
+import type { CodexAnalyticsResume, CodexProjectIdentity, CodexRolloutLineage } from '../../shared/analytics';
 import { eventIdentifier } from '../../shared/events';
 import { object, zonedIsoTimestamp } from '../../shared/validation';
 import { codexSessionRole, codexSubagentParent } from '../sources/codex-rollout-metadata';
+import type { ClaudeProjectResolver } from './claude-projects';
 import { CodexStructureCounter, rolloutActivityKind, rolloutCallId, type CodexStructureKind, type CodexStructureRecord } from './codex-structure';
 import { modelId } from './pricing-rates';
 
@@ -55,14 +56,17 @@ export class CodexUsageDecoder {
   private readonly structure: CodexStructureCounter;
   private readonly pendingProofs: Set<number> | undefined;
   private readonly found: Record<string, string> = {};
+  private project: CodexProjectIdentity | undefined;
 
-  constructor(previous: CodexAnalyticsResume = {}, proofTargets?: readonly number[], private readonly sessionNamespace?: string) {
+  constructor(previous: CodexAnalyticsResume = {}, proofTargets?: readonly number[],
+    private readonly sessionNamespace?: string, private readonly projects?: Pick<ClaudeProjectResolver, 'resolve'>) {
     this.context = previous.context;
     this.replayKeys = new Set(previous.recentReplayKeys);
     this.countedTurn = previous.countedTurn;
     this.lineage = structuredClone(previous.lineage ?? {});
     this.structure = new CodexStructureCounter(previous.structure);
     this.pendingProofs = proofTargets && new Set(proofTargets);
+    this.project = previous.project ? structuredClone(previous.project) : undefined;
   }
 
   state(): CodexAnalyticsResume {
@@ -72,6 +76,7 @@ export class CodexUsageDecoder {
       ...(this.countedTurn && { countedTurn: this.countedTurn }),
       lineage: this.lineage,
       structure: this.structure.state(),
+      ...(this.project && { project: this.project }),
     };
   }
 
@@ -97,6 +102,7 @@ export class CodexUsageDecoder {
     const activity = rolloutActivityKind(record?.type, payload);
     if (activity) return this.readStructure(activity, payload, record?.timestamp);
     if (record?.type === 'turn_context') {
+      if (!this.project && payload.cwd !== undefined) this.observeProject(payload.cwd);
       const model = tag(payload.model, /^[a-z\d][a-z\d._-]{0,127}$/i);
       const effort = tag(payload.effort, /^[a-z\d_-]{1,32}$/i);
       // Match the following usage record without retaining the provider's raw ID.
@@ -130,6 +136,7 @@ export class CodexUsageDecoder {
   private inspectHeader(record: Record<string, unknown>, payload: Record<string, unknown> | undefined): void {
     this.lineage.inspected = true;
     if (record.type !== 'session_meta' || (record.ordinal !== undefined && record.ordinal !== 0)) return;
+    this.observeProject(payload?.cwd);
     const id = eventIdentifier(payload?.id);
     const startedAt = zonedIsoTimestamp(payload?.timestamp) ?? zonedIsoTimestamp(record.timestamp);
     if (!id || !startedAt) return;
@@ -142,6 +149,12 @@ export class CodexUsageDecoder {
     const parent = controlParent ?? historyParent;
     if (parent && parent !== id) this.lineage.parent = this.sessionHandle(parent);
     if (historyParent && historyParent !== id) this.lineage.fork = { parent: this.sessionHandle(historyParent) };
+  }
+
+  private observeProject(cwd: unknown): void {
+    if (this.project || !this.projects) return;
+    const resolved = this.projects.resolve(cwd);
+    if (resolved) this.project = { handle: resolved.handle, ...resolved.attribution };
   }
 
   private sessionHandle(id: string): string {

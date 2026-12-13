@@ -52,18 +52,21 @@ async function fixture(t, proofBudget) {
 }
 
 test('Codex analytics publish resumable checkpoints and reuse them across collector instances', async t => {
-  const { directory, path, createCoordinator, reads } = await fixture(t);
+  const { directory, path, createCoordinator, reads, state } = await fixture(t);
   const model = JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-5.3-codex', effort: 'high', turn_id: 'private-turn' } });
   await writeFile(path, `${model}\n${usage(12, 12)}`);
   const first = await createCoordinator().refresh('codex');
   const key = '2026-12-09T08';
+  const unattributed = await state.handle('project', 'Codex analytics unattributed');
   assert.deepEqual(first.buckets[key], {
     turns: 1, sessions: 1, inputTokens: 12, outputTokens: 2, cacheReadTokens: 4, reasoningTokens: 2,
     totalTokens: 14, pricedTokens: 14, costUsd: 0.0000427,
     byModel: { 'gpt-5.3-codex': { turns: 1, tokens: 14, costUsd: 0.0000427, effort: 'high',
       pricingTokens: { freshInput: 8, cacheRead: 4, output: 2 } } },
+    byProjectHandle: { [unattributed]: { label: 'Unattributed', turns: 1, tokens: 14, pricedTokens: 14, costUsd: 0.0000427 } },
   });
   assert.equal(first.capabilities.costs, true);
+  assert.equal(first.capabilities.projects, true);
 
   const [indexFile] = (await readdir(directory)).filter(entry => entry.endsWith('.index.json'));
   assert.match(indexFile, /^codex-[a-f0-9]{64}\.index\.json$/);
@@ -343,4 +346,79 @@ test('Codex reconciles verified copies across active and archived rollouts', asy
   assert.equal(archiveOnly.buckets[key].totalTokens, 24);
   assert.equal(archiveOnly.buckets[key].sessions, 2);
   assert.equal(reads.at(-1), 0);
+});
+
+test('Codex attributes projects via Git worktrees, reprojects groupings from cache, and strips raw paths', async t => {
+  const { directory, path, createCoordinator, reads, state } = await fixture(t);
+  const workspaces = await tempDirectory(t, 'AgentDeck Codex workspaces ');
+  const repo = join(workspaces, 'AlphaRepo');
+  const nested = join(repo, 'packages', 'core');
+  const worktree = join(workspaces, 'AlphaRepo-wt');
+  const gitdir = join(repo, '.git', 'worktrees', 'alpha-wt');
+  const standalone = join(workspaces, 'SoloFolder');
+  await mkdir(nested, { recursive: true });
+  await mkdir(gitdir, { recursive: true });
+  await mkdir(worktree, { recursive: true });
+  await mkdir(standalone, { recursive: true });
+  await writeFile(join(worktree, '.git'), `gitdir: ${gitdir}\n`);
+
+  const model = turnId => JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-5.3-codex', turn_id: turnId } }) + '\n';
+  await writeFile(path, session('repo-session', startedAt - 1000, { cwd: nested, source: 'vscode' }) +
+    model('repo-turn') + usage(12, 12, 'repo-turn', startedAt));
+  const worktreeRollout = join(dirname(path), 'rollout-worktree.jsonl');
+  await writeFile(worktreeRollout, session('wt-session', startedAt - 500, { cwd: worktree, source: 'cli' }) +
+    model('wt-turn') + usage(10, 10, 'wt-turn', startedAt + 1000));
+  const soloRollout = join(dirname(path), 'rollout-solo.jsonl');
+  await writeFile(soloRollout, JSON.stringify({ type: 'turn_context', payload: { cwd: standalone, model: 'gpt-5.3-codex', turn_id: 'solo-turn' } }) +
+    '\n' + usage(8, 8, 'solo-turn', startedAt + 2000));
+
+  const key = '2026-12-09T08';
+  const coordinator = createCoordinator();
+  const repoGrouped = await coordinator.refresh('codex');
+  assert.equal(repoGrouped.capabilities.projects, true);
+  const byLabel = snapshot => Object.fromEntries(Object.values(snapshot.buckets[key].byProjectHandle)
+    .map(entry => [entry.label, { tokens: entry.tokens, turns: entry.turns, pricedTokens: entry.pricedTokens }]));
+  assert.deepEqual(byLabel(repoGrouped), {
+    AlphaRepo: { tokens: 26, turns: 2, pricedTokens: 26 },
+    SoloFolder: { tokens: 10, turns: 1, pricedTokens: 10 },
+  });
+
+  // Switching grouping reprojects from cached checkpoints without reading rollout bytes.
+  await state.updatePreferences({ projectGrouping: 'folder' });
+  const folderGrouped = await createCoordinator().refresh('codex');
+  assert.equal(reads.at(-1), 0);
+  assert.deepEqual(byLabel(folderGrouped), {
+    core: { tokens: 14, turns: 1, pricedTokens: 14 },
+    'AlphaRepo-wt': { tokens: 12, turns: 1, pricedTokens: 12 },
+    SoloFolder: { tokens: 10, turns: 1, pricedTokens: 10 },
+  });
+
+  await state.updatePreferences({ projectGrouping: 'flat' });
+  const flatGrouped = await createCoordinator().refresh('codex');
+  assert.equal(reads.at(-1), 0);
+  assert.deepEqual(byLabel(flatGrouped), {
+    'All projects': { tokens: 36, turns: 3, pricedTokens: 36 },
+  });
+
+  // Existing V1 checkpoints without projectAttribution remain valid and hydrate cleanly.
+  await state.updatePreferences({ projectGrouping: 'repo' });
+  const [indexFile] = (await readdir(directory)).filter(entry => entry.endsWith('.index.json'));
+  const indexPath = join(directory, indexFile);
+  const persisted = await readFile(indexPath, 'utf8');
+  assert.doesNotMatch(persisted, /AgentDeck Codex workspaces|packages|worktrees|gitdir/);
+  assert.doesNotMatch(JSON.stringify(repoGrouped), /AgentDeck Codex workspaces|packages|worktrees|gitdir/);
+
+  const legacy = JSON.parse(persisted);
+  for (const file of Object.values(legacy.files)) {
+    delete file.codex.project;
+    delete file.codex.projectAttribution;
+  }
+  await writeFile(indexPath, JSON.stringify(legacy));
+  const hydrated = await createCoordinator().hydrate('codex', new AbortController().signal);
+  assert.deepEqual(byLabel(hydrated), { Unattributed: { tokens: 36, turns: 3, pricedTokens: 36 } });
+  const recovered = await createCoordinator().refresh('codex');
+  assert.deepEqual(byLabel(recovered), {
+    AlphaRepo: { tokens: 26, turns: 2, pricedTokens: 26 },
+    SoloFolder: { tokens: 10, turns: 1, pricedTokens: 10 },
+  });
 });

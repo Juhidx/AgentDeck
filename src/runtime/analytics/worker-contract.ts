@@ -22,6 +22,7 @@ export interface AnalyticsScanRequest {
   codex?: {
     previous: Readonly<Record<string, CodexAnalyticsResume>>;
     sessionNamespace?: string;
+    projectNamespace?: string;
     verifyCopies?: true;
     proofTargets?: Readonly<Record<string, readonly number[]>>;
   };

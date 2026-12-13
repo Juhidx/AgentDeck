@@ -186,15 +186,28 @@ function fingerprint(value: unknown): boolean {
   return typeof value === 'string' && codexFingerprint.test(value);
 }
 
+function codexProject(value: unknown): boolean {
+  const row = object(value);
+  if (!row || !onlyKeys(row, ['handle', 'folderLabel', 'repository']) ||
+      typeof row.handle !== 'string' || !digest.test(row.handle) || !validProjectLabel(row.folderLabel)) return false;
+  if (row.repository === undefined) return true;
+  const repository = object(row.repository);
+  return !!repository && onlyKeys(repository, ['handle', 'label']) && typeof repository.handle === 'string' &&
+    digest.test(repository.handle) && validProjectLabel(repository.label);
+}
+
 function codexResume(value: unknown): boolean {
   const resume = object(value);
-  if (!resume || !onlyKeys(resume, ['context', 'recentReplayKeys', 'countedTurn', 'lineage', 'structure', 'pricingInputs'])) return false;
+  if (!resume || !onlyKeys(resume, ['context', 'recentReplayKeys', 'countedTurn', 'lineage', 'structure', 'pricingInputs',
+    'project', 'projectAttribution'])) return false;
   const keys = resume.recentReplayKeys;
   if (keys !== undefined && (!Array.isArray(keys) || keys.length > 32 || !keys.every(fingerprint))) return false;
   if (resume.countedTurn !== undefined && !fingerprint(resume.countedTurn)) return false;
   if (resume.lineage !== undefined && !lineage(resume.lineage)) return false;
   if (resume.structure !== undefined && !structure(resume.structure)) return false;
   if (resume.pricingInputs !== undefined && resume.pricingInputs !== true) return false;
+  if (resume.project !== undefined && !codexProject(resume.project)) return false;
+  if (resume.projectAttribution !== undefined && resume.projectAttribution !== true) return false;
   if (resume.context === undefined) return true;
   const context = object(resume.context);
   return !!context && onlyKeys(context, ['model', 'effort', 'turnId']) &&

@@ -68,7 +68,7 @@ export class ProjectsView extends AnalyticsView {
         const scale = scales.find(([key]) => key === value)?.[0];
         if (scale) { this.scale = scale; update(); }
       }));
-    if (snapshot.provider === 'claude') {
+    if (snapshot.provider === 'claude' || snapshot.provider === 'codex') {
       controls.append(analyticsPicker('Group by', 'project-grouping', groupings, grouping, value => {
         const selected = groupings.find(([key]) => key === value)?.[0];
         if (selected) this.setGrouping(selected);
