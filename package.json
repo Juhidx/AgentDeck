@@ -206,6 +206,11 @@
         "enablement": "config.agentDeck.analytics.enable"
       },
       {
+        "command": "agentDeck.analytics.exportHeatmap",
+        "title": "AgentDeck: Export Usage Heatmap…",
+        "enablement": "config.agentDeck.analytics.enable"
+      },
+      {
         "command": "agentDeck.analytics.rebuildIndex",
         "title": "AgentDeck: Rebuild Usage Analytics Index…",
         "enablement": "config.agentDeck.analytics.enable"

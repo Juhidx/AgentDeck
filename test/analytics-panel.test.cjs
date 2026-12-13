@@ -84,7 +84,9 @@ test('Analytics editor mounts lazily, hydrates cached usage, and cancels work on
   opened.receive({ type: 'analytics:selectTab', tab: 'sessions' });
   assert.deepEqual(opened.posted.at(-1), { type: 'analytics:navigate', tab: 'sessions' });
   opened.receive({ type: 'analytics:selectTab', tab: 'export' });
-  assert.equal(opened.posted.at(-1).tab, 'sessions');
+  assert.equal(opened.posted.at(-1).tab, 'export');
+  opened.receive({ type: 'analytics:selectTab', tab: 'unknown' });
+  assert.equal(opened.posted.at(-1).tab, 'export');
   await setImmediate();
   assert.deepEqual(opened.posted.find(message => message.type === 'analytics:accounts'),
     { type: 'analytics:accounts', provider: 'claude', accounts, activeAccountId: 'acct_work' });

@@ -8,24 +8,38 @@ import type { AnalyticsExtensionToWebview, AnalyticsWebviewToExtension } from '.
 import { element } from '../dom.js';
 import { keyed, patch } from '../patch.js';
 import { AnalyticsTabList } from './tab-list.js';
+import { CompareView } from './compare-view.js';
 import { QuotaEvidenceView } from './quota-evidence.js';
 import { UsageFormat } from './usage-components.js';
 import { AnalyticsViewRegistry, providerOverview } from './usage-views.js';
 
+type ExplorerProvider = Provider | 'compare';
+const explorerProviders: readonly ExplorerProvider[] = [...DEFAULT_PROVIDER_ORDER, 'compare'];
+
 declare function acquireVsCodeApi(): {
   postMessage(message: AnalyticsWebviewToExtension): void;
-  setState(state: { provider: Provider; accountId: string; tab: ImplementedAnalyticsTab }): void;
+  setState(state: { provider: ExplorerProvider; accountId: string; tab: ImplementedAnalyticsTab }): void;
 };
 
 class AnalyticsExplorer {
   private readonly accountStrip = element('accounts', HTMLElement);
   private readonly accountScope = element('account-scope', HTMLElement);
-  private readonly providerTabs: AnalyticsTabList<Provider>;
+  private readonly providerTabs: AnalyticsTabList<ExplorerProvider>;
   private readonly viewTabs: AnalyticsTabList<ImplementedAnalyticsTab>;
   private readonly views = new AnalyticsViewRegistry(request => this.vscode.postMessage(request),
     projectGrouping => this.vscode.postMessage({ type: 'analytics:patchPreferences', patch: { projectGrouping } }),
     request => this.vscode.postMessage(request),
+    request => this.vscode.postMessage(request),
+    request => this.vscode.postMessage(request),
     request => this.vscode.postMessage(request));
+  private readonly compareView = new CompareView(
+    provider => this.vscode.postMessage({ type: 'analytics:selectProvider', provider }),
+    () => {
+      const firstProvider = DEFAULT_PROVIDER_ORDER.find(id => this.snapshots.has(id)) ?? 'codex';
+      this.vscode.postMessage({ type: 'analytics:selectProvider', provider: firstProvider });
+      this.vscode.postMessage({ type: 'analytics:selectTab', tab: 'export' });
+    },
+  );
   private readonly quotaEvidence = new QuotaEvidenceView();
   private readonly refresh = element('refresh', HTMLButtonElement);
   private readonly cancel = element('cancel', HTMLButtonElement);
@@ -33,7 +47,7 @@ class AnalyticsExplorer {
   private readonly view = element('analytics-view', HTMLElement);
   private readonly snapshots = new Map<Provider, ProviderAnalyticsSnapshot>();
   private readonly number = new Intl.NumberFormat();
-  private activeProvider: Provider = 'codex';
+  private activeProvider: ExplorerProvider = 'codex';
   private activeTab: ImplementedAnalyticsTab = 'today';
   private activeAccountId = 'all';
   private preferences = defaultAnalyticsPreferences();
@@ -47,7 +61,7 @@ class AnalyticsExplorer {
 
   constructor(private readonly vscode: ReturnType<typeof acquireVsCodeApi>) {
     this.providerTabs = new AnalyticsTabList(element('providers', HTMLElement), element('provider-panel', HTMLElement),
-      DEFAULT_PROVIDER_ORDER, id => PROVIDER_CATALOG[id].name,
+      explorerProviders, id => (id === 'compare' ? 'Compare' : PROVIDER_CATALOG[id].name),
       provider => this.vscode.postMessage({ type: 'analytics:selectProvider', provider }));
     this.viewTabs = new AnalyticsTabList(element('view-tabs', HTMLElement), this.view, implementedAnalyticsTabs,
       id => this.views.get(id).label, tab => this.vscode.postMessage({ type: 'analytics:selectTab', tab }));
@@ -69,7 +83,7 @@ class AnalyticsExplorer {
         this.accounts = message.accountsByProvider;
         this.preferences = message.preferences;
         if (isImplementedAnalyticsTab(message.activeTab)) this.activeTab = message.activeTab;
-        if (message.activeProvider !== 'compare') this.navigate(message.activeProvider, message.activeAccountId);
+        this.navigate(message.activeProvider, message.activeAccountId);
         this.renderStatus();
         this.renderView();
         this.refresh.disabled = false;
@@ -81,7 +95,9 @@ class AnalyticsExplorer {
           this.saveState();
           this.renderView();
         }
-        if (isProvider(message.provider)) this.navigate(message.provider, message.accountId ?? 'all');
+        if (message.provider === 'compare' || isProvider(message.provider)) {
+          this.navigate(message.provider, message.accountId ?? 'all');
+        }
         return;
       case 'analytics:accounts':
         this.accounts[message.provider] = message.accounts;
@@ -89,7 +105,8 @@ class AnalyticsExplorer {
         return;
       case 'analytics:snapshot':
         this.snapshots.set(message.provider, message.snapshot);
-        if (message.provider === this.activeProvider) {
+        this.updateProviderTabs();
+        if (message.provider === this.activeProvider || this.activeProvider === 'compare') {
           this.renderStatus();
           this.queueView();
         }
@@ -114,7 +131,7 @@ class AnalyticsExplorer {
         return;
       case 'analytics:preferences':
         this.preferences = message.preferences;
-        if (!this.snapshots.has(this.activeProvider)) this.renderStatus();
+        if (this.activeProvider !== 'compare' && !this.snapshots.has(this.activeProvider)) this.renderStatus();
         this.queueView();
         return;
       case 'analytics:inventory':
@@ -126,7 +143,9 @@ class AnalyticsExplorer {
         if (this.activeTab === 'insights') this.queueView();
         return;
       case 'analytics:advicePreview':
-        this.views.setAdvicePreview({ ...message, provider: this.activeProvider });
+        if (this.activeProvider !== 'compare') {
+          this.views.setAdvicePreview({ ...message, provider: this.activeProvider });
+        }
         if (this.activeTab === 'insights') this.queueView();
         return;
       case 'analytics:adviceResult':
@@ -134,17 +153,23 @@ class AnalyticsExplorer {
         if (this.activeTab === 'insights') this.queueView();
         return;
       case 'analytics:compare':
+        for (const snapshot of message.compare.providers) this.snapshots.set(snapshot.provider, snapshot);
+        this.updateProviderTabs();
+        if (this.activeProvider === 'compare') this.queueView();
+        return;
       case 'analytics:exportPreview':
+        this.views.setExportPreview(message);
+        if (this.activeTab === 'export') this.queueView();
         return;
     }
   }
 
-  private navigate(provider: Provider, accountId: string): void {
+  private navigate(provider: ExplorerProvider, accountId: string): void {
     const changed = this.activeProvider !== provider;
     const changedScope = changed || this.activeAccountId !== accountId;
     this.activeProvider = provider;
-    this.activeAccountId = accountId;
-    this.providerTabs.activate(provider);
+    this.activeAccountId = provider === 'compare' ? 'all' : accountId;
+    this.updateProviderTabs();
     this.saveState();
     this.renderAccounts();
     if (changed) {
@@ -156,6 +181,17 @@ class AnalyticsExplorer {
       this.weeklyValue = undefined;
       this.renderView();
     }
+  }
+
+  private updateProviderTabs(): void {
+    const withData = [...this.snapshots.values()].filter(snap =>
+      Boolean(snap.buckets && Object.keys(snap.buckets).length) ||
+      Boolean(snap.quotaHistory?.series.some(s => s.length > 0)) ||
+      Boolean(snap.activity && snap.activity.sessions > 0));
+    const available: readonly ExplorerProvider[] = withData.length >= 2 || this.activeProvider === 'compare'
+      ? explorerProviders
+      : DEFAULT_PROVIDER_ORDER;
+    this.providerTabs.activate(this.activeProvider, available);
   }
 
   private isActiveScope(scope: { provider: Provider; accountId: string }): boolean {
@@ -190,6 +226,10 @@ class AnalyticsExplorer {
   }
 
   private renderStatus(): void {
+    if (this.activeProvider === 'compare') {
+      this.status.textContent = 'Side-by-side comparison · Separate provider scales';
+      return;
+    }
     this.status.textContent = this.snapshots.has(this.activeProvider) ? 'Local usage' :
       (this.preferences.autoRefreshExplorer ? 'Loading local usage…' : 'Select Refresh to index local usage.');
   }
@@ -200,7 +240,7 @@ class AnalyticsExplorer {
       this.status.textContent = 'Indexing paused.';
       return;
     }
-    const prefix = this.snapshots.has(this.activeProvider) ? 'Indexed subtotal · ' : '';
+    const prefix = this.activeProvider !== 'compare' && this.snapshots.has(this.activeProvider) ? 'Indexed subtotal · ' : '';
     this.status.textContent = `${prefix}Indexing ${this.number.format(progress.filesCompleted)} of ` +
       `${this.number.format(progress.filesTotal)} files…`;
   }
@@ -220,9 +260,18 @@ class AnalyticsExplorer {
   private renderView(): void {
     window.clearTimeout(this.timer);
     this.timer = undefined;
+    const format = new UsageFormat(this.preferences);
+    if (this.activeProvider === 'compare') {
+      this.viewTabs.setVisible(false, () => this.providerTabs.button('compare')?.focus());
+      this.view.removeAttribute('role');
+      this.view.removeAttribute('aria-labelledby');
+      this.view.removeAttribute('tabindex');
+      patch(this.view, this.compareView.render(this.snapshots, this.preferences, format),
+        () => this.providerTabs.button('compare'));
+      return;
+    }
     const snapshot = this.snapshots.get(this.activeProvider);
     const { timeZone } = this.preferences;
-    const format = new UsageFormat(this.preferences);
     const dataTabs = snapshot ? implementedAnalyticsTabs.filter(tab => tab !== 'settings' && this.views.get(tab).supports(snapshot)) : [];
     const available: ImplementedAnalyticsTab[] = snapshot
       ? [...dataTabs, 'settings']

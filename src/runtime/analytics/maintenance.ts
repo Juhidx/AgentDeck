@@ -15,7 +15,7 @@ interface ManagedFile {
 
 export type AnalyticsClearScope =
   | { category: 'index' | 'quarantine'; provider?: IndexedAnalyticsProvider }
-  | { category: 'preferences' | 'pricing' | 'advice' };
+  | { category: 'preferences' | 'pricing' | 'advice' | 'milestones' };
 
 export const indexedAnalyticsProviders: readonly IndexedAnalyticsProvider[] = ['codex', 'claude', 'antigravity'];
 
@@ -48,7 +48,8 @@ function managedFile(name: string): ManagedFile | undefined {
   if (name === 'preferences.json') return { name, category: 'preferences' };
   if (name === 'pricing-cache.json') return { name, category: 'pricing' };
   if (name === 'advice-feedback.json') return { name, category: 'advice' };
-  if (/^(?:preferences|pricing-cache|advice-feedback)\.json\.corrupt-\d{1,15}$/.test(name)) {
+  if (name === 'milestones.json') return { name, category: 'milestones' };
+  if (/^(?:preferences|pricing-cache|advice-feedback|milestones)\.json\.corrupt-\d{1,15}$/.test(name)) {
     return { name, category: 'quarantine' };
   }
 }

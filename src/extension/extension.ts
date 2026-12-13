@@ -291,6 +291,7 @@ export function activate(context: vscode.ExtensionContext): SmokeApi | undefined
     analytics,
     vscode.window.registerWebviewPanelSerializer(analyticsViewType, analytics),
     vscode.commands.registerCommand('agentDeck.openAnalytics', (target?: unknown) => analytics.open(target)),
+    vscode.commands.registerCommand('agentDeck.analytics.exportHeatmap', () => analytics.open({ tab: 'export' })),
     vscode.commands.registerCommand('agentDeck.analytics.rebuildIndex', () => analyticsMaintenance.rebuildIndex(undefined, { notify: true })),
     vscode.commands.registerCommand('agentDeck.analytics.refreshPricing', () => analyticsMaintenance.refreshPricing(true)),
     vscode.commands.registerCommand('agentDeck.analytics.clearDerivedData', () => analyticsMaintenance.clearDerivedData('pick', undefined, true)),

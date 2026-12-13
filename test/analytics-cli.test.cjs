@@ -100,7 +100,12 @@ test('standalone analytics reports scoped usage, separate provider totals and a 
   assert.equal(JSON.parse(exported).providers[0].usage.totalTokens, 25);
   assert.deepEqual(JSON.parse(analytics(env, 'export', '--provider', 'claude')), JSON.parse(exported));
   assert.doesNotMatch(exported, /private-request|private-message|private-claude-session|private-transcript-text|private-workspace-parent/u);
-  assert.equal(analytics(env, 'export', '--format', 'svg', '--json').status, 'pending');
+  const svgPreview = analytics(env, 'export', '--kind', 'activity-heatmap', '--format', 'svg', '--json');
+  assert.equal(svgPreview.status, 'ok');
+  assert.match(svgPreview.content, /^<svg\b/u);
+  const svgOut = join(root, 'heatmap.svg');
+  assert.equal(analytics(env, 'export', '--kind', 'amount-heatmap', '--format', 'svg', '--out', svgOut, '--json').status, 'written');
+  assert.match(await readFile(svgOut, 'utf8'), /^<svg\b/u);
   const duplicate = runCli(cli, env, ['analytics', 'export', '--provider', 'claude', '--out', out]);
   assert.equal(duplicate.status, 1);
   assert.match(duplicate.stderr, /destination already exists/u);

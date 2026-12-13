@@ -1,0 +1,395 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import type {
+  AnalyticsPreferences, ExportOptions, ExportPalette, ExportScale, ExportTheme,
+  ProviderAnalyticsSnapshot, UtcBucketAggregate,
+} from '../../shared/analytics';
+import { emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets';
+import { formatAnalyticsCost } from '../../shared/analytics-currency';
+import { escapeXml } from '../../shared/analytics-milestones';
+import { AnalyticsTimeline } from '../../shared/analytics-timeline';
+import { PROVIDER_CATALOG } from '../../shared/providers';
+import { writeAtomically } from '../files';
+
+export type PreviewFormat = 'svg-heatmap' | 'svg-amount' | 'svg-card' | 'markdown' | 'csv' | 'json';
+
+export interface SealedExportPreview {
+  previewId: string;
+  format: PreviewFormat;
+  content: string;
+  bytes: Buffer;
+  dataRevision: number;
+  pricingRevision: number;
+  suggestedFileName: string;
+}
+
+export interface ExportMaterializeInput {
+  snapshots: readonly ProviderAnalyticsSnapshot[];
+  options: ExportOptions;
+  preferences: AnalyticsPreferences;
+  dataRevision: number;
+  pricingRevision: number;
+}
+
+const palettes: Record<ExportPalette, readonly [string, string, string, string, string]> = {
+  ocean: ['#161b22', '#0e4429', '#006d32', '#26a641', '#39d353'],
+  amber: ['#161b22', '#4a2c0a', '#7c470b', '#b86b11', '#f0a030'],
+  violet: ['#161b22', '#2d1b4e', '#4c2889', '#794bc4', '#b180d7'],
+};
+
+const lightPalettes: Record<ExportPalette, readonly [string, string, string, string, string]> = {
+  ocean: ['#ebedf0', '#9be9a8', '#40c463', '#30a14e', '#216e39'],
+  amber: ['#ebedf0', '#fde68a', '#fbbf24', '#d97706', '#92400e'],
+  violet: ['#ebedf0', '#ddd6fe', '#a78bfa', '#7c3aed', '#4c1d95'],
+};
+
+export class SvgArtifactExporter {
+  private readonly previews = new Map<string, SealedExportPreview>();
+
+  constructor(private readonly clock: () => number = Date.now) {}
+
+  preview(input: ExportMaterializeInput): SealedExportPreview {
+    const { snapshots, options, preferences, dataRevision, pricingRevision } = input;
+    const timeZone = options.timeZone ?? preferences.timeZone;
+    const currency = options.currency ?? preferences.displayCurrency;
+    const costDecimals = options.costDecimals ?? preferences.costDecimals;
+    const rangeDays = options.rangeDays ?? 90;
+    const scale: ExportScale = options.scale ?? 'quantile';
+    const palette: ExportPalette = options.palette ?? 'ocean';
+    const theme: ExportTheme = options.theme ?? 'dark';
+    const now = this.clock();
+
+    const selected = options.provider === 'compare'
+      ? snapshots
+      : snapshots.filter(snap => snap.provider === options.provider);
+
+    let format: PreviewFormat;
+    let content: string;
+    let extension: string;
+
+    if (options.format === 'svg' && options.kind === 'activity-heatmap') {
+      format = 'svg-heatmap';
+      extension = 'svg';
+      content = renderActivityHeatmapSvg(selected, { rangeDays, scale, palette, theme, timeZone, now });
+    } else if (options.format === 'svg' && options.kind === 'amount-heatmap') {
+      format = 'svg-amount';
+      extension = 'svg';
+      content = renderAmountHeatmapSvg(selected, { rangeDays, scale, palette, theme, timeZone, currency, costDecimals, now });
+    } else if (options.format === 'svg' && options.kind === 'share-card') {
+      format = 'svg-card';
+      extension = 'svg';
+      content = renderShareCardSvg(selected, { period: options.period, theme, timeZone, currency, costDecimals, now });
+    } else if (options.format === 'md') {
+      format = 'markdown';
+      extension = 'md';
+      content = renderMarkdownSummary(selected, { period: options.period, timeZone, currency, costDecimals, now });
+    } else if (options.format === 'csv') {
+      format = 'csv';
+      extension = 'csv';
+      content = renderCsvSummary(selected, { period: options.period, timeZone, currency, costDecimals, now });
+    } else {
+      format = 'json';
+      extension = 'json';
+      content = renderJsonSummary(selected, { period: options.period, timeZone, currency, costDecimals, now });
+    }
+
+    const bytes = Buffer.from(content, 'utf8');
+    const specHash = createHash('sha256')
+      .update(JSON.stringify({ options, timeZone, currency, costDecimals }))
+      .update(bytes)
+      .digest('hex');
+    const previewId = createHash('sha256')
+      .update(`${dataRevision}:${pricingRevision}:${specHash}`)
+      .digest('hex')
+      .slice(0, 32);
+
+    const suggestedFileName = `agentdeck-${options.provider}-${options.kind}-${options.period}.${extension}`;
+    const sealed: SealedExportPreview = {
+      previewId, format, content, bytes, dataRevision, pricingRevision, suggestedFileName,
+    };
+    if (this.previews.size >= 8) {
+      const oldest = this.previews.keys().next().value;
+      if (oldest) this.previews.delete(oldest);
+    }
+    this.previews.set(previewId, sealed);
+    return sealed;
+  }
+
+  getSealed(previewId: string, currentDataRevision: number, currentPricingRevision: number): SealedExportPreview | undefined {
+    const sealed = this.previews.get(previewId);
+    if (!sealed) return undefined;
+    if (sealed.dataRevision !== currentDataRevision || sealed.pricingRevision !== currentPricingRevision) {
+      return undefined;
+    }
+    return sealed;
+  }
+
+  async save(
+    previewId: string,
+    targetPath: string,
+    currentDataRevision: number,
+    currentPricingRevision: number,
+    options: { createOnly?: boolean } = {},
+  ): Promise<{ bytesWritten: number; format: PreviewFormat }> {
+    const sealed = this.getSealed(previewId, currentDataRevision, currentPricingRevision);
+    if (!sealed) {
+      throw new Error('Export preview is stale or unknown. Generate a fresh preview before saving.');
+    }
+    await writeAtomically(targetPath, sealed.bytes, { ...(options.createOnly && { createOnly: true }) });
+    const readBack = await readFile(targetPath);
+    if (!readBack.equals(sealed.bytes)) {
+      throw new Error('Export verification failed: written bytes did not match the sealed preview.');
+    }
+    return { bytesWritten: sealed.bytes.byteLength, format: sealed.format };
+  }
+}
+
+function resolveDays(snapshot: ProviderAnalyticsSnapshot, rangeDays: 30 | 90 | 365, timeZone: string, now: number) {
+  const timeline = new AnalyticsTimeline(snapshot.buckets ?? {}, { timeZone, now });
+  if (rangeDays === 30) return timeline.recentDays(30);
+  if (rangeDays === 90) return timeline.recentDays(90);
+  const all = timeline.days('all');
+  const cutoff = new Date(now - 364 * 86_400_000).toISOString().slice(0, 10);
+  const map = new Map(all.map(day => [day.day, day.usage]));
+  const result: { day: string; usage: UtcBucketAggregate }[] = [];
+  for (let i = 364; i >= 0; i--) {
+    const day = new Date(now - i * 86_400_000).toISOString().slice(0, 10);
+    if (day < cutoff) continue;
+    result.push({ day, usage: map.get(day) ?? emptyUsageBucket() });
+  }
+  return result;
+}
+
+function quantizeLevel(value: number, nonZeroSorted: readonly number[], scale: ExportScale): 0 | 1 | 2 | 3 | 4 {
+  if (value <= 0 || !nonZeroSorted.length) return 0;
+  const max = nonZeroSorted[nonZeroSorted.length - 1] ?? value;
+  if (max <= 0) return 0;
+  let ratio: number;
+  if (scale === 'linear') {
+    ratio = value / max;
+  } else if (scale === 'log') {
+    ratio = Math.log1p(value) / Math.log1p(max);
+  } else {
+    let rank = 0;
+    for (const v of nonZeroSorted) {
+      if (v <= value) rank++;
+      else break;
+    }
+    ratio = rank / nonZeroSorted.length;
+  }
+  if (ratio <= 0.25) return 1;
+  if (ratio <= 0.5) return 2;
+  if (ratio <= 0.75) return 3;
+  return 4;
+}
+
+function renderActivityHeatmapSvg(
+  snapshots: readonly ProviderAnalyticsSnapshot[],
+  opts: { rangeDays: 30 | 90 | 365; scale: ExportScale; palette: ExportPalette; theme: ExportTheme; timeZone: string; now: number },
+): string {
+  const indexed = snapshots.filter(s => s.capabilities.tokens && s.buckets);
+  const combinedByDay = new Map<string, number>();
+  const dayOrder: string[] = [];
+  for (const snap of indexed) {
+    for (const day of resolveDays(snap, opts.rangeDays, opts.timeZone, opts.now)) {
+      if (!combinedByDay.has(day.day)) dayOrder.push(day.day);
+      combinedByDay.set(day.day, (combinedByDay.get(day.day) ?? 0) + day.usage.totalTokens);
+    }
+  }
+  dayOrder.sort();
+  const values = dayOrder.map(day => ({ day, value: combinedByDay.get(day) ?? 0 }));
+  const nonZero = values.map(v => v.value).filter(v => v > 0).sort((a, b) => a - b);
+
+  const cell = 12;
+  const gap = 3;
+  const cols = Math.max(1, Math.ceil(values.length / 7));
+  const width = Math.max(520, cols * (cell + gap) + 40);
+  const height = 7 * (cell + gap) + 82;
+  const bg = opts.theme === 'dark' ? '#0d1117' : '#ffffff';
+  const fg = opts.theme === 'dark' ? '#e6edf3' : '#1f2328';
+  const muted = opts.theme === 'dark' ? '#8b949e' : '#656d76';
+  const colors = opts.theme === 'dark' ? palettes[opts.palette] : lightPalettes[opts.palette];
+
+  const rects: string[] = [];
+  for (let i = 0; i < values.length; i++) {
+    const col = Math.floor(i / 7);
+    const row = i % 7;
+    const item = values[i]!;
+    const level = quantizeLevel(item.value, nonZero, opts.scale);
+    const x = 20 + col * (cell + gap);
+    const y = 38 + row * (cell + gap);
+    rects.push(`  <rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="2" fill="${colors[level]}"><title>${escapeXml(item.day)}: ${item.value.toLocaleString('en-US')} tokens</title></rect>`);
+  }
+
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="AgentDeck Combined Activity Heatmap">`,
+    `  <rect width="${width}" height="${height}" rx="8" fill="${bg}"/>`,
+    `  <text x="20" y="24" fill="${fg}" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600">AgentDeck Activity Heatmap · Last ${opts.rangeDays} Days (${opts.scale})</text>`,
+    ...rects,
+    `  <text x="20" y="${height - 14}" fill="${muted}" font-family="system-ui, -apple-system, sans-serif" font-size="10">Processed tokens across providers; API-equivalent costs and subscription quotas are never summed.</text>`,
+    '</svg>',
+  ].join('\n');
+}
+
+function renderAmountHeatmapSvg(
+  snapshots: readonly ProviderAnalyticsSnapshot[],
+  opts: {
+    rangeDays: 30 | 90 | 365; scale: ExportScale; palette: ExportPalette; theme: ExportTheme;
+    timeZone: string; currency: AnalyticsPreferences['displayCurrency']; costDecimals: AnalyticsPreferences['costDecimals']; now: number;
+  },
+): string {
+  const indexed = snapshots.filter(s => s.capabilities.costs && s.buckets);
+  const cell = 11;
+  const gap = 3;
+  const panelHeight = 7 * (cell + gap) + 34;
+  const cols = Math.max(1, Math.ceil(opts.rangeDays / 7));
+  const width = Math.max(440, cols * (cell + gap) + 40);
+  const height = Math.max(120, 56 + indexed.length * panelHeight + 24);
+  const bg = opts.theme === 'dark' ? '#0d1117' : '#ffffff';
+  const fg = opts.theme === 'dark' ? '#e6edf3' : '#1f2328';
+  const muted = opts.theme === 'dark' ? '#8b949e' : '#656d76';
+  const colors = opts.theme === 'dark' ? palettes[opts.palette] : lightPalettes[opts.palette];
+
+  const panels: string[] = [];
+  indexed.forEach((snap, idx) => {
+    const yOffset = 44 + idx * panelHeight;
+    const days = resolveDays(snap, opts.rangeDays, opts.timeZone, opts.now);
+    const totalUsd = days.reduce((sum, d) => sum + d.usage.costUsd, 0);
+    const nonZero = days.map(d => d.usage.costUsd).filter(v => v > 0).sort((a, b) => a - b);
+    const label = `${PROVIDER_CATALOG[snap.provider].name} · ${formatAnalyticsCost(totalUsd, opts.currency, opts.costDecimals)} est.`;
+    panels.push(`  <text x="20" y="${yOffset + 12}" fill="${fg}" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">${escapeXml(label)}</text>`);
+    days.forEach((day, i) => {
+      const col = Math.floor(i / 7);
+      const row = i % 7;
+      const level = quantizeLevel(day.usage.costUsd, nonZero, opts.scale);
+      const x = 20 + col * (cell + gap);
+      const y = yOffset + 20 + row * (cell + gap);
+      const costText = formatAnalyticsCost(day.usage.costUsd, opts.currency, opts.costDecimals);
+      panels.push(`  <rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="2" fill="${colors[level]}"><title>${escapeXml(day.day)}: ${escapeXml(costText)}</title></rect>`);
+    });
+  });
+
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="AgentDeck API-Equivalent Amount Heatmap">`,
+    `  <rect width="${width}" height="${height}" rx="8" fill="${bg}"/>`,
+    `  <text x="20" y="24" fill="${fg}" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600">API-Equivalent Amount Heatmap · Separate Provider Panels (${opts.rangeDays}d)</text>`,
+    ...panels,
+    `  <text x="20" y="${height - 12}" fill="${muted}" font-family="system-ui, -apple-system, sans-serif" font-size="10">Separate API-equivalent estimates per provider (not a bill; never summed across providers).</text>`,
+    '</svg>',
+  ].join('\n');
+}
+
+function summarizeProviderRows(
+  snapshots: readonly ProviderAnalyticsSnapshot[],
+  opts: { period: ExportOptions['period']; timeZone: string; currency: AnalyticsPreferences['displayCurrency']; costDecimals: AnalyticsPreferences['costDecimals']; now: number },
+) {
+  return snapshots.map(snap => {
+    if (!snap.buckets || !snap.capabilities.tokens) {
+      return {
+        provider: snap.provider,
+        name: PROVIDER_CATALOG[snap.provider].name,
+        turns: snap.activity?.turns ?? 0,
+        tokens: 0,
+        costText: '—',
+        coverage: '—',
+        sessions: snap.activity?.sessions ?? 0,
+      };
+    }
+    const timeline = new AnalyticsTimeline(snap.buckets, { timeZone: opts.timeZone, now: opts.now });
+    const usage = emptyUsageBucket();
+    for (const day of timeline.days(opts.period)) mergeUsageBucket(usage, day.usage);
+    const costText = usage.pricedTokens > 0
+      ? formatAnalyticsCost(usage.costUsd, opts.currency, opts.costDecimals)
+      : (usage.totalTokens > 0 ? 'Unpriced' : '—');
+    const coverage = usage.totalTokens > 0 ? `${((usage.pricedTokens / usage.totalTokens) * 100).toFixed(1)}%` : '—';
+    return {
+      provider: snap.provider,
+      name: PROVIDER_CATALOG[snap.provider].name,
+      turns: usage.turns,
+      tokens: usage.totalTokens,
+      costText,
+      coverage,
+      sessions: snap.sessionRows?.length ?? usage.sessions,
+    };
+  });
+}
+
+function renderShareCardSvg(
+  snapshots: readonly ProviderAnalyticsSnapshot[],
+  opts: { period: ExportOptions['period']; theme: ExportTheme; timeZone: string; currency: AnalyticsPreferences['displayCurrency']; costDecimals: AnalyticsPreferences['costDecimals']; now: number },
+): string {
+  const rows = summarizeProviderRows(snapshots, opts);
+  const width = 560;
+  const height = Math.max(140, 84 + rows.length * 32 + 24);
+  const bg = opts.theme === 'dark' ? '#161b22' : '#ffffff';
+  const border = opts.theme === 'dark' ? '#30363d' : '#d0d7de';
+  const fg = opts.theme === 'dark' ? '#e6edf3' : '#1f2328';
+  const muted = opts.theme === 'dark' ? '#8b949e' : '#656d76';
+
+  const lines = rows.map((row, idx) => {
+    const y = 76 + idx * 32;
+    return [
+      `  <text x="24" y="${y}" fill="${fg}" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600">${escapeXml(row.name)}</text>`,
+      `  <text x="220" y="${y}" fill="${fg}" font-family="system-ui, -apple-system, sans-serif" font-size="12">${escapeXml(row.tokens.toLocaleString('en-US'))} tok</text>`,
+      `  <text x="360" y="${y}" fill="${fg}" font-family="system-ui, -apple-system, sans-serif" font-size="12">${escapeXml(row.costText)}</text>`,
+      `  <text x="536" y="${y}" text-anchor="end" fill="${muted}" font-family="system-ui, -apple-system, sans-serif" font-size="12">${escapeXml(row.coverage)}</text>`,
+    ].join('\n');
+  });
+
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="AgentDeck Usage Share Card">`,
+    `  <rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="10" fill="${bg}" stroke="${border}" stroke-width="1.5"/>`,
+    `  <text x="24" y="34" fill="${fg}" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="700">AgentDeck Usage Summary (${escapeXml(opts.period)})</text>`,
+    `  <line x1="24" y1="48" x2="${width - 24}" y2="48" stroke="${border}"/>`,
+    ...lines,
+    `  <text x="24" y="${height - 14}" fill="${muted}" font-family="system-ui, -apple-system, sans-serif" font-size="10">Zero PII · Separate provider estimates (never summed across billing regimes).</text>`,
+    '</svg>',
+  ].join('\n');
+}
+
+function renderMarkdownSummary(
+  snapshots: readonly ProviderAnalyticsSnapshot[],
+  opts: { period: ExportOptions['period']; timeZone: string; currency: AnalyticsPreferences['displayCurrency']; costDecimals: AnalyticsPreferences['costDecimals']; now: number },
+): string {
+  const rows = summarizeProviderRows(snapshots, opts);
+  return [
+    `### AgentDeck Usage Summary (${opts.period})`,
+    '',
+    '| Provider | Turns | Tokens | API-Eq Estimate | Coverage |',
+    '| :--- | ---: | ---: | ---: | ---: |',
+    ...rows.map(row => `| ${row.name} | ${row.turns} | ${row.tokens.toLocaleString('en-US')} | ${row.costText} | ${row.coverage} |`),
+    '',
+    '_Provider API-equivalent estimates and subscription quotas are reported separately and never summed._',
+  ].join('\n');
+}
+
+function renderCsvSummary(
+  snapshots: readonly ProviderAnalyticsSnapshot[],
+  opts: { period: ExportOptions['period']; timeZone: string; currency: AnalyticsPreferences['displayCurrency']; costDecimals: AnalyticsPreferences['costDecimals']; now: number },
+): string {
+  const rows = summarizeProviderRows(snapshots, opts);
+  const esc = (v: string | number) => {
+    const s = String(v);
+    return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+  };
+  return [
+    'provider,period,turns,tokens,api_eq_estimate,coverage',
+    ...rows.map(row => [row.provider, opts.period, row.turns, row.tokens, row.costText, row.coverage].map(esc).join(',')),
+  ].join('\n') + '\n';
+}
+
+function renderJsonSummary(
+  snapshots: readonly ProviderAnalyticsSnapshot[],
+  opts: { period: ExportOptions['period']; timeZone: string; currency: AnalyticsPreferences['displayCurrency']; costDecimals: AnalyticsPreferences['costDecimals']; now: number },
+): string {
+  const rows = summarizeProviderRows(snapshots, opts);
+  return JSON.stringify({
+    schemaVersion: 1,
+    period: opts.period,
+    timeZone: opts.timeZone,
+    currency: opts.currency,
+    providers: rows.map(({ provider, turns, tokens, costText, coverage, sessions }) => ({
+      provider, turns, tokens, displayCost: costText, coverage, sessions,
+    })),
+  }, null, 2) + '\n';
+}

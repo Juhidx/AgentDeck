@@ -2,13 +2,15 @@ import * as vscode from 'vscode';
 import { AccountIndexStore } from '../runtime/accounts/index-store';
 import { AdviceFeedbackStore, AdviceOrchestrator, type ByokSecretProvider } from '../runtime/analytics/advice';
 import { UsageAnalyticsCoordinator } from '../runtime/analytics/coordinator';
+import { SvgArtifactExporter } from '../runtime/analytics/exporter';
 import { UsageInsightEngine } from '../runtime/analytics/insights';
+import { MilestoneEvaluator } from '../runtime/analytics/milestones';
 import { AnalyticsQuotaEvidence } from '../runtime/analytics/quota-evidence';
 import { createUsageAnalyticsRegistry } from '../runtime/analytics/registry';
 import { AnalyticsStateStore } from '../runtime/analytics/state';
 import { agentDeckHome } from '../runtime/paths';
 import { multiAccountProviders, type AccountSummary, type MultiAccountProvider } from '../shared/accounts';
-import type { AnalyticsCapabilities, AnalyticsPreferencesPatch, IndexedAnalyticsProvider, ProviderAnalyticsSnapshot } from '../shared/analytics';
+import type { AnalyticsCapabilities, AnalyticsPreferencesPatch, ExportOptions, IndexedAnalyticsProvider, ProviderAnalyticsSnapshot } from '../shared/analytics';
 import type { AdviceFeedbackVerdict } from '../shared/analytics-insights';
 import { isImplementedAnalyticsTab, type ClaudeResumeTarget, type ImplementedAnalyticsTab } from '../shared/analytics-rpc';
 import { defaultAnalyticsPreferences } from '../shared/analytics-preferences';
@@ -17,6 +19,7 @@ import { parseAnalyticsOpenTarget, parseAnalyticsWebviewMessage,
   type AnalyticsExtensionToWebview, type AnalyticsOpenTarget } from '../shared/rpc';
 import { ConversationViewer } from './conversation-viewer';
 import { ClaudeResume } from './claude-resume';
+import { GitHubHeatmapPublisher } from './github-publish';
 import { AnalyticsMaintenanceController, type AnalyticsMutationEvent } from './analytics-maintenance';
 import type { AnalyticsBackgroundIndexMode } from './settings';
 import { indexedAnalyticsProviders } from '../runtime/analytics/maintenance';
@@ -34,7 +37,7 @@ type RefreshReason = 'automatic' | 'manual' | 'projection';
 interface PanelSession {
   panel: vscode.WebviewPanel;
   reader: AnalyticsReader;
-  provider: Provider;
+  provider: Provider | 'compare';
   tab: ImplementedAnalyticsTab;
   accountId: string;
   preferredAccountId: string;
@@ -49,6 +52,7 @@ interface PanelSession {
   visible: boolean;
   ready: boolean;
   revision: number;
+  pricingRevision: number;
   pass?: AbortController;
   timer?: NodeJS.Timeout;
 }
@@ -61,6 +65,9 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private readonly advice: AdviceOrchestrator;
   private readonly adviceFeedback: AdviceFeedbackStore;
   private readonly insights: UsageInsightEngine;
+  private readonly exporter: SvgArtifactExporter;
+  private readonly milestones: MilestoneEvaluator;
+  private readonly githubPublisher: GitHubHeatmapPublisher;
   private readonly secrets: ByokSecretProvider;
 
   constructor(private readonly extensionUri: vscode.Uri, private readonly enabled: () => boolean,
@@ -77,11 +84,17 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     secrets?: ByokSecretProvider,
     advice?: AdviceOrchestrator,
     adviceFeedback?: AdviceFeedbackStore,
-    insights?: UsageInsightEngine) {
+    insights?: UsageInsightEngine,
+    exporter?: SvgArtifactExporter,
+    milestones?: MilestoneEvaluator,
+    githubPublisher?: GitHubHeatmapPublisher) {
     this.secrets = secrets ?? emptySecretProvider;
     this.advice = advice ?? new AdviceOrchestrator(this.secrets);
     this.adviceFeedback = adviceFeedback ?? new AdviceFeedbackStore();
     this.insights = insights ?? new UsageInsightEngine();
+    this.exporter = exporter ?? new SvgArtifactExporter();
+    this.milestones = milestones ?? new MilestoneEvaluator();
+    this.githubPublisher = githubPublisher ?? new GitHubHeatmapPublisher();
     if (maintenance) {
       this.maintenance = maintenance;
     } else {
@@ -105,14 +118,15 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   handleMutation(event: AnalyticsMutationEvent): void {
     const session = this.session;
     if (!session) return;
-    const affected = new Set<Provider>(event.providers ?? []);
+    const affected = new Set<Provider | 'compare'>(event.providers ?? []);
     if (event.cancelOnly) {
       if (affected.has(session.provider)) this.stopRefresh(session);
-      for (const provider of affected) session.reader.cancel(provider);
+      for (const provider of event.providers ?? []) session.reader.cancel(provider);
       return;
     }
     if (affected.has(session.provider)) this.stopRefresh(session);
-    for (const provider of affected) session.reader.invalidate(provider);
+    for (const provider of event.providers ?? []) session.reader.invalidate(provider);
+    if (event.providers?.length) session.pricingRevision++;
     if (event.preferencesChanged) {
       void this.state.preferences().then(preferences => {
         if (this.session !== session) return;
@@ -174,7 +188,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       tab: isImplementedAnalyticsTab(target.tab) ? target.tab : 'today',
       accountId: 'all', preferredAccountId: target.accountId ?? 'all',
       accounts: { codex: [], claude: [], antigravity: [] }, preferences: defaultAnalyticsPreferences(),
-      disposables: [], visible: panel.visible, ready: false, revision: 0,
+      disposables: [], visible: panel.visible, ready: false, revision: 0, pricingRevision: 0,
     };
     this.session = session;
     if (panel.visible) this.onVisibilityChange(true);
@@ -230,7 +244,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       return;
     }
     if (!session.ready) return;
-    if (request.type === 'analytics:selectProvider' && request.provider !== 'compare') {
+    if (request.type === 'analytics:selectProvider') {
       this.selectProvider(session, request.provider);
     }
     if (request.type === 'analytics:selectAccount' && request.provider === session.provider) {
@@ -262,6 +276,15 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     }
     if (request.type === 'analytics:feedbackAdvice' && session.tab === 'insights') {
       this.recordAdviceFeedback(session, request.adviceId, request.verdict, request.snoozeDays);
+    }
+    if (request.type === 'analytics:previewExport' && session.tab === 'export') {
+      this.previewExport(session, request.options);
+    }
+    if (request.type === 'analytics:saveExport' && session.tab === 'export') {
+      this.saveExport(session, request.previewId);
+    }
+    if (request.type === 'analytics:publishGitHub' && session.tab === 'export') {
+      this.publishGitHub(session, request.previewId, `${request.owner}/${request.repo}`, request.branch, request.path);
     }
     if (request.type === 'analytics:dataAction' && session.tab === 'settings' &&
         (request.action === 'rebuildIndex' || request.action === 'clearAdvice' || request.action === 'clearByokKey' ||
@@ -316,12 +339,16 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       const preferences = await this.state.updatePreferences(patch);
       if (this.session !== session) return;
       const reproject = affectedProvidersForPatch(patch);
-      const reprojectActive = reproject.includes(session.provider as IndexedAnalyticsProvider);
+      const reprojectActive = session.provider !== 'compare' && reproject.includes(session.provider as IndexedAnalyticsProvider);
       if (reprojectActive) this.stopRefresh(session);
       for (const provider of reproject) session.reader.invalidate(provider);
+      if (patch.customModelPricingJson !== undefined || patch.claudePricingBackend !== undefined) session.pricingRevision++;
       if (patch.advice) this.advice.invalidateConsent();
       session.preferences = preferences;
       session.preferencesLoaded = true;
+      if (patch.enableAchievements) {
+        void this.syncMilestones(session);
+      }
       if (!preferences.autoRefreshExplorer) {
         clearTimeout(session.timer);
         delete session.timer;
@@ -441,6 +468,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   }
 
   private recordAdviceFeedback(session: PanelSession, adviceId: string, verdict: AdviceFeedbackVerdict, snoozeDays?: number): void {
+    if (session.provider === 'compare') return;
     const snapshot = session.reader.snapshot(session.provider);
     const report = snapshot ? this.insights.analyze(snapshot, { period: '30d', timeZone: session.preferences.timeZone }) : undefined;
     void this.adviceFeedback.record({
@@ -462,6 +490,91 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     }, () => undefined);
   }
 
+  private previewExport(session: PanelSession, options: ExportOptions): void {
+    const snapshots = this.collectLoadedSnapshots(session);
+    const sealed = this.exporter.preview({
+      snapshots,
+      options,
+      preferences: session.preferences,
+      dataRevision: session.revision,
+      pricingRevision: session.pricingRevision,
+    });
+    this.post(session, {
+      type: 'analytics:exportPreview',
+      previewId: sealed.previewId,
+      format: sealed.format,
+      content: sealed.content,
+      dataRevision: sealed.dataRevision,
+      pricingRevision: sealed.pricingRevision,
+    });
+  }
+
+  private saveExport(session: PanelSession, previewId: string): void {
+    const sealed = this.exporter.getSealed(previewId, session.revision, session.pricingRevision);
+    if (!sealed) {
+      this.post(session, {
+        type: 'analytics:feedback', scope: 'export', level: 'warn',
+        message: 'Export preview is stale because analytics data or pricing changed. Generate a fresh preview before saving.',
+      });
+      return;
+    }
+    const ext = sealed.suggestedFileName.split('.').pop() ?? 'svg';
+    void Promise.resolve(vscode.window.showSaveDialog({
+      defaultUri: vscode.Uri.file(sealed.suggestedFileName),
+      filters: { [ext.toUpperCase()]: [ext] },
+    })).then(async uri => {
+      if (!uri || !this.isVisible(session)) return;
+      try {
+        const result = await this.exporter.save(previewId, uri.fsPath, session.revision, session.pricingRevision);
+        if (!this.isVisible(session)) return;
+        this.post(session, {
+          type: 'analytics:feedback', scope: 'export', level: 'info',
+          message: `Saved ${result.bytesWritten.toLocaleString()} bytes (${result.format}).`,
+        });
+      } catch (error) {
+        if (!this.isVisible(session)) return;
+        const message = error instanceof Error ? error.message : 'Could not save the export file.';
+        this.post(session, { type: 'analytics:feedback', scope: 'export', level: 'warn', message });
+      }
+    });
+  }
+
+  private publishGitHub(session: PanelSession, previewId: string, repo: string, branch: string, path: string): void {
+    const sealed = this.exporter.getSealed(previewId, session.revision, session.pricingRevision);
+    if (!sealed) {
+      this.post(session, {
+        type: 'analytics:feedback', scope: 'export', level: 'warn',
+        message: 'Export preview is stale. Generate a fresh preview before publishing to GitHub.',
+      });
+      return;
+    }
+    void this.githubPublisher.publish(sealed, { repo, branch, path }).then(result => {
+      if (!this.isVisible(session)) return;
+      this.post(session, {
+        type: 'analytics:feedback',
+        scope: 'export',
+        level: result.status === 'published' ? 'info' : 'warn',
+        message: result.message,
+      });
+    });
+  }
+
+  private collectLoadedSnapshots(session: PanelSession): ProviderAnalyticsSnapshot[] {
+    const snapshots: ProviderAnalyticsSnapshot[] = [];
+    for (const provider of DEFAULT_PROVIDER_ORDER) {
+      const snap = session.reader.snapshot(provider);
+      if (snap) snapshots.push(snap);
+    }
+    return snapshots;
+  }
+
+  private async syncMilestones(session: PanelSession): Promise<void> {
+    if (!session.preferences.enableAchievements) return;
+    for (const snapshot of this.collectLoadedSnapshots(session)) {
+      await this.milestones.evaluate(snapshot, { enabled: true, timeZone: session.preferences.timeZone }).catch(() => undefined);
+    }
+  }
+
   private loadInventory(session: PanelSession): void {
     if (!session.ready || !this.isVisible(session)) return;
     const read = Symbol();
@@ -478,7 +591,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     });
   }
 
-  private selectProvider(session: PanelSession, provider: Provider, accountId?: string): void {
+  private selectProvider(session: PanelSession, provider: Provider | 'compare', accountId?: string): void {
     const changed = session.provider !== provider;
     if (!changed && accountId === undefined) return;
     if (changed) {
@@ -486,9 +599,13 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       this.stopRefresh(session);
     }
     session.provider = provider;
-    session.preferredAccountId = accountId ?? 'all';
-    session.accountId = this.hasAccount(session, session.preferredAccountId) ? session.preferredAccountId : 'all';
+    session.preferredAccountId = provider === 'compare' ? 'all' : (accountId ?? 'all');
+    session.accountId = provider === 'compare' ? 'all' : (this.hasAccount(session, session.preferredAccountId) ? session.preferredAccountId : 'all');
     this.post(session, { type: 'analytics:navigate', provider, accountId: session.accountId });
+    if (provider === 'compare') {
+      this.post(session, { type: 'analytics:compare', compare: { providers: this.collectLoadedSnapshots(session) } });
+      return;
+    }
     const cached = session.reader.snapshot(provider);
     if (cached) this.sendSnapshot(session, cached);
     this.loadAccounts(session);
@@ -501,7 +618,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   }
 
   private selectAccount(session: PanelSession, accountId: string): void {
-    if (!this.hasAccount(session, accountId)) return;
+    if (session.provider === 'compare' || !this.hasAccount(session, accountId)) return;
     session.preferredAccountId = accountId;
     session.accountId = accountId;
     this.post(session, { type: 'analytics:navigate', provider: session.provider, accountId });
@@ -515,6 +632,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     this.post(session, { type: 'analytics:navigate', tab });
     if (tab === 'settings') this.loadInventory(session);
     if (tab === 'insights') this.loadAdviceState(session);
+    if (tab === 'milestones' && session.preferences.enableAchievements) void this.syncMilestones(session);
     this.loadWeeklyValue(session);
   }
 
@@ -609,11 +727,11 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (!session.pass) return;
     session.pass.abort();
     delete session.pass;
-    session.reader.cancel(session.provider);
+    if (session.provider !== 'compare') session.reader.cancel(session.provider);
   }
 
   private startRefresh(session: PanelSession, reason: RefreshReason = 'automatic'): void {
-    if (!session.ready || !this.isVisible(session) || session.pass) return;
+    if (!session.ready || !this.isVisible(session) || session.pass || session.provider === 'compare') return;
     clearTimeout(session.timer);
     delete session.timer;
     const pass = new AbortController();
@@ -678,6 +796,7 @@ const insightsPreferenceKeys = new Set([
 const settingsPreferenceKeys = new Set([
   'timeZone', 'displayCurrency', 'costDecimals', 'compactNumbers', 'claudePricingBackend',
   'projectGrouping', 'showWeeklyEquivalentValue', 'autoRefreshExplorer', 'customModelPricingJson',
+  'enableAchievements',
   ...insightsPreferenceKeys,
 ]);
 
@@ -690,6 +809,9 @@ function canPatchPreferences(session: PanelSession, patch: AnalyticsPreferencesP
   }
   if (session.tab === 'insights') {
     return keys.every(key => insightsPreferenceKeys.has(key));
+  }
+  if (session.tab === 'milestones') {
+    return keys.length === 1 && keys[0] === 'enableAchievements';
   }
   return session.tab === 'settings' && keys.every(key => settingsPreferenceKeys.has(key));
 }
@@ -707,7 +829,7 @@ function analyticsHtml(source: string, script: string, style: string): string {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${source}; style-src ${source};">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${source}; style-src ${source}; img-src ${source} data:;">
   <link rel="stylesheet" href="${style}">
   <title>Usage Analytics</title>
 </head>
