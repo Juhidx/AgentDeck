@@ -4,7 +4,7 @@ import { eventIdentifier } from '../../shared/events';
 import { QuotaWindow, CodexQuotaSnapshot, CodexConversationContext, type ContextModelDetails } from '../../shared/quotas';
 import { LiveSession } from '../../shared/sessions';
 import { isoTimestamp } from '../../shared/validation';
-import { localDirectory, object, openRegularFile, readFileSlice, statStamp } from '../files';
+import { ignoreMissing, ignoreMissingOrTransient, localDirectory, object, openRegularFile, readFileSlice, statStamp } from '../files';
 import { codexHome } from '../paths';
 import { contextModelDetails } from '../private-text';
 import { workspaceLabel } from '../project-label';
@@ -15,9 +15,18 @@ import { promptContent, readTranscriptPrompt } from './transcript-prompt';
 
 const maxRollouts = 16;
 const maxDiscoveredRollouts = 2000;
+const fullRolloutSweepIntervalMs = 30_000;
 const initialTailBytes = 256 * 1024;
 const maxTailBytes = 8 * 1024 * 1024;
 const quotaRecordTypes = /"(?:session_meta|turn_context|task_started|turn_started|task_complete|turn_complete|turn_aborted|thread_rolled_back|token_count)"/;
+
+interface RolloutCandidate {
+  path: string;
+  modifiedAt: number;
+  stamp: string;
+}
+
+const inFlightRecentRollouts = new Map<string, Promise<RolloutCandidate[]>>();
 
 type QuotaReading = Extract<CodexQuotaSnapshot, { status: 'available' }>;
 interface RolloutReading {
@@ -139,33 +148,64 @@ export async function recentCodexRollouts(sessions: string, limit = maxRollouts)
   return (await recentRolloutFiles(sessions, limit)).map(candidate => candidate.path);
 }
 
-async function recentRolloutFiles(sessions: string, limit: number) {
+async function recentRolloutFiles(sessions: string, limit: number): Promise<RolloutCandidate[]> {
+  let pending = inFlightRecentRollouts.get(sessions);
+  if (!pending) {
+    pending = scanRecentRolloutFiles(sessions).finally(() => {
+      if (inFlightRecentRollouts.get(sessions) === pending) inFlightRecentRollouts.delete(sessions);
+    });
+    inFlightRecentRollouts.set(sessions, pending);
+  }
+  return (await pending).slice(0, limit);
+}
+
+async function scanRecentRolloutFiles(sessions: string): Promise<RolloutCandidate[]> {
   const paths = await listCodexRollouts(sessions);
-  const candidates: Array<{ path: string; modifiedAt: number; stamp: string }> = [];
+  const candidates: RolloutCandidate[] = [];
   let next = 0;
   const concurrency = Math.min(32, paths.length);
   await Promise.all(Array.from({ length: concurrency }, async () => {
     while (next < paths.length) {
       const path = paths[next++];
       if (!path) continue;
-      const info = await lstat(path).catch(() => undefined);
+      const info = await lstat(path).catch(ignoreMissingOrTransient);
       if (info?.isFile()) candidates.push({ path, modifiedAt: info.mtimeMs, stamp: statStamp(info) });
     }
   }));
-  return candidates
-    .sort((left, right) => right.modifiedAt - left.modifiedAt || left.path.localeCompare(right.path))
-    .slice(0, limit);
+  return candidates.sort((left, right) => right.modifiedAt - left.modifiedAt || left.path.localeCompare(right.path));
+}
+
+async function newestRolloutDirectoryStamp(sessions: string): Promise<string> {
+  const rootInfo = await lstat(sessions).catch(ignoreMissing);
+  if (!rootInfo?.isDirectory()) return 'missing';
+  const [year] = await datedFolders(sessions, /^\d{4}$/);
+  if (!year) return statStamp(rootInfo);
+  const yearPath = join(sessions, year);
+  const [month] = await datedFolders(yearPath, /^\d{2}$/);
+  if (!month) return `${statStamp(rootInfo)}|${year}`;
+  const monthPath = join(yearPath, month);
+  const [day] = await datedFolders(monthPath, /^\d{2}$/);
+  if (!day) return `${statStamp(rootInfo)}|${year}/${month}`;
+  const dayPath = join(monthPath, day);
+  const dayInfo = await lstat(dayPath).catch(ignoreMissing);
+  return `${statStamp(rootInfo)}|${year}/${month}/${day}|${dayInfo ? statStamp(dayInfo) : 'missing'}`;
 }
 
 export class CodexSubagentReader {
   private readonly subagentRollouts = new FileReadCache<LiveSession | undefined>(64);
   private readonly parentRollouts = new FileReadCache<LiveSession | undefined>(64);
+  private trackedPaths: string[] = [];
+  private trackedIds = new Set<string>();
+  private lastFullSweepAt = -Infinity;
+  private lastDirectoryStamp: string | undefined;
 
   constructor(private readonly sessions?: string, private readonly clock = Date.now) {}
 
   async read(activeCodexIds?: ReadonlySet<string>): Promise<LiveSession[]> {
-    const cutoff = this.clock() - activityRetentionMs;
-    const paths = (await recentRolloutFiles(this.sessions ?? join(codexHome(), 'sessions'), 64).catch(() => []))
+    const now = this.clock();
+    const cutoff = now - activityRetentionMs;
+    const sessionsDir = this.sessions ?? join(codexHome(), 'sessions');
+    const paths = (await this.candidateRollouts(sessionsDir, now, activeCodexIds))
       .filter(file => file.modifiedAt >= cutoff);
     const subagents = new Map<string, LiveSession>();
     for (let index = 0; index < paths.length; index += 8) {
@@ -185,13 +225,57 @@ export class CodexSubagentReader {
     }
     // A copied parent header inside a fork does not establish a parent card.
     // Read a parent only from its own rollout, within the same bounded scan.
+    const parentCandidates: Array<{ id: string; path: string; stamp: string }> = [];
+    const seenParents = new Set<string>();
     for (const { path, stamp } of paths) {
       const id = rolloutSessionId(path);
-      if (!id || !parentIds.has(id) || parents.has(id)) continue;
-      const parent = await this.parentRollouts.read(path, () => readLiveRollout(path, id), stamp).catch(() => undefined);
-      if (parent) parents.set(id, parent);
+      if (!id || !parentIds.has(id) || seenParents.has(id)) continue;
+      seenParents.add(id);
+      parentCandidates.push({ id, path, stamp });
+    }
+    for (let index = 0; index < parentCandidates.length; index += 8) {
+      const batch = await Promise.all(parentCandidates.slice(index, index + 8).map(async ({ id, path, stamp }) => ({
+        id,
+        parent: await this.parentRollouts.read(path, () => readLiveRollout(path, id), stamp).catch(() => undefined),
+      })));
+      for (const { id, parent } of batch) {
+        if (parent) parents.set(id, parent);
+      }
     }
     return [...subagents.values(), ...parents.values()];
+  }
+
+  private async candidateRollouts(sessionsDir: string, now: number, activeCodexIds?: ReadonlySet<string>): Promise<RolloutCandidate[]> {
+    const dirStamp = await newestRolloutDirectoryStamp(sessionsDir).catch(() => 'missing');
+    const hasUnknownActive = activeCodexIds !== undefined &&
+      [...activeCodexIds].some(id => !this.trackedIds.has(id));
+    const needsFullSweep =
+      now - this.lastFullSweepAt >= fullRolloutSweepIntervalMs ||
+      dirStamp !== this.lastDirectoryStamp ||
+      hasUnknownActive;
+
+    if (needsFullSweep) {
+      try {
+        const candidates = await recentRolloutFiles(sessionsDir, 64);
+        this.trackedPaths = candidates.map(candidate => candidate.path);
+        this.trackedIds = new Set(candidates.map(candidate => rolloutSessionId(candidate.path)).filter((id): id is string => Boolean(id)));
+        this.lastDirectoryStamp = dirStamp;
+        this.lastFullSweepAt = now;
+        return candidates;
+      } catch {
+        return [];
+      }
+    }
+
+    const refreshed: RolloutCandidate[] = [];
+    for (let index = 0; index < this.trackedPaths.length; index += 16) {
+      const batch = await Promise.all(this.trackedPaths.slice(index, index + 16).map(async path => {
+        const info = await lstat(path).catch(ignoreMissingOrTransient);
+        if (info?.isFile()) return { path, modifiedAt: info.mtimeMs, stamp: statStamp(info) };
+      }));
+      for (const item of batch) if (item) refreshed.push(item);
+    }
+    return refreshed.sort((left, right) => right.modifiedAt - left.modifiedAt || left.path.localeCompare(right.path));
   }
 }
 

@@ -57,7 +57,7 @@ export class AntigravityQuotaCard extends QuotaCard {
         isActive: card.isActive,
         isCached: card.source === 'cached-inactive' && card.windows.length > 0,
         ...(card.planTier && { planTier: card.planTier }),
-        ...(!card.isActive && { switchAction: { accountId: card.accountId, accountLabel: card.accountLabel } }),
+        ...(!card.isActive && { switchAction: { provider: 'antigravity', accountId: card.accountId, accountLabel: card.accountLabel } }),
         refreshTarget: { provider: 'antigravity', accountId: card.accountId },
         refreshLabel: `Refresh ${scope} quota`,
       };

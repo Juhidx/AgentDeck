@@ -22,7 +22,7 @@ import { analyticsCurrencies, analyticsTimeZone } from '../../shared/analytics-p
 import { AnalyticsStateStore } from '../analytics/state';
 import { errorCode, json, RuntimeError, writeAtomically } from '../files';
 import { repositoryRoot } from '../project-label';
-import { AnalyticsReports, analyticsTable, selectedProviders, type AnalyticsReportKind, type AnalyticsReportScope } from './analytics-report';
+import { AnalyticsReports, analyticsTable, mapConcurrent, selectedProviders, type AnalyticsReportKind, type AnalyticsReportScope } from './analytics-report';
 import { print } from './output';
 
 const optionTypes = {
@@ -203,16 +203,12 @@ async function collectExportSnapshots(
     undefined,
     options.includeImportedOverlay === false ? undefined : createImportedUsageOverlay(),
   );
-  const snapshots: ProviderAnalyticsSnapshot[] = [];
   try {
-    for (const selected of selectedProviders(provider)) {
-      const snapshot = await analytics.refresh(selected);
-      if (snapshot) snapshots.push(snapshot);
-    }
+    const results = await mapConcurrent(selectedProviders(provider), 3, selected => analytics.refresh(selected));
+    return results.filter((snapshot): snapshot is ProviderAnalyticsSnapshot => snapshot !== undefined);
   } finally {
     analytics.dispose();
   }
-  return snapshots;
 }
 
 async function pricing(action: string | undefined, asJson: boolean): Promise<void> {
@@ -274,8 +270,14 @@ async function clear(category: string, provider: AnalyticsReportScope['provider'
 
 async function rebuild(provider: AnalyticsReportScope['provider'], asJson: boolean): Promise<void> {
   if (provider !== 'all' && !isIndexProvider(provider)) return invalidArguments();
-  const rebuilt = await rebuildAnalyticsIndices(createUsageAnalyticsRegistry(),
-    selectedProviders(provider).filter(isIndexProvider));
+  const registry = createUsageAnalyticsRegistry();
+  const rebuilt = await (async () => {
+    try {
+      return await rebuildAnalyticsIndices(registry, selectedProviders(provider).filter(isIndexProvider));
+    } finally {
+      registry.dispose();
+    }
+  })();
   const results = rebuilt.map(({ provider: selected, snapshot }) => ({ provider: selected, updatedAt: snapshot.updatedAt ?? null }));
   output(asJson, { providers: results }, analyticsTable(['Provider', 'Last rebuilt (UTC)'],
     results.map(result => [result.provider, result.updatedAt ?? 'No configured source root'])));

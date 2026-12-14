@@ -5,8 +5,10 @@ import { utcBucketRange, utcDayMs as dayMs } from './analytics-utc-buckets';
 
 const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
 const monthPattern = /^\d{4}-\d{2}$/;
+const hourMs = 3_600_000;
 const formatterCache = new Map<string, Intl.DateTimeFormat>();
 const maxCachedFormatters = 32;
+const emptyReadonlyUsage: UtcBucketAggregate = freezeUsage(emptyUsageBucket());
 
 function cachedCalendar(timeZone: string): Intl.DateTimeFormat {
   const key = timeZone === 'local' ? '' : timeZone;
@@ -15,7 +17,7 @@ function cachedCalendar(timeZone: string): Intl.DateTimeFormat {
   const created = new Intl.DateTimeFormat('en', {
     timeZone: key || undefined,
     calendar: 'iso8601', numberingSystem: 'latn', year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', hourCycle: 'h23',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
   });
   if (formatterCache.size >= maxCachedFormatters) {
     const oldest = formatterCache.keys().next().value;
@@ -23,6 +25,20 @@ function cachedCalendar(timeZone: string): Intl.DateTimeFormat {
   }
   formatterCache.set(key, created);
   return created;
+}
+
+function freezeUsage(usage: UtcBucketAggregate): UtcBucketAggregate {
+  if (Object.isFrozen(usage)) return usage;
+  for (const model of Object.values(usage.byModel)) {
+    if (model.pricingTokens) Object.freeze(model.pricingTokens);
+    Object.freeze(model);
+  }
+  Object.freeze(usage.byModel);
+  if (usage.byProjectHandle) {
+    for (const project of Object.values(usage.byProjectHandle)) Object.freeze(project);
+    Object.freeze(usage.byProjectHandle);
+  }
+  return Object.freeze(usage);
 }
 
 function pad2(value: number): string {
@@ -40,6 +56,21 @@ function utcLocalTime(timestamp: number): LocalTime {
 interface LocalTime {
   day: string;
   hour: number;
+}
+
+interface LocalDateTimeParts extends LocalTime {
+  year: number;
+  month: number;
+  dayOfMonth: number;
+  minute: number;
+  second: number;
+}
+
+interface PeriodBounds {
+  todayStart: number;
+  start7d: number;
+  start30d: number;
+  end: number;
 }
 
 interface IndexedDay extends AnalyticsCalendarDay {
@@ -60,6 +91,8 @@ export class AnalyticsTimeline {
   private readonly firstDay30d: string;
   private readonly indexedDays = new Map<string, IndexedDay>();
   private readonly calendar: Intl.DateTimeFormat;
+  private readonly utcDayOffsets = new Map<number, number | 'dst'>();
+  private periodBounds: PeriodBounds | undefined;
 
   constructor(buckets: Readonly<Record<string, UtcBucketAggregate>>, { timeZone = 'local', now = Date.now() }: AnalyticsTimelineOptions = {}) {
     this.calendar = cachedCalendar(timeZone);
@@ -93,15 +126,9 @@ export class AnalyticsTimeline {
   includes(timestamp: number, period: AnalyticsTimelinePeriod): boolean {
     if (!Number.isFinite(timestamp)) return false;
     if (period === 'all') return true;
-    if (this.isUtc) {
-      const duration = period === 'today' ? 1 : period === '7d' ? 7 : 30;
-      const startMs = this.asOfDayStartMs - (duration - 1) * dayMs;
-      const endMs = this.asOfDayStartMs + dayMs;
-      return timestamp >= startMs && timestamp < endMs;
-    }
-    const day = this.localTime(timestamp).day;
-    const first = period === 'today' ? this.asOfDay : period === '7d' ? this.firstDay7d : this.firstDay30d;
-    return first <= day && day <= this.asOfDay;
+    const bounds = this.bounds();
+    const startMs = period === 'today' ? bounds.todayStart : period === '7d' ? bounds.start7d : bounds.start30d;
+    return timestamp >= startMs && timestamp < bounds.end;
   }
 
   day(day: string): AnalyticsDayDetail {
@@ -110,7 +137,7 @@ export class AnalyticsTimeline {
     if (!summary.hourlyAvailable) return summary;
     const indexed = this.indexedDays.get(day);
     const hours = Array.from({ length: 24 }, (_, hour) => ({
-      hour, usage: this.copyUsage(indexed?.byHour.get(hour)),
+      hour, usage: this.readonlyUsage(indexed?.byHour.get(hour)),
     }));
     return { ...summary, hours };
   }
@@ -179,8 +206,12 @@ export class AnalyticsTimeline {
 
   private daySummary(day: string): AnalyticsCalendarDay {
     const indexed = this.indexedDays.get(day);
-    return { day, usage: this.copyUsage(indexed?.usage), approximate: indexed?.approximate ?? false,
-      hourlyAvailable: indexed?.hourlyAvailable ?? true };
+    return {
+      day,
+      usage: this.readonlyUsage(indexed?.usage),
+      approximate: indexed?.approximate ?? false,
+      hourlyAvailable: indexed?.hourlyAvailable ?? true,
+    };
   }
 
   private ensureDay(day: string): IndexedDay {
@@ -192,27 +223,107 @@ export class AnalyticsTimeline {
     return entry;
   }
 
-  private copyUsage(source: UtcBucketAggregate | undefined): UtcBucketAggregate {
-    const usage = emptyUsageBucket();
-    if (source) mergeUsageBucket(usage, source);
-    return usage;
+  private readonlyUsage(source: UtcBucketAggregate | undefined): UtcBucketAggregate {
+    return source ? freezeUsage(source) : emptyReadonlyUsage;
+  }
+
+  private bounds(): PeriodBounds {
+    if (this.periodBounds) return this.periodBounds;
+    if (this.isUtc) {
+      this.periodBounds = {
+        todayStart: this.asOfDayStartMs,
+        start7d: this.asOfDayStartMs - 6 * dayMs,
+        start30d: this.asOfDayStartMs - 29 * dayMs,
+        end: this.asOfDayStartMs + dayMs,
+      };
+      return this.periodBounds;
+    }
+    const todayStart = this.localDayStartMs(this.asOfDay, this.asOfDayStartMs);
+    const end = this.localDayStartMs(dateKey(this.asOfDayStartMs + dayMs), this.asOfDayStartMs + dayMs);
+    const start7d = this.localDayStartMs(this.firstDay7d, this.asOfDayStartMs - 6 * dayMs);
+    const start30d = this.localDayStartMs(this.firstDay30d, this.asOfDayStartMs - 29 * dayMs);
+    this.periodBounds = { todayStart, start7d, start30d, end };
+    return this.periodBounds;
+  }
+
+  private localDayStartMs(targetDay: string, utcMid: number): number {
+    const offsetAtMid = this.exactOffsetMs(utcMid);
+    const guess = utcMid - offsetAtMid;
+    if (this.isLocalDayStart(guess, targetDay)) return guess;
+    const refined = utcMid - this.exactOffsetMs(guess);
+    if (this.isLocalDayStart(refined, targetDay)) return refined;
+    // Exact binary search handles midnight-skipping DST spring-forward or sub-minute historical offsets.
+    let lo = utcMid - 15 * hourMs;
+    let hi = utcMid + 15 * hourMs;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (this.localTimeIntl(mid).day < targetDay) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  private isLocalDayStart(timestamp: number, targetDay: string): boolean {
+    return this.localTimeIntl(timestamp).day === targetDay && this.localTimeIntl(timestamp - 1).day < targetDay;
   }
 
   private localTime(timestamp: number): LocalTime {
     if (this.isUtc) return utcLocalTime(timestamp);
+    const offset = this.utcDayOffset(timestamp);
+    if (offset !== 'dst') return utcLocalTime(timestamp + offset);
+    return this.localTimeIntl(timestamp);
+  }
+
+  private utcDayOffset(timestamp: number): number | 'dst' {
+    const utcDay = Math.floor(timestamp / dayMs) * dayMs;
+    const cached = this.utcDayOffsets.get(utcDay);
+    if (cached !== undefined) return cached;
+    const startOffset = this.exactOffsetMs(utcDay);
+    const endOffset = this.exactOffsetMs(utcDay + dayMs - 1);
+    const resolved: number | 'dst' = startOffset === endOffset ? startOffset : 'dst';
+    this.utcDayOffsets.set(utcDay, resolved);
+    return resolved;
+  }
+
+  private exactOffsetMs(timestamp: number): number {
+    const wholeSeconds = Math.floor(timestamp / 1000) * 1000;
+    const parts = this.localPartsIntl(wholeSeconds);
+    return Date.UTC(parts.year, parts.month - 1, parts.dayOfMonth, parts.hour, parts.minute, parts.second) - wholeSeconds;
+  }
+
+  private localTimeIntl(timestamp: number): LocalTime {
+    const { day, hour } = this.localPartsIntl(timestamp);
+    return { day, hour };
+  }
+
+  private localPartsIntl(timestamp: number): LocalDateTimeParts {
     const parts = this.calendar.formatToParts(timestamp);
     let year: string | undefined;
     let month: string | undefined;
     let day: string | undefined;
     let hour: string | undefined;
+    let minute: string | undefined;
+    let second: string | undefined;
     for (const part of parts) {
       if (part.type === 'year') year = part.value.padStart(4, '0');
       else if (part.type === 'month') month = part.value;
       else if (part.type === 'day') day = part.value;
       else if (part.type === 'hour') hour = part.value;
+      else if (part.type === 'minute') minute = part.value;
+      else if (part.type === 'second') second = part.value;
     }
-    if (!year || !month || !day || hour === undefined) throw new RangeError('Invalid analytics calendar time.');
-    return { day: `${year}-${month}-${day}`, hour: Number(hour) };
+    if (!year || !month || !day || hour === undefined || minute === undefined || second === undefined) {
+      throw new RangeError('Invalid analytics calendar time.');
+    }
+    return {
+      day: `${year}-${month}-${day}`,
+      year: Number(year),
+      month: Number(month),
+      dayOfMonth: Number(day),
+      hour: Number(hour),
+      minute: Number(minute),
+      second: Number(second),
+    };
   }
 }
 

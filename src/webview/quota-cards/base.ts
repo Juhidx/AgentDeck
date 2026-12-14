@@ -224,7 +224,7 @@ export abstract class QuotaCard {
     controls.className = 'quota-card-controls';
 
     if (headerData.switchAction) {
-      const { accountId, accountLabel } = headerData.switchAction;
+      const { provider, accountId, accountLabel } = headerData.switchAction;
       const switchButton = document.createElement('button');
       switchButton.type = 'button';
       switchButton.className = 'saved-quota-switch dashboard-button';
@@ -232,7 +232,7 @@ export abstract class QuotaCard {
       switchButton.textContent = 'Switch';
       switchButton.setAttribute('aria-label', `Switch to ${accountLabel}`);
       this.host.wireAccountAction(switchButton, () => ({
-        type: 'accounts:action', action: 'switch', provider: this.provider as 'codex' | 'claude' | 'antigravity', accountId,
+        type: 'accounts:action', action: 'switch', provider, accountId,
       }));
       controls.append(keyed(switchButton, 'switch'));
     }

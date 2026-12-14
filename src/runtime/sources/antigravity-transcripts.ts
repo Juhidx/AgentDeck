@@ -35,12 +35,18 @@ interface TranscriptActivity {
 }
 
 const spawnResultWindowMs = 120_000;
-const subagentLabelCache = new FileReadCache<TranscriptActivity>(maxActivityTranscripts);
+const maxCachedBrainDirectories = 32;
+const sharedActivityCache = new FileReadCache<TranscriptActivity>(maxActivityTranscripts);
+const conversationContextCache = new FileReadCache<AntigravityConversationContext | undefined>(maxActivityTranscripts);
+const brainDirectoryCache = new Map<string, { stamp: string; ids: string[]; bounded: boolean }>();
+const inFlightTranscriptLists = new Map<string, Promise<TranscriptFile[]>>();
 
 export class AntigravitySubagentReader {
-  private readonly cache = new FileReadCache<TranscriptActivity>(maxActivityTranscripts);
-
-  constructor(private readonly roots = antigravityTranscriptHomes, private readonly clock = Date.now) {}
+  constructor(
+    private readonly roots = antigravityTranscriptHomes,
+    private readonly clock = Date.now,
+    private readonly cache: FileReadCache<TranscriptActivity> = sharedActivityCache,
+  ) {}
 
   async read(): Promise<LiveSession[]> {
     const cutoff = this.clock() - activityRetentionMs;
@@ -97,7 +103,7 @@ export async function readAntigravitySubagentLabels(
     .filter(file => file.modifiedAt >= cutoff).slice(0, maxActivityTranscripts);
   for (let index = 0; index < files.length && wanted.size > 0; index += 8) {
     const batch = await Promise.all(files.slice(index, index + 8).map(async file =>
-      subagentLabelCache.read(file.path, () => readTranscriptActivity(file), file.stamp).catch(() => undefined),
+      sharedActivityCache.read(file.path, () => readTranscriptActivity(file), file.stamp).catch(() => undefined),
     ));
     for (const activity of batch) {
       if (!activity?.spawnLabels.size) continue;
@@ -115,6 +121,21 @@ export async function readAntigravitySubagentLabels(
 export async function listAntigravityTranscripts(
   roots: readonly string[], wanted?: ReadonlySet<string>, expectedPath?: string,
 ): Promise<TranscriptFile[]> {
+  if (!wanted && !expectedPath) {
+    const cacheKey = `${roots.map(root => resolve(root)).join('\0')}\0transcript.jsonl`;
+    const existing = inFlightTranscriptLists.get(cacheKey);
+    if (existing) return existing.then(files => files.slice());
+    const pending = listAntigravityTranscriptsUncached(roots, undefined, undefined)
+      .finally(() => { inFlightTranscriptLists.delete(cacheKey); });
+    inFlightTranscriptLists.set(cacheKey, pending);
+    return pending.then(files => files.slice());
+  }
+  return listAntigravityTranscriptsUncached(roots, wanted, expectedPath);
+}
+
+async function listAntigravityTranscriptsUncached(
+  roots: readonly string[], wanted?: ReadonlySet<string>, expectedPath?: string,
+): Promise<TranscriptFile[]> {
   const files = new Map<string, TranscriptFile>();
   const filename = expectedPath && basename(expectedPath) === 'transcript_full.jsonl'
     ? 'transcript_full.jsonl'
@@ -123,8 +144,9 @@ export async function listAntigravityTranscripts(
     try {
       const logicalBrain = join(resolve(root), 'brain');
       const brain = join(await realpath(resolve(root)), 'brain');
-      if (!(await lstat(brain)).isDirectory()) continue;
-      const ids = wanted ? [...wanted] : (await transcriptDirectories(brain)).ids;
+      const brainInfo = await lstat(brain);
+      if (!brainInfo.isDirectory()) continue;
+      const ids = wanted ? [...wanted] : (await cachedTranscriptDirectories(brain, statStamp(brainInfo))).ids;
       for (let offset = 0; offset < ids.length; offset += 8) {
         const group = await Promise.all(ids.slice(offset, offset + 8).map(id => transcriptFile(brain, id, filename)));
         for (const file of group) {
@@ -145,8 +167,9 @@ export async function listAntigravityTranscripts(
 export async function scanAntigravityTranscriptRoot(root: string): Promise<{ files: TranscriptFile[]; bounded: boolean }> {
   const brain = join(root, 'brain');
   try {
-    if (!(await lstat(brain)).isDirectory()) return { files: [], bounded: false };
-    const { ids, bounded } = await transcriptDirectories(brain);
+    const brainInfo = await lstat(brain);
+    if (!brainInfo.isDirectory()) return { files: [], bounded: false };
+    const { ids, bounded } = await cachedTranscriptDirectories(brain, statStamp(brainInfo));
     const files: TranscriptFile[] = [];
     for (let offset = 0; offset < ids.length; offset += 8) {
       const batch = await Promise.all(ids.slice(offset, offset + 8).map(id => transcriptFile(brain, id, 'transcript.jsonl', true)));
@@ -157,6 +180,18 @@ export async function scanAntigravityTranscriptRoot(root: string): Promise<{ fil
     if (errorCode(error) !== 'ENOENT') throw error;
     return { files: [], bounded: false };
   }
+}
+
+async function cachedTranscriptDirectories(brain: string, stamp: string): Promise<{ ids: string[]; bounded: boolean }> {
+  const cached = brainDirectoryCache.get(brain);
+  if (cached && cached.stamp === stamp) return { ids: cached.ids, bounded: cached.bounded };
+  const listed = await transcriptDirectories(brain);
+  if (brainDirectoryCache.size >= maxCachedBrainDirectories) {
+    const oldest = brainDirectoryCache.keys().next().value;
+    if (oldest !== undefined) brainDirectoryCache.delete(oldest);
+  }
+  brainDirectoryCache.set(brain, { stamp, ids: listed.ids, bounded: listed.bounded });
+  return listed;
 }
 
 async function transcriptDirectories(brain: string): Promise<{ ids: string[]; bounded: boolean }> {
@@ -175,12 +210,11 @@ async function transcriptFile(
   if (!eventIdentifier(sessionId) || !/^[a-z\d][a-z\d_.-]*$/i.test(sessionId)) return;
   try {
     const path = join(brain, sessionId, '.system_generated', 'logs', filename);
+    const info = await lstat(path);
+    if (!info.isFile() || info.size <= 0) return;
     const resolved = await realpath(path);
     if (relative(path, resolved) !== '') return;
-    const info = await lstat(path);
-    if (info.isFile() && info.size > 0) {
-      return { sessionId, path, modifiedAt: info.mtimeMs, size: info.size, stamp: statStamp(info) };
-    }
+    return { sessionId, path, modifiedAt: info.mtimeMs, size: info.size, stamp: statStamp(info) };
   } catch (error) {
     if (strict && !['ENOENT', 'ENOTDIR', 'ELOOP'].includes(errorCode(error) ?? '')) throw error;
     // The conversation may lack a transcript or be removed during discovery.
@@ -323,7 +357,9 @@ export async function readAntigravityContext(roots: readonly string[]): Promise<
   const files = await listAntigravityTranscripts(roots);
   const conversations: AntigravityConversationContext[] = [];
   for (const file of files.slice(0, 24)) {
-    const context = await readConversationContext(file).catch(() => undefined);
+    const context = await conversationContextCache
+      .read(file.path, () => readConversationContext(file), file.stamp)
+      .catch(() => undefined);
     if (context) conversations.push(context);
     if (conversations.length === 10) break;
   }

@@ -145,6 +145,7 @@ export class UsageAnalyticsCoordinator {
     for (const provider of this.passes.keys()) this.cancel(provider);
     this.liveSnapshots.clear();
     this.snapshots.clear();
+    this.registry.dispose();
   }
 
   private async applyOverlay(snapshot: ProviderAnalyticsSnapshot): Promise<ProviderAnalyticsSnapshot> {

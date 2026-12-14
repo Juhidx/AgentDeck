@@ -33,18 +33,28 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
   private readonly home: string;
   private readonly state: NonNullable<CodexAnalyticsOptions['state']>;
   private readonly worker: Pick<AnalyticsWorkerClient, 'scan'>;
+  private readonly ownedWorker: AnalyticsWorkerClient | undefined;
   private readonly clock: () => number;
   private readonly createPricing: NonNullable<CodexAnalyticsOptions['createPricing']>;
 
   constructor({ home = codexHome(), state = new AnalyticsStateStore(), store,
-    worker = new AnalyticsWorkerClient(), clock = Date.now,
+    worker, clock = Date.now,
     createPricing = overrides => new PricingCatalog(new PricingOverrides(overrides)) }: CodexAnalyticsOptions = {}) {
     super('codex', store);
     this.home = home;
     this.state = state;
-    this.worker = worker;
+    if (worker) {
+      this.worker = worker;
+    } else {
+      this.ownedWorker = new AnalyticsWorkerClient();
+      this.worker = this.ownedWorker;
+    }
     this.clock = clock;
     this.createPricing = createPricing;
+  }
+
+  dispose(): void {
+    this.ownedWorker?.dispose();
   }
 
   protected async roots(signal: AbortSignal): Promise<readonly AnalyticsLogRoot[]> {

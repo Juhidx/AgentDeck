@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readdir, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { AgentEvent, subagentLifecycleEvent } from '../shared/events';
-import { errorCode, fileStamp, hash, json, readBoundedFile, statStamp, writeAtomically } from './files';
+import { errorCode, fileStamp, hash, ignoreMissing, ignoreMissingOrTransient, json, readBoundedFile, statStamp, writeAtomically } from './files';
 import { withFileLock } from './locks';
 import { agentDeckHome } from './paths';
 import { pruneStoredSessions, storeSessionEvent } from './session-store';
@@ -58,7 +58,7 @@ export class SessionEventFallback {
       if (file.modifiedAt < cutoff || read >= 300) break;
       const cached = this.decoded.get(file.path);
       if (cached && (!cached.event || !projected.has(eventSessionKey(cached.event)))) {
-        const info = await lstat(file.path).catch(() => undefined);
+        const info = await lstat(file.path).catch(ignoreMissingOrTransient);
         if (!info?.isFile()) continue;
         file.stamp = statStamp(info);
       }
@@ -159,7 +159,7 @@ async function eventFiles(directory: string, known?: ReadonlyMap<string, EventFi
       const path = join(directory, entry.name);
       const previous = known?.get(path);
       if (previous) return previous;
-      const info = await lstat(path).catch(() => undefined);
+      const info = await lstat(path).catch(ignoreMissingOrTransient);
       if (info?.isFile()) return { path, modifiedAt: info.mtimeMs, stamp: statStamp(info) };
     }));
     files.push(...batch.filter(file => file !== undefined));
@@ -175,7 +175,7 @@ async function maintainEvents(directory: string, knownFiles?: EventFile[]): Prom
     const cutoff = Date.now() - activityRetentionMs;
     const files = knownFiles ?? await eventFiles(directory);
     for (const [index, file] of files.entries()) {
-      if (index >= maxStoredEvents || file.modifiedAt < cutoff) await unlink(file.path).catch(() => undefined);
+      if (index >= maxStoredEvents || file.modifiedAt < cutoff) await unlink(file.path).catch(ignoreMissing);
     }
     const home = dirname(directory);
     const tempDir = join(home, '.tmp');
@@ -187,7 +187,7 @@ async function maintainEvents(directory: string, knownFiles?: EventFile[]): Prom
 }
 
 async function cleanupDue(stamp: string): Promise<boolean> {
-  const info = await lstat(stamp).catch(() => undefined);
+  const info = await lstat(stamp).catch(ignoreMissing);
   return !info || Date.now() - info.mtimeMs >= cleanupInterval;
 }
 
