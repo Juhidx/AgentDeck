@@ -82,9 +82,8 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       if (!checkpoint) continue;
       checkpoints[handle] = checkpoint;
       // Rebuild older V1 checkpoints to recover structure, pricing inputs, project attribution, and portable identity.
-      if (!checkpoint.codex?.structure || !checkpoint.codex.pricingInputs || !checkpoint.codex.projectAttribution) continue;
-      if ((checkpoint.codex.lineage?.session && !checkpoint.codex.lineage.portableSession) ||
-          (checkpoint.codex.project?.repository && !checkpoint.codex.project.repository.portableKey)) continue;
+      if (!checkpoint.codex?.structure || !checkpoint.codex.pricingInputs || !checkpoint.codex.projectAttribution ||
+          !checkpoint.codex.portableAttribution) continue;
       const { dev, ino, size, mtimeMs, byteOffset, discardingLine, content } = checkpoint;
       previous[handle] = { dev, ino, size, mtimeMs, byteOffset, ...(discardingLine && { discardingLine }), ...(content && { content }) };
       decoderState[handle] = checkpoint.codex;
@@ -258,12 +257,8 @@ function sameCursor(previous: ScanCursor | undefined, current: ScanCursor): bool
 
 function updateCheckpoint(previous: AnalyticsFileCheckpoint | undefined, scanned: AnalyticsScannedFile,
   archived: boolean): AnalyticsFileCheckpoint {
-  const hasPortable = Boolean(
-    (!previous?.codex?.lineage?.session || previous.codex.lineage.portableSession) &&
-    (!previous?.codex?.project?.repository || previous.codex.project.repository.portableKey),
-  );
   const baseline = !scanned.reset && previous?.codex?.structure && previous.codex.pricingInputs &&
-    previous.codex.projectAttribution && hasPortable ? previous : undefined;
+    previous.codex.projectAttribution && previous.codex.portableAttribution ? previous : undefined;
   let granularity = baseline?.bucketGranularity ?? 'utc-hour';
   let buckets: Record<string, UtcBucketAggregate> = baseline ? structuredClone(baseline.buckets) : {};
   let inheritedUsage: Record<string, UtcBucketAggregate> = structuredClone(baseline?.inheritedUsage ?? {});
@@ -283,7 +278,7 @@ function updateCheckpoint(previous: AnalyticsFileCheckpoint | undefined, scanned
     granularity = 'utc-day';
   }
   return { ...scanned.cursor, ...(archived && { archived: true }),
-    codex: { ...scanned.codex?.state, pricingInputs: true, projectAttribution: true },
+    codex: { ...scanned.codex?.state, pricingInputs: true, projectAttribution: true, portableAttribution: true },
     bucketGranularity: granularity, buckets,
     ...(Object.keys(inheritedUsage).length > 0 && { inheritedUsage }), ...(baseline?.codexProofs && { codexProofs: baseline.codexProofs }) };
 }

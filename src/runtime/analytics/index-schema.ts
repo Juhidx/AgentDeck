@@ -93,7 +93,7 @@ function utcKey(key: string, granularity: 'utc-hour' | 'utc-day'): boolean {
 function checkpoint(value: unknown, provider: IndexedAnalyticsProvider): value is AnalyticsFileCheckpoint {
   const row = object(value);
   if (!row || !onlyKeys(row, ['dev', 'ino', 'size', 'mtimeMs', 'byteOffset', 'bucketGranularity', 'buckets',
-    'zstdHeaderHex', 'codex', 'claudeUsage', 'claudeProjects', 'claudeAttribution', 'discardingLine', 'archived', 'content',
+    'zstdHeaderHex', 'codex', 'claudeUsage', 'claudeProjects', 'claudeAttribution', 'claudePortableAttribution', 'discardingLine', 'archived', 'content',
     'inheritedUsage', 'codexProofs', 'claudeInputs', 'antigravity'])) return false;
   const { dev, ino, size, mtimeMs, byteOffset, bucketGranularity, zstdHeaderHex } = row;
   if (!amount(dev) || !Number.isInteger(dev) || !amount(ino) || !Number.isInteger(ino) || !count(size) || typeof mtimeMs !== 'number' || !Number.isFinite(mtimeMs) ||
@@ -106,6 +106,7 @@ function checkpoint(value: unknown, provider: IndexedAnalyticsProvider): value i
   if (row.claudeProjects !== undefined && (provider !== 'claude' ||
       !rows(row.claudeProjects, key => digest.test(key), claudeProject))) return false;
   if (row.claudeAttribution !== undefined && (provider !== 'claude' || row.claudeAttribution !== true)) return false;
+  if (row.claudePortableAttribution !== undefined && (provider !== 'claude' || row.claudePortableAttribution !== true)) return false;
   if (row.claudeInputs !== undefined && (provider !== 'claude' || !Array.isArray(row.claudeInputs) ||
       !row.claudeInputs.every(claudeInput))) return false;
   if (row.antigravity !== undefined && (provider !== 'antigravity' || !antigravitySteps(row.antigravity))) return false;
@@ -210,7 +211,7 @@ function codexProject(value: unknown): boolean {
 function codexResume(value: unknown): boolean {
   const resume = object(value);
   if (!resume || !onlyKeys(resume, ['context', 'recentReplayKeys', 'countedTurn', 'lineage', 'structure', 'pricingInputs',
-    'project', 'projectAttribution'])) return false;
+    'project', 'projectAttribution', 'portableAttribution'])) return false;
   const keys = resume.recentReplayKeys;
   if (keys !== undefined && (!Array.isArray(keys) || keys.length > 32 || !keys.every(fingerprint))) return false;
   if (resume.countedTurn !== undefined && !fingerprint(resume.countedTurn)) return false;
@@ -219,6 +220,7 @@ function codexResume(value: unknown): boolean {
   if (resume.pricingInputs !== undefined && resume.pricingInputs !== true) return false;
   if (resume.project !== undefined && !codexProject(resume.project)) return false;
   if (resume.projectAttribution !== undefined && resume.projectAttribution !== true) return false;
+  if (resume.portableAttribution !== undefined && resume.portableAttribution !== true) return false;
   if (resume.context === undefined) return true;
   const context = object(resume.context);
   return !!context && onlyKeys(context, ['model', 'effort', 'turnId']) &&

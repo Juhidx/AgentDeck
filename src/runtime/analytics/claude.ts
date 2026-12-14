@@ -83,11 +83,7 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       const file = current?.files[handle];
       if (!file) continue;
       checkpoints[handle] = file;
-      const needsPortable = Boolean(
-        file.claudeUsage?.some(entry => entry.session && !entry.portableSession) ||
-        Object.values(file.claudeProjects ?? {}).some(project => project.repository && !project.repository.portableKey),
-      );
-      if (file.claudeUsage && file.claudeProjects && file.claudeAttribution && !needsPortable &&
+      if (file.claudeUsage && file.claudeProjects && file.claudeAttribution && file.claudePortableAttribution &&
           (!enableContentAnalysis || file.claudeInputs)) {
         const { dev, ino, size, mtimeMs, byteOffset, discardingLine } = file;
         previous[handle] = { dev, ino, size, mtimeMs, byteOffset, ...(discardingLine && { discardingLine }) };
@@ -188,7 +184,7 @@ function updateClaudeCheckpoint(cursor: ScanCursor, scanned: NonNullable<Analyti
     if (row.project && attribution) claudeProjects[row.project] = attribution;
   }
   const claudeInputs = scanned.inputs && mergeInputs(baseline?.claudeInputs ?? [], scanned.inputs);
-  return { ...cursor, claudeUsage, claudeProjects, claudeAttribution: true,
+  return { ...cursor, claudeUsage, claudeProjects, claudeAttribution: true, claudePortableAttribution: true,
     ...(claudeInputs && { claudeInputs }),
     buckets: {}, bucketGranularity: hours.size > maxHours ? 'utc-day' : 'utc-hour' };
 }

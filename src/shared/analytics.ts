@@ -58,6 +58,7 @@ export interface AnalyticsUtcHourIndexV1 {
     claudeUsage?: readonly ClaudeIndexedUsage[];
     claudeProjects?: Record<string, ClaudeProjectAttribution>;
     claudeAttribution?: true;
+    claudePortableAttribution?: true;
     claudeInputs?: readonly ClaudeIndexedInput[];
     antigravity?: { session: string; portableSession?: string; steps: readonly AntigravityIndexedStep[] };
     inheritedUsage?: Record<string, UtcBucketAggregate>;
@@ -167,6 +168,7 @@ export interface CodexAnalyticsResume {
   pricingInputs?: true;
   project?: CodexProjectIdentity;
   projectAttribution?: true;
+  portableAttribution?: true;
 }
 
 export type AnalyticsSessionRole = 'root' | 'subagent' | 'approval-reviewer' | 'unknown';

@@ -188,7 +188,7 @@ export class AnalyticsExportArchiveController {
     workspaceRoots?: () => readonly string[],
     gitProjects?: GitProjectResolver,
   ) {
-    this.workspaceRoots = workspaceRoots ?? (() => (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath));
+    this.workspaceRoots = workspaceRoots ?? (() => (vscode.workspace?.workspaceFolders ?? []).map(folder => folder.uri.fsPath));
     this.gitProjects = gitProjects ?? new GitProjectResolver();
   }
 
