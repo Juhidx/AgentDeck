@@ -3,6 +3,9 @@ import { AntigravityAccountVault } from '../runtime/accounts/antigravity';
 import { AutoSwitchCoordinator, publishAutoSwitchAlert } from '../runtime/accounts/auto-switch';
 import { createAccountVaultRegistry, type AccountVaultRegistry } from '../runtime/accounts/registry';
 import { UsageAnalyticsCoordinator } from '../runtime/analytics/coordinator';
+import { createImportedUsageOverlay } from '../runtime/analytics/imported-overlay';
+import { AnalyticsArchiveStore } from '../runtime/analytics/portable-archive';
+import { AccountOwnershipResolver } from '../runtime/analytics/project-identity';
 import { AnalyticsQuotaEvidence } from '../runtime/analytics/quota-evidence';
 import { createUsageAnalyticsRegistry } from '../runtime/analytics/registry';
 import { errorCodeSuffix, RuntimeError } from '../runtime/files';
@@ -162,13 +165,18 @@ class AgentDeckApp {
       undefined,
       byokSecrets,
     );
+    const archiveStore = new AnalyticsArchiveStore();
+    const ownership = new AccountOwnershipResolver();
+    const importedOverlay = createImportedUsageOverlay(archiveStore, ownership);
     const panel = new AnalyticsPanel(this.context.extensionUri, () => this.settings.analyticsEnabled, {
-      createReader: () => new UsageAnalyticsCoordinator(createAnalyticsRegistry()),
+      createReader: () => new UsageAnalyticsCoordinator(createAnalyticsRegistry(), undefined, importedOverlay),
       evidence: new AnalyticsQuotaEvidence(undefined, antigravityDataRoots),
       maintenance,
       backgroundIndexMode: () => this.settings.analyticsBackgroundIndex,
       onVisibilityChange: visible => this.analyticsBackground.setPaused(visible),
       secrets: byokSecrets,
+      archiveStore,
+      ownership,
     });
     const background = new AnalyticsBackgroundIndexer(
       () => this.settings.analyticsEnabled,

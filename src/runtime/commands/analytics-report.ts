@@ -6,6 +6,7 @@ import type { Provider } from '../../shared/providers';
 import { DEFAULT_PROVIDER_ORDER, PROVIDER_CATALOG } from '../../shared/providers';
 import { emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets';
 import { UsageAnalyticsCoordinator } from '../analytics/coordinator';
+import { createImportedUsageOverlay } from '../analytics/imported-overlay';
 import { UsageInsightEngine } from '../analytics/insights';
 import { formatAnalyticsCost } from '../analytics/pricing-rates';
 import { createUsageAnalyticsRegistry } from '../analytics/registry';
@@ -34,8 +35,14 @@ export function selectedProviders(provider: AnalyticsReportScope['provider']): r
 }
 
 export class AnalyticsReports {
-  constructor(private readonly createAnalytics = () => new UsageAnalyticsCoordinator(createUsageAnalyticsRegistry()),
-    private readonly clock = Date.now) {}
+  constructor(
+    private readonly createAnalytics = () => new UsageAnalyticsCoordinator(
+      createUsageAnalyticsRegistry(),
+      undefined,
+      createImportedUsageOverlay(),
+    ),
+    private readonly clock = Date.now,
+  ) {}
 
   async run(kind: AnalyticsReportKind, scope: AnalyticsReportScope) {
     const now = this.clock();

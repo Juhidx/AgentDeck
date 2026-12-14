@@ -7,6 +7,7 @@ import { claudeInputContent, claudeOutputContent } from './claude-content';
 import { claudeUsageHandle } from './claude-identities';
 import { modelId } from './pricing-rates';
 import type { ClaudeProjectResolver } from './claude-projects';
+import { AccountOwnershipResolver } from './project-identity';
 import type { AnalyticsScannedFile } from './worker-contract';
 
 type ClaudeDecodedRecord = ClaudeIndexedUsage | ClaudeIndexedInput;
@@ -76,7 +77,7 @@ export class ClaudeUsageDecoder {
     return {
       message: this.handle('message', id), observedAt, tokens,
       ...(request && { request: this.handle('request', request) }),
-      ...(session && { session: this.handle('session', session) }),
+      ...(session && { session: this.handle('session', session), portableSession: AccountOwnershipResolver.entryDigest('claude', session) }),
       ...(project && { project: project.handle }),
       ...(branch && { branch }),
       ...(this.workflow && { workflow: this.workflow }),

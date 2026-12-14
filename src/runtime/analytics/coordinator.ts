@@ -1,5 +1,6 @@
 import type { CompareAnalyticsSnapshot, IndexingProgress, ProviderAnalyticsSnapshot, WeeklyEquivalentValue } from '../../shared/analytics';
 import type { Provider } from '../../shared/providers';
+import type { ImportedUsageOverlay } from './imported-overlay';
 import { UsageAnalyticsRegistry } from './registry';
 import { AnalyticsTimeline, type AnalyticsTimelineOptions } from '../../shared/analytics-timeline';
 import { WeeklyValueService } from './weekly-value';
@@ -11,15 +12,34 @@ interface RefreshPass {
 }
 
 export class UsageAnalyticsCoordinator {
+  private readonly liveSnapshots = new Map<Provider, ProviderAnalyticsSnapshot>();
   private readonly snapshots = new Map<Provider, ProviderAnalyticsSnapshot>();
   private readonly passes = new Map<Provider, RefreshPass>();
   private disposed = false;
 
-  constructor(private readonly registry: UsageAnalyticsRegistry,
-    private readonly weeklyValues = new WeeklyValueService()) {}
+  constructor(
+    private readonly registry: UsageAnalyticsRegistry,
+    private readonly weeklyValues = new WeeklyValueService(),
+    private readonly importedOverlay?: ImportedUsageOverlay,
+  ) {}
 
   snapshot(provider: Provider): ProviderAnalyticsSnapshot | undefined {
     return this.snapshots.get(provider);
+  }
+
+  liveSnapshot(provider: Provider): ProviderAnalyticsSnapshot | undefined {
+    return this.liveSnapshots.get(provider);
+  }
+
+  async reapplyImportedOverlay(): Promise<void> {
+    if (this.disposed) return;
+    for (const [provider, live] of this.liveSnapshots) {
+      const overlaid = await this.applyOverlay(live);
+      if (this.disposed) return;
+      if (this.liveSnapshots.get(provider) === live) {
+        this.snapshots.set(provider, overlaid);
+      }
+    }
   }
 
   async hydrate(provider: Provider, signal: AbortSignal): Promise<ProviderAnalyticsSnapshot | undefined> {
@@ -29,8 +49,14 @@ export class UsageAnalyticsCoordinator {
     if (this.disposed || signal.aborted) return;
     const refreshed = this.snapshot(provider);
     if (refreshed) return refreshed;
-    if (cached) this.snapshots.set(provider, cached);
-    return cached;
+    if (!cached) return undefined;
+    const overlaid = await this.applyOverlay(cached);
+    if (this.disposed || signal.aborted) return;
+    const newer = this.snapshot(provider);
+    if (newer) return newer;
+    this.liveSnapshots.set(provider, cached);
+    this.snapshots.set(provider, overlaid);
+    return overlaid;
   }
 
   timeline(provider: Provider, options?: AnalyticsTimelineOptions): AnalyticsTimeline | undefined {
@@ -86,8 +112,11 @@ export class UsageAnalyticsCoordinator {
         });
         if (signal.aborted) return undefined;
         if (snapshot.provider !== provider) throw new Error('Analytics collector returned a different provider.');
-        this.snapshots.set(provider, snapshot);
-        return snapshot;
+        const overlaid = await this.applyOverlay(snapshot);
+        if (signal.aborted) return undefined;
+        this.liveSnapshots.set(provider, snapshot);
+        this.snapshots.set(provider, overlaid);
+        return overlaid;
       } catch (error) {
         if (!signal.aborted) throw error;
       }
@@ -106,6 +135,7 @@ export class UsageAnalyticsCoordinator {
   }
 
   invalidate(provider: Provider): void {
+    this.liveSnapshots.delete(provider);
     this.snapshots.delete(provider);
     this.cancel(provider);
   }
@@ -113,6 +143,12 @@ export class UsageAnalyticsCoordinator {
   dispose(): void {
     this.disposed = true;
     for (const provider of this.passes.keys()) this.cancel(provider);
+    this.liveSnapshots.clear();
     this.snapshots.clear();
+  }
+
+  private async applyOverlay(snapshot: ProviderAnalyticsSnapshot): Promise<ProviderAnalyticsSnapshot> {
+    if (!this.importedOverlay) return snapshot;
+    return this.importedOverlay(snapshot);
   }
 }
