@@ -8,6 +8,7 @@ const { tempDirectory } = require('./helpers/fixture.cjs');
 const {
   AnalyticsArchiveStore,
   AnalyticsIndexStore,
+  AnalyticsMaintenance,
   AnalyticsStateStore,
   AnalyticsWorkerClient,
   AntigravityAnalyticsCollector,
@@ -17,7 +18,7 @@ const {
   MilestoneEvaluator,
   PortableUsageExtractor,
 } = require('../dist/runtime/analytics');
-const { overlayImportedUsage } = require('../dist/runtime/analytics/imported-overlay');
+const { createImportedUsageOverlay, overlayImportedUsage } = require('../dist/runtime/analytics/imported-overlay');
 const { readBoundedTextSync } = require('../dist/runtime/files');
 const { workspaceLabel } = require('../dist/runtime/project-label');
 const { CopilotAuth } = require('../dist/runtime/quotas/copilot-auth');
@@ -201,6 +202,51 @@ test('Wave 7 C1: portable identity, overlay deduplication, exportProject, and le
   const synced = await archive.syncProjectLedger(repoDir, flatEntries, accountKeys);
   assert.equal(synced.status, 'synced');
   assert.equal(synced.ownedEntries, 2);
+
+  // Fresh machine with 0 live buckets under projectGrouping: 'flat' still folds attributed imported entries under 'All projects'
+  // while preserving canonical portableByProjectHandle and keeping unattributed separate.
+  const emptyLiveCodex = {
+    provider: 'codex',
+    capabilities: { tokens: true, costs: true, sessions: true, projects: true, content: false, branches: false, quotaHistory: false },
+    buckets: {},
+    sessionRows: [],
+  };
+  const unattributedImported = {
+    ...historicalEntry,
+    entryDigest: 'e'.repeat(24),
+    projectKey: 'unattributed',
+    projectLabel: 'Unattributed',
+  };
+  const flatFromEmpty = overlayImportedUsage(
+    emptyLiveCodex,
+    { entries: [historicalEntry, unattributedImported], bucketFallbacks: [] },
+    accountKeys,
+    undefined,
+    'flat',
+  );
+  const emptyFlatBucket = flatFromEmpty.buckets['2026-12-09T09'];
+  assert.ok(emptyFlatBucket);
+  assert.deepEqual(
+    Object.values(emptyFlatBucket.byProjectHandle).map(p => p.label).sort(),
+    ['All projects', 'Unattributed'],
+    'flat overlay on empty live snapshot must fold attributed projects under All projects and keep Unattributed separate',
+  );
+  assert.ok(
+    Object.values(emptyFlatBucket.portableByProjectHandle ?? {}).some(p => p.portableKey === expectedKey),
+    'flat overlay on empty live snapshot must still populate canonical portableByProjectHandle',
+  );
+
+  // createImportedUsageOverlay reads projectGrouping from AnalyticsStateStore for empty live snapshots
+  const flatOverlayFn = createImportedUsageOverlay(
+    { loadImported: async () => ({ entries: [historicalEntry], bucketFallbacks: [] }) },
+    { resolveMyAccountKeys: async () => accountKeys },
+    state,
+  );
+  const overlaidViaFactory = await flatOverlayFn(emptyLiveCodex);
+  assert.deepEqual(
+    Object.values(overlaidViaFactory.buckets['2026-12-09T09'].byProjectHandle).map(p => p.label),
+    ['All projects'],
+  );
 });
 
 test('Wave 7 C2: Codex overlay preserves inputTokens semantics, Insights/Milestones stay <=100%, and Claude includes cacheWriteUnknownTokens', () => {
@@ -483,6 +529,16 @@ test('Wave 7 C6: MilestoneEvaluator and AnalyticsArchiveStore enforce whole-file
   await archive.setLedgerEnabled(repoA, true);
   assert.equal(await archive.isLedgerEnabled(repoA), true);
   assert.equal((await readdir(analyticsDir)).filter(name => name.startsWith('ledgers.json.corrupt-')).length, 1);
+
+  // AnalyticsMaintenance tracks both milestones.json.corrupt-* and ledgers.json.corrupt-* under quarantine and clears them.
+  const maintenance = new AnalyticsMaintenance(analyticsDir);
+  const inventoryBefore = await maintenance.inventory();
+  const quarantineEntry = inventoryBefore.find(entry => entry.category === 'quarantine');
+  assert.ok(quarantineEntry);
+  assert.equal(quarantineEntry.count, 2, 'inventory must track both milestones and ledgers quarantine files');
+  assert.equal(await maintenance.clear({ category: 'quarantine' }), 2);
+  assert.equal((await readdir(analyticsDir)).filter(name => name.includes('.corrupt-')).length, 0);
+  assert.equal(await archive.isLedgerEnabled(repoA), true, 'clearing quarantine must not disturb ledgers.json');
 
   // 3. readBundleFile enforces whole-file size cap instead of truncating mid-JSON.
   const hugeBundlePath = join(root, 'huge-bundle.json');

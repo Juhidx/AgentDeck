@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { ApiEquivalentCost, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics';
+import type { AnalyticsPreferences, ApiEquivalentCost, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics';
 import { addModelUsage, addPortableProjectUsage, addProjectUsage, emptyUsageBucket } from '../../shared/analytics-buckets';
 import {
   portableGitProjectKeyPattern,
@@ -11,6 +11,7 @@ import { AnalyticsArchiveStore, type ImportedStoreState } from './portable-archi
 import { PortableUsageExtractor } from './portable-extractor';
 import { AccountOwnershipResolver } from './project-identity';
 import { dedupePortableEntries } from './reconciliation-matrix';
+import type { AnalyticsStateStore } from './state';
 
 export type ImportedUsageOverlay = (snapshot: ProviderAnalyticsSnapshot) => Promise<ProviderAnalyticsSnapshot>;
 
@@ -229,6 +230,7 @@ export function overlayImportedUsage(
   imported: ImportedStoreState,
   myAccountKeys: ReadonlySet<string>,
   activeAccountKeys?: ReadonlyMap<Provider, string>,
+  projectGrouping?: AnalyticsPreferences['projectGrouping'],
 ): ProviderAnalyticsSnapshot {
   if (!snapshot.capabilities.tokens) return snapshot;
 
@@ -295,6 +297,12 @@ export function overlayImportedUsage(
     }
   }
 
+  const isFlat = projectGrouping === 'flat' || (projectGrouping === undefined && flatDisplayHandle !== undefined);
+  if (isFlat && !flatDisplayHandle) {
+    flatDisplayHandle = importedProjectHandle('flat:all-projects');
+  }
+  const trackPortable = hasPortableProjection || isFlat;
+
   const resolveProjectHandle = (projectKey: string, map: Map<string, string>): string => {
     const existing = map.get(projectKey);
     if (existing) return existing;
@@ -305,14 +313,14 @@ export function overlayImportedUsage(
 
   const resolveProjectTarget = (record: PortableBucketFallback): OverlayProjectTarget => {
     const portableKey = portableGitProjectKeyPattern.test(record.projectKey) ? record.projectKey : undefined;
-    const canonical = hasPortableProjection
+    const canonical = trackPortable
       ? {
         handle: resolveProjectHandle(record.projectKey, canonicalHandleByKey),
         label: record.projectLabel,
         ...(portableKey && { portableKey }),
       }
       : undefined;
-    if (flatDisplayHandle && record.projectKey !== 'unattributed') {
+    if (isFlat && flatDisplayHandle && record.projectKey !== 'unattributed') {
       return {
         displayHandle: flatDisplayHandle,
         displayLabel: 'All projects',
@@ -374,14 +382,21 @@ export function overlayImportedUsage(
 export function createImportedUsageOverlay(
   archiveStore: Pick<AnalyticsArchiveStore, 'loadImported'> = new AnalyticsArchiveStore(),
   ownership: Pick<AccountOwnershipResolver, 'resolveMyAccountKeys'> & Partial<Pick<AccountOwnershipResolver, 'resolveOwnership'>> = new AccountOwnershipResolver(),
+  state?: Pick<AnalyticsStateStore, 'preferences'>,
 ): ImportedUsageOverlay {
   return async snapshot => {
     if (!snapshot.capabilities.tokens) return snapshot;
     const imported = await archiveStore.loadImported().catch(() => ({ entries: [], bucketFallbacks: [] }));
     if (!imported.entries.length && !imported.bucketFallbacks.length) return snapshot;
-    const { myAccountKeys, activeAccountKeys } = typeof ownership.resolveOwnership === 'function'
-      ? await ownership.resolveOwnership()
-      : { myAccountKeys: await ownership.resolveMyAccountKeys(), activeAccountKeys: new Map<Provider, string>() };
-    return overlayImportedUsage(snapshot, imported, myAccountKeys, activeAccountKeys);
+    const [{ myAccountKeys, activeAccountKeys }, preferences] = await Promise.all([
+      typeof ownership.resolveOwnership === 'function'
+        ? ownership.resolveOwnership()
+        : ownership.resolveMyAccountKeys().then(myAccountKeys => ({
+          myAccountKeys,
+          activeAccountKeys: new Map<Provider, string>(),
+        })),
+      state ? state.preferences().catch(() => undefined) : Promise.resolve(undefined),
+    ]);
+    return overlayImportedUsage(snapshot, imported, myAccountKeys, activeAccountKeys, preferences?.projectGrouping);
   };
 }
