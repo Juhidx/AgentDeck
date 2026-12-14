@@ -159,21 +159,35 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
 }
 
 function codexProjectIdentity(project: CodexProjectIdentity | undefined,
-  grouping: AnalyticsPreferences['projectGrouping'], flatHandle: string, unattributedHandle: string) {
+  grouping: AnalyticsPreferences['projectGrouping'], flatHandle: string, unattributedHandle: string): {
+  handle: string;
+  label: string;
+  portableKey?: string;
+} {
   if (!project) return { handle: unattributedHandle, label: 'Unattributed' };
   if (grouping === 'flat') return { handle: flatHandle, label: 'All projects' };
   if (grouping === 'repo' && project.repository) return project.repository;
-  return { handle: project.handle, label: project.folderLabel };
+  const portableKey = project.repository?.portableKey && project.folderLabel === project.repository.label
+    ? project.repository.portableKey : undefined;
+  return { handle: project.handle, label: project.folderLabel, ...(portableKey && { portableKey }) };
 }
 
 function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsFileCheckpoint,
-  project: { handle: string; label: string }, priceBucket: (bucket: UtcBucketAggregate) => { costUsd: number; pricedTokens: number }): void {
+  project: { handle: string; label: string; portableKey?: string }, priceBucket: (bucket: UtcBucketAggregate) => { costUsd: number; pricedTokens: number }): void {
   const lineage = file.codex?.lineage;
   const lastActiveAt = file.codex?.structure?.lastActiveAt;
   if (!lineage?.session || !lineage.startedAt || !lastActiveAt) return;
-  const { session: sessionKey, role = 'unknown', startedAt, parent: parentSessionKey } = lineage;
-  const row = sessions.get(sessionKey) ?? { sessionKey, role, startedAt, lastActiveAt, usage: emptyUsageBucket(),
-    ...(parentSessionKey && { parentSessionKey }) };
+  const { session: sessionKey, portableSession, role = 'unknown', startedAt, parent: parentSessionKey } = lineage;
+  const row = sessions.get(sessionKey) ?? {
+    sessionKey,
+    ...(portableSession && { portableSessionDigest: portableSession }),
+    role,
+    startedAt,
+    lastActiveAt,
+    usage: emptyUsageBucket(),
+    ...(parentSessionKey && { parentSessionKey }),
+  };
+  if (portableSession && !row.portableSessionDigest) row.portableSessionDigest = portableSession;
   if (row.role !== role) row.role = 'unknown';
   if (row.parentSessionKey !== parentSessionKey) delete row.parentSessionKey;
   if (row.startedAt > startedAt) row.startedAt = startedAt;
@@ -182,7 +196,11 @@ function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsF
     mergeUsageBucket(row.usage, bucket);
     if (bucket.totalTokens > 0 || bucket.turns > 0) {
       addProjectUsage(row.usage, project.handle, {
-        label: project.label, tokens: bucket.totalTokens, turns: bucket.turns, ...priceBucket(bucket),
+        label: project.label,
+        ...(project.portableKey && { portableKey: project.portableKey }),
+        tokens: bucket.totalTokens,
+        turns: bucket.turns,
+        ...priceBucket(bucket),
       });
     }
   }
@@ -190,13 +208,17 @@ function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsF
 }
 
 function addBuckets(target: Record<string, UtcBucketAggregate>, source: Record<string, UtcBucketAggregate>,
-  project: { handle: string; label: string }, priceBucket: (bucket: UtcBucketAggregate) => { costUsd: number; pricedTokens: number }): void {
+  project: { handle: string; label: string; portableKey?: string }, priceBucket: (bucket: UtcBucketAggregate) => { costUsd: number; pricedTokens: number }): void {
   for (const [key, usage] of Object.entries(source)) {
     const destination = target[key] ??= emptyUsageBucket();
     mergeUsageBucket(destination, usage);
     if (usage.totalTokens > 0 || usage.turns > 0) {
       addProjectUsage(destination, project.handle, {
-        label: project.label, tokens: usage.totalTokens, turns: usage.turns, ...priceBucket(usage),
+        label: project.label,
+        ...(project.portableKey && { portableKey: project.portableKey }),
+        tokens: usage.totalTokens,
+        turns: usage.turns,
+        ...priceBucket(usage),
       });
     }
   }

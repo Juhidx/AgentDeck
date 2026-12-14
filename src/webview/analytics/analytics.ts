@@ -41,6 +41,8 @@ class AnalyticsExplorer {
       this.vscode.postMessage({ type: 'analytics:selectTab', tab: 'export' });
     },
     projectKey => this.vscode.postMessage({ type: 'analytics:exportBackup', scope: 'project', projectKey }),
+    undefined,
+    projectKey => this.vscode.postMessage({ type: 'analytics:syncProjectLedger', projectKey }),
   );
   private readonly quotaEvidence = new QuotaEvidenceView();
   private readonly refresh = element('refresh', HTMLButtonElement);
