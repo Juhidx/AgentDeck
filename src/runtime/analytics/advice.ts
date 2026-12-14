@@ -517,7 +517,7 @@ function extractJsonObjectCandidates(text: string): string[] {
         else if (ch === '"') inString = false;
         continue;
       }
-      if (ch === '"') {
+      if (depth > 0 && ch === '"') {
         inString = true;
         continue;
       }

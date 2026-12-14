@@ -17,7 +17,7 @@ const { AnalyticsStateStore } = require('../dist/runtime/analytics/state');
 const { hasNativeZstd, streamZstdLines } = require('../dist/runtime/analytics/zstd');
 const { SessionEventFallback } = require('../dist/runtime/event-store');
 const { FileReplacedError, readSnapshot, writeAtomically } = require('../dist/runtime/files');
-const { tempDirectory } = require('./helpers/fixture.cjs');
+const { eventually, tempDirectory } = require('./helpers/fixture.cjs');
 const { EventEmitter, loadExtensionModule } = require('./helpers/vscode.cjs');
 
 function panelFixture() {
@@ -654,4 +654,103 @@ test('Wave 4 B7 & B8: 365d heatmap honors timezone, summary filters sessions by 
   assert.equal(report.claudeEfficiency?.realizedCacheSavingsUsd, 2.70);
   const churnCard = report.rules.find(card => card.rule === 'cache-churn-bill');
   assert.equal(churnCard?.evidence?.estimatedUsd, 0.75);
+});
+
+test('Wave 4 review fixes: stray prose quote in advice JSON, handleMutation flags, Compare lifecycle, and single oversized zst budget', async t => {
+  // 1. Stray double quote before unfenced JSON does not break extractJsonObjectCandidates.
+  const snapshot = sampleSnapshot('claude');
+  const report = buildProviderInsights(snapshot, { period: '30d', timeZone: 'UTC', now: Date.UTC(2026, 2, 20) });
+  const prefs = {
+    ...defaultAnalyticsPreferences(),
+    advice: { enabled: true, provider: 'openai-compatible', model: 'gpt-4.1-mini', maxTokens: 512 },
+  };
+  const orchestrator = new AdviceOrchestrator(
+    { get: async () => 'sk-test', set: async () => undefined, delete: async () => undefined },
+    async () => new Response(JSON.stringify({
+      choices: [{
+        message: {
+          content: 'Avoid 10" log bloat. {"recommendations":[{"id":"r1","title":"Tighten context","category":"cache","summary":"Shorten prompts."}]}',
+        },
+      }],
+    }), { status: 200 }),
+  );
+  const seal = orchestrator.prepare({
+    provider: 'claude', mode: 'advice', includePromptSamples: false, report, preferences: prefs, sourceRevision: 1,
+  });
+  const adviceResult = await orchestrator.send(seal.sealId, prefs, 1);
+  assert.equal(adviceResult.status, 'ok');
+  assert.equal(adviceResult.recommendations?.length, 1);
+  assert.equal(adviceResult.recommendations?.[0]?.title, 'Tighten context');
+
+  // 2 & 3. Compare opens with preferences loaded, cancels all providers on stopRefresh,
+  // and handleMutation processes adviceChanged + importedChanged even when preferencesChanged is true.
+  const root = await tempDirectory(t, 'agentdeck-wave4-review-');
+  const state = new AnalyticsStateStore(root);
+  await state.updatePreferences({ displayCurrency: 'EUR' });
+
+  let opened = panelFixture();
+  const { AnalyticsPanel } = loadExtensionModule(t, 'analytics-panel', {
+    ViewColumn: { Active: -1 },
+    window: {
+      createWebviewPanel: () => opened.panel,
+    },
+    Uri: { joinPath: (...parts) => parts.map(String).join('/') },
+  });
+
+  const cancelled = [];
+  let releaseRefresh;
+  const archiveStore = new AnalyticsArchiveStore(root);
+  const analytics = new AnalyticsPanel('/ext', () => true, {
+    state,
+    archiveStore,
+    ownership: { resolveMyAccountKeys: async () => new Set() },
+    createReader: () => ({
+      snapshot: () => undefined,
+      hydrate: async () => undefined,
+      refresh: () => new Promise(resolve => { releaseRefresh = () => resolve(undefined); }),
+      cancel: provider => { cancelled.push(provider); },
+      invalidate: () => undefined,
+      dispose: () => undefined,
+    }),
+    readAccounts: async () => [],
+  });
+  t.after(() => analytics.dispose());
+
+  // Switch immediately to Compare before initial preferences load completes -> startCompareHydration loads and posts analytics:preferences
+  analytics.open({});
+  opened.receive({ type: 'analytics:ready' });
+  opened.receive({ type: 'analytics:selectProvider', provider: 'compare' });
+  await eventually(() =>
+    opened.posted.some(m => m.type === 'analytics:preferences' && m.preferences.displayCurrency === 'EUR'));
+
+  // Manual Compare refresh followed by switching provider cancels all providers
+  opened.receive({ type: 'analytics:refresh' });
+  await eventually(() => Boolean(releaseRefresh));
+  opened.receive({ type: 'analytics:selectProvider', provider: 'codex' });
+  if (releaseRefresh) releaseRefresh();
+  assert.ok(cancelled.includes('codex') && cancelled.includes('claude') && cancelled.includes('antigravity'));
+
+  // handleMutation with preferencesChanged + adviceChanged + importedChanged does not skip advice/imported
+  opened.receive({ type: 'analytics:selectProvider', provider: 'compare' });
+  await eventually(() => opened.posted.some(m => m.type === 'analytics:crossProjects'));
+  const beforeCross = opened.posted.filter(m => m.type === 'analytics:crossProjects').length;
+  analytics.handleMutation({ providers: ['codex'], preferencesChanged: true, adviceChanged: true, importedChanged: true });
+  await eventually(() => opened.posted.filter(m => m.type === 'analytics:crossProjects').length > beforeCross);
+
+  // 4. Single oversized .jsonl.zst file scanned completely when bytesRead === 0 does not set budgetExhausted
+  if (hasNativeZstd()) {
+    const zstDir = join(root, 'zst-single');
+    await mkdir(zstDir, { recursive: true });
+    const payload = `${JSON.stringify({ type: 'session_meta', payload: { id: 's1', timestamp: '2026-03-20T00:00:00.000Z' } })}\n`;
+    const compressed = zlib.zstdCompressSync(Buffer.from(payload, 'utf8'));
+    await writeFile(join(zstDir, 'rollout-1.jsonl.zst'), compressed);
+    const result = await scanAnalyticsLogs({
+      root: zstDir,
+      files: [{ relativePath: 'rollout-1.jsonl.zst', handle: '3'.repeat(64) }],
+      previous: {},
+      maxBytes: Math.max(1, compressed.length - 1),
+      codex: { previous: {} },
+    }, new AbortController().signal, () => undefined);
+    assert.equal(result.budgetExhausted, false);
+  }
 });

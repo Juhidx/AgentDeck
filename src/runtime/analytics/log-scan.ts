@@ -344,7 +344,7 @@ export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: A
     const remainingFileBytes = isZst
       ? (canResume(source.info, previous) && previous.byteOffset === source.info.size ? 0 : source.info.size)
       : Math.max(0, source.info.size - start);
-    if (remainingFileBytes > available) budgetExhausted = true;
+    if (remainingFileBytes > available && !(isZst && bytesRead === 0)) budgetExhausted = true;
     if ((available <= 0 || remainingRecords <= 0) && remainingFileBytes > 0) {
       budgetExhausted = true;
       continue;
