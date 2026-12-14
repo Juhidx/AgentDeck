@@ -4,6 +4,13 @@ import { redactCredentials } from './private-text';
 
 const maxDirectories = 64;
 const maxGitMarkerBytes = 4096;
+const maxWorkspaceLabelEntries = 512;
+const workspaceLabelTtlMs = 60_000;
+const workspaceLabelCache = new Map<string, { label: string | undefined; expiresAt: number }>();
+
+export function clearWorkspaceLabelCache(): void {
+  workspaceLabelCache.clear();
+}
 
 export function validProjectLabel(value: unknown): value is string {
   return typeof value === 'string' && value !== '.' && value !== '..' && value.trim() === value &&
@@ -32,11 +39,26 @@ export function workspaceLabel(value: unknown): string | undefined {
   const label = folderLabel(value);
   // Foreign and UNC paths can identify a folder without probing the local filesystem.
   if (windows !== (process.platform === 'win32') || /^[/\\]{2}/.test(value)) return label;
-  const canonical = canonicalDirectory(windows ? win32.resolve(value) : posix.normalize(value));
+  const normalized = windows ? win32.resolve(value) : posix.normalize(value);
+  const cacheKey = windows ? normalized.toLowerCase() : normalized;
+  const now = Date.now();
+  const cached = workspaceLabelCache.get(cacheKey);
+  if (cached && now < cached.expiresAt) {
+    workspaceLabelCache.delete(cacheKey);
+    workspaceLabelCache.set(cacheKey, cached);
+    return cached.label;
+  }
+  const canonical = canonicalDirectory(normalized);
   const root = canonical && repositoryRoot(canonical);
   const repoLabel = root ? folderLabel(root) : undefined;
-  if (repoLabel && redactCredentials(repoLabel) === repoLabel) return repoLabel;
-  return label;
+  const resolved = repoLabel && redactCredentials(repoLabel) === repoLabel ? repoLabel : label;
+  workspaceLabelCache.delete(cacheKey);
+  if (workspaceLabelCache.size >= maxWorkspaceLabelEntries) {
+    const oldest = workspaceLabelCache.keys().next().value;
+    if (oldest !== undefined) workspaceLabelCache.delete(oldest);
+  }
+  workspaceLabelCache.set(cacheKey, { label: resolved, expiresAt: now + workspaceLabelTtlMs });
+  return resolved;
 }
 
 export function canonicalDirectory(path: string): string | undefined {

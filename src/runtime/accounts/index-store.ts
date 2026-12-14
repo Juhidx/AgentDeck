@@ -48,6 +48,11 @@ export class AccountIndexStore {
     });
   }
 
+  async readIfValid(): Promise<ProviderAccountsState | undefined> {
+    const reading = await this.read();
+    return 'state' in reading ? reading.state : undefined;
+  }
+
   async loadForWrite(): Promise<ProviderAccountsState> {
     const reading = await this.read();
     if ('state' in reading) return reading.state;

@@ -2,6 +2,7 @@ import { lstat } from 'node:fs/promises';
 import { eventIdentifier } from '../shared/events';
 import { LiveSession } from '../shared/sessions';
 import { statStamp } from './files';
+import { mapConcurrent } from './concurrency';
 import { antigravityTranscriptHomes } from './paths';
 import { redactCredentials } from './private-text';
 import { FileReadCache, LruCache } from './read-cache';
@@ -78,18 +79,18 @@ export class SessionTitleReader {
         ids.delete(id);
       }
       const paths = await this.findPaths(source, ids);
-      for (const [key, path] of paths) {
+      await mapConcurrent([...paths.entries()], 6, async ([key, path]) => {
         const info = await lstat(path).catch(() => undefined);
         if (!info?.isFile()) {
           this.paths.delete(key);
-          continue;
+          return;
         }
         const allowSubagent = subagentKeys.has(key);
         const stamp = `${statStamp(info)}:${allowSubagent ? '1' : '0'}`;
         const title = await this.transcripts.read(path, async () => this.format(await source.readPrompt(path, allowSubagent)),
           stamp).catch(() => undefined);
         if (title) titles.set(key, title);
-      }
+      });
     }
     return titles;
   }

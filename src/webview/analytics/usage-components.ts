@@ -192,3 +192,20 @@ export class DataTable {
     return table;
   }
 }
+
+const utf8Encoder = new TextEncoder();
+const base64ChunkSize = 0x8000;
+
+export function utf8ByteLength(value: string): number {
+  return utf8Encoder.encode(value).byteLength;
+}
+
+export function utf8ToBase64(value: string): string {
+  const bytes = utf8Encoder.encode(value);
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += base64ChunkSize) {
+    const chunk = bytes.subarray(offset, offset + base64ChunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}

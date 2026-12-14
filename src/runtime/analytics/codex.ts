@@ -11,7 +11,7 @@ import type { CodexAnalyticsRecord } from './codex-usage';
 import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh, type AnalyticsRootScan } from './collector';
 import type { AnalyticsFileCheckpoint } from './index-schema';
 import { AnalyticsIndexStore } from './index-store';
-import { priceUsageTokens, PricingCatalog, projectUsagePrices } from './pricing';
+import { priceUsageTokens, PricingCatalog } from './pricing';
 import { PricingOverrides } from './pricing-rates';
 import { AnalyticsStateStore } from './state';
 import { AnalyticsWorkerClient } from './worker-client';
@@ -129,19 +129,24 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       this.state.handle('project', 'Codex analytics all projects'),
       this.state.handle('project', 'Codex analytics unattributed'),
     ]);
-    const bucketPrices = new WeakMap<UtcBucketAggregate, { costUsd: number; pricedTokens: number }>();
-    const priceBucket = (bucket: UtcBucketAggregate) => {
+    const bucketPrices = new WeakMap<UtcBucketAggregate, PricedBucket>();
+    const priceBucket = (bucket: UtcBucketAggregate): PricedBucket => {
       const cached = bucketPrices.get(bucket);
       if (cached) return cached;
       let costUsd = 0;
       let pricedTokens = 0;
+      const modelCosts = new Map<string, number>();
       for (const [model, usage] of Object.entries(bucket.byModel)) {
-        if (!usage.pricingTokens) continue;
+        if (!usage.pricingTokens) {
+          modelCosts.set(model, 0);
+          continue;
+        }
         const priced = priceUsageTokens(usage.pricingTokens, pricing.resolve(model, policy));
+        modelCosts.set(model, priced.costUsd);
         costUsd += priced.costUsd;
         pricedTokens += priced.pricedTokens;
       }
-      const result = { costUsd, pricedTokens };
+      const result: PricedBucket = { costUsd, pricedTokens, modelCosts };
       bucketPrices.set(bucket, result);
       return result;
     };
@@ -158,14 +163,17 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
         addSession(sessions, file, project, priceBucket);
       }
     }
-    const apiEquivalentCost = projectUsagePrices(Object.values(buckets), pricing, policy);
+    let usd = 0;
+    let pricedTokens = 0;
+    let totalTokens = 0;
+    for (const bucket of Object.values(buckets)) {
+      usd += bucket.costUsd;
+      pricedTokens += bucket.pricedTokens;
+      totalTokens += bucket.totalTokens;
+    }
+    const apiEquivalentCost = { usd, pricedTokens, totalTokens, pricingCoverage: totalTokens === 0 ? 0 : pricedTokens / totalTokens };
     const sessionRows = [...sessions.values()].sort((left, right) => right.lastActiveAt.localeCompare(left.lastActiveAt) ||
       left.sessionKey.localeCompare(right.sessionKey));
-    projectUsagePrices(
-      sessionRows.flatMap(row => [row.usage, ...Object.values(row.usageByUtcBucket ?? {})]),
-      pricing,
-      policy,
-    );
     return {
       provider: 'codex', buckets, apiEquivalentCost, sessionRows, ...(updatedAt && { updatedAt }),
       capabilities: { tokens: true, costs: true, sessions: true, projects: true, content: false, branches: false, quotaHistory: false },
@@ -187,8 +195,33 @@ function codexProjectIdentity(project: CodexProjectIdentity | undefined,
   return { handle: project.handle, label: project.folderLabel, ...(portableKey && { portableKey }) };
 }
 
+interface PricedBucket {
+  costUsd: number;
+  pricedTokens: number;
+  modelCosts: ReadonlyMap<string, number>;
+}
+
+function mergePricedBucket(destination: UtcBucketAggregate, source: UtcBucketAggregate, priced: PricedBucket): void {
+  const previousCost = destination.costUsd;
+  const previousPriced = destination.pricedTokens;
+  const previousModelCosts = new Map<string, number>();
+  for (const model of Object.keys(source.byModel)) {
+    if (Object.hasOwn(destination.byModel, model)) {
+      previousModelCosts.set(model, destination.byModel[model]!.costUsd);
+    }
+  }
+  mergeUsageBucket(destination, source);
+  destination.costUsd = previousCost + priced.costUsd;
+  destination.pricedTokens = previousPriced + priced.pricedTokens;
+  for (const model of Object.keys(source.byModel)) {
+    if (Object.hasOwn(destination.byModel, model)) {
+      destination.byModel[model]!.costUsd = (previousModelCosts.get(model) ?? 0) + (priced.modelCosts.get(model) ?? 0);
+    }
+  }
+}
+
 function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsFileCheckpoint,
-  project: { handle: string; label: string; portableKey?: string }, priceBucket: (bucket: UtcBucketAggregate) => { costUsd: number; pricedTokens: number }): void {
+  project: { handle: string; label: string; portableKey?: string }, priceBucket: (bucket: UtcBucketAggregate) => PricedBucket): void {
   const lineage = file.codex?.lineage;
   const lastActiveAt = file.codex?.structure?.lastActiveAt;
   if (!lineage?.session || !lineage.startedAt || !lastActiveAt) return;
@@ -208,17 +241,19 @@ function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsF
   if (row.startedAt > startedAt) row.startedAt = startedAt;
   if (row.lastActiveAt < lastActiveAt) row.lastActiveAt = lastActiveAt;
   for (const [timeKey, bucket] of Object.entries(file.buckets)) {
-    mergeUsageBucket(row.usage, bucket);
+    const priced = priceBucket(bucket);
+    mergePricedBucket(row.usage, bucket, priced);
     const byBucket = (row.usageByUtcBucket ??= {});
     const targetBucket = byBucket[timeKey] ??= emptyUsageBucket();
-    mergeUsageBucket(targetBucket, bucket);
+    mergePricedBucket(targetBucket, bucket, priced);
     if (bucket.totalTokens > 0 || bucket.turns > 0) {
       const projectUsage = {
         label: project.label,
         ...(project.portableKey && { portableKey: project.portableKey }),
         tokens: bucket.totalTokens,
         turns: bucket.turns,
-        ...priceBucket(bucket),
+        costUsd: priced.costUsd,
+        pricedTokens: priced.pricedTokens,
       };
       addProjectUsage(row.usage, project.handle, projectUsage);
       addProjectUsage(targetBucket, project.handle, projectUsage);
@@ -228,17 +263,19 @@ function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsF
 }
 
 function addBuckets(target: Record<string, UtcBucketAggregate>, source: Record<string, UtcBucketAggregate>,
-  project: { handle: string; label: string; portableKey?: string }, priceBucket: (bucket: UtcBucketAggregate) => { costUsd: number; pricedTokens: number }): void {
+  project: { handle: string; label: string; portableKey?: string }, priceBucket: (bucket: UtcBucketAggregate) => PricedBucket): void {
   for (const [key, usage] of Object.entries(source)) {
     const destination = target[key] ??= emptyUsageBucket();
-    mergeUsageBucket(destination, usage);
+    const priced = priceBucket(usage);
+    mergePricedBucket(destination, usage, priced);
     if (usage.totalTokens > 0 || usage.turns > 0) {
       addProjectUsage(destination, project.handle, {
         label: project.label,
         ...(project.portableKey && { portableKey: project.portableKey }),
         tokens: usage.totalTokens,
         turns: usage.turns,
-        ...priceBucket(usage),
+        costUsd: priced.costUsd,
+        pricedTokens: priced.pricedTokens,
       });
     }
   }

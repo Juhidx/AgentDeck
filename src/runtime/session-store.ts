@@ -4,11 +4,13 @@ import { AgentEvent, isPromptEvent } from '../shared/events';
 import { LiveSession } from '../shared/sessions';
 import { errorCode, FileReplacedError, hash, json, object, readBoundedFile, statStamp, writeAtomically } from './files';
 import { withFileLock } from './locks';
+import { FileReadCache } from './read-cache';
 import { activityRetentionMs, parseStoredEvent } from './stored-event';
 
 const controlHistoryLimit = 48;
 const toolHistoryLimit = 16;
 const maxStoredSessions = 1000;
+const storedSessionCache = new FileReadCache<StoredSession>(maxStoredSessions);
 
 type SessionIdentity = Pick<LiveSession, 'provider' | 'sessionId'>;
 
@@ -93,8 +95,8 @@ export async function readStoredSessions(home: string): Promise<{
   const events: AgentEvent[] = [];
   const dismissals = new Map<string, Dismissal>();
   for (let index = 0; index < files.length; index += 32) {
-    const batch = await Promise.all(files.slice(index, index + 32).map(async ({ path }) => {
-      const state = await readSessionFile(path).catch(() => undefined);
+    const batch = await Promise.all(files.slice(index, index + 32).map(async ({ path, stamp }) => {
+      const state = await storedSessionCache.read(path, () => readSessionFile(path), stamp).catch(() => undefined);
       if (state) return { filename: basename(path), state };
     }));
     for (const entry of batch) {

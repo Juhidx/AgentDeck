@@ -3,6 +3,7 @@ import type { ApiEquivalentCost, ProviderAnalyticsSnapshot, UtcBucketAggregate }
 import { addModelUsage, addProjectUsage, emptyUsageBucket } from '../../shared/analytics-buckets';
 import {
   portableGitProjectKeyPattern,
+  sanitizeProjectSegment,
   type PortableBucketFallback,
   type PortableUsageEntry,
 } from '../../shared/analytics-portable';
@@ -13,11 +14,6 @@ import { AccountOwnershipResolver } from './project-identity';
 import { dedupePortableEntries } from './reconciliation-matrix';
 
 export type ImportedUsageOverlay = (snapshot: ProviderAnalyticsSnapshot) => Promise<ProviderAnalyticsSnapshot>;
-
-function sanitizeFolderSegment(label: string): string {
-  const cleaned = label.trim().replace(/[/\\\0:\s]+/g, '_').slice(0, 80);
-  return !cleaned || cleaned === '.' || cleaned === '..' ? 'project' : cleaned;
-}
 
 function importedProjectHandle(projectKey: string): string {
   return createHash('sha256').update('imported-project\0').update(projectKey).digest('hex');
@@ -228,7 +224,7 @@ export function overlayImportedUsage(
       if (slice.label === 'Unattributed') {
         if (!projectHandleByKey.has('unattributed')) projectHandleByKey.set('unattributed', handle);
       } else {
-        const folderKey = `folder:${sanitizeFolderSegment(slice.label)}`;
+        const folderKey = `folder:${sanitizeProjectSegment(slice.label)}`;
         if (!projectHandleByKey.has(folderKey)) projectHandleByKey.set(folderKey, handle);
       }
     }

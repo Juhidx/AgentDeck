@@ -390,7 +390,7 @@ test('DashboardController imports cleanly without acquireVsCodeApi and ActivityV
   const { DashboardController } = await importModule('webview/dashboard.js');
   assert.equal(typeof DashboardController, 'function');
 
-  // Verify ActivityViewController.dispose() clears its 1-second interval cleanly.
+  // Verify ActivityViewController starts its 1-second interval only when active and clears it on dispose().
   const cleared = [];
   const origSetInterval = window.setInterval.bind(window);
   const origClearInterval = window.clearInterval.bind(window);
@@ -403,6 +403,22 @@ test('DashboardController imports cleanly without acquireVsCodeApi and ActivityV
   const { DashboardState } = await importModule('webview/state.js');
   const state = new DashboardState({ getState: () => undefined, setState: () => undefined }, () => undefined);
   const activity = new ActivityViewController(() => undefined, state, () => undefined);
+  const nowIso = new Date().toISOString();
+  activity.handle({
+    type: 'live:update',
+    activeCount: 1,
+    rows: [{
+      provider: 'codex',
+      sessionId: 'sess-wave3-1',
+      startedAt: nowIso,
+      turnStartedAt: nowIso,
+      status: 'active',
+      source: 'rollout',
+      last: { kind: 'agent.active', sourceEvent: 'TurnStarted', occurredAt: nowIso },
+      dismissibleAt: Infinity,
+    }],
+    tree: [{ key: 'codex:sess-wave3-1', children: [] }],
+  });
   activity.dispose();
   assert.equal(cleared.length, 1);
   // Second dispose is a safe no-op.

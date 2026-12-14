@@ -3,15 +3,11 @@ import { addProjectUsage, emptyUsageBucket, mergeUsageBucket } from '../../share
 import {
   portableDigestPattern,
   portableGitProjectKeyPattern,
+  sanitizeProjectSegment,
   type PortableUsageEntry,
 } from '../../shared/analytics-portable';
 import type { Provider } from '../../shared/providers';
 import { AccountOwnershipResolver } from './project-identity';
-
-function sanitizeProjectSegment(label: string): string {
-  const cleaned = label.trim().replace(/[/\\\0:\s]+/g, '_').slice(0, 80);
-  return !cleaned || cleaned === '.' || cleaned === '..' ? 'project' : cleaned;
-}
 
 function sanitizeProjectLabel(label: string): string {
   const cleaned = label.trim().replace(/[/\\\0]+/g, '_').slice(0, 80).trim();

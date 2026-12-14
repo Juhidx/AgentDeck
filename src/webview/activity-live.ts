@@ -3,7 +3,7 @@ import type { LiveTreeNode } from '../shared/live-tree.js';
 import type { ActivityMessage, HookCardsUpdate, LiveRow, UiFeedback } from '../shared/rpc.js';
 import type { SessionStatus } from '../shared/sessions.js';
 import { eventName, providerDisplayName, textElement, timeElement } from './activity-format.js';
-import { createProviderBadge, durationLabel, element, feedbackText, type PostMessage } from './dom.js';
+import { createProviderBadge, durationLabel, element, feedbackText, formatCompactTokens, type PostMessage } from './dom.js';
 import { keyed, patch } from './patch.js';
 import type { DashboardState } from './state.js';
 
@@ -105,18 +105,6 @@ function sessionHeading(row: LiveRow, label: string, shortId: string): HTMLEleme
   return heading;
 }
 
-function formatCompactTokens(tokens: number): string {
-  if (tokens >= 1_000_000) {
-    const millions = tokens / 1_000_000;
-    return `${Number.isInteger(millions) ? millions : millions.toFixed(1).replace(/\.0$/, '')}M`;
-  }
-  if (tokens >= 1_000) {
-    const thousands = tokens / 1_000;
-    return `${Number.isInteger(thousands) ? thousands : thousands.toFixed(1).replace(/\.0$/, '')}K`;
-  }
-  return String(Math.round(tokens));
-}
-
 function formatLiveContext(row: LiveRow): string | undefined {
   if (row.contextUsedTokens !== undefined && row.contextWindowTokens !== undefined && row.contextWindowTokens > 0) {
     return `Ctx ${formatCompactTokens(row.contextUsedTokens)} / ${formatCompactTokens(row.contextWindowTokens)}`;
@@ -152,6 +140,8 @@ export class LiveSessionsView {
   #activeCount = 0;
   #nextDismissibleAt = Infinity;
   #liveTimer: number | undefined;
+  readonly #onPageHide = () => this.#stopLiveTimer();
+  readonly #onPageShow = () => this.#syncLiveTimer();
 
   constructor(
     private readonly postMessage: PostMessage,
@@ -178,10 +168,29 @@ export class LiveSessionsView {
     });
     this.#titleSettings.addEventListener('click', () => this.postMessage({ type: 'live:titleSettings' }));
 
-    this.#liveTimer = window.setInterval(() => this.#tickLiveTimers(), 1000);
+    window.addEventListener('pagehide', this.#onPageHide);
+    window.addEventListener('pageshow', this.#onPageShow);
   }
 
   dispose(): void {
+    this.#stopLiveTimer();
+    window.removeEventListener('pagehide', this.#onPageHide);
+    window.removeEventListener('pageshow', this.#onPageShow);
+  }
+
+  #needsLiveTimer(): boolean {
+    return this.#sessions.some(isWorking) || Number.isFinite(this.#nextDismissibleAt);
+  }
+
+  #syncLiveTimer(): void {
+    if (!this.#needsLiveTimer()) {
+      this.#stopLiveTimer();
+      return;
+    }
+    this.#liveTimer ??= window.setInterval(() => this.#tickLiveTimers(), 1000);
+  }
+
+  #stopLiveTimer(): void {
     if (this.#liveTimer !== undefined) {
       window.clearInterval(this.#liveTimer);
       this.#liveTimer = undefined;
@@ -245,6 +254,7 @@ export class LiveSessionsView {
     const roots = this.#liveTree.map(node => visibleBranch(node)).filter(branch => branch !== undefined);
     const now = Date.now();
     this.#nextDismissibleAt = this.#sessions.reduce((next, row) => row.dismissibleAt > now ? Math.min(next, row.dismissibleAt) : next, Infinity);
+    this.#syncLiveTimer();
 
     this.#liveCount.hidden = this.#activeCount === 0;
     this.#liveCount.textContent = String(this.#activeCount);

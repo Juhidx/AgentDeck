@@ -4,21 +4,11 @@ import {
   type ClaudeContextReading,
   type ContextModelDetails,
 } from '../../shared/quotas.js';
+import { formatCompactTokens } from '../dom.js';
 import { keyed, patch } from '../patch.js';
 import type { ContextCardModel, QuotaCardHost } from './types.js';
 
-export function formatCompactTokens(tokens: number): string {
-  if (!Number.isFinite(tokens) || tokens < 0) return '0';
-  if (tokens >= 1_000_000) {
-    const scaled = tokens / 1_000_000;
-    return `${Number.isInteger(scaled) ? scaled : scaled.toFixed(1)}M`;
-  }
-  if (tokens >= 1_000) {
-    const scaled = tokens / 1_000;
-    return `${Number.isInteger(scaled) ? scaled : scaled.toFixed(1)}K`;
-  }
-  return String(Math.round(tokens));
-}
+export { formatCompactTokens };
 
 export function compactModelLabel({ model, reasoningEffort }: ContextModelDetails): string {
   if (!model) return reasoningEffort ? `(${capitalize(reasoningEffort)})` : '';
