@@ -19,6 +19,10 @@ export class UsageAnalyticsRegistry {
   get(provider: Provider): UsageAnalyticsCollector | undefined {
     return this.collectors.get(provider);
   }
+
+  dispose(): void {
+    for (const collector of this.collectors.values()) collector.dispose?.();
+  }
 }
 
 export function createUsageAnalyticsRegistry(antigravityHomes?: () => readonly string[]): UsageAnalyticsRegistry {

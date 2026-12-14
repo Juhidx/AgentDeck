@@ -2,7 +2,7 @@ import { emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-bucke
 import type { CrossProviderProjectSnapshot } from '../../shared/analytics-portable.js';
 import { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
 import type { AnalyticsPreferences, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics.js';
-import { DEFAULT_PROVIDER_ORDER, PROVIDER_CATALOG, type Provider } from '../../shared/providers.js';
+import { DEFAULT_PROVIDER_ORDER, isProvider, PROVIDER_CATALOG, type Provider } from '../../shared/providers.js';
 import { keyed } from '../patch.js';
 import { analyticsCard, DataTable, textNode, type UsageFormat } from './usage-components.js';
 
@@ -217,7 +217,7 @@ export class CompareView {
       card.append(stats);
 
       const rows = Object.entries(project.myUsage.byProvider).map(([provider, entry]) => [
-        PROVIDER_CATALOG[provider as Provider]?.name ?? provider,
+        isProvider(provider) ? PROVIDER_CATALOG[provider].name : provider,
         format.number.format(entry.processedTokens),
         format.number.format(entry.turns),
         entry.costUsd !== undefined ? format.amount(entry.costUsd) : '—',

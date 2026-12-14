@@ -12,7 +12,7 @@ import { claudeUsageIdentityNamespace, maxClaudeTranscriptFiles } from './claude
 import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh, type AnalyticsRootScan } from './collector';
 import type { AnalyticsFileCheckpoint } from './index-schema';
 import type { AnalyticsIndexStore } from './index-store';
-import { PricingCatalog, type PricingResolution, priceUsageTokens, projectUsagePrices } from './pricing';
+import { PricingCatalog, type PricingResolution, type PricingTokens, priceUsageTokens } from './pricing';
 import { PricingOverrides } from './pricing-rates';
 import { AnalyticsStateStore } from './state';
 import { AnalyticsWorkerClient } from './worker-client';
@@ -32,11 +32,21 @@ interface ClaudeAnalyticsOptions {
 export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
   private readonly state: NonNullable<ClaudeAnalyticsOptions['state']>;
   private readonly worker: NonNullable<ClaudeAnalyticsOptions['worker']>;
+  private readonly ownedWorker: AnalyticsWorkerClient | undefined;
 
   constructor(private readonly options: ClaudeAnalyticsOptions = {}) {
     super('claude', options.store);
     this.state = options.state ?? new AnalyticsStateStore();
-    this.worker = options.worker ?? new AnalyticsWorkerClient();
+    if (options.worker) {
+      this.worker = options.worker;
+    } else {
+      this.ownedWorker = new AnalyticsWorkerClient();
+      this.worker = this.ownedWorker;
+    }
+  }
+
+  dispose(): void {
+    this.ownedWorker?.dispose();
   }
 
   protected async roots(signal: AbortSignal): Promise<readonly AnalyticsLogRoot[]> {
@@ -123,19 +133,14 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
     const [flatHandle, unattributedHandle] = await Promise.all([
       this.state.handle('project', 'Claude analytics all projects'), this.state.handle('project', 'Claude analytics unattributed'),
     ]);
-    const resolutions = new Map<string, PricingResolution>();
-    const resolveModel = (model: string): PricingResolution => {
-      const cached = resolutions.get(model);
-      if (cached) return cached;
-      const resolved = pricing.resolve(model, policy);
-      resolutions.set(model, resolved);
-      return resolved;
-    };
-    const { buckets, sessionRows, branchRows, workflowRows, contentAttribution } = projectClaudeUsage(indices, {
-      projectGrouping, flatHandle, unattributedHandle, resolveModel, enableContentAnalysis, calibrateContentFigures,
+    const { buckets, sessionRows, branchRows, workflowRows, contentAttribution, apiEquivalentCost } = projectClaudeUsage(indices, {
+      projectGrouping,
+      flatHandle,
+      unattributedHandle,
+      resolveModel: model => pricing.resolve(model, policy),
+      enableContentAnalysis,
+      calibrateContentFigures,
     });
-    const apiEquivalentCost = projectUsagePrices(Object.values(buckets), pricing, policy);
-    projectUsagePrices(sessionRows.map(row => row.usage), pricing, policy);
     const updatedAt = indices.map(index => index.updatedAt).sort().at(-1);
     return {
       provider: 'claude', buckets, sessionRows, branchRows, workflowRows, apiEquivalentCost, ...(updatedAt && { updatedAt }),
@@ -262,14 +267,16 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
     const bucket = buckets[timeKey] ??= emptyUsageBucket();
     const { handle, label, portableKey } = projectIdentity(usage.project, location?.project, options);
     const resolution = usage.model ? options.resolveModel(usage.model) : { source: 'unpriced' } as const;
+    const rowPricingTokens = pricingTokens(usage);
+    const price = priceUsageTokens(rowPricingTokens, resolution);
     const projectUsage = {
       label,
       ...(portableKey && { portableKey }),
       tokens: usageTotal(usage),
       turns: 1,
-      ...priceUsageTokens(pricingTokens(usage), resolution),
+      ...price,
     };
-    addUsage(bucket, usage);
+    addUsage(bucket, usage, rowPricingTokens, price);
     addProjectUsage(bucket, handle, projectUsage);
     attribution.add(key, usage, projectUsage, location?.project);
     if (location?.analyzedContent) {
@@ -296,7 +303,7 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
       current.firstBucket = bucket;
     }
     if (usage.observedAt > current.row.lastActiveAt) current.row.lastActiveAt = usage.observedAt;
-    addUsage(current.row.usage, usage);
+    addUsage(current.row.usage, usage, rowPricingTokens, price);
     addProjectUsage(current.row.usage, handle, projectUsage);
     sessions.set(usage.session, current);
   }
@@ -307,7 +314,27 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
     sessionRows.push(row);
   }
   sessionRows.sort((left, right) => right.lastActiveAt.localeCompare(left.lastActiveAt) || left.sessionKey.localeCompare(right.sessionKey));
-  return { buckets, sessionRows, ...attribution.rows(), contentAttribution: content?.project(options.calibrateContentFigures) };
+  let usd = 0;
+  let pricedTokens = 0;
+  let totalTokens = 0;
+  for (const bucket of Object.values(buckets)) {
+    usd += bucket.costUsd;
+    pricedTokens += bucket.pricedTokens;
+    totalTokens += bucket.totalTokens;
+  }
+  const apiEquivalentCost = {
+    usd,
+    pricedTokens,
+    totalTokens,
+    pricingCoverage: totalTokens === 0 ? 0 : pricedTokens / totalTokens,
+  };
+  return {
+    buckets,
+    sessionRows,
+    ...attribution.rows(),
+    contentAttribution: content?.project(options.calibrateContentFigures),
+    apiEquivalentCost,
+  };
 }
 
 function projectIdentity(handle: string | undefined, project: ClaudeProjectAttribution | undefined, options: ClaudeProjectOptions): {
@@ -328,7 +355,12 @@ function pricingTokens(usage: ClaudeIndexedUsage) {
   return { freshInput, cacheRead, output, cacheWrite5m, cacheWrite1h };
 }
 
-function addUsage(bucket: UtcBucketAggregate, usage: ClaudeIndexedUsage): void {
+function addUsage(
+  bucket: UtcBucketAggregate,
+  usage: ClaudeIndexedUsage,
+  rowPricingTokens: PricingTokens,
+  price: { costUsd: number; pricedTokens: number },
+): void {
   const [freshInput, cacheRead, output, cacheWrite5m, cacheWrite1h, unknownWrite] = usage.tokens;
   const tokens = usageTotal(usage);
   bucket.turns++;
@@ -339,6 +371,8 @@ function addUsage(bucket: UtcBucketAggregate, usage: ClaudeIndexedUsage): void {
   bucket.cacheWrite1hTokens = (bucket.cacheWrite1hTokens ?? 0) + cacheWrite1h;
   if (unknownWrite) bucket.cacheWriteUnknownTokens = (bucket.cacheWriteUnknownTokens ?? 0) + unknownWrite;
   bucket.totalTokens += tokens;
+  bucket.pricedTokens += price.pricedTokens;
+  bucket.costUsd += price.costUsd;
   if (usage.model) addModelUsage(bucket, usage.model,
-    { tokens, turns: 1, costUsd: 0, pricingTokens: pricingTokens(usage) });
+    { tokens, turns: 1, costUsd: price.costUsd, pricingTokens: rowPricingTokens });
 }

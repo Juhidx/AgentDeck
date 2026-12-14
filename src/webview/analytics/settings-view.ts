@@ -6,6 +6,7 @@ import { PROVIDER_CATALOG, type Provider } from '../../shared/providers.js';
 import { keyed } from '../patch.js';
 import { AnalyticsView } from './analytics-view.js';
 import { analyticsCard, analyticsPicker, DataTable, textNode, type UsageFormat } from './usage-components.js';
+import { AnalyticsViewStore } from './view-store.js';
 
 export type SettingsAction =
   | { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch }
@@ -35,7 +36,6 @@ const indexedProviders: readonly Provider[] = ['codex', 'claude', 'antigravity']
 export class SettingsView extends AnalyticsView {
   readonly label = 'Data & Settings';
   private readonly table = new DataTable();
-  private inventoryEntries: readonly LocalDataInventoryEntry[] | undefined;
   private syncedPricing: string | undefined;
   private pricingDraft = '';
   private pricingError = '';
@@ -43,14 +43,17 @@ export class SettingsView extends AnalyticsView {
   private timeZoneDraft = '';
   private timeZoneError = '';
 
-  constructor(private readonly send: (action: SettingsAction) => void) { super(); }
+  constructor(
+    private readonly send: (action: SettingsAction) => void,
+    private readonly store = new AnalyticsViewStore(),
+  ) { super(); }
 
   override supports(): boolean {
     return true;
   }
 
   setInventory(entries: readonly LocalDataInventoryEntry[]): void {
-    this.inventoryEntries = entries;
+    this.store.setInventory(entries);
   }
 
   render(_timeline: AnalyticsTimeline, _format: UsageFormat, update: () => void,
@@ -243,9 +246,10 @@ export class SettingsView extends AnalyticsView {
 
   private inventoryCard(activeProvider: Provider): HTMLElement {
     const card = keyed(analyticsCard('Local data inventory and maintenance'), 'settings-inventory');
-    if (this.inventoryEntries === undefined) {
+    const inventoryEntries = this.store.inventory;
+    if (inventoryEntries === undefined) {
       card.append(textNode('p', 'Loading local data inventory…'));
-    } else if (!this.inventoryEntries.length) {
+    } else if (!inventoryEntries.length) {
       card.append(textNode('p', 'No derived analytics files stored under ~/.agentdeck/analytics/.'));
     } else {
       const tableRegion = document.createElement('div');
@@ -255,7 +259,7 @@ export class SettingsView extends AnalyticsView {
       tableRegion.tabIndex = 0;
       tableRegion.append(this.table.render(
         ['Category', 'Provider', 'Files', 'Size', 'Schema', 'Modified', 'Network'],
-        this.inventoryEntries.map(entry => [
+        inventoryEntries.map(entry => [
           entry.category,
           entry.provider ? PROVIDER_CATALOG[entry.provider].shortName : '—',
           String(entry.count),
