@@ -180,6 +180,115 @@ test('Wave 9 P2: listAntigravityTranscripts defers realpath() past cutoff/limit 
   assert.equal(realpathCalls, 3, 'deferred realpath must only verify candidates surviving cutoff and limit');
 });
 
+test('Wave 9 P2 regression: brainSweepCache retains newly created and 0-byte conversations across bounded polls', async t => {
+  const { home } = await temporaryHomes(t);
+  const agyRoot = join(home, 'antigravity-p2-pending');
+  const brain = join(agyRoot, 'brain');
+  let now = 1_775_100_000_000;
+  const cutoff = now - 3_600_000;
+
+  // Seed one existing conversation and run Poll 1
+  const existingLogs = join(brain, 'session-existing', '.system_generated', 'logs');
+  await fs.mkdir(existingLogs, { recursive: true });
+  const existingFile = join(existingLogs, 'transcript.jsonl');
+  await fs.writeFile(existingFile, '{"type":"USER_INPUT"}\n', 'utf8');
+  await fs.utimes(existingFile, (now - 5_000) / 1000, (now - 5_000) / 1000);
+  await fs.utimes(brain, (now - 5_000) / 1000, (now - 5_000) / 1000);
+
+  const poll1 = await listAntigravityTranscripts([agyRoot], undefined, undefined, {
+    cutoff,
+    limit: 10,
+    clock: () => now,
+  });
+  assert.deepEqual(poll1.map(f => f.sessionId), ['session-existing']);
+
+  // Create a brand-new conversation directory BEFORE its transcript.jsonl exists
+  now += 1_000;
+  const newDir = join(brain, 'session-brand-new');
+  await fs.mkdir(newDir, { recursive: true });
+  await fs.utimes(brain, now / 1000, now / 1000);
+
+  // Poll 2 sweeps because brain mtime changed, while session-brand-new has no transcript yet
+  const poll2 = await listAntigravityTranscripts([agyRoot], undefined, undefined, {
+    cutoff,
+    limit: 10,
+    clock: () => now,
+  });
+  assert.deepEqual(poll2.map(f => f.sessionId), ['session-existing']);
+
+  // Now write transcript.jsonl 3 levels deeper (brain mtime stays unchanged)
+  now += 1_000;
+  const newLogs = join(newDir, '.system_generated', 'logs');
+  await fs.mkdir(newLogs, { recursive: true });
+  const newFile = join(newLogs, 'transcript.jsonl');
+  await fs.writeFile(newFile, '{"type":"USER_INPUT"}\n', 'utf8');
+  await fs.utimes(newFile, now / 1000, now / 1000);
+
+  // Poll 3 runs 1s later (active-set fast path, well before the 30s full sweep interval)
+  const poll3 = await listAntigravityTranscripts([agyRoot], undefined, undefined, {
+    cutoff,
+    limit: 10,
+    clock: () => now,
+  });
+  assert.deepEqual(
+    poll3.map(f => f.sessionId),
+    ['session-brand-new', 'session-existing'],
+    'brand-new conversation must be discovered immediately on the next bounded poll without waiting 30s',
+  );
+
+  // Cold start: fresh empty directory and 0-byte transcript stay pending, while ancient empty directories stay excluded
+  const coldRoot = join(home, 'antigravity-p2-cold');
+  const coldBrain = join(coldRoot, 'brain');
+  const coldNow = 1_775_200_000_000;
+  const zeroLogs = join(coldBrain, 'session-zero', '.system_generated', 'logs');
+  await fs.mkdir(zeroLogs, { recursive: true });
+  const zeroFile = join(zeroLogs, 'transcript.jsonl');
+  await fs.writeFile(zeroFile, '', 'utf8');
+  await fs.utimes(zeroFile, coldNow / 1000, coldNow / 1000);
+
+  const freshDir = join(coldBrain, 'session-fresh-empty');
+  await fs.mkdir(freshDir, { recursive: true });
+  await fs.utimes(freshDir, coldNow / 1000, coldNow / 1000);
+
+  const ancientDir = join(coldBrain, 'session-ancient-empty');
+  await fs.mkdir(ancientDir, { recursive: true });
+  await fs.utimes(ancientDir, (coldNow - 600_000) / 1000, (coldNow - 600_000) / 1000);
+  await fs.utimes(coldBrain, coldNow / 1000, coldNow / 1000);
+
+  const cold1 = await listAntigravityTranscripts([coldRoot], undefined, undefined, {
+    cutoff: coldNow - 3_600_000,
+    limit: 10,
+    clock: () => coldNow,
+  });
+  assert.deepEqual(cold1, []);
+
+  // Populate transcripts in all three without changing coldBrain mtime
+  const populatedAt = coldNow + 1_000;
+  await fs.writeFile(zeroFile, '{"type":"USER_INPUT"}\n', 'utf8');
+  await fs.utimes(zeroFile, populatedAt / 1000, populatedAt / 1000);
+  const freshLogs = join(freshDir, '.system_generated', 'logs');
+  await fs.mkdir(freshLogs, { recursive: true });
+  const freshFile = join(freshLogs, 'transcript.jsonl');
+  await fs.writeFile(freshFile, '{"type":"USER_INPUT"}\n', 'utf8');
+  await fs.utimes(freshFile, (populatedAt - 100) / 1000, (populatedAt - 100) / 1000);
+  const ancientLogs = join(ancientDir, '.system_generated', 'logs');
+  await fs.mkdir(ancientLogs, { recursive: true });
+  const ancientFile = join(ancientLogs, 'transcript.jsonl');
+  await fs.writeFile(ancientFile, '{"type":"USER_INPUT"}\n', 'utf8');
+  await fs.utimes(ancientFile, populatedAt / 1000, populatedAt / 1000);
+
+  const cold2 = await listAntigravityTranscripts([coldRoot], undefined, undefined, {
+    cutoff: coldNow - 3_600_000,
+    limit: 10,
+    clock: () => populatedAt,
+  });
+  assert.deepEqual(
+    cold2.map(f => f.sessionId).sort(),
+    ['session-fresh-empty', 'session-zero'],
+    'cold sweep must retain recent empty dirs and 0-byte transcripts while excluding ancient empty dirs',
+  );
+});
+
 test('Wave 9 P3: readStoredSessions uses FileReadCache for unchanged session files and invalidates on write', async t => {
   const { home } = await temporaryHomes(t);
   const nowIso = new Date().toISOString();
@@ -432,6 +541,61 @@ test('Wave 9 P6: AntigravityAccountVault.observe skips write.lock on unchanged p
   const changed = await vault.observe([{ identity: 'acct-user-1', plan: 'ultra' }], { identity: 'acct-user-1', plan: 'ultra' });
   assert.ok(lockAcquisitions > 0, 'plan change must acquire write.lock and persist');
   assert.equal(changed.state.accounts[0].planTier, 'Ultra');
+
+  // Transient FileReplacedError during unlocked fast-path read falls back to withWriteLock()
+  lockAcquisitions = 0;
+  const origLstat = fs.lstat;
+  let injectedInodeMismatch = false;
+  fs.lstat = async (...args) => {
+    const info = await origLstat(...args);
+    if (!injectedInodeMismatch && String(args[0]).endsWith('index.json')) {
+      injectedInodeMismatch = true;
+      return Object.assign(Object.create(Object.getPrototypeOf(info)), info, { ino: info.ino + 1 });
+    }
+    return info;
+  };
+  t.after(() => { fs.lstat = origLstat; });
+  const recoveredReplace = await vault.observe(
+    [{ identity: 'acct-user-1', plan: 'ultra' }],
+    { identity: 'acct-user-1', plan: 'ultra' },
+  );
+  fs.lstat = origLstat;
+  assert.ok(injectedInodeMismatch, 'should have triggered FileReplacedError on unlocked read');
+  assert.ok(lockAcquisitions > 0, 'FileReplacedError on fast-path read must fall back to withWriteLock()');
+  assert.equal(recoveredReplace.state.accounts[0].planTier, 'Ultra');
+
+  // Transient EBUSY during unlocked fast-path read also falls back to withWriteLock()
+  lockAcquisitions = 0;
+  const origOpen = fs.open;
+  let injectedBusy = false;
+  fs.open = async (...args) => {
+    if (!injectedBusy && String(args[0]).endsWith('index.json')) {
+      injectedBusy = true;
+      const err = new Error('resource busy or locked');
+      err.code = 'EBUSY';
+      throw err;
+    }
+    return origOpen(...args);
+  };
+  t.after(() => { fs.open = origOpen; });
+  const recoveredBusy = await vault.observe(
+    [{ identity: 'acct-user-1', plan: 'ultra' }],
+    { identity: 'acct-user-1', plan: 'ultra' },
+  );
+  fs.open = origOpen;
+  assert.ok(injectedBusy, 'should have injected EBUSY on unlocked read');
+  assert.ok(lockAcquisitions > 0, 'EBUSY on fast-path read must fall back to withWriteLock()');
+  assert.equal(recoveredBusy.state.accounts[0].planTier, 'Ultra');
+
+  // Non-transient validation errors (e.g., newer schemaVersion) must still propagate without locking
+  lockAcquisitions = 0;
+  const indexPath = join(home, 'accounts', 'antigravity', 'index.json');
+  await fs.writeFile(indexPath, JSON.stringify({ schemaVersion: 99, provider: 'antigravity', accounts: [] }), 'utf8');
+  await assert.rejects(
+    () => vault.observe([{ identity: 'acct-user-1', plan: 'ultra' }], { identity: 'acct-user-1', plan: 'ultra' }),
+    /newer version of AgentDeck/,
+  );
+  assert.equal(lockAcquisitions, 0, 'non-transient schema error must rethrow without acquiring write.lock');
 });
 
 test('Wave 9 P7: CodexSubagentReader cools down unknown-active sweeps and SessionTitleReader reads concurrently', async t => {

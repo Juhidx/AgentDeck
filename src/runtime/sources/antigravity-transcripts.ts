@@ -44,11 +44,19 @@ interface BrainSweepState {
   brainStamp: string;
   lastFullSweepAt: number;
   activeIds: string[];
+  knownIds: ReadonlySet<string>;
+  pendingSince: ReadonlyMap<string, number>;
 }
+
+type TranscriptStatResult =
+  | { kind: 'file'; file: TranscriptFile }
+  | { kind: 'empty'; sessionId: string; modifiedAt: number };
 
 const spawnResultWindowMs = 120_000;
 const fullBrainSweepIntervalMs = 30_000;
+const recentEmptyBrainWindowMs = 60_000;
 const maxTrackedBrainIds = 128;
+const maxPendingBrainIds = 32;
 const maxCachedBrainDirectories = 32;
 const sharedActivityCache = new FileReadCache<TranscriptActivity>(maxActivityTranscripts);
 const conversationContextCache = new FileReadCache<AntigravityConversationContext | undefined>(maxActivityTranscripts);
@@ -179,8 +187,9 @@ async function listAntigravityTranscriptsUncached(
       const brainInfo = await lstat(brain);
       if (!brainInfo.isDirectory()) continue;
       const brainStamp = statStamp(brainInfo);
-      const cachedSweep = boundedQuery ? brainSweepCache.get(brain) : undefined;
+      const cachedSweep = brainSweepCache.get(brain);
       const useActiveSet = Boolean(
+        boundedQuery &&
         cachedSweep &&
         cachedSweep.brainStamp === brainStamp &&
         now >= cachedSweep.lastFullSweepAt &&
@@ -192,23 +201,47 @@ async function listAntigravityTranscriptsUncached(
           ? cachedSweep!.activeIds
           : (await cachedTranscriptDirectories(brain, brainStamp)).ids;
       const rootCandidates: TranscriptFile[] = [];
+      const missingIds: string[] = [];
+      const emptyResults = new Map<string, number>();
+      const trackSweep = !wanted && !expectedPath && !useActiveSet;
       for (let offset = 0; offset < ids.length; offset += 8) {
-        const group = await Promise.all(ids.slice(offset, offset + 8).map(id => transcriptFileStat(brain, id, filename)));
-        for (const file of group) {
-          if (!file) continue;
+        const slice = ids.slice(offset, offset + 8);
+        const group = await Promise.all(slice.map(id => transcriptFileStat(brain, id, filename)));
+        for (let index = 0; index < slice.length; index += 1) {
+          const id = slice[index]!;
+          const result = group[index];
+          if (!result) {
+            if (trackSweep) missingIds.push(id);
+            continue;
+          }
+          if (result.kind === 'empty') {
+            if (trackSweep) emptyResults.set(id, result.modifiedAt);
+            continue;
+          }
+          const { file } = result;
           if (expectedPath && relative(expectedPath, file.path) !== '' &&
               relative(expectedPath, join(logicalBrain, relative(brain, file.path))) !== '') continue;
           rootCandidates.push(file);
         }
       }
-      if (!wanted && !expectedPath && !useActiveSet) {
+      if (trackSweep) {
         const trackedCapacity = Math.max((limit ?? 0) * 2, maxTrackedBrainIds);
-        const activeIds = rootCandidates
-          .slice()
-          .sort((a, b) => b.modifiedAt - a.modifiedAt)
-          .slice(0, trackedCapacity)
-          .map(file => file.sessionId);
-        recordBrainSweep(brain, { brainStamp, lastFullSweepAt: now, activeIds });
+        const pendingSince = await collectPendingBrainIds(brain, missingIds, emptyResults, cachedSweep, now);
+        const activeSet = new Set<string>(
+          rootCandidates
+            .slice()
+            .sort((a, b) => b.modifiedAt - a.modifiedAt)
+            .slice(0, trackedCapacity)
+            .map(file => file.sessionId),
+        );
+        for (const id of pendingSince.keys()) activeSet.add(id);
+        recordBrainSweep(brain, {
+          brainStamp,
+          lastFullSweepAt: now,
+          activeIds: [...activeSet],
+          knownIds: new Set(ids),
+          pendingSince,
+        });
       }
       for (const file of rootCandidates) {
         if (cutoff !== undefined && file.modifiedAt < cutoff) continue;
@@ -296,15 +329,79 @@ function recordBrainSweep(brain: string, state: BrainSweepState): void {
   brainSweepCache.set(brain, state);
 }
 
+function isTranscriptDirectoryId(sessionId: string): boolean {
+  return Boolean(eventIdentifier(sessionId) && /^[a-z\d][a-z\d_.-]*$/i.test(sessionId));
+}
+
+async function collectPendingBrainIds(
+  brain: string,
+  missingIds: readonly string[],
+  emptyResults: ReadonlyMap<string, number>,
+  cachedSweep: BrainSweepState | undefined,
+  now: number,
+): Promise<Map<string, number>> {
+  const pending = new Map<string, number>();
+  const isRecent = (timestamp: number) => Math.abs(now - timestamp) <= recentEmptyBrainWindowMs;
+  if (cachedSweep) {
+    for (const id of missingIds) {
+      if (!isTranscriptDirectoryId(id)) continue;
+      if (!cachedSweep.knownIds.has(id)) {
+        pending.set(id, now);
+      } else {
+        const since = cachedSweep.pendingSince.get(id);
+        if (since !== undefined && now >= since && now - since <= recentEmptyBrainWindowMs) {
+          pending.set(id, since);
+        }
+      }
+    }
+    for (const [id, emptyMtime] of emptyResults) {
+      if (!cachedSweep.knownIds.has(id)) {
+        pending.set(id, now);
+      } else {
+        const since = cachedSweep.pendingSince.get(id);
+        if (since !== undefined && now >= since && now - since <= recentEmptyBrainWindowMs) {
+          pending.set(id, since);
+        } else if (isRecent(emptyMtime)) {
+          pending.set(id, emptyMtime);
+        }
+      }
+    }
+  } else {
+    for (const [id, emptyMtime] of emptyResults) {
+      if (isRecent(emptyMtime)) pending.set(id, emptyMtime);
+    }
+    const validMissing = missingIds.filter(isTranscriptDirectoryId);
+    for (let offset = 0; offset < validMissing.length; offset += 8) {
+      const checked = await Promise.all(validMissing.slice(offset, offset + 8).map(async id => {
+        try {
+          const info = await lstat(join(brain, id));
+          return info.isDirectory() && isRecent(info.mtimeMs) ? ([id, info.mtimeMs] as const) : undefined;
+        } catch {
+          return undefined;
+        }
+      }));
+      for (const entry of checked) {
+        if (entry) pending.set(entry[0], entry[1]);
+      }
+    }
+  }
+  return new Map(
+    [...pending.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, maxPendingBrainIds),
+  );
+}
+
 async function transcriptFileStat(
   brain: string, sessionId: string, filename: 'transcript.jsonl' | 'transcript_full.jsonl', strict = false,
-): Promise<TranscriptFile | undefined> {
-  if (!eventIdentifier(sessionId) || !/^[a-z\d][a-z\d_.-]*$/i.test(sessionId)) return;
+): Promise<TranscriptStatResult | undefined> {
+  if (!isTranscriptDirectoryId(sessionId)) return;
   try {
     const path = join(brain, sessionId, '.system_generated', 'logs', filename);
     const info = await lstat(path);
-    if (!info.isFile() || info.size <= 0) return;
-    return { sessionId, path, modifiedAt: info.mtimeMs, size: info.size, stamp: statStamp(info) };
+    if (!info.isFile()) return;
+    if (info.size <= 0) return { kind: 'empty', sessionId, modifiedAt: info.mtimeMs };
+    return { kind: 'file', file: { sessionId, path, modifiedAt: info.mtimeMs, size: info.size, stamp: statStamp(info) } };
   } catch (error) {
     if (strict && !['ENOENT', 'ENOTDIR', 'ELOOP'].includes(errorCode(error) ?? '')) throw error;
     // The conversation may lack a transcript or be removed during discovery.
@@ -324,8 +421,8 @@ async function verifyTranscriptFile(candidate: TranscriptFile, strict = false): 
 async function transcriptFile(
   brain: string, sessionId: string, filename: 'transcript.jsonl' | 'transcript_full.jsonl', strict = false,
 ): Promise<TranscriptFile | undefined> {
-  const candidate = await transcriptFileStat(brain, sessionId, filename, strict);
-  return candidate ? verifyTranscriptFile(candidate, strict) : undefined;
+  const result = await transcriptFileStat(brain, sessionId, filename, strict);
+  return result?.kind === 'file' ? verifyTranscriptFile(result.file, strict) : undefined;
 }
 
 async function readTranscriptActivity(file: TranscriptFile): Promise<TranscriptActivity> {

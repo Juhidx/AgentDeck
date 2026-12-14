@@ -1,5 +1,5 @@
 import { AccountSummary, AccountSwitchResult, ProviderAccountsState } from '../../shared/accounts';
-import { RuntimeError } from '../files';
+import { isTransientFileError, RuntimeError } from '../files';
 import { agentDeckHome, antigravityHomes } from '../paths';
 import { AntigravityHubAccount, AntigravityHubSource } from '../sources/antigravity-hub';
 import { AccountIndexStore, accountLabel, accountPlan, identityFor, maxSavedAccounts } from './index-store';
@@ -43,10 +43,14 @@ export class AntigravityAccountVault implements AccountVault, HubAccountVault {
 
   async observe(readings: readonly AntigravityHubAccount[], active?: AntigravityHubAccount, label?: string) {
     if (!readings.length) return { state: markActive(await this.index.list()), ids: new Map<string, string>() };
-    const [existingState, existingKey] = await Promise.all([this.index.readIfValid(), this.index.readIdentityKey()]);
-    if (existingState && existingKey) {
-      const fastPath = evaluateObservation(existingState, existingKey, readings, active, label, this.provider);
-      if (!fastPath.updated) return { state: fastPath.state, ids: fastPath.ids };
+    try {
+      const [existingState, existingKey] = await Promise.all([this.index.readIfValid(), this.index.readIdentityKey()]);
+      if (existingState && existingKey) {
+        const fastPath = evaluateObservation(existingState, existingKey, readings, active, label, this.provider);
+        if (!fastPath.updated) return { state: fastPath.state, ids: fastPath.ids };
+      }
+    } catch (error) {
+      if (!isTransientFileError(error)) throw error;
     }
     return this.index.withWriteLock(async () => {
       const state = await this.index.loadForWrite();
