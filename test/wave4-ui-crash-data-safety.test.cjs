@@ -16,7 +16,7 @@ const { AnalyticsArchiveStore } = require('../dist/runtime/analytics/portable-ar
 const { AnalyticsStateStore } = require('../dist/runtime/analytics/state');
 const { hasNativeZstd, streamZstdLines } = require('../dist/runtime/analytics/zstd');
 const { SessionEventFallback } = require('../dist/runtime/event-store');
-const { FileReplacedError, readSnapshot } = require('../dist/runtime/files');
+const { FileReplacedError, readSnapshot, writeAtomically } = require('../dist/runtime/files');
 const { tempDirectory } = require('./helpers/fixture.cjs');
 const { EventEmitter, loadExtensionModule } = require('./helpers/vscode.cjs');
 
@@ -476,6 +476,21 @@ test('Wave 4 B5: AdviceOrchestrator bounds streaming reads, rejects credential U
   await writeFile(join(eventsDir, 'oversized.json'), 'a'.repeat(70 * 1024));
   const fallback = new SessionEventFallback(dir);
   assert.deepEqual(await fallback.read(new Set()), []);
+
+  // readSnapshot retries transient FileReplacedError when an atomic rename races lstat/open.
+  const atomicPath = join(dir, 'atomic-state.json');
+  await writeAtomically(atomicPath, '{"step":0}');
+  const reads = Promise.all(Array.from({ length: 12 }, async () => {
+    const snap = await readSnapshot(atomicPath);
+    assert.ok(snap.content);
+    JSON.parse(snap.content.toString('utf8'));
+  }));
+  const writes = (async () => {
+    for (let step = 1; step <= 12; step++) {
+      await writeAtomically(atomicPath, JSON.stringify({ step }), { sync: false });
+    }
+  })();
+  await Promise.all([reads, writes]);
 
   // readSnapshot rejects directory/non-regular file cleanly with expected error message.
   await assert.rejects(readSnapshot(eventsDir), /Expected a regular file/);
