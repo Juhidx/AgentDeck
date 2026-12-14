@@ -122,8 +122,10 @@ export class SettingsView extends AnalyticsView {
     tzInput.dataset.focusId = 'settings-timezone-custom';
     tzInput.placeholder = 'e.g. Europe/Helsinki or local';
     tzInput.value = this.timeZoneDraft;
-    tzInput.oninput = () => {
-      this.timeZoneDraft = tzInput.value;
+    // Patched handlers run on the retained control, not on this detached template.
+    tzInput.oninput = event => {
+      if (!(event.currentTarget instanceof HTMLInputElement)) return;
+      this.timeZoneDraft = event.currentTarget.value;
       this.timeZoneError = '';
     };
     tzLabel.append(tzInput);
@@ -189,8 +191,9 @@ export class SettingsView extends AnalyticsView {
     textarea.rows = 5;
     textarea.placeholder = '{"my-model": {"input": 3, "output": 15, "cacheRead": 0.3}}';
     textarea.value = this.pricingDraft;
-    textarea.oninput = () => {
-      this.pricingDraft = textarea.value;
+    textarea.oninput = event => {
+      if (!(event.currentTarget instanceof HTMLTextAreaElement)) return;
+      this.pricingDraft = event.currentTarget.value;
       const parsed = parsePricingOverrides(this.pricingDraft);
       this.pricingError = 'error' in parsed ? parsed.error : '';
     };
@@ -225,6 +228,7 @@ export class SettingsView extends AnalyticsView {
     clear.onclick = () => {
       this.pricingDraft = '';
       this.pricingError = '';
+      update();
       this.send({ type: 'analytics:patchPreferences', patch: { customModelPricingJson: '' } });
     };
     const refreshCatalog = textNode('button', 'Refresh LiteLLM pricing catalog');
@@ -310,7 +314,9 @@ export class SettingsView extends AnalyticsView {
     input.type = 'checkbox';
     input.dataset.focusId = focusId;
     input.checked = checked;
-    input.onchange = () => onChange(input.checked);
+    input.onchange = event => {
+      if (event.currentTarget instanceof HTMLInputElement) onChange(event.currentTarget.checked);
+    };
     label.append(input, document.createTextNode(` ${labelText}`));
     return label;
   }

@@ -43,12 +43,13 @@ test('a transient Claude quota read failure preserves windows and context', asyn
   const update = normalizeClaudeStatusline({ context_window: { used_percentage: 50 } }, now + 1000);
   await saveClaudeQuotas(full, home, profile);
   const original = await readFile(path);
-  const read = t.mock.method(fs, 'readFile', async (target, ...args) => {
+  const realOpen = fs.open;
+  const open = t.mock.method(fs, 'open', async (target, ...args) => {
     if (target === path) throw Object.assign(new Error('Fixture file in use'), { code: 'EBUSY' });
-    return readFile(target, ...args);
+    return realOpen(target, ...args);
   });
   await assert.rejects(saveClaudeQuotas(update, home, profile), { code: 'EBUSY' });
-  read.mock.restore();
+  open.mock.restore();
   assert.deepEqual(await readFile(path), original);
   await saveClaudeQuotas(update, home, profile);
   const merged = await readClaudeQuotas(home, profile);

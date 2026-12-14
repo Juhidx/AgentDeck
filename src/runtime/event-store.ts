@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, unlink } from 'node:fs/promises';
+import { lstat, mkdir, readdir, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { AgentEvent, subagentLifecycleEvent } from '../shared/events';
 import { errorCode, fileStamp, hash, json, readBoundedFile, statStamp, writeAtomically } from './files';
@@ -192,10 +192,9 @@ async function cleanupDue(stamp: string): Promise<boolean> {
 }
 
 async function readEventFile(path: string): Promise<AgentEvent | undefined> {
-  const contents = await readFile(path, 'utf8');
-  if (Buffer.byteLength(contents, 'utf8') > 64 * 1024) return;
+  const { bytes } = await readBoundedFile(path, { maxBytes: 64 * 1024, whole: true });
   try {
-    return parseStoredEvent(JSON.parse(contents));
+    return parseStoredEvent(JSON.parse(bytes.toString('utf8')));
   } catch {
     // Older runtimes can leave a malformed or partially written record.
   }

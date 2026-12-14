@@ -31,6 +31,8 @@ export interface AnalyticsPanelActionHost {
   post(session: AnalyticsSessionContext, message: AnalyticsExtensionToWebview): void;
   snapshot(session: AnalyticsSessionContext, provider: Provider): ProviderAnalyticsSnapshot | undefined;
   collectLoadedSnapshots(session: AnalyticsSessionContext): ProviderAnalyticsSnapshot[];
+  collectSnapshotsWithHydration(session: AnalyticsSessionContext | undefined): Promise<ProviderAnalyticsSnapshot[]>;
+  showExportTab(session: AnalyticsSessionContext): void;
   loadInventory(session: AnalyticsSessionContext): void;
 }
 
@@ -264,7 +266,7 @@ export class AnalyticsExportArchiveController {
     try {
       const origin = await this.archiveStore.originId();
       const myAccountKeys = await this.ownership.resolveMyAccountKeys();
-      const liveEntries = session ? this.collectPortableEntries(session, origin, myAccountKeys) : [];
+      const liveEntries = await this.collectPortableEntriesWithHydration(session, origin, myAccountKeys);
       const imported = await this.archiveStore.loadImported();
       const entries = [...liveEntries, ...imported.entries];
       const result = scope === 'project' && projectKey
@@ -300,9 +302,10 @@ export class AnalyticsExportArchiveController {
       const bundle = await this.archiveStore.readBundleFile(target.fsPath);
       const myAccountKeys = await this.ownership.resolveMyAccountKeys();
       const origin = await this.archiveStore.originId();
-      const liveEntries = session ? this.collectPortableEntries(session, origin, myAccountKeys) : [];
+      const liveEntries = await this.collectPortableEntriesWithHydration(session, origin, myAccountKeys);
       const preview = await this.archiveStore.previewImport(bundle, myAccountKeys, liveEntries);
       if (session && this.host.isVisible(session)) {
+        this.host.showExportTab(session);
         this.host.post(session, { type: 'analytics:importPreview', preview });
         return;
       }
@@ -374,5 +377,14 @@ export class AnalyticsExportArchiveController {
     myAccountKeys: ReadonlySet<string>,
   ): PortableUsageEntry[] {
     return this.portableExtractor.extract(this.host.collectLoadedSnapshots(session), originId, myAccountKeys);
+  }
+
+  private async collectPortableEntriesWithHydration(
+    session: AnalyticsSessionContext | undefined,
+    originId: string,
+    myAccountKeys: ReadonlySet<string>,
+  ): Promise<PortableUsageEntry[]> {
+    const snapshots = await this.host.collectSnapshotsWithHydration(session);
+    return this.portableExtractor.extract(snapshots, originId, myAccountKeys);
   }
 }
