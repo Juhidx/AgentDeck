@@ -550,7 +550,7 @@ test('Wave 9 P6: AntigravityAccountVault.observe skips write.lock on unchanged p
     const info = await origLstat(...args);
     if (!injectedInodeMismatch && String(args[0]).endsWith('index.json')) {
       injectedInodeMismatch = true;
-      return Object.assign(Object.create(Object.getPrototypeOf(info)), info, { ino: info.ino + 1 });
+      return Object.assign(Object.create(Object.getPrototypeOf(info)), info, { ino: info.ino === 1 ? 2 : 1 });
     }
     return info;
   };
