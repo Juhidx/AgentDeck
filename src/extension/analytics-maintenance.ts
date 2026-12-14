@@ -37,7 +37,7 @@ export class AnalyticsMaintenanceController implements vscode.Disposable {
 
   constructor(
     private readonly enabled: () => boolean,
-    private readonly createRegistry: () => Pick<UsageAnalyticsRegistry, 'get'> = () => createUsageAnalyticsRegistry(),
+    private readonly createRegistry: () => Pick<UsageAnalyticsRegistry, 'get'> & Partial<Pick<UsageAnalyticsRegistry, 'dispose'>> = () => createUsageAnalyticsRegistry(),
     private readonly maintenance: Pick<AnalyticsMaintenance, 'inventory' | 'clear'> = new AnalyticsMaintenance(),
     private readonly pricing: Pick<PricingCatalog, 'refreshLiteLlm'> = new PricingCatalog(),
     private readonly onDidMutate: (event: AnalyticsMutationEvent) => void = () => undefined,
@@ -94,10 +94,17 @@ export class AnalyticsMaintenanceController implements vscode.Disposable {
     this.activeRebuild = controller;
     this.onDidMutate({ providers: targets, cancelOnly: true });
     try {
-      const run = () => rebuildAnalyticsIndices(this.createRegistry(), targets, {
-        signal: controller.signal,
-        ...(options.onProgress && { onProgress: options.onProgress }),
-      });
+      const run = async () => {
+        const registry = this.createRegistry();
+        try {
+          return await rebuildAnalyticsIndices(registry, targets, {
+            signal: controller.signal,
+            ...(options.onProgress && { onProgress: options.onProgress }),
+          });
+        } finally {
+          registry.dispose?.();
+        }
+      };
       if (options.notify) {
         await this.ui.withProgress({
           location: vscode.ProgressLocation.Notification,

@@ -4,7 +4,7 @@ import { eventIdentifier } from '../../shared/events';
 import { QuotaWindow, CodexQuotaSnapshot, CodexConversationContext, type ContextModelDetails } from '../../shared/quotas';
 import { LiveSession } from '../../shared/sessions';
 import { isoTimestamp } from '../../shared/validation';
-import { ignoreMissing, localDirectory, object, openRegularFile, readFileSlice, statStamp } from '../files';
+import { ignoreMissing, ignoreMissingOrTransient, localDirectory, object, openRegularFile, readFileSlice, statStamp } from '../files';
 import { codexHome } from '../paths';
 import { contextModelDetails } from '../private-text';
 import { workspaceLabel } from '../project-label';
@@ -168,7 +168,7 @@ async function scanRecentRolloutFiles(sessions: string): Promise<RolloutCandidat
     while (next < paths.length) {
       const path = paths[next++];
       if (!path) continue;
-      const info = await lstat(path).catch(ignoreMissing);
+      const info = await lstat(path).catch(ignoreMissingOrTransient);
       if (info?.isFile()) candidates.push({ path, modifiedAt: info.mtimeMs, stamp: statStamp(info) });
     }
   }));
@@ -255,18 +255,22 @@ export class CodexSubagentReader {
       hasUnknownActive;
 
     if (needsFullSweep) {
-      const candidates = await recentRolloutFiles(sessionsDir, 64).catch(() => []);
-      this.trackedPaths = candidates.map(candidate => candidate.path);
-      this.trackedIds = new Set(candidates.map(candidate => rolloutSessionId(candidate.path)).filter((id): id is string => Boolean(id)));
-      this.lastDirectoryStamp = dirStamp;
-      this.lastFullSweepAt = now;
-      return candidates;
+      try {
+        const candidates = await recentRolloutFiles(sessionsDir, 64);
+        this.trackedPaths = candidates.map(candidate => candidate.path);
+        this.trackedIds = new Set(candidates.map(candidate => rolloutSessionId(candidate.path)).filter((id): id is string => Boolean(id)));
+        this.lastDirectoryStamp = dirStamp;
+        this.lastFullSweepAt = now;
+        return candidates;
+      } catch {
+        return [];
+      }
     }
 
     const refreshed: RolloutCandidate[] = [];
     for (let index = 0; index < this.trackedPaths.length; index += 16) {
       const batch = await Promise.all(this.trackedPaths.slice(index, index + 16).map(async path => {
-        const info = await lstat(path).catch(ignoreMissing);
+        const info = await lstat(path).catch(ignoreMissingOrTransient);
         if (info?.isFile()) return { path, modifiedAt: info.mtimeMs, stamp: statStamp(info) };
       }));
       for (const item of batch) if (item) refreshed.push(item);

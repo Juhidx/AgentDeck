@@ -13,7 +13,7 @@ const { AnalyticsIndexStore } = require('../dist/runtime/analytics/index-store')
 const { AnalyticsStateStore } = require('../dist/runtime/analytics/state');
 const { AnalyticsWorkerClient } = require('../dist/runtime/analytics/worker-client');
 const { mapConcurrent } = require('../dist/runtime/commands/analytics-report');
-const { ignoreMissing } = require('../dist/runtime/files');
+const { ignoreMissing, ignoreMissingOrTransient } = require('../dist/runtime/files');
 const { QuotaCollector } = require('../dist/runtime/quotas/base');
 const { AntigravitySubagentReader, readAntigravityContext, readAntigravitySubagentLabels } = require('../dist/runtime/sources/antigravity-transcripts');
 const { CodexSubagentReader } = require('../dist/runtime/sources/codex-source');
@@ -389,22 +389,23 @@ test('Wave 6 P6: structural polling comparators detect single-field mutations an
   assert.equal(sameLiveSessions([session], [{ ...structuredClone(session), status: 'finished' }]), false);
 
   const health = {
-    type: 'relay:health',
+    type: 'relay:healthUpdate',
     adapters: [{ route: 'codex', provider: 'codex', state: 'ready', supportsWrite: true, remainingPercent: 80 }],
-    advisories: [{ provider: 'codex', accountLabel: 'Work', windowLabel: 'Weekly', usedPercent: 88, level: 'warning' }],
+    advisories: [{ provider: 'codex', accountLabel: 'Work', windowLabel: 'Weekly', usedPercent: 88, level: 'warn' }],
   };
   assert.equal(sameRelayHealthUpdate(health, structuredClone(health)), true);
   assert.equal(sameRelayHealthUpdate(health, {
     ...structuredClone(health),
-    adapters: [{ route: 'codex', provider: 'codex', state: 'missing', supportsWrite: false }],
+    adapters: [{ route: 'codex', provider: 'codex', state: 'unavailable', supportsWrite: false }],
   }), false);
   assert.equal(sameRelayHealthUpdate(health, {
     ...structuredClone(health),
-    advisories: [{ provider: 'codex', accountLabel: 'Work', windowLabel: 'Weekly', usedPercent: 89, level: 'warning' }],
+    advisories: [{ provider: 'codex', accountLabel: 'Work', windowLabel: 'Weekly', usedPercent: 89, level: 'warn' }],
   }), false);
 
   const jobs = {
-    type: 'relay:jobs',
+    type: 'relay:update',
+    status: 'available',
     jobs: [{
       jobId: '0123456789abcdef',
       provider: 'codex',
@@ -413,10 +414,35 @@ test('Wave 6 P6: structural polling comparators detect single-field mutations an
       quiescence: { state: 'active' },
       requestedOverrides: { model: 'gpt-5.4' },
       canCancel: true,
-      cancelActionId: 'act-1',
+      cancelId: 'cancel-1',
+      recoverId: 'recover-1',
+      reviewId: 'review-1',
+      logsId: 'logs-1',
+      logSizes: [{ stream: 'stdout', bytes: 512 }],
     }],
   };
   assert.equal(sameRelayJobsUpdate(jobs, structuredClone(jobs)), true);
+  assert.equal(sameRelayJobsUpdate(jobs, { ...structuredClone(jobs), status: 'unavailable' }), false);
+  assert.equal(sameRelayJobsUpdate(jobs, {
+    ...structuredClone(jobs),
+    jobs: [{ ...structuredClone(jobs.jobs[0]), cancelId: 'cancel-2' }],
+  }), false);
+  assert.equal(sameRelayJobsUpdate(jobs, {
+    ...structuredClone(jobs),
+    jobs: [{ ...structuredClone(jobs.jobs[0]), recoverId: 'recover-2' }],
+  }), false);
+  assert.equal(sameRelayJobsUpdate(jobs, {
+    ...structuredClone(jobs),
+    jobs: [{ ...structuredClone(jobs.jobs[0]), reviewId: 'review-2' }],
+  }), false);
+  assert.equal(sameRelayJobsUpdate(jobs, {
+    ...structuredClone(jobs),
+    jobs: [{ ...structuredClone(jobs.jobs[0]), logsId: 'logs-2' }],
+  }), false);
+  assert.equal(sameRelayJobsUpdate(jobs, {
+    ...structuredClone(jobs),
+    jobs: [{ ...structuredClone(jobs.jobs[0]), logSizes: [{ stream: 'stdout', bytes: 1024 }] }],
+  }), false);
   assert.equal(sameRelayJobsUpdate(jobs, {
     ...structuredClone(jobs),
     jobs: [{ ...structuredClone(jobs.jobs[0]), quiescence: { state: 'verified_stopped', scope: 'job_object' } }],
@@ -704,10 +730,18 @@ test('Wave 6 O3: LiveSessionsView, AlertHistoryView, and ActivityViewController 
   assert.equal(cleared.length, 1);
 });
 
-test('Wave 6 Q1: ignoreMissing swallows ENOENT/ENOTDIR and rethrows EACCES/EPERM/other errors', () => {
+test('Wave 6 Q1: ignoreMissing and ignoreMissingOrTransient handle missing, transient, and fatal errors accurately', () => {
   assert.equal(ignoreMissing(Object.assign(new Error('missing'), { code: 'ENOENT' })), undefined);
   assert.equal(ignoreMissing(Object.assign(new Error('not dir'), { code: 'ENOTDIR' })), undefined);
   assert.throws(() => ignoreMissing(Object.assign(new Error('denied'), { code: 'EACCES' })), /denied/);
   assert.throws(() => ignoreMissing(Object.assign(new Error('perm'), { code: 'EPERM' })), /perm/);
   assert.throws(() => ignoreMissing(new Error('unexpected')), /unexpected/);
+
+  assert.equal(ignoreMissingOrTransient(Object.assign(new Error('missing'), { code: 'ENOENT' })), undefined);
+  assert.equal(ignoreMissingOrTransient(Object.assign(new Error('not dir'), { code: 'ENOTDIR' })), undefined);
+  assert.equal(ignoreMissingOrTransient(Object.assign(new Error('busy'), { code: 'EBUSY' })), undefined);
+  assert.equal(ignoreMissingOrTransient(Object.assign(new Error('perm'), { code: 'EPERM' })), undefined);
+  assert.equal(ignoreMissingOrTransient(Object.assign(new Error('denied'), { code: 'EACCES' })), undefined);
+  assert.throws(() => ignoreMissingOrTransient(Object.assign(new Error('io'), { code: 'EIO' })), /io/);
+  assert.throws(() => ignoreMissingOrTransient(new Error('unexpected')), /unexpected/);
 });

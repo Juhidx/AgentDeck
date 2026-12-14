@@ -270,8 +270,14 @@ async function clear(category: string, provider: AnalyticsReportScope['provider'
 
 async function rebuild(provider: AnalyticsReportScope['provider'], asJson: boolean): Promise<void> {
   if (provider !== 'all' && !isIndexProvider(provider)) return invalidArguments();
-  const rebuilt = await rebuildAnalyticsIndices(createUsageAnalyticsRegistry(),
-    selectedProviders(provider).filter(isIndexProvider));
+  const registry = createUsageAnalyticsRegistry();
+  const rebuilt = await (async () => {
+    try {
+      return await rebuildAnalyticsIndices(registry, selectedProviders(provider).filter(isIndexProvider));
+    } finally {
+      registry.dispose();
+    }
+  })();
   const results = rebuilt.map(({ provider: selected, snapshot }) => ({ provider: selected, updatedAt: snapshot.updatedAt ?? null }));
   output(asJson, { providers: results }, analyticsTable(['Provider', 'Last rebuilt (UTC)'],
     results.map(result => [result.provider, result.updatedAt ?? 'No configured source root'])));

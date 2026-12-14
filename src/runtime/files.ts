@@ -40,6 +40,12 @@ export function ignoreMissing(error: unknown): undefined {
   throw error;
 }
 
+export function ignoreMissingOrTransient(error: unknown): undefined {
+  const code = errorCode(error);
+  if (code === 'ENOENT' || code === 'ENOTDIR' || isTransientFileError(error)) return undefined;
+  throw error;
+}
+
 export function isTransientFileError(error: unknown): boolean {
   if (error instanceof FileReplacedError) return true;
   const code = errorCode(error);
