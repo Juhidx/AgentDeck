@@ -128,24 +128,28 @@ export interface FileSnapshot {
 }
 
 export async function readSnapshot(path: string): Promise<FileSnapshot> {
-  try {
-    const { file, info } = await openRegularFile(path);
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      if (info.size > 4 * 1024 * 1024) {
+      const { file, info } = await openRegularFile(path);
+      try {
+        if (info.size > 4 * 1024 * 1024) {
+          throw new RuntimeError('Expected a regular file. No changes were made to that file.');
+        }
+        const { bytes } = await readFileSlice(file, info.size, { maxBytes: 4 * 1024 * 1024 });
+        return { content: bytes, mode: info.mode & 0o777 };
+      } finally {
+        await file.close();
+      }
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') return { content: null, mode: 0o600 };
+      if (error instanceof FileReplacedError && attempt < 2) continue;
+      if (error instanceof RuntimeError && !(error instanceof FileReplacedError)) {
         throw new RuntimeError('Expected a regular file. No changes were made to that file.');
       }
-      const { bytes } = await readFileSlice(file, info.size, { maxBytes: 4 * 1024 * 1024 });
-      return { content: bytes, mode: info.mode & 0o777 };
-    } finally {
-      await file.close();
+      throw error;
     }
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') return { content: null, mode: 0o600 };
-    if (error instanceof RuntimeError && !(error instanceof FileReplacedError)) {
-      throw new RuntimeError('Expected a regular file. No changes were made to that file.');
-    }
-    throw error;
   }
+  throw new FileReplacedError('The file changed while being opened.');
 }
 
 export function fingerprint(snapshot: FileSnapshot): string | null {
