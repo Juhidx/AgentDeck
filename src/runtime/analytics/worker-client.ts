@@ -11,7 +11,6 @@ const defaultBudget = 32 * 1024 * 1024;
 const maxBudget = 256 * 1024 * 1024;
 const maxFiles = 16_384;
 const handlePattern = /^[a-f0-9]{64}$/;
-const defaultIdleTimeoutMs = 20_000;
 
 function safeWarmSourcePath(root: string, value: string, allowZst: boolean): string | undefined {
   const parts = value.split(/[\\/]/);
@@ -23,44 +22,18 @@ function safeWarmSourcePath(root: string, value: string, allowZst: boolean): str
 }
 
 export class AnalyticsWorkerClient {
-  private idleWorker: Worker | undefined;
-  private idleTimer: NodeJS.Timeout | undefined;
-  private nextScanId = 0;
-  private spawns = 0;
-  private disposed = false;
-
   constructor(
     private readonly entry = join(runtimeDistributionDirectory, 'analytics', 'worker.js'),
-    private readonly customCreateWorker?: (entry: string, request: AnalyticsScanRequest) => Worker,
-    private readonly idleTimeoutMs = defaultIdleTimeoutMs,
+    private readonly createWorker: (entry: string, request: AnalyticsScanRequest) => Worker =
+      (workerEntry, request) => new Worker(workerEntry, { workerData: request, env: {}, execArgv: [] }),
   ) {}
-
-  get workerSpawns(): number {
-    return this.spawns;
-  }
-
-  dispose(): void {
-    this.disposed = true;
-    void this.evictIdleWorker();
-  }
 
   async scan(request: AnalyticsScanRequest, signal?: AbortSignal,
     onProgress?: (progress: IndexingProgress) => void): Promise<AnalyticsScanResult> {
     signal?.throwIfAborted();
     const warm = await this.tryWarmUnchangedScan(request, signal, onProgress);
     if (warm) return warm;
-    if (this.customCreateWorker) {
-      return this.scanOneShot(this.customCreateWorker(this.entry, request), signal, onProgress);
-    }
-    return this.scanPooled(request, signal, onProgress);
-  }
-
-  private async scanOneShot(
-    worker: Worker,
-    signal?: AbortSignal,
-    onProgress?: (progress: IndexingProgress) => void,
-  ): Promise<AnalyticsScanResult> {
-    this.spawns++;
+    const worker = this.createWorker(this.entry, request);
     let abort: (() => void) | undefined;
     let cancelTimer: NodeJS.Timeout | undefined;
     try {
@@ -110,124 +83,6 @@ export class AnalyticsWorkerClient {
       // The worker is read-only. Terminating it cannot interrupt a checkpoint publication.
       await worker.terminate();
     }
-  }
-
-  private async scanPooled(
-    request: AnalyticsScanRequest,
-    signal?: AbortSignal,
-    onProgress?: (progress: IndexingProgress) => void,
-  ): Promise<AnalyticsScanResult> {
-    const worker = this.acquirePooledWorker();
-    const scanId = ++this.nextScanId;
-    let abort: (() => void) | undefined;
-    let cancelTimer: NodeJS.Timeout | undefined;
-    let healthy = false;
-    let onError: (() => void) | undefined;
-    let onExit: (() => void) | undefined;
-    let onMessage: ((message: AnalyticsWorkerMessage) => void) | undefined;
-    try {
-      return await new Promise<AnalyticsScanResult>((resolve, reject) => {
-        let settled = false;
-        const rejectScan = (error: Error) => {
-          if (settled) return;
-          settled = true;
-          reject(error);
-        };
-        const fail = (message: string) => {
-          const reason: unknown = signal?.aborted ? signal.reason : undefined;
-          rejectScan(reason instanceof Error ? reason : new RuntimeError(message));
-        };
-        onError = () => fail('The analytics indexing worker failed.');
-        onExit = () => fail('The analytics indexing worker exited without a result.');
-        onMessage = (message: AnalyticsWorkerMessage) => {
-          if (settled || (message.id !== undefined && message.id !== scanId)) return;
-          if (signal?.aborted) {
-            if (message.type !== 'progress') fail('The analytics indexing pass was cancelled.');
-            return;
-          }
-          if (message.type === 'result') {
-            settled = true;
-            healthy = true;
-            resolve(message.result);
-          } else if (message.type === 'failed') {
-            fail('The analytics indexing pass failed.');
-          } else {
-            try {
-              onProgress?.(message.progress);
-            } catch (error) {
-              rejectScan(error instanceof Error ? error : new RuntimeError('Analytics progress handling failed.'));
-            }
-          }
-        };
-        worker.once('error', onError);
-        worker.once('exit', onExit);
-        worker.on('message', onMessage);
-        abort = () => {
-          if (settled) return;
-          worker.postMessage({ type: 'cancel', id: scanId });
-          cancelTimer ??= setTimeout(() => fail('The analytics indexing pass was cancelled.'), 250);
-        };
-        signal?.addEventListener('abort', abort, { once: true });
-        if (signal?.aborted) {
-          abort();
-          return;
-        }
-        worker.postMessage({ type: 'scan', id: scanId, request });
-      });
-    } finally {
-      clearTimeout(cancelTimer);
-      if (abort) signal?.removeEventListener('abort', abort);
-      if (onError) worker.off('error', onError);
-      if (onExit) worker.off('exit', onExit);
-      if (onMessage) worker.off('message', onMessage);
-      if (healthy && !this.disposed && !this.idleWorker && this.idleTimeoutMs > 0) {
-        this.parkIdleWorker(worker);
-      } else {
-        // The worker is read-only. Terminating it cannot interrupt a checkpoint publication.
-        await worker.terminate();
-      }
-    }
-  }
-
-  private acquirePooledWorker(): Worker {
-    if (this.idleWorker) {
-      const worker = this.idleWorker;
-      this.idleWorker = undefined;
-      clearTimeout(this.idleTimer);
-      this.idleTimer = undefined;
-      worker.removeAllListeners('error');
-      worker.removeAllListeners('exit');
-      worker.ref();
-      return worker;
-    }
-    this.spawns++;
-    return new Worker(this.entry, { workerData: { pooled: true }, env: {}, execArgv: [] });
-  }
-
-  private parkIdleWorker(worker: Worker): void {
-    this.idleWorker = worker;
-    const discard = () => {
-      if (this.idleWorker !== worker) return;
-      this.idleWorker = undefined;
-      clearTimeout(this.idleTimer);
-      this.idleTimer = undefined;
-    };
-    worker.once('error', discard);
-    worker.once('exit', discard);
-    worker.unref();
-    this.idleTimer = setTimeout(() => { void this.evictIdleWorker(); }, this.idleTimeoutMs);
-    this.idleTimer.unref();
-  }
-
-  private async evictIdleWorker(): Promise<void> {
-    clearTimeout(this.idleTimer);
-    this.idleTimer = undefined;
-    const worker = this.idleWorker;
-    this.idleWorker = undefined;
-    if (!worker) return;
-    worker.removeAllListeners('error');
-    worker.removeAllListeners('exit');
-    await worker.terminate().catch(() => undefined);
   }
 
   private async tryWarmUnchangedScan(

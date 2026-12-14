@@ -6,14 +6,10 @@ import type { MilestoneEvaluator } from '../runtime/analytics/milestones';
 import type { AnalyticsArchiveStore } from '../runtime/analytics/portable-archive';
 import { PortableUsageExtractor } from '../runtime/analytics/portable-extractor';
 import { CrossProviderProjectAggregator } from '../runtime/analytics/project-aggregator';
-import {
-  GitProjectResolver,
-  type AccountOwnershipResolver,
-  type AccountOwnershipState,
-} from '../runtime/analytics/project-identity';
+import type { AccountOwnershipResolver } from '../runtime/analytics/project-identity';
 import type { AnalyticsPreferences, ExportOptions, ProviderAnalyticsSnapshot } from '../shared/analytics';
 import type { AdviceFeedbackVerdict } from '../shared/analytics-insights';
-import type { AnalyticsPortableBundleV1, OverlapPolicy, PortableUsageEntry } from '../shared/analytics-portable';
+import type { OverlapPolicy, PortableUsageEntry } from '../shared/analytics-portable';
 import type { ImplementedAnalyticsTab } from '../shared/analytics-rpc';
 import type { Provider } from '../shared/providers';
 import type { AnalyticsExtensionToWebview } from '../shared/rpc';
@@ -28,28 +24,23 @@ export interface AnalyticsSessionContext {
   readonly preferences: AnalyticsPreferences;
 }
 
-export interface AnalyticsPanelActionHost<TSession extends AnalyticsSessionContext = AnalyticsSessionContext> {
+export interface AnalyticsPanelActionHost {
   isEnabled(): boolean;
-  currentSession(): TSession | undefined;
-  isVisible(session: TSession): boolean;
-  post(session: TSession, message: AnalyticsExtensionToWebview): void;
-  snapshot(session: TSession, provider: Provider): ProviderAnalyticsSnapshot | undefined;
-  collectLoadedSnapshots(session: TSession): ProviderAnalyticsSnapshot[];
-  collectSnapshotsWithHydration(session: TSession | undefined): Promise<ProviderAnalyticsSnapshot[]>;
-  collectLiveSnapshots?(session: TSession): ProviderAnalyticsSnapshot[];
-  collectLiveSnapshotsWithHydration?(session: TSession | undefined): Promise<ProviderAnalyticsSnapshot[]>;
-  onImportedChanged?(session: TSession | undefined): void;
-  showExportTab(session: TSession): void;
-  loadInventory(session: TSession): void;
+  currentSession(): AnalyticsSessionContext | undefined;
+  isVisible(session: AnalyticsSessionContext): boolean;
+  post(session: AnalyticsSessionContext, message: AnalyticsExtensionToWebview): void;
+  snapshot(session: AnalyticsSessionContext, provider: Provider): ProviderAnalyticsSnapshot | undefined;
+  collectLoadedSnapshots(session: AnalyticsSessionContext): ProviderAnalyticsSnapshot[];
+  loadInventory(session: AnalyticsSessionContext): void;
 }
 
 /**
  * Handles BYOK API key management, advice payload previews, sealed sends,
  * and advice effectiveness feedback for `AnalyticsPanel`.
  */
-export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext = AnalyticsSessionContext> {
+export class AnalyticsAdviceController {
   constructor(
-    private readonly host: AnalyticsPanelActionHost<TSession>,
+    private readonly host: AnalyticsPanelActionHost,
     private readonly secrets: ByokSecretProvider,
     private readonly advice: AdviceOrchestrator,
     private readonly adviceFeedback: AdviceFeedbackStore,
@@ -60,7 +51,7 @@ export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext 
     this.advice.invalidateConsent();
   }
 
-  configureByokKey(session: TSession): void {
+  configureByokKey(session: AnalyticsSessionContext): void {
     void Promise.resolve(vscode.window.showInputBox({
       password: true,
       ignoreFocusOut: true,
@@ -86,7 +77,7 @@ export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext 
     });
   }
 
-  loadState(session: TSession): void {
+  loadState(session: AnalyticsSessionContext): void {
     if (!session.ready || !this.host.isVisible(session)) return;
     void Promise.all([this.advice.hasApiKey(), this.adviceFeedback.summary()]).then(([hasApiKey, feedback]) => {
       if (this.host.isVisible(session)) {
@@ -96,7 +87,7 @@ export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext 
   }
 
   prepare(
-    session: TSession,
+    session: AnalyticsSessionContext,
     provider: Provider,
     mode: 'advice' | 'optimizer',
     includePromptSamples: boolean,
@@ -127,7 +118,7 @@ export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext 
     }
   }
 
-  send(session: TSession, sealId: string): void {
+  send(session: AnalyticsSessionContext, sealId: string): void {
     void this.advice.send(sealId, session.preferences, session.revision).then(result => {
       if (!this.host.isVisible(session)) return;
       this.host.post(session, { type: 'analytics:adviceResult', ...result });
@@ -142,7 +133,7 @@ export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext 
     });
   }
 
-  recordFeedback(session: TSession, adviceId: string, verdict: AdviceFeedbackVerdict, snoozeDays?: number): void {
+  recordFeedback(session: AnalyticsSessionContext, adviceId: string, verdict: AdviceFeedbackVerdict, snoozeDays?: number): void {
     if (session.provider === 'compare') return;
     const snapshot = this.host.snapshot(session, session.provider);
     const report = snapshot ? this.insights.analyze(snapshot, { period: '30d', timeZone: session.preferences.timeZone }) : undefined;
@@ -170,32 +161,24 @@ export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext 
  * Handles sealed export previews/saves, GitHub publishing, portable backup
  * export/import reconciliation, cross-provider project aggregation, and milestones.
  */
-export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionContext = AnalyticsSessionContext> {
+export class AnalyticsExportArchiveController {
   private readonly portableExtractor = new PortableUsageExtractor();
   private readonly crossProjects = new CrossProviderProjectAggregator();
-  private readonly workspaceProjectPaths = new Map<string, string>();
-  private readonly workspaceRoots: () => readonly string[];
-  private readonly gitProjects: GitProjectResolver;
 
   constructor(
-    private readonly host: AnalyticsPanelActionHost<TSession>,
+    private readonly host: AnalyticsPanelActionHost,
     private readonly exporter: SvgArtifactExporter,
     private readonly milestones: MilestoneEvaluator,
     private readonly githubPublisher: GitHubHeatmapPublisher,
     private readonly archiveStore: AnalyticsArchiveStore,
-    private readonly ownership: Pick<AccountOwnershipResolver, 'resolveMyAccountKeys'> & Partial<Pick<AccountOwnershipResolver, 'resolveOwnership'>>,
-    workspaceRoots?: () => readonly string[],
-    gitProjects?: GitProjectResolver,
-  ) {
-    this.workspaceRoots = workspaceRoots ?? (() => (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath));
-    this.gitProjects = gitProjects ?? new GitProjectResolver();
-  }
+    private readonly ownership: AccountOwnershipResolver,
+  ) {}
 
   clearPendingSeals(): void {
     this.archiveStore.clearPendingSeals();
   }
 
-  previewExport(session: TSession, options: ExportOptions): void {
+  previewExport(session: AnalyticsSessionContext, options: ExportOptions): void {
     const snapshots = this.host.collectLoadedSnapshots(session);
     const sealed = this.exporter.preview({
       snapshots,
@@ -214,7 +197,7 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
     });
   }
 
-  saveExport(session: TSession, previewId: string): void {
+  saveExport(session: AnalyticsSessionContext, previewId: string): void {
     const sealed = this.exporter.getSealed(previewId, session.revision, session.pricingRevision);
     if (!sealed) {
       this.host.post(session, {
@@ -248,7 +231,7 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
     });
   }
 
-  publishGitHub(session: TSession, previewId: string, repo: string, branch: string, path: string): void {
+  publishGitHub(session: AnalyticsSessionContext, previewId: string, repo: string, branch: string, path: string): void {
     const sealed = this.exporter.getSealed(previewId, session.revision, session.pricingRevision);
     if (!sealed) {
       this.host.post(session, {
@@ -280,21 +263,12 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
     const session = this.host.currentSession();
     try {
       const origin = await this.archiveStore.originId();
-      const { myAccountKeys, activeAccountKeys } = await this.readOwnership();
-      const liveEntries = await this.collectPortableEntriesWithHydration(session, origin, myAccountKeys, activeAccountKeys);
+      const myAccountKeys = await this.ownership.resolveMyAccountKeys();
+      const liveEntries = session ? this.collectPortableEntries(session, origin, myAccountKeys) : [];
       const imported = await this.archiveStore.loadImported();
       const entries = [...liveEntries, ...imported.entries];
-      const matchedLabel = projectKey
-        ? entries.find(entry => entry.projectKey === projectKey)?.projectLabel
-          ?? imported.bucketFallbacks.find(fb => fb.projectKey === projectKey)?.projectLabel
-        : undefined;
       const result = scope === 'project' && projectKey
-        ? await this.archiveStore.exportProject(
-          { projectKey, label: matchedLabel ?? (projectKey.startsWith('folder:') ? projectKey.slice('folder:'.length) : 'project') },
-          entries,
-          uri.fsPath,
-          imported.bucketFallbacks,
-        )
+        ? await this.archiveStore.exportProject({ projectKey, label: projectKey.split(':').pop() ?? 'project' }, entries, uri.fsPath, imported.bucketFallbacks)
         : await this.archiveStore.exportOverall(entries, uri.fsPath, imported.bucketFallbacks);
       const message = `Exported ${result.bundle.entries.length} portable analytics entries (${result.bytesWritten.toLocaleString()} bytes).`;
       if (session && this.host.isVisible(session)) {
@@ -324,12 +298,11 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
     const session = this.host.currentSession();
     try {
       const bundle = await this.archiveStore.readBundleFile(target.fsPath);
-      const { myAccountKeys, activeAccountKeys } = await this.readOwnership();
+      const myAccountKeys = await this.ownership.resolveMyAccountKeys();
       const origin = await this.archiveStore.originId();
-      const liveEntries = await this.collectPortableEntriesWithHydration(session, origin, myAccountKeys, activeAccountKeys);
+      const liveEntries = session ? this.collectPortableEntries(session, origin, myAccountKeys) : [];
       const preview = await this.archiveStore.previewImport(bundle, myAccountKeys, liveEntries);
       if (session && this.host.isVisible(session)) {
-        this.host.showExportTab(session);
         this.host.post(session, { type: 'analytics:importPreview', preview });
         return;
       }
@@ -341,7 +314,6 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
       );
       if (choice !== confirm) return;
       await this.archiveStore.commitImport(preview.importSealId, 'keep-higher');
-      this.host.onImportedChanged?.(this.host.currentSession());
       void vscode.window.showInformationMessage(`Imported ${preview.addedCells} new and ${preview.updatedCells} updated analytics entries.`);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Could not preview portable analytics backup.';
@@ -353,7 +325,7 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
     }
   }
 
-  commitImportBackup(session: TSession, importSealId: string, overlapPolicy?: OverlapPolicy): void {
+  commitImportBackup(session: AnalyticsSessionContext, importSealId: string, overlapPolicy?: OverlapPolicy): void {
     void this.archiveStore.commitImport(importSealId, overlapPolicy ?? 'keep-higher').then(preview => {
       if (!this.host.isVisible(session)) return;
       this.host.post(session, {
@@ -362,7 +334,6 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
         level: 'info',
         message: `Imported portable backup (+${preview.addedCells} added, ${preview.updatedCells} updated, ${preview.skippedDuplicates} duplicates skipped).`,
       });
-      this.host.onImportedChanged?.(session);
       if (session.tab === 'settings') this.host.loadInventory(session);
       if (session.provider === 'compare') this.loadCrossProjects(session);
     }, error => {
@@ -372,153 +343,36 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
     });
   }
 
-  async syncProjectLedger(session: TSession, projectKey: string): Promise<void> {
-    if (!this.host.isEnabled() || !this.host.isVisible(session)) return;
-    try {
-      let repoRoot = this.workspaceProjectPaths.get(projectKey);
-      if (!repoRoot) {
-        await this.collectWorkspaceLedgers();
-        repoRoot = this.workspaceProjectPaths.get(projectKey);
-      }
-      if (!repoRoot) {
-        const picked = await vscode.window.showOpenDialog({
-          canSelectFiles: false,
-          canSelectFolders: true,
-          canSelectMany: false,
-          openLabel: 'Select Repository Folder for .agentdeck/usage.json',
-        });
-        const chosen = picked?.[0]?.fsPath;
-        if (!chosen || !this.host.isVisible(session)) return;
-        const resolved = await this.gitProjects.resolve(chosen);
-        if (resolved.projectKey !== projectKey) {
-          this.host.post(session, {
-            type: 'analytics:feedback',
-            scope: 'export',
-            level: 'warn',
-            message: `Selected folder resolves to ${resolved.label} (${resolved.projectKey}), not ${projectKey}.`,
-          });
-          return;
-        }
-        repoRoot = chosen;
-        this.workspaceProjectPaths.set(projectKey, repoRoot);
-      }
-
-      const resolvedProject = await this.gitProjects.resolve(repoRoot);
-      const alreadyEnabled = await this.archiveStore.isLedgerEnabled(repoRoot);
-      if (!alreadyEnabled) {
-        const confirm = 'Enable & Sync';
-        const choice = await vscode.window.showWarningMessage(
-          `Enable opt-in .agentdeck/usage.json ledger for ${resolvedProject.label}?\n\n` +
-            'This writes anonymized per-account usage summaries (zero raw paths, emails, prompts, or secrets) ' +
-            'into .agentdeck/usage.json and preserves other contributors’ entries verbatim.',
-          { modal: true },
-          confirm,
-        );
-        if (choice !== confirm || !this.host.isVisible(session)) return;
-        await this.archiveStore.setLedgerEnabled(repoRoot, true);
-      }
-
-      const origin = await this.archiveStore.originId();
-      const { myAccountKeys, activeAccountKeys } = await this.readOwnership();
-      const liveEntries = await this.collectPortableEntriesWithHydration(session, origin, myAccountKeys, activeAccountKeys);
-      const imported = await this.archiveStore.loadImported();
-      const result = await this.archiveStore.syncProjectLedger(repoRoot, [...liveEntries, ...imported.entries], myAccountKeys);
-      if (!this.host.isVisible(session)) return;
-      if (result.status === 'disabled') {
-        this.host.post(session, {
-          type: 'analytics:feedback',
-          scope: 'export',
-          level: 'warn',
-          message: `Portable ledger is disabled for ${resolvedProject.label}.`,
-        });
-        return;
-      }
-      this.host.post(session, {
-        type: 'analytics:feedback',
-        scope: 'export',
-        level: 'info',
-        message: `Synced ${result.ownedEntries ?? 0} owned entries (preserved ${result.preservedForeignEntries ?? 0} foreign entries) to .agentdeck/usage.json.`,
-      });
-      this.loadCrossProjects(session);
-    } catch (error) {
-      if (!this.host.isVisible(session)) return;
-      const message = error instanceof Error ? error.message : 'Could not sync .agentdeck/usage.json ledger.';
-      this.host.post(session, { type: 'analytics:feedback', scope: 'export', level: 'warn', message });
-    }
-  }
-
-  loadCrossProjects(session: TSession): void {
+  loadCrossProjects(session: AnalyticsSessionContext): void {
     if (!session.ready || !this.host.isVisible(session)) return;
     void Promise.all([
       this.archiveStore.originId(),
-      this.readOwnership(),
+      this.ownership.resolveMyAccountKeys(),
       this.archiveStore.loadImported(),
-      this.collectWorkspaceLedgers(),
-    ]).then(([originId, { myAccountKeys, activeAccountKeys }, imported, projectLedgers]) => {
+    ]).then(([originId, myAccountKeys, imported]) => {
       if (!this.host.isVisible(session) || session.provider !== 'compare') return;
-      const liveEntries = this.collectPortableEntries(session, originId, myAccountKeys, activeAccountKeys);
+      const liveEntries = this.collectPortableEntries(session, originId, myAccountKeys);
       const projects = this.crossProjects.aggregate({
         myEntries: [...liveEntries, ...imported.entries],
         myFallbacks: imported.bucketFallbacks,
         myAccountKeys,
-        projectLedgers,
       });
       this.host.post(session, { type: 'analytics:crossProjects', projects });
     }, () => undefined);
   }
 
-  async syncMilestones(session: TSession): Promise<void> {
+  async syncMilestones(session: AnalyticsSessionContext): Promise<void> {
     if (!session.preferences.enableAchievements) return;
     for (const snapshot of this.host.collectLoadedSnapshots(session)) {
       await this.milestones.evaluate(snapshot, { enabled: true, timeZone: session.preferences.timeZone }).catch(() => undefined);
     }
   }
 
-  private async readOwnership(): Promise<AccountOwnershipState> {
-    if (typeof this.ownership.resolveOwnership === 'function') return this.ownership.resolveOwnership();
-    return { myAccountKeys: await this.ownership.resolveMyAccountKeys(), activeAccountKeys: new Map() };
-  }
-
-  private async collectWorkspaceLedgers(): Promise<{ bundle: AnalyticsPortableBundleV1; ledgerEnabled: boolean }[]> {
-    const roots = this.workspaceRoots();
-    this.workspaceProjectPaths.clear();
-    if (!roots.length) return [];
-    const ledgers: { bundle: AnalyticsPortableBundleV1; ledgerEnabled: boolean }[] = [];
-    for (const folderPath of roots) {
-      const identity = await this.gitProjects.resolve(folderPath).catch(() => undefined);
-      if (identity) this.workspaceProjectPaths.set(identity.projectKey, folderPath);
-      if (typeof this.archiveStore.readProjectLedger !== 'function') continue;
-      const bundle = await this.archiveStore.readProjectLedger(folderPath).catch(() => undefined);
-      if (!bundle) continue;
-      const ledgerEnabled = typeof this.archiveStore.isLedgerEnabled === 'function'
-        ? await this.archiveStore.isLedgerEnabled(folderPath).catch(() => false)
-        : false;
-      ledgers.push({ bundle, ledgerEnabled });
-    }
-    return ledgers;
-  }
-
   private collectPortableEntries(
-    session: TSession,
+    session: AnalyticsSessionContext,
     originId: string,
     myAccountKeys: ReadonlySet<string>,
-    activeAccountKeys: ReadonlyMap<Provider, string>,
   ): PortableUsageEntry[] {
-    const snapshots = this.host.collectLiveSnapshots
-      ? this.host.collectLiveSnapshots(session)
-      : this.host.collectLoadedSnapshots(session);
-    return this.portableExtractor.extract(snapshots, originId, myAccountKeys, activeAccountKeys);
-  }
-
-  private async collectPortableEntriesWithHydration(
-    session: TSession | undefined,
-    originId: string,
-    myAccountKeys: ReadonlySet<string>,
-    activeAccountKeys: ReadonlyMap<Provider, string>,
-  ): Promise<PortableUsageEntry[]> {
-    const snapshots = this.host.collectLiveSnapshotsWithHydration
-      ? await this.host.collectLiveSnapshotsWithHydration(session)
-      : await this.host.collectSnapshotsWithHydration(session);
-    return this.portableExtractor.extract(snapshots, originId, myAccountKeys, activeAccountKeys);
+    return this.portableExtractor.extract(this.host.collectLoadedSnapshots(session), originId, myAccountKeys);
   }
 }

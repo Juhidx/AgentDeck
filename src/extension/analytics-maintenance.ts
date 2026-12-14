@@ -11,7 +11,6 @@ export interface AnalyticsMutationEvent {
   providers?: readonly IndexedAnalyticsProvider[];
   preferencesChanged?: boolean;
   adviceChanged?: boolean;
-  importedChanged?: boolean;
   cancelOnly?: boolean;
 }
 
@@ -175,13 +174,7 @@ export class AnalyticsMaintenanceController implements vscode.Disposable {
       }
       if (this.disposed) return { level: 'info', message: 'Clear derived data cancelled.', changed: false };
       const adviceChanged = selection.scopes.some(scope => scope.category === 'advice');
-      const importedChanged = selection.scopes.some(scope => scope.category === 'imported');
-      this.onDidMutate({
-        providers: selection.providers,
-        preferencesChanged: selection.preferencesChanged,
-        adviceChanged,
-        importedChanged,
-      });
+      this.onDidMutate({ providers: selection.providers, preferencesChanged: selection.preferencesChanged, adviceChanged });
       const message = removed > 0
         ? `Cleared ${removed} derived analytics ${removed === 1 ? 'file' : 'files'}.`
         : 'No matching derived analytics files were present.';

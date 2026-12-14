@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { lstat, mkdir, readdir, stat, utimes, writeFile } = require('node:fs/promises');
+const { lstat, mkdir, readFile, readdir, stat, utimes, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { publishActivityChange, SessionEventFallback, storeEvent } = require('../dist/runtime/event-store');
@@ -82,11 +82,10 @@ test('Live reuses its fallback scan while keeping legacy and interrupted raw eve
   await writeFile(pending, '{');
 
   const files = require('node:fs/promises');
-  const realOpen = files.open;
   const rawReads = [];
-  t.mock.method(files, 'open', (path, ...args) => {
+  t.mock.method(files, 'readFile', (path, ...args) => {
     if (typeof path === 'string' && path.startsWith(events) && path.endsWith('.json')) rawReads.push(path);
-    return realOpen(path, ...args);
+    return readFile(path, ...args);
   });
   const fallback = new SessionEventFallback(home);
   const read = () => readSessions(home, [], fallback);

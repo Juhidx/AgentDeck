@@ -6,7 +6,6 @@ import { PROVIDER_CATALOG, type Provider } from '../../shared/providers.js';
 import { keyed } from '../patch.js';
 import { AnalyticsView } from './analytics-view.js';
 import { analyticsCard, analyticsPicker, DataTable, textNode, type UsageFormat } from './usage-components.js';
-import { AnalyticsViewStore } from './view-store.js';
 
 export type SettingsAction =
   | { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch }
@@ -36,6 +35,7 @@ const indexedProviders: readonly Provider[] = ['codex', 'claude', 'antigravity']
 export class SettingsView extends AnalyticsView {
   readonly label = 'Data & Settings';
   private readonly table = new DataTable();
+  private inventoryEntries: readonly LocalDataInventoryEntry[] | undefined;
   private syncedPricing: string | undefined;
   private pricingDraft = '';
   private pricingError = '';
@@ -43,17 +43,14 @@ export class SettingsView extends AnalyticsView {
   private timeZoneDraft = '';
   private timeZoneError = '';
 
-  constructor(
-    private readonly send: (action: SettingsAction) => void,
-    private readonly store = new AnalyticsViewStore(),
-  ) { super(); }
+  constructor(private readonly send: (action: SettingsAction) => void) { super(); }
 
   override supports(): boolean {
     return true;
   }
 
   setInventory(entries: readonly LocalDataInventoryEntry[]): void {
-    this.store.setInventory(entries);
+    this.inventoryEntries = entries;
   }
 
   render(_timeline: AnalyticsTimeline, _format: UsageFormat, update: () => void,
@@ -125,10 +122,8 @@ export class SettingsView extends AnalyticsView {
     tzInput.dataset.focusId = 'settings-timezone-custom';
     tzInput.placeholder = 'e.g. Europe/Helsinki or local';
     tzInput.value = this.timeZoneDraft;
-    // Patched handlers run on the retained control, not on this detached template.
-    tzInput.oninput = event => {
-      if (!(event.currentTarget instanceof HTMLInputElement)) return;
-      this.timeZoneDraft = event.currentTarget.value;
+    tzInput.oninput = () => {
+      this.timeZoneDraft = tzInput.value;
       this.timeZoneError = '';
     };
     tzLabel.append(tzInput);
@@ -194,9 +189,8 @@ export class SettingsView extends AnalyticsView {
     textarea.rows = 5;
     textarea.placeholder = '{"my-model": {"input": 3, "output": 15, "cacheRead": 0.3}}';
     textarea.value = this.pricingDraft;
-    textarea.oninput = event => {
-      if (!(event.currentTarget instanceof HTMLTextAreaElement)) return;
-      this.pricingDraft = event.currentTarget.value;
+    textarea.oninput = () => {
+      this.pricingDraft = textarea.value;
       const parsed = parsePricingOverrides(this.pricingDraft);
       this.pricingError = 'error' in parsed ? parsed.error : '';
     };
@@ -231,7 +225,6 @@ export class SettingsView extends AnalyticsView {
     clear.onclick = () => {
       this.pricingDraft = '';
       this.pricingError = '';
-      update();
       this.send({ type: 'analytics:patchPreferences', patch: { customModelPricingJson: '' } });
     };
     const refreshCatalog = textNode('button', 'Refresh LiteLLM pricing catalog');
@@ -246,10 +239,9 @@ export class SettingsView extends AnalyticsView {
 
   private inventoryCard(activeProvider: Provider): HTMLElement {
     const card = keyed(analyticsCard('Local data inventory and maintenance'), 'settings-inventory');
-    const inventoryEntries = this.store.inventory;
-    if (inventoryEntries === undefined) {
+    if (this.inventoryEntries === undefined) {
       card.append(textNode('p', 'Loading local data inventory…'));
-    } else if (!inventoryEntries.length) {
+    } else if (!this.inventoryEntries.length) {
       card.append(textNode('p', 'No derived analytics files stored under ~/.agentdeck/analytics/.'));
     } else {
       const tableRegion = document.createElement('div');
@@ -259,7 +251,7 @@ export class SettingsView extends AnalyticsView {
       tableRegion.tabIndex = 0;
       tableRegion.append(this.table.render(
         ['Category', 'Provider', 'Files', 'Size', 'Schema', 'Modified', 'Network'],
-        inventoryEntries.map(entry => [
+        this.inventoryEntries.map(entry => [
           entry.category,
           entry.provider ? PROVIDER_CATALOG[entry.provider].shortName : '—',
           String(entry.count),
@@ -318,9 +310,7 @@ export class SettingsView extends AnalyticsView {
     input.type = 'checkbox';
     input.dataset.focusId = focusId;
     input.checked = checked;
-    input.onchange = event => {
-      if (event.currentTarget instanceof HTMLInputElement) onChange(event.currentTarget.checked);
-    };
+    input.onchange = () => onChange(input.checked);
     label.append(input, document.createTextNode(` ${labelText}`));
     return label;
   }

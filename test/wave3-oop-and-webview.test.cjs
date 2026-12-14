@@ -401,7 +401,7 @@ test('DashboardController imports cleanly without acquireVsCodeApi and ActivityV
   };
   const { ActivityViewController } = await importModule('webview/activity.js');
   const { DashboardState } = await importModule('webview/state.js');
-  const state = new DashboardState({ getState: () => undefined, setState: () => undefined }, () => undefined);
+  const state = new DashboardState({ getState: () => undefined, setState: () => undefined });
   const activity = new ActivityViewController(() => undefined, state, () => undefined);
   activity.dispose();
   assert.equal(cleared.length, 1);

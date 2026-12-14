@@ -51,7 +51,7 @@ export class CodexQuotaCard extends QuotaCard {
         isActive: card.isActive,
         isCached: card.source === 'cached-inactive' && card.windows.length > 0,
         ...(card.planTier && { planTier: card.planTier }),
-        ...(!card.isActive && { switchAction: { provider: 'codex', accountId: card.accountId, accountLabel: card.accountLabel } }),
+        ...(!card.isActive && { switchAction: { accountId: card.accountId, accountLabel: card.accountLabel } }),
         refreshTarget: { provider: 'codex', accountId: card.accountId },
         refreshLabel: `Refresh ${scope} quota`,
       };

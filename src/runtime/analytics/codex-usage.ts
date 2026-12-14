@@ -6,7 +6,6 @@ import { codexSessionRole, codexSubagentParent } from '../sources/codex-rollout-
 import type { ClaudeProjectResolver } from './claude-projects';
 import { CodexStructureCounter, rolloutActivityKind, rolloutCallId, type CodexStructureKind, type CodexStructureRecord } from './codex-structure';
 import { modelId } from './pricing-rates';
-import { AccountOwnershipResolver } from './project-identity';
 
 export interface CodexUsageRecord {
   kind: 'usage';
@@ -142,7 +141,6 @@ export class CodexUsageDecoder {
     const startedAt = zonedIsoTimestamp(payload?.timestamp) ?? zonedIsoTimestamp(record.timestamp);
     if (!id || !startedAt) return;
     this.lineage.session = this.sessionHandle(id);
-    this.lineage.portableSession = AccountOwnershipResolver.entryDigest('codex', id);
     this.lineage.startedAt = startedAt;
     const role = codexSessionRole(payload);
     this.lineage.role = role;

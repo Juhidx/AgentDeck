@@ -3,9 +3,9 @@ import type { DurableRelayJobs } from '../runtime/relay/durable-jobs';
 import type { RelayHealthCache } from '../runtime/relay/health';
 import type { FleetJobReader } from '../runtime/sources/fleet';
 import type { QuotaRefreshResult } from '../shared/quotas';
-import { isRelayProvider, type RelayProvider, type RelayQuiescence } from '../shared/relay';
+import { isRelayProvider, type RelayProvider } from '../shared/relay';
 import type {
-  LiveRow, RelayCancelResult, RelayHealthUpdate, RelayJobsUpdate, RelayRecoverResult, RelayRunningCountUpdate, RelaySidebarJob,
+  LiveRow, RelayCancelResult, RelayHealthUpdate, RelayJobsUpdate, RelayRecoverResult, RelayRunningCountUpdate,
 } from '../shared/rpc';
 import type { LiveSession } from '../shared/sessions';
 import { relayHealthUpdate } from './relay-quota';
@@ -35,9 +35,9 @@ export interface RelayActivityHost {
  * and verified cancel/recover/review/logs actions for `ActivityPanel`.
  */
 export class RelayActivityCoordinator {
-  private lastRelayUpdate: RelayJobsUpdate | undefined;
+  private relayStamp: string | undefined;
   private relayRunningCount: number | undefined;
-  private lastRelayHealth: RelayHealthUpdate | undefined;
+  private relayHealthStamp: string | undefined;
   private checkingRelayHealth = false;
   private relayQuotas: QuotaRefreshResult | undefined;
   private relayTargets = new Map<string, RelayActionTarget>();
@@ -58,15 +58,15 @@ export class RelayActivityCoordinator {
   onVisibilityChange(visible: boolean): void {
     this.relayTargets.clear();
     if (visible) {
-      this.lastRelayUpdate = undefined;
+      this.relayStamp = undefined;
       this.relayRunningCount = undefined;
-      this.lastRelayHealth = undefined;
+      this.relayHealthStamp = undefined;
     }
   }
 
   invalidateView(): void {
-    this.lastRelayUpdate = undefined;
-    this.lastRelayHealth = undefined;
+    this.relayStamp = undefined;
+    this.relayHealthStamp = undefined;
     this.relayTargets.clear();
   }
 
@@ -87,8 +87,9 @@ export class RelayActivityCoordinator {
     void this.relayHealth.read().then(adapters => {
       if (!this.host.isWatching() || !this.host.isShowingRelay()) return;
       const update = relayHealthUpdate(adapters, this.relayQuotas, this.host.now());
-      if (this.lastRelayHealth && sameRelayHealthUpdate(this.lastRelayHealth, update)) return;
-      this.lastRelayHealth = update;
+      const stamp = JSON.stringify(update);
+      if (stamp === this.relayHealthStamp) return;
+      this.relayHealthStamp = stamp;
       this.host.send(update);
     }).catch(() => undefined).finally(() => { this.checkingRelayHealth = false; });
   }
@@ -133,8 +134,9 @@ export class RelayActivityCoordinator {
     const update: RelayJobsUpdate = jobs
       ? { type: 'relay:update', status: 'available', jobs }
       : { type: 'relay:update', status: 'unavailable' };
-    if (this.lastRelayUpdate && sameRelayJobsUpdate(this.lastRelayUpdate, update)) return;
-    this.lastRelayUpdate = update;
+    const stamp = JSON.stringify(update);
+    if (stamp === this.relayStamp) return;
+    this.relayStamp = stamp;
     this.host.send(update);
   }
 
@@ -218,74 +220,4 @@ export class RelayActivityCoordinator {
   async refreshJobs(): Promise<void> {
     if (this.canShowActions) await this.host.poll();
   }
-}
-
-export function sameRelayHealthUpdate(left: RelayHealthUpdate, right: RelayHealthUpdate): boolean {
-  if (left === right) return true;
-  if (left.adapters.length !== right.adapters.length || left.advisories.length !== right.advisories.length) return false;
-  for (let i = 0; i < left.adapters.length; i++) {
-    const a = left.adapters[i]!;
-    const b = right.adapters[i]!;
-    if (a.route !== b.route || a.provider !== b.provider || a.state !== b.state ||
-        a.supportsWrite !== b.supportsWrite || a.remainingPercent !== b.remainingPercent) return false;
-  }
-  for (let i = 0; i < left.advisories.length; i++) {
-    const a = left.advisories[i]!;
-    const b = right.advisories[i]!;
-    if (a.provider !== b.provider || a.accountLabel !== b.accountLabel || a.windowLabel !== b.windowLabel ||
-        a.usedPercent !== b.usedPercent || a.level !== b.level) return false;
-  }
-  return true;
-}
-
-function sameQuiescence(left: RelayQuiescence | undefined, right: RelayQuiescence | undefined): boolean {
-  if (left === right) return true;
-  if (!left || !right || left.state !== right.state) return false;
-  return left.state !== 'verified_stopped' || (right.state === 'verified_stopped' && left.scope === right.scope);
-}
-
-function sameLogSizes(left: RelaySidebarJob['logSizes'], right: RelaySidebarJob['logSizes']): boolean {
-  if (left === right) return true;
-  if (!left || !right || left.length !== right.length) return false;
-  for (let i = 0; i < left.length; i++) {
-    if (left[i]!.stream !== right[i]!.stream || left[i]!.bytes !== right[i]!.bytes) return false;
-  }
-  return true;
-}
-
-function sameRelayJob(left: RelaySidebarJob, right: RelaySidebarJob): boolean {
-  if (left === right) return true;
-  return left.jobId === right.jobId &&
-    left.stageId === right.stageId &&
-    left.provider === right.provider &&
-    left.parentProvider === right.parentProvider &&
-    left.workdirLabel === right.workdirLabel &&
-    left.status === right.status &&
-    left.startedAt === right.startedAt &&
-    left.lastHeartbeatAt === right.lastHeartbeatAt &&
-    left.finishedAt === right.finishedAt &&
-    left.timeoutSeconds === right.timeoutSeconds &&
-    left.maxSilenceSeconds === right.maxSilenceSeconds &&
-    Boolean(left.requestedOverrides) === Boolean(right.requestedOverrides) &&
-    left.requestedOverrides?.model === right.requestedOverrides?.model &&
-    left.requestedOverrides?.reasoningEffort === right.requestedOverrides?.reasoningEffort &&
-    left.supervisor === right.supervisor &&
-    sameQuiescence(left.quiescence, right.quiescence) &&
-    left.canCancel === right.canCancel &&
-    left.cancelId === right.cancelId &&
-    left.recoverId === right.recoverId &&
-    left.reviewId === right.reviewId &&
-    left.logsId === right.logsId &&
-    sameLogSizes(left.logSizes, right.logSizes);
-}
-
-export function sameRelayJobsUpdate(left: RelayJobsUpdate, right: RelayJobsUpdate): boolean {
-  if (left === right) return true;
-  if (left.status !== right.status) return false;
-  if (left.status === 'unavailable' || right.status === 'unavailable') return true;
-  if (left.jobs.length !== right.jobs.length) return false;
-  for (let i = 0; i < left.jobs.length; i++) {
-    if (!sameRelayJob(left.jobs[i]!, right.jobs[i]!)) return false;
-  }
-  return true;
 }

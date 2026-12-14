@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
-import { execFile, execFileSync } from 'node:child_process';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 import { lstat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -20,20 +19,13 @@ export interface PortableProjectIdentity {
   label: string;
 }
 
-export interface AccountOwnershipState {
-  myAccountKeys: Set<string>;
-  activeAccountKeys: Map<Provider, string>;
-}
-
 export class AccountOwnershipResolver {
-  private readonly customSavedReader: boolean;
-
   constructor(
-    private readonly readSavedAccounts?: (provider: MultiAccountProvider) => Promise<readonly string[]>,
-    private readonly readActiveAccount?: (provider: MultiAccountProvider) => Promise<string | undefined>,
-  ) {
-    this.customSavedReader = readSavedAccounts !== undefined;
-  }
+    private readonly readSavedAccounts: (provider: MultiAccountProvider) => Promise<readonly string[]> = async provider => {
+      const listed = await new AccountIndexStore(agentDeckHome(), provider).list().catch(() => ({ accounts: [] }));
+      return listed.accounts.map(account => account.accountId);
+    },
+  ) {}
 
   static ownerAccountKey(provider: Provider, canonicalAccountId: string): string {
     const trimmed = canonicalAccountId.trim();
@@ -53,53 +45,24 @@ export class AccountOwnershipResolver {
   }
 
   async resolveMyAccountKeys(extraIds?: ReadonlyMap<Provider, readonly string[]>): Promise<Set<string>> {
-    const { myAccountKeys } = await this.resolveOwnership(extraIds);
-    return myAccountKeys;
-  }
-
-  async resolveActiveAccountKeys(): Promise<Map<Provider, string>> {
-    const { activeAccountKeys } = await this.resolveOwnership();
-    return activeAccountKeys;
-  }
-
-  async resolveOwnership(extraIds?: ReadonlyMap<Provider, readonly string[]>): Promise<AccountOwnershipState> {
-    const myAccountKeys = new Set<string>();
-    const activeAccountKeys = new Map<Provider, string>();
-    const results = await Promise.all(multiAccountProviders.map(async provider => {
-      if (this.customSavedReader) {
-        const [ids, activeId] = await Promise.all([
-          this.readSavedAccounts!(provider),
-          this.readActiveAccount ? this.readActiveAccount(provider) : Promise.resolve(undefined),
-        ]);
-        return { provider, ids, activeId };
-      }
-      const listed = await new AccountIndexStore(agentDeckHome(), provider).list().catch(() => ({
-        accounts: [],
-        activeAccountId: undefined,
-      }));
-      const ids = listed.accounts.map(account => account.accountId);
-      const activeId = this.readActiveAccount
-        ? await this.readActiveAccount(provider)
-        : (listed.activeAccountId ?? listed.accounts.find(account => account.isActive)?.accountId);
-      return { provider, ids, activeId };
-    }));
-    for (const { provider, ids, activeId } of results) {
+    const keys = new Set<string>();
+    const results = await Promise.all(multiAccountProviders.map(async provider => ({
+      provider,
+      ids: await this.readSavedAccounts(provider),
+    })));
+    for (const { provider, ids } of results) {
       for (const id of ids) {
-        if (id) myAccountKeys.add(AccountOwnershipResolver.ownerAccountKey(provider, id));
-      }
-      if (activeId) {
-        const activeKey = AccountOwnershipResolver.ownerAccountKey(provider, activeId);
-        if (activeKey !== 'unattributed') activeAccountKeys.set(provider, activeKey);
+        if (id) keys.add(AccountOwnershipResolver.ownerAccountKey(provider, id));
       }
     }
     if (extraIds) {
       for (const [provider, ids] of extraIds) {
         for (const id of ids) {
-          if (id) myAccountKeys.add(AccountOwnershipResolver.ownerAccountKey(provider, id));
+          if (id) keys.add(AccountOwnershipResolver.ownerAccountKey(provider, id));
         }
       }
     }
-    return { myAccountKeys, activeAccountKeys };
+    return keys;
   }
 }
 
@@ -198,84 +161,6 @@ export class GitProjectResolver {
     } catch {
       return undefined;
     }
-  }
-}
-
-export function resolvePortableProjectKeySync(repoRoot: string): string | undefined {
-  const remoteUrl = readOriginRemoteSync(repoRoot);
-  if (remoteUrl) {
-    const key = GitProjectResolver.projectKeyFromRemote(remoteUrl);
-    if (key) return key;
-  }
-  const rootCommit = readRootCommitSync(repoRoot);
-  return rootCommit ? `git-root:${rootCommit}` : undefined;
-}
-
-function readBoundedTextSync(filePath: string, maxBytes: number): string | undefined {
-  let fd: number | undefined;
-  try {
-    fd = openSync(filePath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
-    const info = fstatSync(fd);
-    if (!info.isFile() || info.size > maxBytes) return undefined;
-    const buffer = Buffer.allocUnsafe(info.size);
-    let offset = 0;
-    while (offset < info.size) {
-      const read = readSync(fd, buffer, offset, info.size - offset, offset);
-      if (read <= 0) break;
-      offset += read;
-    }
-    return buffer.toString('utf8', 0, offset);
-  } catch {
-    return undefined;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        // Ignore close error on read-only metadata probe.
-      }
-    }
-  }
-}
-
-function readOriginRemoteSync(repoRoot: string): string | undefined {
-  const gitPath = join(repoRoot, '.git');
-  let configPath = join(gitPath, 'config');
-  try {
-    const info = lstatSync(gitPath);
-    if (info.isFile()) {
-      const text = readBoundedTextSync(gitPath, maxGitPointerBytes);
-      const match = text ? /^gitdir:\s*(.+)$/m.exec(text) : null;
-      const pointer = match?.[1]?.trim();
-      if (pointer && !pointer.includes('\0') && !/^[/\\]{2}/.test(pointer)) {
-        const gitDir = resolve(repoRoot, pointer);
-        configPath = join(gitDir, 'config');
-        const commondir = readBoundedTextSync(join(gitDir, 'commondir'), maxGitPointerBytes)?.trim();
-        if (commondir && !commondir.includes('\0') && !/^[/\\]{2}/.test(commondir)) {
-          configPath = join(resolve(gitDir, commondir), 'config');
-        }
-      }
-    }
-    const config = readBoundedTextSync(configPath, maxGitConfigBytes);
-    return config ? parseOriginRemoteUrl(config) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function readRootCommitSync(repoRoot: string): string | undefined {
-  try {
-    const stdout = execFileSync('git', ['rev-list', '--max-parents=0', 'HEAD'], {
-      cwd: repoRoot,
-      timeout: 1500,
-      windowsHide: true,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    const first = stdout.trim().split(/\r?\n/)[0]?.trim().toLowerCase();
-    return first && /^[a-f0-9]{7,64}$/.test(first) ? first : undefined;
-  } catch {
-    return undefined;
   }
 }
 

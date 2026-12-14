@@ -216,18 +216,13 @@ test('the watcher rechecks a pending profile deadline that a named account repla
 
   const schedule = join(home, 'quota-resets.json');
   let observed = false;
-  const realOpen = fs.open;
-  t.mock.method(fs, 'open', async (path, ...args) => {
-    const handle = await realOpen(path, ...args);
+  t.mock.method(fs, 'readFile', async (path, ...args) => {
+    const result = await readFile(path, ...args);
     if (path === schedule && !observed) {
       observed = true;
-      const close = handle.close.bind(handle);
-      handle.close = async () => {
-        await close();
-        await rememberQuotaResetReadings([{ ...named, mirrorsProfile: true }], env.CODEX_HOME, home, dueAt - 1000);
-      };
+      await rememberQuotaResetReadings([{ ...named, mirrorsProfile: true }], env.CODEX_HOME, home, dueAt - 1000);
     }
-    return handle;
+    return result;
   });
   await processDueQuotaResets(home, dueAt);
   assert.equal(observed, true);
@@ -254,12 +249,11 @@ test('watcher retries transient reads and releases its lock when the reset categ
   await rememberQuotaResets(quotaSnapshot(now, now + 1500, now + 10_000), env.CODEX_HOME, home, now);
   let scheduleReads = 0;
   const schedule = join(home, 'quota-resets.json');
-  const realOpen = fs.open;
-  t.mock.method(fs, 'open', async (path, ...args) => {
+  t.mock.method(fs, 'readFile', async (path, ...args) => {
     if (path === schedule && ++scheduleReads === 1) {
       throw Object.assign(new Error('transient file lock'), { code: 'EBUSY' });
     }
-    return realOpen(path, ...args);
+    return readFile(path, ...args);
   });
   const watcher = watchQuotaResets(home);
   await eventually(() => scheduleReads >= 2);

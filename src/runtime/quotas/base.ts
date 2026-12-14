@@ -19,7 +19,6 @@ export interface ProfileQuotaReading<P extends QuotaProvider> {
 
 export abstract class QuotaCollector<P extends QuotaProvider> {
   abstract readonly provider: P;
-  #observations: QuotaObservations | undefined;
 
   constructor(readonly collectionOptions: Readonly<QuotaCollectionOptions> = {}) {}
 
@@ -35,7 +34,7 @@ export abstract class QuotaCollector<P extends QuotaProvider> {
   protected historyProfile(): string | undefined { return undefined; }
 
   protected get observations(): QuotaObservations {
-    return this.#observations ??= new QuotaObservations(this.collectionOptions.home, this.collectionOptions.clock);
+    return new QuotaObservations(this.collectionOptions.home, this.collectionOptions.clock);
   }
 }
 

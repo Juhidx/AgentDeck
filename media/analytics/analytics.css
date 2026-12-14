@@ -859,9 +859,7 @@ input:focus-visible {
 
 .compare-card-footer {
   display: flex;
-  flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 0.45rem;
 }
 
 .export-workspace {

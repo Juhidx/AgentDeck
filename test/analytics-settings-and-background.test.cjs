@@ -250,22 +250,24 @@ test('AnalyticsPanel scopes settings mutations to the Data & Settings tab and re
     cancel() {},
     dispose() {},
   };
-  const analytics = new AnalyticsPanel('extension', () => true, {
-    createReader: () => reader,
-    state: {
+  const analytics = new AnalyticsPanel(
+    'extension', () => true, () => reader,
+    {
       preferences: async () => preferences,
       updatePreferences: async patch => { saved.push(patch); preferences = { ...preferences, ...patch }; return preferences; },
     },
-    readAccounts: async () => [],
-    evidence: { historyFor: async () => [], weeklyFor: async () => undefined },
-    maintenance: {
+    async () => [],
+    { historyFor: async () => [], weeklyFor: async () => undefined },
+    undefined,
+    undefined,
+    {
       inventory: async () => [],
       refreshPricing: async () => { pricingCalls++; return { level: 'info', message: 'Refreshed', changed: true }; },
       rebuildIndex: async () => ({ level: 'info', message: 'Rebuilt', changed: true }),
       clearDerivedData: async () => ({ level: 'info', message: 'Cleared', changed: true }),
     },
-    backgroundIndexMode: () => mode,
-  });
+    () => mode,
+  );
   t.after(() => analytics.dispose());
 
   // With backgroundIndex === 'off', opening Explorer hydrates cache but performs 0 automatic scans.

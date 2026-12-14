@@ -45,7 +45,6 @@ function boundedString(maxLength: number): (value: unknown) => string | undefine
 
 function adviceEndpoint(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 2048) return;
-  if (value === '') return '';
   try {
     const url = new URL(value);
     if (url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash) return url.href;

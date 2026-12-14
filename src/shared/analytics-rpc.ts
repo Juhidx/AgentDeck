@@ -4,12 +4,7 @@ import type { AdviceRecommendation, AnalyticsCapabilities, AnalyticsPreferences,
   LocalDataInventoryEntry, ProviderAnalyticsSnapshot, WeeklyEquivalentValue } from './analytics';
 import { analyticsCurrencies, analyticsTimeZone } from './analytics-preferences';
 import type { AdviceFeedbackSummary, AdviceFeedbackVerdict } from './analytics-insights';
-import {
-  portableProjectKeyPattern,
-  type CrossProviderProjectSnapshot,
-  type OverlapPolicy,
-  type ReconciliationPreview,
-} from './analytics-portable';
+import type { CrossProviderProjectSnapshot, OverlapPolicy, ReconciliationPreview } from './analytics-portable';
 import { parseAnalyticsPreferencesPatch } from './analytics-preferences';
 import { isClaudeConversationKey } from './analytics';
 import { isProvider, type Provider } from './providers';
@@ -256,14 +251,6 @@ export function parseAnalyticsWebviewMessage(input: unknown): AnalyticsWebviewTo
       }
       return;
     }
-    case 'analytics:syncProjectLedger': {
-      const projectKey = typeof value.projectKey === 'string' &&
-        portableProjectKeyPattern.test(value.projectKey) &&
-        value.projectKey !== 'unattributed'
-        ? value.projectKey : undefined;
-      if (onlyFields(value, 'projectKey') && projectKey) return { type, projectKey };
-      return;
-    }
   }
 }
 
@@ -319,7 +306,6 @@ export type AnalyticsWebviewToExtension =
   | { type: 'analytics:exportBackup'; scope: 'overall' | 'project'; projectKey?: string }
   | { type: 'analytics:previewImportBackup' }
   | { type: 'analytics:commitImportBackup'; importSealId: string; overlapPolicy?: OverlapPolicy }
-  | { type: 'analytics:syncProjectLedger'; projectKey: string }
   | { type: 'analytics:prepareAdvice'; provider: Provider; mode: 'advice' | 'optimizer'; includePromptSamples: boolean }
   | { type: 'analytics:sendAdvice'; sealId: string }
   | { type: 'analytics:feedbackAdvice'; adviceId: string; verdict: 'helpful' | 'not-helpful' | 'applied' | 'snooze'; snoozeDays?: number }

@@ -256,7 +256,7 @@ test('CompareView, ExportView, and MilestonesView render cleanly in bundled Expl
     ViewColumn: { Active: -1 },
     window: { createWebviewPanel: () => panel },
   });
-  const analytics = new AnalyticsPanel('extension', () => true, { createReader: () => ({ dispose() {} }) });
+  const analytics = new AnalyticsPanel('extension', () => true, () => ({ dispose() {} }));
   t.after(() => analytics.dispose());
   analytics.open();
 

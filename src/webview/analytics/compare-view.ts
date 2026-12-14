@@ -2,7 +2,7 @@ import { emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-bucke
 import type { CrossProviderProjectSnapshot } from '../../shared/analytics-portable.js';
 import { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
 import type { AnalyticsPreferences, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics.js';
-import { DEFAULT_PROVIDER_ORDER, isProvider, PROVIDER_CATALOG, type Provider } from '../../shared/providers.js';
+import { DEFAULT_PROVIDER_ORDER, PROVIDER_CATALOG, type Provider } from '../../shared/providers.js';
 import { keyed } from '../patch.js';
 import { analyticsCard, DataTable, textNode, type UsageFormat } from './usage-components.js';
 
@@ -16,7 +16,6 @@ export class CompareView {
     private readonly openExport: () => void,
     private readonly exportProject: (projectKey: string) => void = () => undefined,
     private readonly clock: () => number = () => Date.now(),
-    private readonly syncProjectLedger: (projectKey: string) => void = () => undefined,
   ) {}
 
   render(
@@ -217,7 +216,7 @@ export class CompareView {
       card.append(stats);
 
       const rows = Object.entries(project.myUsage.byProvider).map(([provider, entry]) => [
-        isProvider(provider) ? PROVIDER_CATALOG[provider].name : provider,
+        PROVIDER_CATALOG[provider as Provider]?.name ?? provider,
         format.number.format(entry.processedTokens),
         format.number.format(entry.turns),
         entry.costUsd !== undefined ? format.amount(entry.costUsd) : '—',
@@ -233,13 +232,6 @@ export class CompareView {
       exportBtn.dataset.focusId = `compare-export-project-${project.projectKey}`;
       exportBtn.onclick = () => this.exportProject(project.projectKey);
       footer.append(exportBtn);
-      if (project.projectKey !== 'unattributed') {
-        const syncBtn = textNode('button', project.ledgerEnabled ? 'Sync .agentdeck/usage.json' : 'Sync to .agentdeck/usage.json');
-        syncBtn.type = 'button';
-        syncBtn.dataset.focusId = `compare-sync-ledger-${project.projectKey}`;
-        syncBtn.onclick = () => this.syncProjectLedger(project.projectKey);
-        footer.append(syncBtn);
-      }
       card.append(footer);
       wrap.append(card);
     }

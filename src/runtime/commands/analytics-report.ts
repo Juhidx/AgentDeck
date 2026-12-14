@@ -6,7 +6,6 @@ import type { Provider } from '../../shared/providers';
 import { DEFAULT_PROVIDER_ORDER, PROVIDER_CATALOG } from '../../shared/providers';
 import { emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets';
 import { UsageAnalyticsCoordinator } from '../analytics/coordinator';
-import { createImportedUsageOverlay } from '../analytics/imported-overlay';
 import { UsageInsightEngine } from '../analytics/insights';
 import { formatAnalyticsCost } from '../analytics/pricing-rates';
 import { createUsageAnalyticsRegistry } from '../analytics/registry';
@@ -34,52 +33,27 @@ export function selectedProviders(provider: AnalyticsReportScope['provider']): r
   return provider === 'all' ? DEFAULT_PROVIDER_ORDER : [provider];
 }
 
-export async function mapConcurrent<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  worker: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  if (!items.length) return [];
-  const limit = Math.max(1, Math.min(concurrency, items.length));
-  const results = new Array<R>(items.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: limit }, async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await worker(items[index]!, index);
-    }
-  }));
-  return results;
-}
-
 export class AnalyticsReports {
-  constructor(
-    private readonly createAnalytics = () => new UsageAnalyticsCoordinator(
-      createUsageAnalyticsRegistry(),
-      undefined,
-      createImportedUsageOverlay(),
-    ),
-    private readonly clock = Date.now,
-  ) {}
+  constructor(private readonly createAnalytics = () => new UsageAnalyticsCoordinator(createUsageAnalyticsRegistry()),
+    private readonly clock = Date.now) {}
 
   async run(kind: AnalyticsReportKind, scope: AnalyticsReportScope) {
     const now = this.clock();
     const timeZone = new Intl.DateTimeFormat('en', {
       timeZone: scope.timeZone === 'local' ? undefined : scope.timeZone,
     }).resolvedOptions().timeZone;
+    const providers: { provider: Provider; report: ProviderReport; weekly: WeeklyEquivalentValue | undefined }[] = [];
     const analytics = this.createAnalytics();
-    let providers: { provider: Provider; report: ProviderReport; weekly: WeeklyEquivalentValue | undefined }[] = [];
     try {
-      const results = await mapConcurrent(selectedProviders(scope.provider), 3, async provider => {
+      for (const provider of selectedProviders(scope.provider)) {
         const snapshot = await analytics.refresh(provider);
-        if (!snapshot) return undefined;
+        if (!snapshot) continue;
         const timeline = new AnalyticsTimeline(snapshot.buckets ?? {}, { timeZone, now });
         const report = new ProviderAnalyticsReport(snapshot, timeline, scope, now);
         const weekly = scope.period === 'all' && scope.weeklyValue && (kind === 'summary' || kind === 'compare')
           ? await analytics.weeklyValue(provider) : undefined;
-        return { provider, report: report.build(kind), weekly };
-      });
-      providers = results.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
+        providers.push({ provider, report: report.build(kind), weekly });
+      }
     } finally {
       analytics.dispose();
     }

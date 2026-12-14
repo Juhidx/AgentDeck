@@ -33,28 +33,18 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
   private readonly home: string;
   private readonly state: NonNullable<CodexAnalyticsOptions['state']>;
   private readonly worker: Pick<AnalyticsWorkerClient, 'scan'>;
-  private readonly ownedWorker: AnalyticsWorkerClient | undefined;
   private readonly clock: () => number;
   private readonly createPricing: NonNullable<CodexAnalyticsOptions['createPricing']>;
 
   constructor({ home = codexHome(), state = new AnalyticsStateStore(), store,
-    worker, clock = Date.now,
+    worker = new AnalyticsWorkerClient(), clock = Date.now,
     createPricing = overrides => new PricingCatalog(new PricingOverrides(overrides)) }: CodexAnalyticsOptions = {}) {
     super('codex', store);
     this.home = home;
     this.state = state;
-    if (worker) {
-      this.worker = worker;
-    } else {
-      this.ownedWorker = new AnalyticsWorkerClient();
-      this.worker = this.ownedWorker;
-    }
+    this.worker = worker;
     this.clock = clock;
     this.createPricing = createPricing;
-  }
-
-  dispose(): void {
-    this.ownedWorker?.dispose();
   }
 
   protected async roots(signal: AbortSignal): Promise<readonly AnalyticsLogRoot[]> {
@@ -169,35 +159,21 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
 }
 
 function codexProjectIdentity(project: CodexProjectIdentity | undefined,
-  grouping: AnalyticsPreferences['projectGrouping'], flatHandle: string, unattributedHandle: string): {
-  handle: string;
-  label: string;
-  portableKey?: string;
-} {
+  grouping: AnalyticsPreferences['projectGrouping'], flatHandle: string, unattributedHandle: string) {
   if (!project) return { handle: unattributedHandle, label: 'Unattributed' };
   if (grouping === 'flat') return { handle: flatHandle, label: 'All projects' };
   if (grouping === 'repo' && project.repository) return project.repository;
-  const portableKey = project.repository?.portableKey && project.folderLabel === project.repository.label
-    ? project.repository.portableKey : undefined;
-  return { handle: project.handle, label: project.folderLabel, ...(portableKey && { portableKey }) };
+  return { handle: project.handle, label: project.folderLabel };
 }
 
 function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsFileCheckpoint,
-  project: { handle: string; label: string; portableKey?: string }, priceBucket: (bucket: UtcBucketAggregate) => { costUsd: number; pricedTokens: number }): void {
+  project: { handle: string; label: string }, priceBucket: (bucket: UtcBucketAggregate) => { costUsd: number; pricedTokens: number }): void {
   const lineage = file.codex?.lineage;
   const lastActiveAt = file.codex?.structure?.lastActiveAt;
   if (!lineage?.session || !lineage.startedAt || !lastActiveAt) return;
-  const { session: sessionKey, portableSession, role = 'unknown', startedAt, parent: parentSessionKey } = lineage;
-  const row = sessions.get(sessionKey) ?? {
-    sessionKey,
-    ...(portableSession && { portableSessionDigest: portableSession }),
-    role,
-    startedAt,
-    lastActiveAt,
-    usage: emptyUsageBucket(),
-    ...(parentSessionKey && { parentSessionKey }),
-  };
-  if (portableSession && !row.portableSessionDigest) row.portableSessionDigest = portableSession;
+  const { session: sessionKey, role = 'unknown', startedAt, parent: parentSessionKey } = lineage;
+  const row = sessions.get(sessionKey) ?? { sessionKey, role, startedAt, lastActiveAt, usage: emptyUsageBucket(),
+    ...(parentSessionKey && { parentSessionKey }) };
   if (row.role !== role) row.role = 'unknown';
   if (row.parentSessionKey !== parentSessionKey) delete row.parentSessionKey;
   if (row.startedAt > startedAt) row.startedAt = startedAt;
@@ -206,11 +182,7 @@ function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsF
     mergeUsageBucket(row.usage, bucket);
     if (bucket.totalTokens > 0 || bucket.turns > 0) {
       addProjectUsage(row.usage, project.handle, {
-        label: project.label,
-        ...(project.portableKey && { portableKey: project.portableKey }),
-        tokens: bucket.totalTokens,
-        turns: bucket.turns,
-        ...priceBucket(bucket),
+        label: project.label, tokens: bucket.totalTokens, turns: bucket.turns, ...priceBucket(bucket),
       });
     }
   }
@@ -218,17 +190,13 @@ function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsF
 }
 
 function addBuckets(target: Record<string, UtcBucketAggregate>, source: Record<string, UtcBucketAggregate>,
-  project: { handle: string; label: string; portableKey?: string }, priceBucket: (bucket: UtcBucketAggregate) => { costUsd: number; pricedTokens: number }): void {
+  project: { handle: string; label: string }, priceBucket: (bucket: UtcBucketAggregate) => { costUsd: number; pricedTokens: number }): void {
   for (const [key, usage] of Object.entries(source)) {
     const destination = target[key] ??= emptyUsageBucket();
     mergeUsageBucket(destination, usage);
     if (usage.totalTokens > 0 || usage.turns > 0) {
       addProjectUsage(destination, project.handle, {
-        label: project.label,
-        ...(project.portableKey && { portableKey: project.portableKey }),
-        tokens: usage.totalTokens,
-        turns: usage.turns,
-        ...priceBucket(usage),
+        label: project.label, tokens: usage.totalTokens, turns: usage.turns, ...priceBucket(usage),
       });
     }
   }

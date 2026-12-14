@@ -15,7 +15,6 @@ import type { AnalyticsFileCheckpoint } from './index-schema';
 import type { AnalyticsIndexStore } from './index-store';
 import { priceUsageTokens, PricingCatalog, type PricingResolution, type PricingTokens } from './pricing';
 import { PricingOverrides } from './pricing-rates';
-import { AccountOwnershipResolver } from './project-identity';
 import { AnalyticsStateStore } from './state';
 import { AnalyticsWorkerClient } from './worker-client';
 import { sameScanCursor, type AnalyticsScanFile, type ScanCursor } from './worker-contract';
@@ -25,11 +24,7 @@ interface StepCandidate {
   mtime: number;
   step: AntigravityIndexedStep;
 }
-interface ConversationStepsEntry {
-  portableSession?: string;
-  steps: Map<number, StepCandidate>;
-}
-type SessionSteps = Map<string, ConversationStepsEntry>;
+type SessionSteps = Map<string, Map<number, StepCandidate>>;
 
 interface PricedStep {
   tokens: number;
@@ -53,21 +48,11 @@ interface AntigravityAnalyticsOptions {
 export class AntigravityAnalyticsCollector extends IncrementalLogAnalyticsCollector {
   private readonly state: NonNullable<AntigravityAnalyticsOptions['state']>;
   private readonly worker: NonNullable<AntigravityAnalyticsOptions['worker']>;
-  private readonly ownedWorker: AnalyticsWorkerClient | undefined;
 
   constructor(private readonly options: AntigravityAnalyticsOptions = {}) {
     super('antigravity', options.store);
     this.state = options.state ?? new AnalyticsStateStore();
-    if (options.worker) {
-      this.worker = options.worker;
-    } else {
-      this.ownedWorker = new AnalyticsWorkerClient();
-      this.worker = this.ownedWorker;
-    }
-  }
-
-  dispose(): void {
-    this.ownedWorker?.dispose();
+    this.worker = options.worker ?? new AnalyticsWorkerClient();
   }
 
   protected async roots(signal: AbortSignal): Promise<readonly AnalyticsLogRoot[]> {
@@ -92,16 +77,13 @@ export class AntigravityAnalyticsCollector extends IncrementalLogAnalyticsCollec
     this.requireCompleteManifest(refresh, bounded);
     const checkpoints: AnalyticsUtcHourIndexV1['files'] = bounded ? { ...current?.files } : {};
     const manifest: AnalyticsScanFile[] = [];
-    const sessions = new Map<string, { session: string; portableSession: string }>();
+    const sessions = new Map<string, string>();
     const previous: Record<string, ScanCursor> = {};
     for (const file of files) {
       signal.throwIfAborted();
       const relativePath = relative(root.directory, file.path).replaceAll('\\', '/');
       const handle = await this.state.handle('file', `${root.homeHash}\0${relativePath}`);
-      sessions.set(handle, {
-        session: await this.sessionHandle(file.sessionId),
-        portableSession: AccountOwnershipResolver.entryDigest('antigravity', file.sessionId.toLowerCase()),
-      });
+      sessions.set(handle, await this.sessionHandle(file.sessionId));
       manifest.push({ relativePath, handle });
       const checkpoint = current?.files[handle];
       if (!checkpoint?.antigravity) continue;
@@ -117,11 +99,11 @@ export class AntigravityAnalyticsCollector extends IncrementalLogAnalyticsCollec
         signal, progress => refresh.reportProgress(progress));
       budgetExhausted = result.budgetExhausted;
       for (const [handle, scanned] of Object.entries(result.files)) {
-        const identity = sessions.get(handle);
-        if (!identity || !scanned.antigravity) continue;
+        const session = sessions.get(handle);
+        if (!session || !scanned.antigravity) continue;
         const baseline = scanned.reset ? undefined : checkpoints[handle];
         if (baseline && sameScanCursor(baseline, scanned.cursor)) continue;
-        checkpoints[handle] = stepCheckpoint(scanned.cursor, identity.session, identity.portableSession, scanned.antigravity, baseline);
+        checkpoints[handle] = stepCheckpoint(scanned.cursor, session, scanned.antigravity, baseline);
         changed = true;
       }
     }
@@ -139,7 +121,7 @@ export class AntigravityAnalyticsCollector extends IncrementalLogAnalyticsCollec
     const steps = conversationSteps(indices);
     const labels = steps.size ? await this.projectLabels(steps) : new Map<string, string>();
     const projectHandles = new Map<string, string>();
-    for (const [session, entry] of steps) {
+    for (const [session, rows] of steps) {
       const observedLabel = labels.get(session);
       const label = observedLabel ? (projectGrouping === 'flat' ? 'All projects' : observedLabel) : 'Unattributed';
       const identity = observedLabel ? (projectGrouping === 'flat' ? 'all' : `label:${label}`) : 'unknown';
@@ -148,7 +130,7 @@ export class AntigravityAnalyticsCollector extends IncrementalLogAnalyticsCollec
         handle = await this.state.handle('project', `antigravity\0${identity}`);
         projectHandles.set(identity, handle);
       }
-      projection.addConversation(session, entry.steps.values(), { handle, label }, entry.portableSession);
+      projection.addConversation(session, rows.values(), { handle, label });
     }
     const updatedAt = indices.map(index => index.updatedAt).sort().at(-1);
     return { provider: this.provider, ...projection.snapshot(), ...(updatedAt && { updatedAt }),
@@ -174,12 +156,12 @@ export class AntigravityAnalyticsCollector extends IncrementalLogAnalyticsCollec
   }
 }
 
-function stepCheckpoint(cursor: ScanCursor, session: string, portableSession: string, updates: readonly AntigravityIndexedStep[],
+function stepCheckpoint(cursor: ScanCursor, session: string, updates: readonly AntigravityIndexedStep[],
   baseline?: AnalyticsFileCheckpoint): AnalyticsFileCheckpoint {
   const steps = new Map(baseline?.antigravity?.steps.map(step => [step.step, step]));
   for (const step of updates) steps.set(step.step, step);
   const hours = new Set([...steps.values()].map(({ observedAt }) => observedAt.slice(0, 13)));
-  return { ...cursor, antigravity: { session, portableSession, steps: [...steps.values()] }, buckets: {},
+  return { ...cursor, antigravity: { session, steps: [...steps.values()] }, buckets: {},
     bucketGranularity: hours.size > 720 ? 'utc-day' : 'utc-hour' };
 }
 
@@ -188,15 +170,11 @@ function conversationSteps(indices: readonly AnalyticsUtcHourIndexV1[]): Session
   for (const index of indices) {
     for (const file of Object.values(index.files)) {
       if (!file.antigravity) continue;
-      const { session, portableSession, steps } = file.antigravity;
-      const conversation = result.get(session) ?? {
-        ...(portableSession && { portableSession }),
-        steps: new Map<number, StepCandidate>(),
-      };
-      if (portableSession && !conversation.portableSession) conversation.portableSession = portableSession;
+      const { session, steps } = file.antigravity;
+      const conversation = result.get(session) ?? new Map<number, StepCandidate>();
       for (const step of steps) {
-        const previous = conversation.steps.get(step.step);
-        if (!previous || file.mtimeMs > previous.mtime) conversation.steps.set(step.step, { step, mtime: file.mtimeMs });
+        const previous = conversation.get(step.step);
+        if (!previous || file.mtimeMs > previous.mtime) conversation.set(step.step, { step, mtime: file.mtimeMs });
       }
       result.set(session, conversation);
     }
@@ -208,23 +186,17 @@ class AntigravityUsageProjection {
   private readonly buckets: UsageBuckets = {};
   private readonly sessions: SessionAnalyticsRow[] = [];
   private readonly poolBuckets: Record<AntigravityQuotaPool, UsageBuckets> = { gemini: {}, 'claude-gpt': {} };
+  private readonly pricing = new Map<string, PricingResolution>();
 
   constructor(private readonly catalog: Pick<PricingCatalog, 'resolve'>) {}
 
   addConversation(sessionKey: string, entries: Iterable<{ step: AntigravityIndexedStep }>,
-    project: { handle: string; label: string }, portableSessionDigest?: string): void {
+    project: { handle: string; label: string }): void {
     const steps = [...entries].map(({ step }) => step).filter(({ tokens }) => tokens.some(count => count > 0));
     if (!steps.length) return;
     const hours = new Set(steps.map(({ observedAt }) => observedAt.slice(0, 13)));
     const keyLength = hours.size > 720 ? 10 : 13;
-    const session = {
-      sessionKey,
-      ...(portableSessionDigest && { portableSessionDigest }),
-      role: 'unknown',
-      startedAt: '',
-      lastActiveAt: '',
-      usage: emptyUsageBucket(),
-    } satisfies SessionAnalyticsRow;
+    const session = { sessionKey, role: 'unknown', startedAt: '', lastActiveAt: '', usage: emptyUsageBucket() } satisfies SessionAnalyticsRow;
     for (const { observedAt, model, effort, tokens: [freshInput, cacheRead, output] } of steps) {
       const timeKey = observedAt.slice(0, keyLength);
       if (!session.startedAt || observedAt < session.startedAt) session.startedAt = observedAt;
@@ -264,7 +236,11 @@ class AntigravityUsageProjection {
 
   private resolve(model?: string): PricingResolution {
     if (!model) return { source: 'unpriced' };
-    return this.catalog.resolve(model, { mode: 'strict' });
+    const previous = this.pricing.get(model);
+    if (previous) return previous;
+    const resolved = this.catalog.resolve(model, { mode: 'strict' });
+    this.pricing.set(model, resolved);
+    return resolved;
   }
 }
 

@@ -1,8 +1,8 @@
-import type { Stats } from 'node:fs';
+import { createReadStream } from 'node:fs';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import * as zlib from 'node:zlib';
-import { FileReplacedError, openRegularFile } from '../files';
+import { openRegularFile } from '../files';
 
 const zstdMagic = 0xFD2FB528;
 const maxHeaderBytes = 18;
@@ -121,76 +121,60 @@ export async function streamZstdLines(
   signal: AbortSignal,
   onSegment: (segment: Buffer, complete: boolean) => void,
   onBytesRead: (bytes: number) => void,
-  options: { maxDecodedBytes?: number; createDecompress?: (() => Transform) | null; expectedInfo?: Stats } = {},
+  options: { maxDecodedBytes?: number; createDecompress?: (() => Transform) | null } = {},
 ): Promise<ZstdStreamResult> {
   const factory = 'createDecompress' in options ? options.createDecompress : (zlib as ZstdZlib).createZstdDecompress;
   if (typeof factory !== 'function') {
     return { status: 'zstd-unsupported-runtime', completeLines: 0, decodedBytes: 0 };
   }
 
-  const { file, info } = await openRegularFile(path);
+  const validation = await readZstdHeader(path, compressedSize);
+  if (!validation.ok) {
+    return { status: 'invalid-header', completeLines: 0, decodedBytes: 0, reason: validation.reason };
+  }
+
+  const maxDecoded = Math.min(validation.frameContentSize, options.maxDecodedBytes ?? maxZstdDecodedBytes);
   let decodedBytes = 0;
   let completeLines = 0;
-  try {
-    const expected = options.expectedInfo;
-    if (expected && (info.dev !== expected.dev || info.ino !== expected.ino ||
-        info.size !== expected.size || info.mtimeMs !== expected.mtimeMs)) {
-      throw new FileReplacedError('The file changed while being opened.');
-    }
 
-    const headerBuf = Buffer.alloc(Math.min(maxHeaderBytes, Math.max(0, compressedSize)));
-    const { bytesRead } = await file.read(headerBuf, 0, headerBuf.length, 0);
-    const validation = validateZstdHeader(headerBuf.subarray(0, bytesRead), compressedSize);
-    if (!validation.ok) {
-      return { status: 'invalid-header', completeLines: 0, decodedBytes: 0, reason: validation.reason };
-    }
+  const reader = createReadStream(path, { highWaterMark: 64 * 1024 });
+  reader.on('data', chunk => {
+    onBytesRead(Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk));
+  });
 
-    const maxDecoded = Math.min(validation.frameContentSize, options.maxDecodedBytes ?? maxZstdDecodedBytes);
-    const reader = file.createReadStream({ start: 0, autoClose: false, highWaterMark: 64 * 1024 });
-    reader.on('data', chunk => {
-      onBytesRead(Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk));
-    });
-
-    const decompressor = factory();
-    const lineSink = new Transform({
-      transform(chunk: Buffer, _encoding, callback) {
-        if (signal.aborted) {
-          callback(new Error('Aborted'));
-          return;
-        }
-        decodedBytes += chunk.length;
-        if (decodedBytes > maxDecoded) {
-          callback(new Error('Zstd decoded byte count exceeded declared frame content size ceiling.'));
-          return;
-        }
-        let lineStart = 0;
-        let newline = chunk.indexOf(10, lineStart);
-        while (newline >= 0) {
-          completeLines++;
-          onSegment(chunk.subarray(lineStart, newline), true);
-          lineStart = newline + 1;
-          newline = chunk.indexOf(10, lineStart);
-        }
-        if (lineStart < chunk.length) {
-          onSegment(chunk.subarray(lineStart), false);
-        }
-        callback();
-      },
-    });
-
-    try {
-      await pipeline(reader, decompressor, lineSink, { signal });
-      const after = await file.stat();
-      if (after.size !== info.size || after.mtimeMs !== info.mtimeMs) {
-        throw new FileReplacedError('The file changed while being read.');
+  const decompressor = factory();
+  const lineSink = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      if (signal.aborted) {
+        callback(new Error('Aborted'));
+        return;
       }
-      return { status: 'ok', completeLines, decodedBytes };
-    } catch (error) {
-      if (signal.aborted || error instanceof FileReplacedError) throw error;
-      const reason = error instanceof Error ? error.message : 'Zstd decompression failed.';
-      return { status: 'decode-error', completeLines, decodedBytes, reason };
-    }
-  } finally {
-    await file.close();
+      decodedBytes += chunk.length;
+      if (decodedBytes > maxDecoded) {
+        callback(new Error('Zstd decoded byte count exceeded declared frame content size ceiling.'));
+        return;
+      }
+      let lineStart = 0;
+      let newline = chunk.indexOf(10, lineStart);
+      while (newline >= 0) {
+        completeLines++;
+        onSegment(chunk.subarray(lineStart, newline), true);
+        lineStart = newline + 1;
+        newline = chunk.indexOf(10, lineStart);
+      }
+      if (lineStart < chunk.length) {
+        onSegment(chunk.subarray(lineStart), false);
+      }
+      callback();
+    },
+  });
+
+  try {
+    await pipeline(reader, decompressor, lineSink, { signal });
+    return { status: 'ok', completeLines, decodedBytes };
+  } catch (error) {
+    if (signal.aborted) throw error;
+    const reason = error instanceof Error ? error.message : 'Zstd decompression failed.';
+    return { status: 'decode-error', completeLines, decodedBytes, reason };
   }
 }

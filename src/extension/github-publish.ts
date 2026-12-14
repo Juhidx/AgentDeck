@@ -1,6 +1,5 @@
 import * as vscode from 'vscode';
 import type { SealedExportPreview } from '../runtime/analytics/exporter';
-import { readHttpJson } from '../runtime/http';
 
 export interface GitHubPublishTarget {
   repo: string;
@@ -24,8 +23,6 @@ export interface GitHubPublisherDeps {
 
 const apiBase = 'https://api.github.com';
 const requestTimeoutMs = 15_000;
-const maxGitHubResponseBytes = 512 * 1024;
-const repoSegmentPattern = /^[A-Za-z0-9._-]+$/;
 
 export class GitHubHeatmapPublisher {
   private readonly getSession: () => Promise<{ accessToken: string } | undefined>;
@@ -43,15 +40,8 @@ export class GitHubHeatmapPublisher {
   }
 
   async publish(sealed: SealedExportPreview, target: GitHubPublishTarget): Promise<GitHubPublishResult> {
-    const repoParts = target.repo.split('/');
-    const [owner, repo] = repoParts;
-    const pathSegments = target.path.split('/');
-    if (repoParts.length !== 2 || !owner || !repo ||
-        owner === '.' || owner === '..' || repo === '.' || repo === '..' ||
-        !repoSegmentPattern.test(owner) || !repoSegmentPattern.test(repo) ||
-        !target.branch || /[\s\0]/.test(target.branch) || target.branch.includes('..') ||
-        !target.path || target.path.includes('\\') ||
-        pathSegments.some(segment => !segment || segment === '.' || segment === '..')) {
+    const [owner, repo] = target.repo.split('/');
+    if (!owner || !repo || !target.branch || !target.path || target.path.includes('..') || target.path.startsWith('/')) {
       return { status: 'rejected', message: 'Invalid GitHub repository, branch, or file path.' };
     }
 
@@ -80,10 +70,9 @@ export class GitHubHeatmapPublisher {
       return { status: 'error', message: 'Could not reach GitHub to verify repository visibility.' };
     }
     if (!repoResponse.ok) {
-      await repoResponse.body?.cancel().catch(() => undefined);
       return { status: 'rejected', message: `Repository ${target.repo} was not accessible (HTTP ${repoResponse.status}).` };
     }
-    const repoInfo = await readHttpJson(repoResponse, maxGitHubResponseBytes).catch(() => undefined) as { private?: unknown } | undefined;
+    const repoInfo = await repoResponse.json().catch(() => undefined) as { private?: unknown } | undefined;
     if (repoInfo?.private !== false) {
       return { status: 'rejected', message: 'GitHub Publish is restricted to public repositories. Private repositories are refused.' };
     }
@@ -105,10 +94,8 @@ export class GitHubHeatmapPublisher {
       headers,
     });
     if (headResponse?.ok) {
-      const existing = await readHttpJson(headResponse, maxGitHubResponseBytes).catch(() => undefined) as { sha?: unknown } | undefined;
+      const existing = await headResponse.json().catch(() => undefined) as { sha?: unknown } | undefined;
       if (typeof existing?.sha === 'string') existingSha = existing.sha;
-    } else {
-      await headResponse?.body?.cancel().catch(() => undefined);
     }
 
     const putResponse = await this.fetchWithTimeout(contentsUrl, {
@@ -125,10 +112,9 @@ export class GitHubHeatmapPublisher {
       return { status: 'error', message: 'Network error while uploading the sealed preview to GitHub.' };
     }
     if (!putResponse.ok) {
-      await putResponse.body?.cancel().catch(() => undefined);
       return { status: 'error', message: `GitHub rejected the upload (HTTP ${putResponse.status}).` };
     }
-    const payload = await readHttpJson(putResponse, maxGitHubResponseBytes).catch(() => undefined) as { content?: { html_url?: unknown } } | undefined;
+    const payload = await putResponse.json().catch(() => undefined) as { content?: { html_url?: unknown } } | undefined;
     const htmlUrl = typeof payload?.content?.html_url === 'string' ? payload.content.html_url : undefined;
     return {
       status: 'published',
@@ -140,9 +126,8 @@ export class GitHubHeatmapPublisher {
   private async fetchWithTimeout(url: string, init: RequestInit): Promise<Response | undefined> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
-    timer.unref?.();
     try {
-      return await this.fetchImpl(url, { ...init, redirect: 'error', signal: controller.signal });
+      return await this.fetchImpl(url, { ...init, signal: controller.signal });
     } catch {
       return undefined;
     } finally {

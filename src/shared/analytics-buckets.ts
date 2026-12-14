@@ -33,7 +33,6 @@ export function addProjectUsage(bucket: UtcBucketAggregate, handle: string, usag
   previous.turns += usage.turns;
   previous.costUsd += usage.costUsd;
   if (usage.pricedTokens !== undefined) previous.pricedTokens = (previous.pricedTokens ?? 0) + usage.pricedTokens;
-  if (usage.portableKey && !previous.portableKey) previous.portableKey = usage.portableKey;
 }
 
 export function addModelUsage(bucket: UtcBucketAggregate, model: string, usage: UtcBucketAggregate['byModel'][string]): void {

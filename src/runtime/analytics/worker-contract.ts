@@ -51,11 +51,7 @@ export interface AnalyticsScanResult {
   zstdUnsupported?: true;
 }
 
-export type AnalyticsWorkerCommand =
-  | { type: 'scan'; id: number; request: AnalyticsScanRequest }
-  | { type: 'cancel'; id: number };
-
 export type AnalyticsWorkerMessage =
-  | { type: 'progress'; id?: number; progress: IndexingProgress }
-  | { type: 'result'; id?: number; result: AnalyticsScanResult }
-  | { type: 'failed'; id?: number };
+  | { type: 'progress'; progress: IndexingProgress }
+  | { type: 'result'; result: AnalyticsScanResult }
+  | { type: 'failed' };

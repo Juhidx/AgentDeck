@@ -14,7 +14,6 @@ export interface UsageAnalyticsCollector {
   readonly provider: Provider;
   cached?(signal: AbortSignal): Promise<ProviderAnalyticsSnapshot | undefined>;
   refresh(request: AnalyticsRefresh): Promise<ProviderAnalyticsSnapshot>;
-  dispose?(): void;
 }
 
 export interface AnalyticsRootScan {

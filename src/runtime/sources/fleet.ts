@@ -5,7 +5,7 @@ import { normalizeProviderAlias } from '../../shared/providers';
 import { DurableJobSummary, isRelayProvider, relayLogStreams, RelayLogStream, RelayModelOverrides, RelayProvider,
   RelayQuiescence } from '../../shared/relay';
 import { LiveSession, SessionStatus } from '../../shared/sessions';
-import { errorCode, ignoreMissing, localDirectory, object, readBoundedFile, RuntimeError } from '../files';
+import { errorCode, localDirectory, object, readBoundedFile, RuntimeError } from '../files';
 import { fleetDir } from '../paths';
 import { workspaceLabel } from '../project-label';
 import { FileReadCache } from '../read-cache';
@@ -242,7 +242,7 @@ export class FleetJobReader {
 
 async function readLogSizes(directory: string) {
   const sizes = await Promise.all(relayLogStreams.map(async stream => {
-    const info = await lstat(join(directory, `${stream}.log`)).catch(ignoreMissing);
+    const info = await lstat(join(directory, `${stream}.log`)).catch(() => undefined);
     if (info?.isFile()) return { stream, bytes: info.size };
   }));
   return sizes.filter(size => size !== undefined);

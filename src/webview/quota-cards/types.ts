@@ -1,4 +1,3 @@
-import type { MultiAccountProvider } from '../../shared/accounts.js';
 import type { AccountPanelRequest, ContextTitleProvider, DashboardQuota, QuotaOptIns, SavedQuotasUpdate } from '../../shared/rpc.js';
 import type {
   AntigravityContextSnapshot,
@@ -57,7 +56,7 @@ export interface QuotaCardHeaderModel {
   isCached?: boolean;
   planTier?: string;
   subtitle?: string;
-  switchAction?: { provider: MultiAccountProvider; accountId: string; accountLabel: string };
+  switchAction?: { accountId: string; accountLabel: string };
   refreshTarget: QuotaRefreshTarget;
   refreshLabel: string;
 }
