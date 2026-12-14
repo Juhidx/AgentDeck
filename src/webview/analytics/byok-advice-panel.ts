@@ -3,6 +3,9 @@ import type { AdviceRecommendation, AnalyticsPreferences, AnalyticsPreferencesPa
 import type { Provider } from '../../shared/providers.js';
 import { keyed } from '../patch.js';
 import { analyticsCard, analyticsPicker, textNode } from './usage-components.js';
+import { AnalyticsViewStore, type AdvicePreviewState, type AdviceResultState } from './view-store.js';
+
+export type { AdvicePreviewState, AdviceResultState };
 
 export type ByokAdviceAction =
   | { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch }
@@ -10,23 +13,6 @@ export type ByokAdviceAction =
   | { type: 'analytics:prepareAdvice'; provider: Provider; mode: 'advice' | 'optimizer'; includePromptSamples: boolean }
   | { type: 'analytics:sendAdvice'; sealId: string }
   | { type: 'analytics:feedbackAdvice'; adviceId: string; verdict: AdviceFeedbackVerdict; snoozeDays?: number };
-
-export interface AdvicePreviewState {
-  provider: Provider;
-  sealId: string;
-  endpoint: string;
-  bodyJson: string;
-  sha256: string;
-  metricCount: number;
-  includesPromptSamples: boolean;
-}
-
-export interface AdviceResultState {
-  sealId: string;
-  status: 'ok' | 'error' | 'invalidated';
-  recommendations?: readonly AdviceRecommendation[];
-  error?: string;
-}
 
 const adviceProviders = [
   ['anthropic', 'Anthropic Messages'],
@@ -45,42 +31,36 @@ const adviceModes = [
 export class ByokAdvicePanel {
   private mode: 'advice' | 'optimizer' = 'advice';
   private includePromptSamples = false;
-  private hasApiKey = false;
-  private feedback: AdviceFeedbackSummary = { entries: [], appliedCount: 0, helpfulCount: 0, snoozedIds: [] };
-  private preview: AdvicePreviewState | undefined;
-  private result: AdviceResultState | undefined;
   private syncedModel: string | undefined;
   private modelDraft = '';
   private syncedBaseUrl: string | undefined;
   private baseUrlDraft = '';
   private baseUrlError = '';
 
-  constructor(private readonly send: (action: ByokAdviceAction) => void) {}
+  constructor(
+    private readonly send: (action: ByokAdviceAction) => void,
+    private readonly store = new AnalyticsViewStore(),
+  ) {}
 
   get snoozedIds(): readonly string[] {
-    return this.feedback.snoozedIds;
+    return this.store.adviceFeedback.snoozedIds;
   }
 
   reset(): void {
-    this.preview = undefined;
-    this.result = undefined;
+    this.store.advicePreview = undefined;
+    this.store.adviceResult = undefined;
   }
 
   setState(hasApiKey: boolean, feedback: AdviceFeedbackSummary): void {
-    this.hasApiKey = hasApiKey;
-    this.feedback = feedback;
+    this.store.setAdviceState(hasApiKey, feedback);
   }
 
   setPreview(preview: AdvicePreviewState): void {
-    this.preview = preview;
-    this.result = undefined;
+    this.store.setAdvicePreview(preview);
   }
 
   setResult(result: AdviceResultState): void {
-    this.result = result;
-    if (result.status !== 'ok' || this.preview?.sealId === result.sealId) {
-      this.preview = undefined;
-    }
+    this.store.setAdviceResult(result);
   }
 
   render(provider: Provider, preferences: AnalyticsPreferences, update: () => void): HTMLElement {
@@ -104,12 +84,12 @@ export class ByokAdvicePanel {
     card.append(statusBanner);
 
     const enabledToggle = this.toggle('Enable BYOK AI Advice', 'advice-enabled', advice.enabled, checked => {
-      this.preview = undefined;
+      this.store.clearAdvicePreview();
       this.send({ type: 'analytics:patchPreferences', patch: { advice: { enabled: checked } } });
     });
     const samplesToggle = this.toggle('Include bounded redacted prompt samples', 'advice-samples', this.includePromptSamples, checked => {
       this.includePromptSamples = checked;
-      this.preview = undefined;
+      this.store.clearAdvicePreview();
       update();
     });
     card.append(enabledToggle, samplesToggle);
@@ -120,13 +100,13 @@ export class ByokAdvicePanel {
       analyticsPicker('Mode', 'advice-mode', adviceModes, this.mode, value => {
         if (value === 'advice' || value === 'optimizer') {
           this.mode = value;
-          this.preview = undefined;
+          this.store.clearAdvicePreview();
           update();
         }
       }),
       analyticsPicker('BYOK Provider', 'advice-provider', adviceProviders, advice.provider, value => {
         if (value === 'anthropic' || value === 'openai-compatible') {
-          this.preview = undefined;
+          this.store.clearAdvicePreview();
           this.send({ type: 'analytics:patchPreferences', patch: { advice: { provider: value } } });
         }
       }),
@@ -137,7 +117,7 @@ export class ByokAdvicePanel {
     if (advice.provider === 'openai-compatible') card.append(this.renderEndpointRow(update));
     card.append(this.renderKeyRow());
 
-    const activePreview = this.preview?.provider === provider ? this.preview : undefined;
+    const activePreview = this.store.advicePreview?.provider === provider ? this.store.advicePreview : undefined;
     if (activePreview) card.append(this.renderSealedPreview(activePreview));
 
     card.append(this.renderActionButtons(provider, advice, activePreview));
@@ -163,7 +143,7 @@ export class ByokAdvicePanel {
     saveModel.type = 'button';
     saveModel.dataset.focusId = 'advice-save-model';
     saveModel.onclick = () => {
-      this.preview = undefined;
+      this.store.clearAdvicePreview();
       this.send({ type: 'analytics:patchPreferences', patch: { advice: { model: this.modelDraft.trim() } } });
     };
     modelRow.append(modelLabel, saveModel);
@@ -206,7 +186,7 @@ export class ByokAdvicePanel {
         }
       }
       this.baseUrlError = '';
-      this.preview = undefined;
+      this.store.clearAdvicePreview();
       this.send({ type: 'analytics:patchPreferences', patch: { advice: { baseUrl: trimmed } } });
     };
     urlRow.append(urlLabel, saveUrl);
@@ -223,8 +203,9 @@ export class ByokAdvicePanel {
   private renderKeyRow(): HTMLElement {
     const keyRow = document.createElement('div');
     keyRow.className = 'advice-key-row';
-    keyRow.append(textNode('span', this.hasApiKey ? 'API key: Stored in VS Code SecretStorage' : 'API key: Not configured'));
-    const keyBtn = textNode('button', this.hasApiKey ? 'Update API Key…' : 'Configure API Key…');
+    const hasApiKey = this.store.adviceHasApiKey;
+    keyRow.append(textNode('span', hasApiKey ? 'API key: Stored in VS Code SecretStorage' : 'API key: Not configured'));
+    const keyBtn = textNode('button', hasApiKey ? 'Update API Key…' : 'Configure API Key…');
     keyBtn.type = 'button';
     keyBtn.className = 'insights-btn';
     keyBtn.dataset.focusId = 'advice-configure-key';
@@ -278,29 +259,30 @@ export class ByokAdvicePanel {
   }
 
   private appendResultAndFeedback(card: HTMLElement): void {
-    if (this.result) {
-      if (this.result.status !== 'ok') {
-        const err = textNode('p', this.result.error ?? 'Advice request did not complete.');
+    const { adviceResult: result, adviceFeedback: feedback } = this.store;
+    if (result) {
+      if (result.status !== 'ok') {
+        const err = textNode('p', result.error ?? 'Advice request did not complete.');
         err.className = 'settings-error';
         err.setAttribute('role', 'alert');
         card.append(err);
-      } else if (this.result.recommendations?.length) {
+      } else if (result.recommendations?.length) {
         const list = document.createElement('div');
         list.className = 'advice-recommendations';
-        for (const rec of this.result.recommendations) {
-          if (this.feedback.snoozedIds.includes(rec.id)) continue;
+        for (const rec of result.recommendations) {
+          if (feedback.snoozedIds.includes(rec.id)) continue;
           list.append(this.recommendationCard(rec));
         }
         card.append(list);
       }
     }
 
-    if (this.feedback.appliedCount > 0 || this.feedback.helpfulCount > 0 || this.feedback.comparableDelta) {
+    if (feedback.appliedCount > 0 || feedback.helpfulCount > 0 || feedback.comparableDelta) {
       const summary = document.createElement('p');
       summary.className = 'insights-note';
-      const parts = [`Applied: ${this.feedback.appliedCount}`, `Helpful: ${this.feedback.helpfulCount}`];
-      if (this.feedback.comparableDelta) {
-        const d = this.feedback.comparableDelta;
+      const parts = [`Applied: ${feedback.appliedCount}`, `Helpful: ${feedback.helpfulCount}`];
+      if (feedback.comparableDelta) {
+        const d = feedback.comparableDelta;
         parts.push(`${d.metric}: ${d.before} → ${d.after} (${d.changePercent > 0 ? '+' : ''}${d.changePercent}%)`);
       }
       summary.textContent = `Effectiveness loop · ${parts.join(' · ')}`;

@@ -28,28 +28,28 @@ export interface AnalyticsSessionContext {
   readonly preferences: AnalyticsPreferences;
 }
 
-export interface AnalyticsPanelActionHost {
+export interface AnalyticsPanelActionHost<TSession extends AnalyticsSessionContext = AnalyticsSessionContext> {
   isEnabled(): boolean;
-  currentSession(): AnalyticsSessionContext | undefined;
-  isVisible(session: AnalyticsSessionContext): boolean;
-  post(session: AnalyticsSessionContext, message: AnalyticsExtensionToWebview): void;
-  snapshot(session: AnalyticsSessionContext, provider: Provider): ProviderAnalyticsSnapshot | undefined;
-  collectLoadedSnapshots(session: AnalyticsSessionContext): ProviderAnalyticsSnapshot[];
-  collectSnapshotsWithHydration(session: AnalyticsSessionContext | undefined): Promise<ProviderAnalyticsSnapshot[]>;
-  collectLiveSnapshots?(session: AnalyticsSessionContext): ProviderAnalyticsSnapshot[];
-  collectLiveSnapshotsWithHydration?(session: AnalyticsSessionContext | undefined): Promise<ProviderAnalyticsSnapshot[]>;
-  onImportedChanged?(session: AnalyticsSessionContext | undefined): void;
-  showExportTab(session: AnalyticsSessionContext): void;
-  loadInventory(session: AnalyticsSessionContext): void;
+  currentSession(): TSession | undefined;
+  isVisible(session: TSession): boolean;
+  post(session: TSession, message: AnalyticsExtensionToWebview): void;
+  snapshot(session: TSession, provider: Provider): ProviderAnalyticsSnapshot | undefined;
+  collectLoadedSnapshots(session: TSession): ProviderAnalyticsSnapshot[];
+  collectSnapshotsWithHydration(session: TSession | undefined): Promise<ProviderAnalyticsSnapshot[]>;
+  collectLiveSnapshots?(session: TSession): ProviderAnalyticsSnapshot[];
+  collectLiveSnapshotsWithHydration?(session: TSession | undefined): Promise<ProviderAnalyticsSnapshot[]>;
+  onImportedChanged?(session: TSession | undefined): void;
+  showExportTab(session: TSession): void;
+  loadInventory(session: TSession): void;
 }
 
 /**
  * Handles BYOK API key management, advice payload previews, sealed sends,
  * and advice effectiveness feedback for `AnalyticsPanel`.
  */
-export class AnalyticsAdviceController {
+export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext = AnalyticsSessionContext> {
   constructor(
-    private readonly host: AnalyticsPanelActionHost,
+    private readonly host: AnalyticsPanelActionHost<TSession>,
     private readonly secrets: ByokSecretProvider,
     private readonly advice: AdviceOrchestrator,
     private readonly adviceFeedback: AdviceFeedbackStore,
@@ -60,7 +60,7 @@ export class AnalyticsAdviceController {
     this.advice.invalidateConsent();
   }
 
-  configureByokKey(session: AnalyticsSessionContext): void {
+  configureByokKey(session: TSession): void {
     void Promise.resolve(vscode.window.showInputBox({
       password: true,
       ignoreFocusOut: true,
@@ -86,7 +86,7 @@ export class AnalyticsAdviceController {
     });
   }
 
-  loadState(session: AnalyticsSessionContext): void {
+  loadState(session: TSession): void {
     if (!session.ready || !this.host.isVisible(session)) return;
     void Promise.all([this.advice.hasApiKey(), this.adviceFeedback.summary()]).then(([hasApiKey, feedback]) => {
       if (this.host.isVisible(session)) {
@@ -96,7 +96,7 @@ export class AnalyticsAdviceController {
   }
 
   prepare(
-    session: AnalyticsSessionContext,
+    session: TSession,
     provider: Provider,
     mode: 'advice' | 'optimizer',
     includePromptSamples: boolean,
@@ -127,7 +127,7 @@ export class AnalyticsAdviceController {
     }
   }
 
-  send(session: AnalyticsSessionContext, sealId: string): void {
+  send(session: TSession, sealId: string): void {
     void this.advice.send(sealId, session.preferences, session.revision).then(result => {
       if (!this.host.isVisible(session)) return;
       this.host.post(session, { type: 'analytics:adviceResult', ...result });
@@ -142,7 +142,7 @@ export class AnalyticsAdviceController {
     });
   }
 
-  recordFeedback(session: AnalyticsSessionContext, adviceId: string, verdict: AdviceFeedbackVerdict, snoozeDays?: number): void {
+  recordFeedback(session: TSession, adviceId: string, verdict: AdviceFeedbackVerdict, snoozeDays?: number): void {
     if (session.provider === 'compare') return;
     const snapshot = this.host.snapshot(session, session.provider);
     const report = snapshot ? this.insights.analyze(snapshot, { period: '30d', timeZone: session.preferences.timeZone }) : undefined;
@@ -170,7 +170,7 @@ export class AnalyticsAdviceController {
  * Handles sealed export previews/saves, GitHub publishing, portable backup
  * export/import reconciliation, cross-provider project aggregation, and milestones.
  */
-export class AnalyticsExportArchiveController {
+export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionContext = AnalyticsSessionContext> {
   private readonly portableExtractor = new PortableUsageExtractor();
   private readonly crossProjects = new CrossProviderProjectAggregator();
   private readonly workspaceProjectPaths = new Map<string, string>();
@@ -178,7 +178,7 @@ export class AnalyticsExportArchiveController {
   private readonly gitProjects: GitProjectResolver;
 
   constructor(
-    private readonly host: AnalyticsPanelActionHost,
+    private readonly host: AnalyticsPanelActionHost<TSession>,
     private readonly exporter: SvgArtifactExporter,
     private readonly milestones: MilestoneEvaluator,
     private readonly githubPublisher: GitHubHeatmapPublisher,
@@ -195,7 +195,7 @@ export class AnalyticsExportArchiveController {
     this.archiveStore.clearPendingSeals();
   }
 
-  previewExport(session: AnalyticsSessionContext, options: ExportOptions): void {
+  previewExport(session: TSession, options: ExportOptions): void {
     const snapshots = this.host.collectLoadedSnapshots(session);
     const sealed = this.exporter.preview({
       snapshots,
@@ -214,7 +214,7 @@ export class AnalyticsExportArchiveController {
     });
   }
 
-  saveExport(session: AnalyticsSessionContext, previewId: string): void {
+  saveExport(session: TSession, previewId: string): void {
     const sealed = this.exporter.getSealed(previewId, session.revision, session.pricingRevision);
     if (!sealed) {
       this.host.post(session, {
@@ -248,7 +248,7 @@ export class AnalyticsExportArchiveController {
     });
   }
 
-  publishGitHub(session: AnalyticsSessionContext, previewId: string, repo: string, branch: string, path: string): void {
+  publishGitHub(session: TSession, previewId: string, repo: string, branch: string, path: string): void {
     const sealed = this.exporter.getSealed(previewId, session.revision, session.pricingRevision);
     if (!sealed) {
       this.host.post(session, {
@@ -353,7 +353,7 @@ export class AnalyticsExportArchiveController {
     }
   }
 
-  commitImportBackup(session: AnalyticsSessionContext, importSealId: string, overlapPolicy?: OverlapPolicy): void {
+  commitImportBackup(session: TSession, importSealId: string, overlapPolicy?: OverlapPolicy): void {
     void this.archiveStore.commitImport(importSealId, overlapPolicy ?? 'keep-higher').then(preview => {
       if (!this.host.isVisible(session)) return;
       this.host.post(session, {
@@ -372,7 +372,7 @@ export class AnalyticsExportArchiveController {
     });
   }
 
-  async syncProjectLedger(session: AnalyticsSessionContext, projectKey: string): Promise<void> {
+  async syncProjectLedger(session: TSession, projectKey: string): Promise<void> {
     if (!this.host.isEnabled() || !this.host.isVisible(session)) return;
     try {
       let repoRoot = this.workspaceProjectPaths.get(projectKey);
@@ -447,7 +447,7 @@ export class AnalyticsExportArchiveController {
     }
   }
 
-  loadCrossProjects(session: AnalyticsSessionContext): void {
+  loadCrossProjects(session: TSession): void {
     if (!session.ready || !this.host.isVisible(session)) return;
     void Promise.all([
       this.archiveStore.originId(),
@@ -467,7 +467,7 @@ export class AnalyticsExportArchiveController {
     }, () => undefined);
   }
 
-  async syncMilestones(session: AnalyticsSessionContext): Promise<void> {
+  async syncMilestones(session: TSession): Promise<void> {
     if (!session.preferences.enableAchievements) return;
     for (const snapshot of this.host.collectLoadedSnapshots(session)) {
       await this.milestones.evaluate(snapshot, { enabled: true, timeZone: session.preferences.timeZone }).catch(() => undefined);
@@ -499,7 +499,7 @@ export class AnalyticsExportArchiveController {
   }
 
   private collectPortableEntries(
-    session: AnalyticsSessionContext,
+    session: TSession,
     originId: string,
     myAccountKeys: ReadonlySet<string>,
     activeAccountKeys: ReadonlyMap<Provider, string>,
@@ -511,7 +511,7 @@ export class AnalyticsExportArchiveController {
   }
 
   private async collectPortableEntriesWithHydration(
-    session: AnalyticsSessionContext | undefined,
+    session: TSession | undefined,
     originId: string,
     myAccountKeys: ReadonlySet<string>,
     activeAccountKeys: ReadonlyMap<Provider, string>,

@@ -325,7 +325,7 @@ test('CompareView invalidates cached AnalyticsTimeline across local midnight in 
     ViewColumn: { Active: -1 },
     window: { createWebviewPanel: () => panel },
   });
-  const analytics = new AnalyticsPanel('extension', () => true, () => ({ dispose() {} }));
+  const analytics = new AnalyticsPanel('extension', () => true, { createReader: () => ({ dispose() {} }) });
   t.after(() => analytics.dispose());
   analytics.open();
 

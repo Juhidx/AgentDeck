@@ -21,7 +21,7 @@ import { createUsageAnalyticsRegistry } from '../analytics/registry';
 import { analyticsCurrencies, analyticsTimeZone } from '../../shared/analytics-preferences';
 import { AnalyticsStateStore } from '../analytics/state';
 import { errorCode, json, RuntimeError, writeAtomically } from '../files';
-import { AnalyticsReports, analyticsTable, selectedProviders, type AnalyticsReportKind, type AnalyticsReportScope } from './analytics-report';
+import { AnalyticsReports, analyticsTable, mapConcurrent, selectedProviders, type AnalyticsReportKind, type AnalyticsReportScope } from './analytics-report';
 import { print } from './output';
 
 const optionTypes = {
@@ -202,16 +202,12 @@ async function collectExportSnapshots(
     undefined,
     options.includeImportedOverlay === false ? undefined : createImportedUsageOverlay(),
   );
-  const snapshots: ProviderAnalyticsSnapshot[] = [];
   try {
-    for (const selected of selectedProviders(provider)) {
-      const snapshot = await analytics.refresh(selected);
-      if (snapshot) snapshots.push(snapshot);
-    }
+    const results = await mapConcurrent(selectedProviders(provider), 3, selected => analytics.refresh(selected));
+    return results.filter((snapshot): snapshot is ProviderAnalyticsSnapshot => snapshot !== undefined);
   } finally {
     analytics.dispose();
   }
-  return snapshots;
 }
 
 async function pricing(action: string | undefined, asJson: boolean): Promise<void> {

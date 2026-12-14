@@ -118,6 +118,16 @@ class RelayStdioSession {
   }
 }
 
+function hasNonWhitespace(frame: Buffer): boolean {
+  for (let index = 0; index < frame.length; index++) {
+    const byte = frame[index]!;
+    if (byte > 0x20 && byte < 0x80) return true;
+    if (byte >= 0x80) return frame.toString('utf8').trim().length > 0;
+    if (byte !== 0x20 && byte !== 0x09 && byte !== 0x0d && byte !== 0x0a && byte !== 0x0b && byte !== 0x0c) return true;
+  }
+  return false;
+}
+
 async function* readFrames(input: AsyncIterable<Buffer | string>): AsyncGenerator<Buffer | null> {
   let parts: Buffer[] = [];
   let size = 0;
@@ -133,14 +143,14 @@ async function* readFrames(input: AsyncIterable<Buffer | string>): AsyncGenerato
       if (end === -1) break;
       // Discard oversized frames through the next newline and resume at the next request.
       const frame = size <= maxFrameBytes ? Buffer.concat(parts, size) : null;
-      if (frame === null || frame.toString('utf8').trim()) yield frame;
+      if (frame === null || hasNonWhitespace(frame)) yield frame;
       size = 0;
       parts = [];
       offset = end + 1;
     }
   }
   const remaining = size <= maxFrameBytes ? Buffer.concat(parts, size) : null;
-  if (remaining === null || remaining.toString('utf8').trim()) yield remaining;
+  if (remaining === null || hasNonWhitespace(remaining)) yield remaining;
 }
 
 export async function runRelayStdio(route: string | undefined, adapters = defaultRelayAdapters,

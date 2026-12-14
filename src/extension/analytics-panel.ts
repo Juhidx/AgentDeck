@@ -19,7 +19,8 @@ import { defaultAnalyticsPreferences } from '../shared/analytics-preferences';
 import { isImplementedAnalyticsTab, type ClaudeResumeTarget, type ImplementedAnalyticsTab } from '../shared/analytics-rpc';
 import { DEFAULT_PROVIDER_ORDER, type Provider } from '../shared/providers';
 import { parseAnalyticsOpenTarget, parseAnalyticsWebviewMessage,
-  type AnalyticsExtensionToWebview, type AnalyticsOpenTarget } from '../shared/rpc';
+  type AnalyticsExtensionToWebview, type AnalyticsOpenTarget, type AnalyticsWebviewToExtension } from '../shared/rpc';
+import { analyticsHtml } from './analytics-html';
 import { AnalyticsMaintenanceController, type AnalyticsMutationEvent } from './analytics-maintenance';
 import {
   AnalyticsAdviceController,
@@ -102,71 +103,14 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private readonly ownedMaintenance?: AnalyticsMaintenanceController;
   private readonly backgroundIndexMode: () => AnalyticsBackgroundIndexMode;
   private readonly onVisibilityChange: (visible: boolean) => void;
-  private readonly adviceController: AnalyticsAdviceController;
-  private readonly exportArchive: AnalyticsExportArchiveController;
+  private readonly adviceController: AnalyticsAdviceController<PanelSession>;
+  private readonly exportArchive: AnalyticsExportArchiveController<PanelSession>;
 
-  constructor(extensionUri: vscode.Uri, enabled: () => boolean, dependencies?: AnalyticsPanelDependencies);
-  constructor(
-    extensionUri: vscode.Uri,
-    enabled: () => boolean,
-    createReader?: () => AnalyticsReader,
-    state?: Pick<AnalyticsStateStore, 'preferences' | 'updatePreferences'>,
-    readAccounts?: (provider: MultiAccountProvider) => Promise<AccountSummary[]>,
-    evidence?: Pick<AnalyticsQuotaEvidence, 'historyFor' | 'weeklyFor'>,
-    conversations?: Pick<ConversationViewer, 'open' | 'cancel' | 'dispose'>,
-    resumes?: Pick<ClaudeResume, 'open' | 'cancel'>,
-    maintenance?: MaintenanceDependency,
-    backgroundIndexMode?: () => AnalyticsBackgroundIndexMode,
-    onVisibilityChange?: (visible: boolean) => void,
-    secrets?: ByokSecretProvider,
-    advice?: AdviceOrchestrator,
-    adviceFeedback?: AdviceFeedbackStore,
-    insights?: UsageInsightEngine,
-    exporter?: SvgArtifactExporter,
-    milestones?: MilestoneEvaluator,
-    githubPublisher?: GitHubHeatmapPublisher,
-  );
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly enabled: () => boolean,
-    optionsOrCreateReader?: AnalyticsPanelDependencies | (() => AnalyticsReader),
-    state?: Pick<AnalyticsStateStore, 'preferences' | 'updatePreferences'>,
-    readAccounts?: (provider: MultiAccountProvider) => Promise<AccountSummary[]>,
-    evidence?: Pick<AnalyticsQuotaEvidence, 'historyFor' | 'weeklyFor'>,
-    conversations?: Pick<ConversationViewer, 'open' | 'cancel' | 'dispose'>,
-    resumes?: Pick<ClaudeResume, 'open' | 'cancel'>,
-    maintenance?: MaintenanceDependency,
-    backgroundIndexMode?: () => AnalyticsBackgroundIndexMode,
-    onVisibilityChange?: (visible: boolean) => void,
-    secrets?: ByokSecretProvider,
-    advice?: AdviceOrchestrator,
-    adviceFeedback?: AdviceFeedbackStore,
-    insights?: UsageInsightEngine,
-    exporter?: SvgArtifactExporter,
-    milestones?: MilestoneEvaluator,
-    githubPublisher?: GitHubHeatmapPublisher,
+    deps: AnalyticsPanelDependencies = {},
   ) {
-    const deps: AnalyticsPanelDependencies = typeof optionsOrCreateReader === 'object' && optionsOrCreateReader !== null
-      ? optionsOrCreateReader
-      : {
-        ...(optionsOrCreateReader && { createReader: optionsOrCreateReader }),
-        ...(state && { state }),
-        ...(readAccounts && { readAccounts }),
-        ...(evidence && { evidence }),
-        ...(conversations && { conversations }),
-        ...(resumes && { resumes }),
-        ...(maintenance && { maintenance }),
-        ...(backgroundIndexMode && { backgroundIndexMode }),
-        ...(onVisibilityChange && { onVisibilityChange }),
-        ...(secrets && { secrets }),
-        ...(advice && { advice }),
-        ...(adviceFeedback && { adviceFeedback }),
-        ...(insights && { insights }),
-        ...(exporter && { exporter }),
-        ...(milestones && { milestones }),
-        ...(githubPublisher && { githubPublisher }),
-      };
-
     const resolvedSecrets = deps.secrets ?? emptySecretProvider;
     const resolvedAdvice = deps.advice ?? new AdviceOrchestrator(resolvedSecrets);
     const resolvedFeedback = deps.adviceFeedback ?? new AdviceFeedbackStore();
@@ -198,21 +142,21 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       this.maintenance = this.ownedMaintenance;
     }
 
-    const host: AnalyticsPanelActionHost = {
+    const host: AnalyticsPanelActionHost<PanelSession> = {
       isEnabled: () => this.enabled(),
       currentSession: () => this.session,
-      isVisible: session => this.isVisible(session as PanelSession),
-      post: (session, message) => this.post(session as PanelSession, message),
-      snapshot: (session, provider) => (session as PanelSession).reader.snapshot(provider),
-      collectLoadedSnapshots: session => this.collectLoadedSnapshots(session as PanelSession),
-      collectSnapshotsWithHydration: session => this.collectSnapshotsWithHydration(session as PanelSession | undefined),
-      collectLiveSnapshots: session => this.collectLiveSnapshots(session as PanelSession),
-      collectLiveSnapshotsWithHydration: session => this.collectLiveSnapshotsWithHydration(session as PanelSession | undefined),
+      isVisible: session => this.isVisible(session),
+      post: (session, message) => this.post(session, message),
+      snapshot: (session, provider) => session.reader.snapshot(provider),
+      collectLoadedSnapshots: session => this.collectLoadedSnapshots(session),
+      collectSnapshotsWithHydration: session => this.collectSnapshotsWithHydration(session),
+      collectLiveSnapshots: session => this.collectLiveSnapshots(session),
+      collectLiveSnapshotsWithHydration: session => this.collectLiveSnapshotsWithHydration(session),
       onImportedChanged: session => {
-        if (session) this.refreshImportedOverlay(session as PanelSession);
+        if (session) this.refreshImportedOverlay(session);
       },
-      showExportTab: session => this.showExportTab(session as PanelSession),
-      loadInventory: session => this.loadInventory(session as PanelSession),
+      showExportTab: session => this.showExportTab(session),
+      loadInventory: session => this.loadInventory(session),
     };
     this.adviceController = new AnalyticsAdviceController(host, resolvedSecrets, resolvedAdvice, resolvedFeedback, resolvedInsights);
     this.exportArchive = new AnalyticsExportArchiveController(
@@ -289,14 +233,18 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     this.attach(panel, parseAnalyticsOpenTarget(input) ?? {});
   }
 
-  dispose(): void {
-    this.conversations.dispose();
-    this.resumes.cancel();
-    this.ownedMaintenance?.dispose();
+  close(): void {
+    this.cancelSessionActions();
     const session = this.session;
     if (!session) return;
     this.release(session);
     session.panel.dispose();
+  }
+
+  dispose(): void {
+    this.close();
+    this.conversations.dispose();
+    this.ownedMaintenance?.dispose();
   }
 
   exportPortableBackup(scope: 'overall' | 'project' = 'overall', projectKey?: string): Promise<void> {
@@ -374,94 +322,124 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       return;
     }
     if (!session.ready) return;
+    if (this.handleNavigationMessage(session, request)) return;
+    if (this.handleSessionAndSettingsMessage(session, request)) return;
+    if (this.handleAdviceMessage(session, request)) return;
+    this.handleExportMessage(session, request);
+  }
+
+  private handleNavigationMessage(session: PanelSession, request: AnalyticsWebviewToExtension): boolean {
     switch (request.type) {
       case 'analytics:selectProvider':
         this.selectProvider(session, request.provider);
-        break;
+        return true;
       case 'analytics:selectAccount':
         if (request.provider === session.provider) this.selectAccount(session, request.accountId);
-        break;
+        return true;
       case 'analytics:selectTab':
         if (isImplementedAnalyticsTab(request.tab)) this.selectTab(session, request.tab);
-        break;
+        return true;
+      case 'analytics:refresh':
+        if (!request.provider || request.provider === session.provider) {
+          this.loadAccounts(session);
+          this.startRefresh(session, 'manual');
+        }
+        return true;
+      case 'analytics:cancelIndexing':
+        if (!request.provider || request.provider === session.provider) {
+          this.stopRefresh(session);
+          this.post(session, { type: 'analytics:feedback', scope: 'indexing', level: 'info', message: 'Indexing paused.' });
+        }
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  private handleSessionAndSettingsMessage(session: PanelSession, request: AnalyticsWebviewToExtension): boolean {
+    switch (request.type) {
       case 'analytics:openConversation':
         if (request.provider === 'claude') this.openConversation(session, request.sessionKey);
-        break;
+        return true;
       case 'analytics:resumeSession':
         this.resumeSession(session, request.sessionKey, request.target);
-        break;
+        return true;
       case 'analytics:patchPreferences':
         if (canPatchPreferences(session, request.patch)) this.patchPreferences(session, request.patch);
-        break;
+        return true;
       case 'analytics:refreshPricing':
         if (session.tab === 'settings') this.refreshPricing(session);
-        break;
-      case 'analytics:configureByokKey':
-        if (session.tab === 'insights' || session.tab === 'settings') this.adviceController.configureByokKey(session);
-        break;
-      case 'analytics:prepareAdvice':
-        if (session.tab === 'insights' && request.provider === session.provider) {
-          this.adviceController.prepare(session, request.provider, request.mode, request.includePromptSamples);
-        }
-        break;
-      case 'analytics:sendAdvice':
-        if (session.tab === 'insights') this.adviceController.send(session, request.sealId);
-        break;
-      case 'analytics:feedbackAdvice':
-        if (session.tab === 'insights') {
-          this.adviceController.recordFeedback(session, request.adviceId, request.verdict, request.snoozeDays);
-        }
-        break;
-      case 'analytics:previewExport':
-        if (session.tab === 'export') this.exportArchive.previewExport(session, request.options);
-        break;
-      case 'analytics:saveExport':
-        if (session.tab === 'export') this.exportArchive.saveExport(session, request.previewId);
-        break;
-      case 'analytics:publishGitHub':
-        if (session.tab === 'export') {
-          this.exportArchive.publishGitHub(session, request.previewId, `${request.owner}/${request.repo}`, request.branch, request.path);
-        }
-        break;
-      case 'analytics:exportBackup':
-        if (session.tab === 'export' || session.tab === 'settings' || session.provider === 'compare') {
-          void this.exportArchive.exportPortableBackup(request.scope, request.projectKey);
-        }
-        break;
-      case 'analytics:previewImportBackup':
-        if (session.tab === 'export' || session.tab === 'settings') {
-          void this.exportArchive.importPortableBackup();
-        }
-        break;
-      case 'analytics:commitImportBackup':
-        if (session.tab === 'export' || session.tab === 'settings') {
-          this.exportArchive.commitImportBackup(session, request.importSealId, request.overlapPolicy);
-        }
-        break;
-      case 'analytics:syncProjectLedger':
-        if (session.provider === 'compare') {
-          void this.exportArchive.syncProjectLedger(session, request.projectKey);
-        }
-        break;
+        return true;
       case 'analytics:dataAction':
         if (session.tab === 'settings' &&
             (request.action === 'rebuildIndex' || request.action === 'clearAdvice' || request.action === 'clearByokKey' ||
               request.action === 'clearImportedBackups' || request.action === 'resetUi' || request.action === 'clearAllDerived')) {
           this.runDataAction(session, request.action, request.provider);
         }
-        break;
-      case 'analytics:refresh':
-        if (!request.provider || request.provider === session.provider) {
-          this.loadAccounts(session);
-          this.startRefresh(session, 'manual');
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  private handleAdviceMessage(session: PanelSession, request: AnalyticsWebviewToExtension): boolean {
+    switch (request.type) {
+      case 'analytics:configureByokKey':
+        if (session.tab === 'insights' || session.tab === 'settings') this.adviceController.configureByokKey(session);
+        return true;
+      case 'analytics:prepareAdvice':
+        if (session.tab === 'insights' && request.provider === session.provider) {
+          this.adviceController.prepare(session, request.provider, request.mode, request.includePromptSamples);
         }
-        break;
-      case 'analytics:cancelIndexing':
-        if (!request.provider || request.provider === session.provider) {
-          this.stopRefresh(session);
-          this.post(session, { type: 'analytics:feedback', scope: 'indexing', level: 'info', message: 'Indexing paused.' });
+        return true;
+      case 'analytics:sendAdvice':
+        if (session.tab === 'insights') this.adviceController.send(session, request.sealId);
+        return true;
+      case 'analytics:feedbackAdvice':
+        if (session.tab === 'insights') {
+          this.adviceController.recordFeedback(session, request.adviceId, request.verdict, request.snoozeDays);
         }
-        break;
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  private handleExportMessage(session: PanelSession, request: AnalyticsWebviewToExtension): boolean {
+    switch (request.type) {
+      case 'analytics:previewExport':
+        if (session.tab === 'export') this.exportArchive.previewExport(session, request.options);
+        return true;
+      case 'analytics:saveExport':
+        if (session.tab === 'export') this.exportArchive.saveExport(session, request.previewId);
+        return true;
+      case 'analytics:publishGitHub':
+        if (session.tab === 'export') {
+          this.exportArchive.publishGitHub(session, request.previewId, `${request.owner}/${request.repo}`, request.branch, request.path);
+        }
+        return true;
+      case 'analytics:exportBackup':
+        if (session.tab === 'export' || session.tab === 'settings' || session.provider === 'compare') {
+          void this.exportArchive.exportPortableBackup(request.scope, request.projectKey);
+        }
+        return true;
+      case 'analytics:previewImportBackup':
+        if (session.tab === 'export' || session.tab === 'settings') {
+          void this.exportArchive.importPortableBackup();
+        }
+        return true;
+      case 'analytics:commitImportBackup':
+        if (session.tab === 'export' || session.tab === 'settings') {
+          this.exportArchive.commitImportBackup(session, request.importSealId, request.overlapPolicy);
+        }
+        return true;
+      case 'analytics:syncProjectLedger':
+        if (session.provider === 'compare') {
+          void this.exportArchive.syncProjectLedger(session, request.projectKey);
+        }
+        return true;
+      default:
+        return false;
     }
   }
 
@@ -951,37 +929,4 @@ function affectedProvidersForPatch(patch: AnalyticsPreferencesPatch): readonly I
   if (patch.claudePricingBackend !== undefined || patch.enableContentAnalysis !== undefined ||
       patch.calibrateContentFigures !== undefined) return ['claude'];
   return [];
-}
-
-function analyticsHtml(source: string, script: string, style: string): string {
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${source}; style-src ${source}; img-src ${source} data:;">
-  <link rel="stylesheet" href="${style}">
-  <title>Usage Analytics</title>
-</head>
-<body>
-  <main>
-    <header class="analytics-header">
-      <h1>Usage Analytics</h1>
-      <div class="analytics-actions">
-        <p id="status" role="status">Loading usage analytics…</p>
-        <button id="refresh" type="button" disabled>Refresh</button>
-        <button id="cancel" type="button" disabled>Pause indexing</button>
-      </div>
-    </header>
-    <div id="providers" role="tablist" aria-label="Usage provider"></div>
-    <div id="accounts" role="group" aria-label="Saved accounts" hidden></div>
-    <p id="account-scope" hidden></p>
-    <section id="provider-panel" role="tabpanel">
-      <div id="view-tabs" role="tablist" aria-label="Usage time range" hidden></div>
-      <section id="analytics-view"></section>
-    </section>
-  </main>
-  <script type="module" src="${script}"></script>
-</body>
-</html>`;
 }

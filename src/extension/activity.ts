@@ -36,7 +36,7 @@ export class ActivityPanel {
   private nextSupplementalRead = 0;
   private supplementalRows: readonly LiveSession[] = [];
   private liveRows = new Map<string, LiveRow>();
-  private lastLiveRows: string | undefined;
+  private lastLiveRows: readonly LiveRow[] | undefined;
   private titlesEnabled = true;
   private maskTitleEmails = true;
   private titleReader: SessionTitleReader | undefined;
@@ -315,11 +315,10 @@ export class ActivityPanel {
         };
         return displayTitle ? { ...liveRow, displayTitle } : liveRow;
       });
-      const signature = JSON.stringify(liveRows);
-      if (signature === this.lastLiveRows) return;
+      if (this.lastLiveRows && sameLiveRows(this.lastLiveRows, liveRows)) return;
       this.liveRows = new Map(liveRows.map(row => [titleKey(row), row]));
       this.send({ type: 'live:update', rows: liveRows, tree: liveWorkerTree(liveRows), activeCount });
-      this.lastLiveRows = signature;
+      this.lastLiveRows = liveRows;
     } catch (error) {
       this.eventStamp = undefined;
       this.lastLiveRows = undefined;
@@ -333,7 +332,7 @@ export class ActivityPanel {
     if (this.disposed) return;
     this.nextSupplementalRead = this.clock.now() + (this.watching && this.showingLive ? 3000 : 10_000);
     if (this.watching) this.relayCoordinator.publishRunningCount(rows);
-    if (JSON.stringify(this.supplementalRows) === JSON.stringify(rows)) return;
+    if (sameLiveSessions(this.supplementalRows, rows)) return;
     this.supplementalRows = rows;
     this.eventStamp = undefined;
   }
@@ -346,4 +345,69 @@ export class ActivityPanel {
     for (const [key, title] of matches) this.titles.set(key, title);
     this.nextTitleRead = this.clock.now() + 5000;
   }
+}
+
+function sameEventSummary(left: LiveSession['last'] | undefined, right: LiveSession['last'] | undefined): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return left.kind === right.kind && left.sourceEvent === right.sourceEvent && left.occurredAt === right.occurredAt;
+}
+
+function sameEventTrail(left: readonly LiveSession['last'][] | undefined, right: readonly LiveSession['last'][] | undefined): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    if (!sameEventSummary(left[i], right[i])) return false;
+  }
+  return true;
+}
+
+function sameLiveSession(left: LiveSession, right: LiveSession): boolean {
+  if (left === right) return true;
+  return left.provider === right.provider &&
+    left.sessionId === right.sessionId &&
+    left.parentSessionId === right.parentSessionId &&
+    left.parentProvider === right.parentProvider &&
+    left.parentJobId === right.parentJobId &&
+    left.relayJobId === right.relayJobId &&
+    left.detachedFromParent === right.detachedFromParent &&
+    left.isSubagent === right.isSubagent &&
+    left.origin === right.origin &&
+    left.displayTitle === right.displayTitle &&
+    left.projectLabel === right.projectLabel &&
+    left.accountLabel === right.accountLabel &&
+    left.contextPercent === right.contextPercent &&
+    left.contextUsedTokens === right.contextUsedTokens &&
+    left.contextWindowTokens === right.contextWindowTokens &&
+    left.source === right.source &&
+    Boolean(left.progress) === Boolean(right.progress) &&
+    left.progress?.step === right.progress?.step &&
+    left.progress?.total === right.progress?.total &&
+    left.heartbeatAt === right.heartbeatAt &&
+    left.status === right.status &&
+    left.startedAt === right.startedAt &&
+    left.turnStartedAt === right.turnStartedAt &&
+    sameEventSummary(left.last, right.last) &&
+    sameEventSummary(left.previous, right.previous) &&
+    sameEventTrail(left.trail, right.trail);
+}
+
+export function sameLiveSessions(left: readonly LiveSession[], right: readonly LiveSession[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    if (!sameLiveSession(left[i]!, right[i]!)) return false;
+  }
+  return true;
+}
+
+export function sameLiveRows(left: readonly LiveRow[], right: readonly LiveRow[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    const a = left[i]!;
+    const b = right[i]!;
+    if (a.dismissibleAt !== b.dismissibleAt || !sameLiveSession(a, b)) return false;
+  }
+  return true;
 }
