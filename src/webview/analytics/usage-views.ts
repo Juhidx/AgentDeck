@@ -198,7 +198,7 @@ export class AnalyticsViewRegistry {
       insights: new InsightsView(options.sendInsightsAction ?? noop, this.store),
       branches: new BranchesView(),
       export: new ExportView(options.sendExportAction ?? noop, this.store),
-      milestones: new MilestonesView(options.sendMilestonesAction ?? noop),
+      milestones: new MilestonesView(options.sendMilestonesAction ?? noop, this.store),
       settings: new SettingsView(options.sendSettingsAction, this.store),
     };
   }

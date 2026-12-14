@@ -3,6 +3,7 @@ import type { Provider } from '../../shared/providers';
 import type { ImportedUsageOverlay } from './imported-overlay';
 import { UsageAnalyticsRegistry } from './registry';
 import { AnalyticsTimeline, type AnalyticsTimelineOptions } from '../../shared/analytics-timeline';
+import { sameDataValue } from '../../shared/validation';
 import { WeeklyValueService } from './weekly-value';
 
 interface RefreshPass {
@@ -37,7 +38,8 @@ export class UsageAnalyticsCoordinator {
       const overlaid = await this.applyOverlay(live);
       if (this.disposed) return;
       if (this.liveSnapshots.get(provider) === live) {
-        this.snapshots.set(provider, overlaid);
+        const previous = this.snapshots.get(provider);
+        this.snapshots.set(provider, previous && sameDataValue(previous, overlaid) ? previous : overlaid);
       }
     }
   }
@@ -112,11 +114,15 @@ export class UsageAnalyticsCoordinator {
         });
         if (signal.aborted) return undefined;
         if (snapshot.provider !== provider) throw new Error('Analytics collector returned a different provider.');
-        const overlaid = await this.applyOverlay(snapshot);
+        const previousLive = this.liveSnapshots.get(provider);
+        const stableLive = previousLive && sameDataValue(previousLive, snapshot) ? previousLive : snapshot;
+        const overlaid = await this.applyOverlay(stableLive);
         if (signal.aborted) return undefined;
-        this.liveSnapshots.set(provider, snapshot);
-        this.snapshots.set(provider, overlaid);
-        return overlaid;
+        const previousOverlaid = this.snapshots.get(provider);
+        const stableOverlaid = previousOverlaid && sameDataValue(previousOverlaid, overlaid) ? previousOverlaid : overlaid;
+        this.liveSnapshots.set(provider, stableLive);
+        this.snapshots.set(provider, stableOverlaid);
+        return stableOverlaid;
       } catch (error) {
         if (!signal.aborted) throw error;
       }

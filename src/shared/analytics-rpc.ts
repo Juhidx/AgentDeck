@@ -297,6 +297,7 @@ export type AnalyticsExtensionToWebview =
   | { type: 'analytics:inventory'; entries: LocalDataInventoryEntry[] }
   | { type: 'analytics:importPreview'; preview: ReconciliationPreview }
   | { type: 'analytics:crossProjects'; projects: CrossProviderProjectSnapshot[] }
+  | { type: 'analytics:milestones'; earnedDates: Record<string, string> }
   | { type: 'analytics:preferences'; preferences: AnalyticsPreferences }
   | { type: 'analytics:feedback'; scope: string; level: 'info' | 'warn' | 'error'; message: string };
 

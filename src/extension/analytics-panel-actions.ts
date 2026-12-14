@@ -139,6 +139,14 @@ export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext 
           message: `Received ${result.recommendations?.length ?? 0} BYOK recommendations.`,
         });
       }
+    }, () => {
+      if (!this.host.isVisible(session)) return;
+      this.host.post(session, {
+        type: 'analytics:feedback',
+        scope: 'advice',
+        level: 'warn',
+        message: 'BYOK advice request failed.',
+      });
     });
   }
 
@@ -188,7 +196,9 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
     workspaceRoots?: () => readonly string[],
     gitProjects?: GitProjectResolver,
   ) {
-    this.workspaceRoots = workspaceRoots ?? (() => (vscode.workspace?.workspaceFolders ?? []).map(folder => folder.uri.fsPath));
+    this.workspaceRoots = workspaceRoots ?? (() => (vscode.workspace?.workspaceFolders ?? [])
+      .filter(folder => folder.uri.scheme === 'file')
+      .map(folder => folder.uri.fsPath));
     this.gitProjects = gitProjects ?? new GitProjectResolver();
   }
 
@@ -246,6 +256,10 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
         const message = error instanceof Error ? error.message : 'Could not save the export file.';
         this.host.post(session, { type: 'analytics:feedback', scope: 'export', level: 'warn', message });
       }
+    }, () => {
+      if (!this.host.isVisible(session)) return;
+      this.host.post(session, { type: 'analytics:feedback', scope: 'export', level: 'warn',
+        message: 'Could not open save dialog for export.' });
     });
   }
 
@@ -260,13 +274,24 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
       });
       return;
     }
-    void this.githubPublisher.publish(sealed, { repo, branch, path }).then(result => {
+    void this.githubPublisher.publish(sealed, { repo, branch, path }, {
+      beforeUpload: () => this.host.isVisible(session) &&
+        Boolean(this.exporter.getSealed(previewId, session.revision, session.pricingRevision)),
+    }).then(result => {
       if (!this.host.isVisible(session)) return;
       this.host.post(session, {
         type: 'analytics:feedback',
         scope: 'export',
         level: result.status === 'published' ? 'info' : 'warn',
         message: result.message,
+      });
+    }, () => {
+      if (!this.host.isVisible(session)) return;
+      this.host.post(session, {
+        type: 'analytics:feedback',
+        scope: 'export',
+        level: 'warn',
+        message: 'GitHub publish failed unexpectedly.',
       });
     });
   }
@@ -474,6 +499,13 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
     for (const snapshot of this.host.collectLoadedSnapshots(session)) {
       await this.milestones.evaluate(snapshot, { enabled: true, timeZone: session.preferences.timeZone }).catch(() => undefined);
     }
+    const awards = typeof this.milestones.loadAwards === 'function'
+      ? await this.milestones.loadAwards().catch(() => [])
+      : [];
+    if (!this.host.isVisible(session)) return;
+    const earnedDates: Record<string, string> = {};
+    for (const award of awards) earnedDates[award.id] = award.earnedAt;
+    this.host.post(session, { type: 'analytics:milestones', earnedDates });
   }
 
   private async readOwnership(): Promise<AccountOwnershipState> {
@@ -483,12 +515,11 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
 
   private async collectWorkspaceLedgers(): Promise<{ bundle: AnalyticsPortableBundleV1; ledgerEnabled: boolean }[]> {
     const roots = [...new Set([...this.workspaceRoots(), ...this.manualProjectPaths.values()])];
-    this.workspaceProjectPaths.clear();
-    if (!roots.length) return [];
+    const resolvedPaths = new Map<string, string>();
     const ledgers: { bundle: AnalyticsPortableBundleV1; ledgerEnabled: boolean }[] = [];
     for (const folderPath of roots) {
       const identity = await this.gitProjects.resolve(folderPath).catch(() => undefined);
-      if (identity) this.workspaceProjectPaths.set(identity.projectKey, folderPath);
+      if (identity) resolvedPaths.set(identity.projectKey, folderPath);
       if (typeof this.archiveStore.readProjectLedger !== 'function') continue;
       const bundle = await this.archiveStore.readProjectLedger(folderPath).catch(() => undefined);
       if (!bundle) continue;
@@ -497,6 +528,9 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
         : false;
       ledgers.push({ bundle, ledgerEnabled });
     }
+    this.workspaceProjectPaths.clear();
+    for (const [key, folderPath] of resolvedPaths) this.workspaceProjectPaths.set(key, folderPath);
+    for (const [key, folderPath] of this.manualProjectPaths) this.workspaceProjectPaths.set(key, folderPath);
     return ledgers;
   }
 
