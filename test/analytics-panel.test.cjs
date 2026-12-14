@@ -60,9 +60,11 @@ test('Analytics editor mounts lazily, hydrates cached usage, and cancels work on
     ViewColumn: { Active: -1 },
     window: { createWebviewPanel: (...args) => { creations.push(args); return opened.panel; } },
   });
-  const analytics = new AnalyticsPanel('extension', () => enabled, () => { readers++; return reader; }, {
-    preferences: async () => defaultAnalyticsPreferences(),
-  }, async provider => provider === 'claude' ? accounts : []);
+  const analytics = new AnalyticsPanel('extension', () => enabled, {
+    createReader: () => { readers++; return reader; },
+    state: { preferences: async () => defaultAnalyticsPreferences() },
+    readAccounts: async provider => provider === 'claude' ? accounts : [],
+  });
   t.after(() => analytics.dispose());
   analytics.open();
   assert.equal(creations.length, 0);
@@ -126,7 +128,7 @@ function explorerFixture(t) {
   const { AnalyticsPanel } = loadExtensionModule(t, 'analytics-panel', {
     ViewColumn: { Active: -1 }, window: { createWebviewPanel: () => opened.panel },
   });
-  const analytics = new AnalyticsPanel('extension', () => true, () => ({ dispose() {} }));
+  const analytics = new AnalyticsPanel('extension', () => true, { createReader: () => ({ dispose() {} }) });
   t.after(() => analytics.dispose());
   analytics.open();
 
@@ -323,14 +325,19 @@ test('Claude project grouping saves through shared preferences and rehydrates wi
     refresh: async () => { scans++; },
     cancel() {}, dispose() {},
   };
-  const analytics = new AnalyticsPanel('extension', () => true, () => reader, {
-    preferences: async () => preferences,
-    updatePreferences: async patch => {
-      saved.push(patch);
-      preferences = { ...preferences, ...patch, autoRefreshExplorer: true };
-      return preferences;
+  const analytics = new AnalyticsPanel('extension', () => true, {
+    createReader: () => reader,
+    state: {
+      preferences: async () => preferences,
+      updatePreferences: async patch => {
+        saved.push(patch);
+        preferences = { ...preferences, ...patch, autoRefreshExplorer: true };
+        return preferences;
+      },
     },
-  }, async () => [], { historyFor: async () => [], weeklyFor: async () => undefined });
+    readAccounts: async () => [],
+    evidence: { historyFor: async () => [], weeklyFor: async () => undefined },
+  });
   t.after(() => analytics.dispose());
   analytics.open({ provider: 'claude', tab: 'projects' });
   opened.receive({ type: 'analytics:ready' });
@@ -354,15 +361,20 @@ test('Explorer authorizes conversation requests only for a current indexed Claud
   const snapshot = { provider: 'claude', capabilities: { sessions: true }, sessionRows: [{ sessionKey }] };
   const accepted = [];
   const resumed = [];
-  const analytics = new AnalyticsPanel('extension', () => true, () => ({ snapshot: () => snapshot, dispose() {} }),
-    { preferences: async () => ({ ...defaultAnalyticsPreferences(), autoRefreshExplorer: false }) }, async () => [],
-    { historyFor: async () => [], weeklyFor: async () => undefined }, {
+  const analytics = new AnalyticsPanel('extension', () => true, {
+    createReader: () => ({ snapshot: () => snapshot, dispose() {} }),
+    state: { preferences: async () => ({ ...defaultAnalyticsPreferences(), autoRefreshExplorer: false }) },
+    readAccounts: async () => [],
+    evidence: { historyFor: async () => [], weeklyFor: async () => undefined },
+    conversations: {
       open: async (key, permitted) => { accepted.push({ key, permitted }); return 'opened'; },
       cancel() {}, dispose() {},
-    }, {
+    },
+    resumes: {
       open: async (key, target, permitted) => { resumed.push({ key, target, permitted }); },
       cancel() {},
-    });
+    },
+  });
   t.after(() => analytics.dispose());
   analytics.open({ provider: 'claude' });
   opened.receive({ type: 'analytics:ready' });
@@ -395,11 +407,15 @@ test('Explorer discards late quota evidence when switching saved accounts or hid
   const accounts = [{ accountId: 'acct_work', label: 'Work' }, { accountId: 'acct_personal', label: 'Personal' }];
   const reads = [];
   const weekly = [];
-  const analytics = new AnalyticsPanel('extension', () => true, () => ({ snapshot: () => snapshot, dispose() {} }),
-    { preferences: async () => ({ ...defaultAnalyticsPreferences(), autoRefreshExplorer: false }) }, async () => accounts, {
+  const analytics = new AnalyticsPanel('extension', () => true, {
+    createReader: () => ({ snapshot: () => snapshot, dispose() {} }),
+    state: { preferences: async () => ({ ...defaultAnalyticsPreferences(), autoRefreshExplorer: false }) },
+    readAccounts: async () => accounts,
+    evidence: {
       historyFor: (provider, accountId) => new Promise(resolve => reads.push({ provider, accountId, resolve })),
       weeklyFor: (current, accountId) => new Promise(resolve => weekly.push({ provider: current.provider, accountId, resolve })),
-    });
+    },
+  });
   t.after(() => analytics.dispose());
   analytics.open({ provider: 'codex', accountId: 'acct_work', tab: 'allTime' });
   opened.receive({ type: 'analytics:ready' });

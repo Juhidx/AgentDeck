@@ -410,7 +410,7 @@ class AgentDeckApp {
     if (change.analytics) {
       this.dashboard.setAnalyticsEnabled(this.settings.analyticsEnabled);
       this.configureQuotaDisplay();
-      if (!this.settings.analyticsEnabled) this.analytics.dispose();
+      if (!this.settings.analyticsEnabled) this.analytics.close();
       this.analyticsBackground.reconfigure();
     }
     if (change.analyticsBackgroundIndex) {

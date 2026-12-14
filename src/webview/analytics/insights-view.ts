@@ -11,6 +11,7 @@ import {
   type ByokAdviceAction,
 } from './byok-advice-panel.js';
 import { analyticsCard, DataTable, textNode, type UsageFormat } from './usage-components.js';
+import { AnalyticsViewStore } from './view-store.js';
 
 export type InsightsAction = ByokAdviceAction;
 export type { AdvicePreviewState, AdviceResultState };
@@ -31,9 +32,12 @@ export class InsightsView extends AnalyticsView {
   private readonly advicePanel: ByokAdvicePanel;
   private copiedRuleId: string | undefined;
 
-  constructor(private readonly send: (action: InsightsAction) => void) {
+  constructor(
+    private readonly send: (action: InsightsAction) => void,
+    store = new AnalyticsViewStore(),
+  ) {
     super();
-    this.advicePanel = new ByokAdvicePanel(send);
+    this.advicePanel = new ByokAdvicePanel(send, store);
   }
 
   override supports(snapshot: ProviderAnalyticsSnapshot): boolean {

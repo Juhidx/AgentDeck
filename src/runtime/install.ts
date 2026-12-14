@@ -7,7 +7,7 @@ import { maintainCodexLoginProfiles } from './accounts/codex-login-profiles';
 import { atomicTempName, recursiveCleanup, sweepStaleArtifacts } from './artifact-cleanup';
 import { runtimeChildEnv } from './child-environment';
 import { pathDirectories } from './executables';
-import { errorCode, fingerprint, hash, json, readSnapshot, renameWithRetry, RuntimeError, writeAtomically } from './files';
+import { errorCode, fingerprint, hash, ignoreMissing, json, object, readSnapshot, renameWithRetry, RuntimeError, writeAtomically } from './files';
 import { CorruptJsonStateError, readJsonState } from './json-state';
 import { withFileLock } from './locks';
 import { agentDeckHome, runtimeDistributionDirectory } from './paths';
@@ -59,7 +59,7 @@ function missingOnCorruption(error: unknown): null {
 }
 
 function isRuntimeInstallation(value: unknown): value is RuntimeInstallation {
-  const candidate = value as Partial<RuntimeInstallation> | null;
+  const candidate = object(value);
   return !!candidate && typeof candidate.version === 'string' && typeof candidate.node === 'string' &&
     isAbsolute(candidate.node) && standaloneNodeName.test(basename(candidate.node)) &&
     typeof candidate.release === 'string' && /^[a-f0-9]{64}$/.test(candidate.release);
@@ -165,7 +165,7 @@ async function pruneReleases(directory: string, keep: Set<string | undefined>): 
     if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name) || keep.has(entry.name)) continue;
     const path = resolve(directory, entry.name);
     if (dirname(path) !== resolve(directory) || path === sourceRoot) continue;
-    const info = await lstat(path).catch(() => undefined);
+    const info = await lstat(path).catch(ignoreMissing);
     if (info?.isDirectory() && info.mtimeMs < cutoff) await rm(path, recursiveCleanup).catch(() => undefined);
   }
 }

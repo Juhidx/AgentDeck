@@ -7,6 +7,9 @@ import { PROVIDER_CATALOG, type Provider } from '../../shared/providers.js';
 import { keyed } from '../patch.js';
 import { AnalyticsView } from './analytics-view.js';
 import { analyticsCard, analyticsPicker, textNode, type UsageFormat } from './usage-components.js';
+import { AnalyticsViewStore, type ExportPreviewState } from './view-store.js';
+
+export type { ExportPreviewState };
 
 export type ExportAction =
   | { type: 'analytics:previewExport'; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json'; options: ExportOptions }
@@ -15,14 +18,6 @@ export type ExportAction =
   | { type: 'analytics:exportBackup'; scope: 'overall' | 'project'; projectKey?: string }
   | { type: 'analytics:previewImportBackup' }
   | { type: 'analytics:commitImportBackup'; importSealId: string; overlapPolicy?: OverlapPolicy };
-
-export interface ExportPreviewState {
-  previewId: string;
-  format: 'svg-heatmap' | 'svg-amount' | 'svg-card' | 'markdown' | 'csv' | 'json';
-  content: string;
-  dataRevision: number;
-  pricingRevision: number;
-}
 
 const kindChoices: readonly (readonly [ExportOptions['kind'], string])[] = [
   ['activity-heatmap', 'Combined Activity Heatmap (tokens)'],
@@ -77,37 +72,46 @@ export class ExportView extends AnalyticsView {
   private scale: ExportScale = 'quantile';
   private palette: ExportPalette = 'ocean';
   private theme: ExportTheme = 'dark';
-  private preview: ExportPreviewState | undefined;
-  private importPreview: ReconciliationPreview | undefined;
   private overlapPolicy: OverlapPolicy = 'keep-higher';
   private repo = '';
   private branch = 'main';
   private path = 'agentdeck/heatmap.svg';
   private publishError = '';
+  private lastPreviewId: string | undefined;
 
-  constructor(private readonly send: (action: ExportAction) => void) { super(); }
+  constructor(
+    private readonly send: (action: ExportAction) => void,
+    private readonly store = new AnalyticsViewStore(),
+  ) { super(); }
 
   override supports(): boolean {
     return true;
   }
 
   override reset(): void {
-    this.preview = undefined;
-    this.importPreview = undefined;
+    this.store.clearExportPreview();
+    this.store.clearImportPreview();
     this.publishError = '';
+    this.lastPreviewId = undefined;
   }
 
   setPreview(preview: ExportPreviewState): void {
-    this.preview = preview;
+    this.store.setExportPreview(preview);
     this.publishError = '';
+    this.lastPreviewId = preview.previewId;
   }
 
   setImportPreview(preview: ReconciliationPreview): void {
-    this.importPreview = preview;
+    this.store.setImportPreview(preview);
   }
 
   render(_timeline: AnalyticsTimeline, _format: UsageFormat, update: () => void,
     snapshot: ProviderAnalyticsSnapshot, preferences: AnalyticsPreferences): HTMLElement[] {
+    const previewId = this.store.exportPreview?.previewId;
+    if (previewId !== this.lastPreviewId) {
+      this.publishError = '';
+      this.lastPreviewId = previewId;
+    }
     const workspace = keyed(document.createElement('div'), 'export-workspace');
     workspace.className = 'export-workspace';
     workspace.append(
@@ -133,8 +137,9 @@ export class ExportView extends AnalyticsView {
     actions.append(exportBtn, importBtn);
     card.append(actions);
 
-    if (this.importPreview) {
-      const p = this.importPreview;
+    const importPreview = this.store.importPreview;
+    if (importPreview) {
+      const p = importPreview;
       card.append(textNode('p', `Matrix Preview (#${p.importSealId.slice(0, 8)}): +${p.addedCells} added · ${p.updatedCells} updated · ${p.skippedDuplicates} duplicates skipped · ${p.skippedForeignAccountCells} foreign skipped · ${p.ambiguousOverlaps} ambiguous`));
       if (p.ambiguousOverlaps > 0) {
         card.append(analyticsPicker('Overlap policy', 'export-overlap-policy',
@@ -149,7 +154,7 @@ export class ExportView extends AnalyticsView {
       commit.dataset.focusId = 'export-portable-commit';
       commit.onclick = () => {
         this.send({ type: 'analytics:commitImportBackup', importSealId: p.importSealId, overlapPolicy: this.overlapPolicy });
-        this.importPreview = undefined;
+        this.store.clearImportPreview();
         update();
       };
       card.append(commit);
@@ -171,7 +176,7 @@ export class ExportView extends AnalyticsView {
     grid.append(
       analyticsPicker('Scope', 'export-scope', scopeChoices, this.scope, value => {
         this.scope = value === 'provider' ? 'provider' : 'compare';
-        this.preview = undefined;
+        this.store.clearExportPreview();
         update();
       }),
       analyticsPicker('Artifact', 'export-kind', kindChoices, this.kind, value => {
@@ -180,7 +185,7 @@ export class ExportView extends AnalyticsView {
         this.kind = matched;
         if (matched === 'summary-table' && this.format === 'svg') this.format = 'md';
         if (matched !== 'summary-table' && this.format !== 'svg') this.format = 'svg';
-        this.preview = undefined;
+        this.store.clearExportPreview();
         update();
       }),
       analyticsPicker('Format', 'export-format', formatChoices, this.format, value => {
@@ -189,14 +194,14 @@ export class ExportView extends AnalyticsView {
         this.format = matched;
         if (matched !== 'svg') this.kind = 'summary-table';
         else if (this.kind === 'summary-table') this.kind = 'activity-heatmap';
-        this.preview = undefined;
+        this.store.clearExportPreview();
         update();
       }),
       analyticsPicker('Period', 'export-period', periodChoices, this.period, value => {
         const matched = periodChoices.find(([id]) => id === value)?.[0];
         if (!matched) return;
         this.period = matched;
-        this.preview = undefined;
+        this.store.clearExportPreview();
         update();
       }),
     );
@@ -205,22 +210,22 @@ export class ExportView extends AnalyticsView {
       grid.append(
         analyticsPicker('Range', 'export-range', rangeChoices, String(this.rangeDays), value => {
           this.rangeDays = value === '30' ? 30 : value === '365' ? 365 : 90;
-          this.preview = undefined;
+          this.store.clearExportPreview();
           update();
         }),
         analyticsPicker('Scale', 'export-scale', scaleChoices, this.scale, value => {
           this.scale = value === 'log' ? 'log' : 'quantile';
-          this.preview = undefined;
+          this.store.clearExportPreview();
           update();
         }),
         analyticsPicker('Palette', 'export-palette', paletteChoices, this.palette, value => {
           this.palette = value === 'amber' ? 'amber' : value === 'violet' ? 'violet' : 'ocean';
-          this.preview = undefined;
+          this.store.clearExportPreview();
           update();
         }),
         analyticsPicker('Theme', 'export-theme', themeChoices, this.theme, value => {
           this.theme = value === 'light' ? 'light' : 'dark';
-          this.preview = undefined;
+          this.store.clearExportPreview();
           update();
         }),
       );
@@ -258,10 +263,11 @@ export class ExportView extends AnalyticsView {
     const save = textNode('button', 'Save to File…');
     save.type = 'button';
     save.dataset.focusId = 'export-save';
-    save.disabled = !this.preview;
+    save.disabled = !this.store.exportPreview;
     save.onclick = () => {
-      if (!this.preview) return;
-      this.send({ type: 'analytics:saveExport', previewId: this.preview.previewId });
+      const preview = this.store.exportPreview;
+      if (!preview) return;
+      this.send({ type: 'analytics:saveExport', previewId: preview.previewId });
     };
 
     actions.append(generate, save);
@@ -297,9 +303,10 @@ export class ExportView extends AnalyticsView {
     const publish = textNode('button', 'Publish Sealed Preview…');
     publish.type = 'button';
     publish.dataset.focusId = 'export-github-publish';
-    publish.disabled = !this.preview;
+    publish.disabled = !this.store.exportPreview;
     publish.onclick = () => {
-      if (!this.preview) return;
+      const preview = this.store.exportPreview;
+      if (!preview) return;
       const repo = this.repo.trim();
       const branch = this.branch.trim();
       const path = this.path.trim();
@@ -316,7 +323,7 @@ export class ExportView extends AnalyticsView {
         return;
       }
       this.publishError = '';
-      this.send({ type: 'analytics:publishGitHub', previewId: this.preview.previewId, owner, repo: repoName, branch, path });
+      this.send({ type: 'analytics:publishGitHub', previewId: preview.previewId, owner, repo: repoName, branch, path });
     };
     details.append(publish);
     return details;
@@ -324,30 +331,31 @@ export class ExportView extends AnalyticsView {
 
   private previewCard(): HTMLElement {
     const card = keyed(analyticsCard('Sealed preview'), 'export-preview');
-    if (!this.preview) {
+    const preview = this.store.exportPreview;
+    if (!preview) {
       card.append(textNode('p', 'Select export options and click Generate Preview. No files are written and no network requests are made.'));
       return card;
     }
 
-    const bytes = new TextEncoder().encode(this.preview.content).byteLength;
+    const bytes = new TextEncoder().encode(preview.content).byteLength;
     const meta = document.createElement('p');
     meta.className = 'export-preview-meta';
-    meta.textContent = `Format: ${this.preview.format} · Sealed #${this.preview.previewId.slice(0, 8)} · ${bytes.toLocaleString()} bytes · Zero network`;
+    meta.textContent = `Format: ${preview.format} · Sealed #${preview.previewId.slice(0, 8)} · ${bytes.toLocaleString()} bytes · Zero network`;
     card.append(meta);
 
-    if (this.preview.format.startsWith('svg-')) {
+    if (preview.format.startsWith('svg-')) {
       const frame = document.createElement('div');
       frame.className = 'export-svg-frame';
       const img = document.createElement('img');
       img.className = 'export-svg-preview';
-      img.alt = `Sealed ${this.preview.format} preview`;
-      img.src = `data:image/svg+xml;base64,${utf8ToBase64(this.preview.content)}`;
+      img.alt = `Sealed ${preview.format} preview`;
+      img.src = `data:image/svg+xml;base64,${utf8ToBase64(preview.content)}`;
       frame.append(img);
       card.append(frame);
     } else {
       const pre = document.createElement('pre');
       pre.className = 'export-text-preview';
-      pre.textContent = this.preview.content;
+      pre.textContent = preview.content;
       card.append(pre);
     }
     return card;

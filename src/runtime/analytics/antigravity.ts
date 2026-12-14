@@ -53,11 +53,21 @@ interface AntigravityAnalyticsOptions {
 export class AntigravityAnalyticsCollector extends IncrementalLogAnalyticsCollector {
   private readonly state: NonNullable<AntigravityAnalyticsOptions['state']>;
   private readonly worker: NonNullable<AntigravityAnalyticsOptions['worker']>;
+  private readonly ownedWorker: AnalyticsWorkerClient | undefined;
 
   constructor(private readonly options: AntigravityAnalyticsOptions = {}) {
     super('antigravity', options.store);
     this.state = options.state ?? new AnalyticsStateStore();
-    this.worker = options.worker ?? new AnalyticsWorkerClient();
+    if (options.worker) {
+      this.worker = options.worker;
+    } else {
+      this.ownedWorker = new AnalyticsWorkerClient();
+      this.worker = this.ownedWorker;
+    }
+  }
+
+  dispose(): void {
+    this.ownedWorker?.dispose();
   }
 
   protected async roots(signal: AbortSignal): Promise<readonly AnalyticsLogRoot[]> {
@@ -205,7 +215,6 @@ class AntigravityUsageProjection {
   private readonly buckets: UsageBuckets = {};
   private readonly sessions: SessionAnalyticsRow[] = [];
   private readonly poolBuckets: Record<AntigravityQuotaPool, UsageBuckets> = { gemini: {}, 'claude-gpt': {} };
-  private readonly pricing = new Map<string, PricingResolution>();
 
   constructor(private readonly catalog: Pick<PricingCatalog, 'resolve'>) {}
 
@@ -266,11 +275,7 @@ class AntigravityUsageProjection {
 
   private resolve(model?: string): PricingResolution {
     if (!model) return { source: 'unpriced' };
-    const previous = this.pricing.get(model);
-    if (previous) return previous;
-    const resolved = this.catalog.resolve(model, { mode: 'strict' });
-    this.pricing.set(model, resolved);
-    return resolved;
+    return this.catalog.resolve(model, { mode: 'strict' });
   }
 }
 
