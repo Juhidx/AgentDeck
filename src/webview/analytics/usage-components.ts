@@ -1,3 +1,4 @@
+import { bucketInputStats, cacheWriteTokens } from '../../shared/analytics-buckets.js';
 import { formatAnalyticsCost } from '../../shared/analytics-currency.js';
 import type { AnalyticsPreferences, UtcBucketAggregate } from '../../shared/analytics.js';
 
@@ -57,8 +58,8 @@ export class KpiStrip {
     strip.className = 'kpi-strip';
     const uncached = usage.totalTokens - usage.cacheReadTokens;
     const coverage = usage.totalTokens ? format.percent.format(usage.pricedTokens / usage.totalTokens) : '—';
-    const cacheReads = usage.cacheReadTokens + freshInput(usage) + cacheWrites(usage);
-    const hitRate = cacheReads ? format.percent.format(usage.cacheReadTokens / cacheReads) : '—';
+    const { totalInput } = bucketInputStats(usage);
+    const hitRate = totalInput ? format.percent.format(usage.cacheReadTokens / totalInput) : '—';
     const metrics = [
       ['API-equivalent estimate', format.cost(usage), usage.totalTokens ? `${coverage} pricing coverage` : ''],
       ['Processed tokens', format.number.format(usage.totalTokens), ''],
@@ -76,19 +77,10 @@ export class KpiStrip {
   }
 }
 
-function cacheWrites(usage: UtcBucketAggregate): number {
-  return (usage.cacheWrite5mTokens ?? 0) + (usage.cacheWrite1hTokens ?? 0) + (usage.cacheWriteUnknownTokens ?? 0);
-}
-
-function freshInput(usage: UtcBucketAggregate): number {
-  // The provider-native input count includes cache reads only on Codex.
-  return Math.max(0, usage.totalTokens - usage.outputTokens - usage.cacheReadTokens - cacheWrites(usage));
-}
-
 const segments = [
-  { id: 'input', label: 'Fresh input', value: freshInput },
+  { id: 'input', label: 'Fresh input', value: (usage: UtcBucketAggregate) => bucketInputStats(usage).freshInput },
   { id: 'read', label: 'Cache read', value: (usage: UtcBucketAggregate) => usage.cacheReadTokens },
-  { id: 'write', label: 'Cache write', value: cacheWrites },
+  { id: 'write', label: 'Cache write', value: cacheWriteTokens },
   { id: 'output', label: 'Output', value: (usage: UtcBucketAggregate) => usage.outputTokens },
 ] as const;
 

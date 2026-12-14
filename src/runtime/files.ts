@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, type Stats } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, type Stats } from 'node:fs';
 import { link, lstat, open, readdir, rename, rmdir, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
@@ -112,6 +112,35 @@ export async function readFileSlice(file: FileHandle, size: number, { maxBytes, 
     length += bytesRead;
   }
   return { bytes: buffer.subarray(0, length), offset: start };
+}
+
+export function readBoundedTextSync(filePath: string, maxBytes: number): string | undefined {
+  let fd: number | undefined;
+  try {
+    const before = lstatSync(filePath);
+    if (!before.isFile() || before.size > maxBytes) return undefined;
+    fd = openSync(filePath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size > maxBytes || info.dev !== before.dev || info.ino !== before.ino) return undefined;
+    const buffer = Buffer.allocUnsafe(info.size);
+    let offset = 0;
+    while (offset < info.size) {
+      const read = readSync(fd, buffer, offset, info.size - offset, offset);
+      if (read <= 0) break;
+      offset += read;
+    }
+    return buffer.toString('utf8', 0, offset);
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close error on read-only metadata probe.
+      }
+    }
+  }
 }
 
 export async function readBoundedFile(path: string, options: BoundedRead) {

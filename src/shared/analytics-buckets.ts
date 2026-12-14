@@ -11,6 +11,32 @@ export function emptyUsageBucket(): UtcBucketAggregate {
   };
 }
 
+export interface BucketInputStats {
+  freshInput: number;
+  cacheRead: number;
+  cacheWrite: number;
+  totalInput: number;
+  cacheHitRatio: number;
+}
+
+export function cacheWriteTokens(usage: UtcBucketAggregate): number {
+  return (usage.cacheWrite5mTokens ?? 0) + (usage.cacheWrite1hTokens ?? 0) + (usage.cacheWriteUnknownTokens ?? 0);
+}
+
+/**
+ * Derives canonical input token statistics regardless of provider-native
+ * `inputTokens` semantics (Codex includes `cacheReadTokens`; Claude and
+ * Antigravity store fresh input only).
+ */
+export function bucketInputStats(usage: UtcBucketAggregate): BucketInputStats {
+  const cacheWrite = cacheWriteTokens(usage);
+  const cacheRead = usage.cacheReadTokens;
+  const freshInput = Math.max(0, usage.totalTokens - usage.outputTokens - cacheRead - cacheWrite);
+  const totalInput = freshInput + cacheRead + cacheWrite;
+  const cacheHitRatio = totalInput > 0 ? Math.round((cacheRead / totalInput) * 1000) / 10 : 0;
+  return { freshInput, cacheRead, cacheWrite, totalInput, cacheHitRatio };
+}
+
 export function mergeUsageBucket(target: UtcBucketAggregate, source: UtcBucketAggregate): void {
   for (const key of counts) target[key] += source[key];
   for (const key of optionalUsageCounts) {
@@ -20,10 +46,14 @@ export function mergeUsageBucket(target: UtcBucketAggregate, source: UtcBucketAg
   target.costUsd += source.costUsd;
   for (const [model, usage] of Object.entries(source.byModel)) addModelUsage(target, model, usage);
   for (const [handle, usage] of Object.entries(source.byProjectHandle ?? {})) addProjectUsage(target, handle, usage);
+  for (const [handle, usage] of Object.entries(source.portableByProjectHandle ?? {})) addPortableProjectUsage(target, handle, usage);
 }
 
-export function addProjectUsage(bucket: UtcBucketAggregate, handle: string, usage: ProjectUsageAggregate): void {
-  const projects = bucket.byProjectHandle ??= {};
+function mergeProjectEntry(
+  projects: Record<string, ProjectUsageAggregate>,
+  handle: string,
+  usage: ProjectUsageAggregate,
+): void {
   const previous = Object.hasOwn(projects, handle) ? projects[handle] : undefined;
   if (!previous) {
     Object.defineProperty(projects, handle, { configurable: true, enumerable: true, writable: true, value: { ...usage } });
@@ -34,6 +64,14 @@ export function addProjectUsage(bucket: UtcBucketAggregate, handle: string, usag
   previous.costUsd += usage.costUsd;
   if (usage.pricedTokens !== undefined) previous.pricedTokens = (previous.pricedTokens ?? 0) + usage.pricedTokens;
   if (usage.portableKey && !previous.portableKey) previous.portableKey = usage.portableKey;
+}
+
+export function addProjectUsage(bucket: UtcBucketAggregate, handle: string, usage: ProjectUsageAggregate): void {
+  mergeProjectEntry(bucket.byProjectHandle ??= {}, handle, usage);
+}
+
+export function addPortableProjectUsage(bucket: UtcBucketAggregate, handle: string, usage: ProjectUsageAggregate): void {
+  mergeProjectEntry(bucket.portableByProjectHandle ??= {}, handle, usage);
 }
 
 export function addModelUsage(bucket: UtcBucketAggregate, model: string, usage: UtcBucketAggregate['byModel'][string]): void {

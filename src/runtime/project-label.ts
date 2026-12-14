@@ -1,5 +1,6 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, posix, resolve, win32 } from 'node:path';
+import { readBoundedTextSync } from './files';
 import { redactCredentials } from './private-text';
 
 const maxDirectories = 64;
@@ -56,7 +57,7 @@ export function repositoryRoot(folder: string): string | undefined {
     const info = gitMarkerInfo(marker);
     if (info?.isDirectory()) return directory;
     if (info?.isFile()) {
-      const pointer = /^gitdir: (.+)$/.exec(readGitMarker(marker) ?? '')?.[1];
+      const pointer = /^gitdir: (.+)$/.exec(readBoundedTextSync(marker, maxGitMarkerBytes)?.trimEnd() ?? '')?.[1];
       return pointer ? linkedRepository(pointer, directory) ?? directory : undefined;
     }
     const parent = dirname(directory);
@@ -80,20 +81,4 @@ function linkedRepository(pointer: string, directory: string): string | undefine
   const common = dirname(worktrees);
   if (basename(worktrees) !== 'worktrees' || basename(common) !== '.git' || !canonicalDirectory(gitdir)) return;
   return canonicalDirectory(dirname(common));
-}
-
-function readGitMarker(path: string): string | undefined {
-  let file: number | undefined;
-  try {
-    file = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
-    const info = fstatSync(file);
-    if (!info.isFile() || info.size > maxGitMarkerBytes) return;
-    const bytes = Buffer.alloc(maxGitMarkerBytes + 1);
-    const count = readSync(file, bytes);
-    if (count <= maxGitMarkerBytes) return bytes.toString('utf8', 0, count).trimEnd();
-  } catch {
-    return;
-  } finally {
-    if (file !== undefined) closeSync(file);
-  }
 }

@@ -7,11 +7,11 @@ import {
   type ReconciliationPreview,
 } from '../../shared/analytics-portable';
 import {
-  compactJson, errorCode, isTransientFileError, json, quarantineCorruptFile, readBoundedFile, RuntimeError,
-  unlinkWithRetry, writeAtomically,
+  compactJson, errorCode, json, readBoundedFile, RuntimeError, writeAtomically,
 } from '../files';
 import { withFileLock } from '../locks';
-import { analyticsDirectory, analyticsDirectoryExists } from './index-store';
+import { analyticsDirectory } from './index-store';
+import { LockedJsonStore } from './locked-json-store';
 import { GitProjectResolver, type PortableProjectIdentity } from './project-identity';
 import { AnalyticsReconciliationMatrix, dedupePortableEntries } from './reconciliation-matrix';
 
@@ -37,8 +37,9 @@ export class AnalyticsArchiveStore {
   private readonly originFile: string;
   private readonly importedDir: string;
   private readonly importedFile: string;
-  private readonly ledgersFile: string;
   private readonly lockFile: string;
+  private readonly importedStore: LockedJsonStore<ImportedStoreState>;
+  private readonly ledgersStore: LockedJsonStore<Set<string>>;
   private readonly matrix: AnalyticsReconciliationMatrix;
   private readonly gitProjects: GitProjectResolver;
   private cachedOriginId: Promise<string> | undefined;
@@ -52,8 +53,26 @@ export class AnalyticsArchiveStore {
     this.originFile = join(directory, 'origin.id');
     this.importedDir = join(directory, 'imported');
     this.importedFile = join(this.importedDir, 'imported-bundles.json');
-    this.ledgersFile = join(directory, 'ledgers.json');
     this.lockFile = join(directory, '.state.lock');
+    this.importedStore = new LockedJsonStore({
+      filePath: this.importedFile,
+      lockPath: this.lockFile,
+      maxBytes: maxPortableBundleBytes,
+      parse: raw => {
+        const parsed = parsePortableBundle(raw);
+        return parsed ? { entries: parsed.entries, bucketFallbacks: parsed.bucketFallbacks ?? [] } : undefined;
+      },
+      empty: () => ({ entries: [], bucketFallbacks: [] }),
+      clock,
+    });
+    this.ledgersStore = new LockedJsonStore({
+      filePath: join(directory, 'ledgers.json'),
+      lockPath: this.lockFile,
+      maxBytes: maxLedgersBytes,
+      parse: parseLedgersDocument,
+      empty: () => new Set<string>(),
+      clock,
+    });
     this.matrix = matrix ?? new AnalyticsReconciliationMatrix(clock);
     this.gitProjects = gitProjects ?? new GitProjectResolver();
   }
@@ -86,20 +105,12 @@ export class AnalyticsArchiveStore {
     }, { waitMs: 2000 });
   }
 
-  async loadImported(): Promise<ImportedStoreState> {
-    if (!await analyticsDirectoryExists(this.importedDir)) return { entries: [], bucketFallbacks: [] };
-    try {
-      const result = await this.parseImportedFile();
-      if (result.status === 'missing') return { entries: [], bucketFallbacks: [] };
-      if (result.status === 'ok') return result.state;
-    } catch (error) {
-      if (!isTransientFileError(error)) throw error;
-    }
-    return withFileLock(this.lockFile, () => this.readImportedLocked(), { waitMs: 2000 });
+  loadImported(): Promise<ImportedStoreState> {
+    return this.importedStore.read();
   }
 
   async readBundleFile(filePath: string): Promise<AnalyticsPortableBundleV1> {
-    const { bytes } = await readBoundedFile(resolve(filePath), { maxBytes: maxPortableBundleBytes });
+    const { bytes } = await readBoundedFile(resolve(filePath), { maxBytes: maxPortableBundleBytes, whole: true });
     let raw: unknown;
     try {
       raw = JSON.parse(bytes.toString('utf8'));
@@ -177,7 +188,7 @@ export class AnalyticsArchiveStore {
     const origin = await this.originId();
     await mkdir(this.importedDir, { recursive: true, mode: 0o700 });
     return withFileLock(this.lockFile, async () => {
-      const current = await this.readImportedLocked();
+      const current = await this.importedStore.readLocked();
       const result = this.matrix.applySealed(importSealId, overlapPolicy, {
         entries: current.entries,
         fallbacks: current.bucketFallbacks,
@@ -195,34 +206,23 @@ export class AnalyticsArchiveStore {
     }, { waitMs: 2000 });
   }
 
-  async clearImported(): Promise<boolean> {
-    if (!await analyticsDirectoryExists(this.importedDir)) return false;
-    return withFileLock(this.lockFile, async () => {
-      try {
-        await unlinkWithRetry(this.importedFile);
-        return true;
-      } catch (error) {
-        if (errorCode(error) === 'ENOENT') return false;
-        throw error;
-      }
-    }, { waitMs: 2000 });
+  clearImported(): Promise<boolean> {
+    return this.importedStore.clear();
   }
 
   async isLedgerEnabled(repoRoot: string): Promise<boolean> {
     const project = await this.gitProjects.resolve(repoRoot);
-    const enabled = await this.loadEnabledLedgers();
+    const enabled = await this.ledgersStore.read();
     return enabled.has(project.projectKey);
   }
 
   async setLedgerEnabled(repoRoot: string, enable: boolean): Promise<PortableProjectIdentity> {
     const project = await this.gitProjects.resolve(repoRoot);
-    await mkdir(this.directory, { recursive: true, mode: 0o700 });
-    await withFileLock(this.lockFile, async () => {
-      const enabled = await this.loadEnabledLedgers();
+    await this.ledgersStore.update(enabled => {
       if (enable) enabled.add(project.projectKey);
       else enabled.delete(project.projectKey);
-      await writeAtomically(this.ledgersFile, json({ schemaVersion: 1, enabledProjectKeys: [...enabled].sort() }));
-    }, { waitMs: 2000 });
+      return { content: json({ schemaVersion: 1, enabledProjectKeys: [...enabled].sort() }), result: undefined };
+    });
     return project;
   }
 
@@ -250,7 +250,7 @@ export class AnalyticsArchiveStore {
     options: { forceEnabled?: boolean; project?: PortableProjectIdentity } = {},
   ): Promise<LedgerSyncResult> {
     const project = options.project ?? await this.gitProjects.resolve(repoRoot);
-    const enabled = options.forceEnabled ?? (await this.loadEnabledLedgers()).has(project.projectKey);
+    const enabled = options.forceEnabled ?? (await this.ledgersStore.read()).has(project.projectKey);
     if (!enabled) {
       return { status: 'disabled', project };
     }
@@ -285,6 +285,21 @@ export class AnalyticsArchiveStore {
       }, 'keep-higher');
 
       const finalEntries = [...foreignEntries, ...reconciled.mergedEntries].sort(comparePortableEntries);
+      if (existing &&
+          existing.scope === 'project' &&
+          !existing.bucketFallbacks?.length &&
+          existing.project?.projectKey === project.projectKey &&
+          existing.project.label === project.label &&
+          portableEntriesEqual(existingEntries, finalEntries)) {
+        return {
+          status: 'synced',
+          ledgerPath,
+          project,
+          writtenBytes: 0,
+          ownedEntries: reconciled.mergedEntries.length,
+          preservedForeignEntries: foreignEntries.length,
+        };
+      }
       const finalBundle: AnalyticsPortableBundleV1 = {
         schemaVersion: 1,
         scope: 'project',
@@ -306,49 +321,44 @@ export class AnalyticsArchiveStore {
       };
     }, { waitMs: 2000 });
   }
+}
 
-  private async loadEnabledLedgers(): Promise<Set<string>> {
-    if (!await analyticsDirectoryExists(this.directory)) return new Set();
-    try {
-      const { bytes } = await readBoundedFile(this.ledgersFile, { maxBytes: maxLedgersBytes });
-      const parsed = JSON.parse(bytes.toString('utf8')) as { schemaVersion?: unknown; enabledProjectKeys?: unknown };
-      if (parsed?.schemaVersion === 1 && Array.isArray(parsed.enabledProjectKeys)) {
-        return new Set(parsed.enabledProjectKeys.filter((k): k is string => typeof k === 'string'));
-      }
-    } catch (error) {
-      if (errorCode(error) === 'ENOENT') return new Set();
-    }
-    return new Set();
+function parseLedgersDocument(raw: unknown): Set<string> | undefined {
+  const parsed = raw as { schemaVersion?: unknown; enabledProjectKeys?: unknown } | null;
+  if (parsed && typeof parsed === 'object' && parsed.schemaVersion === 1 && Array.isArray(parsed.enabledProjectKeys)) {
+    return new Set(parsed.enabledProjectKeys.filter((key): key is string => typeof key === 'string'));
   }
+  return undefined;
+}
 
-  private async parseImportedFile(): Promise<
-    | { status: 'missing' }
-    | { status: 'ok'; state: ImportedStoreState }
-    | { status: 'corrupt'; bytes: Buffer }
-  > {
-    let bytes: Buffer;
-    try {
-      bytes = (await readBoundedFile(this.importedFile, { maxBytes: maxPortableBundleBytes, whole: true })).bytes;
-    } catch (error) {
-      if (errorCode(error) === 'ENOENT') return { status: 'missing' };
-      throw error;
+function portableEntriesEqual(left: readonly PortableUsageEntry[], right: readonly PortableUsageEntry[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    const a = left[i]!;
+    const b = right[i]!;
+    if (a.entryDigest !== b.entryDigest ||
+        a.ownerAccountKey !== b.ownerAccountKey ||
+        a.originId !== b.originId ||
+        a.provider !== b.provider ||
+        a.utcBucket !== b.utcBucket ||
+        a.model !== b.model ||
+        a.projectKey !== b.projectKey ||
+        a.projectLabel !== b.projectLabel ||
+        a.turns !== b.turns ||
+        a.sessions !== b.sessions ||
+        a.inputTokens !== b.inputTokens ||
+        a.outputTokens !== b.outputTokens ||
+        a.cacheReadTokens !== b.cacheReadTokens ||
+        (a.cacheWrite5mTokens ?? 0) !== (b.cacheWrite5mTokens ?? 0) ||
+        (a.cacheWrite1hTokens ?? 0) !== (b.cacheWrite1hTokens ?? 0) ||
+        (a.reasoningTokens ?? 0) !== (b.reasoningTokens ?? 0) ||
+        a.pricedTokens !== b.pricedTokens ||
+        a.totalTokens !== b.totalTokens ||
+        a.costUsd !== b.costUsd) {
+      return false;
     }
-    try {
-      const parsed = parsePortableBundle(JSON.parse(bytes.toString('utf8')) as unknown);
-      if (parsed) return { status: 'ok', state: { entries: parsed.entries, bucketFallbacks: parsed.bucketFallbacks ?? [] } };
-    } catch (error) {
-      if (!(error instanceof SyntaxError)) throw error;
-    }
-    return { status: 'corrupt', bytes };
   }
-
-  private async readImportedLocked(): Promise<ImportedStoreState> {
-    const result = await this.parseImportedFile();
-    if (result.status === 'missing') return { entries: [], bucketFallbacks: [] };
-    if (result.status === 'ok') return result.state;
-    await quarantineCorruptFile(this.importedFile, result.bytes, { clock: this.clock });
-    return { entries: [], bucketFallbacks: [] };
-  }
+  return true;
 }
 
 async function writeVerifiedJson(
