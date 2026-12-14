@@ -57,6 +57,10 @@ function panelFixture() {
     posted,
     reveals: () => reveals,
     receive: message => { for (const fn of messages) fn(message); },
+    setVisible: visible => {
+      panel.visible = visible;
+      for (const fn of states) fn({ webviewPanel: panel });
+    },
   };
 }
 
@@ -634,4 +638,33 @@ test('Wave 8 C9.3: persisted milestone earnedAt dates flow over RPC and render i
   const statusText = earnedCard.querySelector('.milestone-status')?.textContent ?? '';
   assert.match(statusText, /^Earned · /u);
   assert.match(statusText, /2026/u);
+
+  // Hide and re-show the panel (retainContextWhenHidden: false recreates the webview and sends a fresh analytics:ready)
+  // while preferences and snapshot data are unchanged -> analytics:milestones must still be re-emitted!
+  opened.setVisible(false);
+  const countBeforeReshow = opened.posted.length;
+  opened.setVisible(true);
+  opened.receive({ type: 'analytics:ready' });
+  await eventually(() => opened.posted.slice(countBeforeReshow).some(m => m.type === 'analytics:milestones'));
+  const reshowMessages = opened.posted.slice(countBeforeReshow);
+  assert.equal(reshowMessages.filter(m => m.type === 'analytics:snapshot').length, 0, 'unchanged snapshot stays suppressed');
+  assert.equal(reshowMessages.filter(m => m.type === 'analytics:preferences').length, 0, 'unchanged preferences stay suppressed');
+  const reshowInit = reshowMessages.find(m => m.type === 'analytics:init');
+  const reshowMs = reshowMessages.findLast(m => m.type === 'analytics:milestones');
+  assert.ok(reshowInit);
+  assert.ok(reshowMs);
+  assert.equal(reshowMs.earnedDates['codex:streak-7'], new Date(fixedNow).toISOString());
+  assert.equal(reshowMs.earnedDates['codex:volume-10m'], new Date(fixedNow).toISOString());
+
+  // Mount a brand-new webview (fresh AnalyticsViewStore) and feed only the post-re-show messages
+  const { window: window2 } = new JSDOM(opened.panel.webview.html, { runScripts: 'outside-only', pretendToBeVisual: true });
+  t.after(() => window2.close());
+  window2.acquireVsCodeApi = () => ({ postMessage() {}, setState() {} });
+  window2.eval(readFileSync(join(__dirname, '../media/analytics/analytics.js'), 'utf8'));
+  const send2 = data => window2.dispatchEvent(new window2.MessageEvent('message', { data }));
+  send2(reshowInit);
+  send2(reshowMs);
+  const rehydratedCard = window2.document.querySelector('[data-patch-key="milestone-codex:streak-7"]');
+  assert.ok(rehydratedCard);
+  assert.match(rehydratedCard.querySelector('.milestone-status')?.textContent ?? '', /^Earned · .*2026/u);
 });

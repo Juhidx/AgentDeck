@@ -327,6 +327,9 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       this.loadAccounts(session);
       if (session.tab === 'settings') this.loadInventory(session);
       if (session.tab === 'insights') this.adviceController.loadState(session);
+      if (session.tab === 'milestones' && session.preferences.enableAchievements) {
+        void this.exportArchive.syncMilestones(session);
+      }
       this.startRefresh(session);
       return;
     }
