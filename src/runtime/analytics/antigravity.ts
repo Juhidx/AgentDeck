@@ -94,7 +94,7 @@ export class AntigravityAnalyticsCollector extends IncrementalLogAnalyticsCollec
       });
       manifest.push({ relativePath, handle });
       const checkpoint = current?.files[handle];
-      if (!checkpoint?.antigravity) continue;
+      if (!checkpoint?.antigravity || !checkpoint.antigravity.portableSession) continue;
       checkpoints[handle] = checkpoint;
       const { dev, ino, size, mtimeMs, byteOffset, discardingLine } = checkpoint;
       previous[handle] = { dev, ino, size, mtimeMs, byteOffset, ...(discardingLine && { discardingLine }) };
@@ -208,14 +208,14 @@ class AntigravityUsageProjection {
     if (!steps.length) return;
     const hours = new Set(steps.map(({ observedAt }) => observedAt.slice(0, 13)));
     const keyLength = hours.size > 720 ? 10 : 13;
-    const session = {
+    const session: SessionAnalyticsRow = {
       sessionKey,
       ...(portableSessionDigest && { portableSessionDigest }),
       role: 'unknown',
       startedAt: '',
       lastActiveAt: '',
       usage: emptyUsageBucket(),
-    } satisfies SessionAnalyticsRow;
+    };
     for (const { observedAt, model, effort, tokens: [freshInput, cacheRead, output] } of steps) {
       const timeKey = observedAt.slice(0, keyLength);
       if (!session.startedAt || observedAt < session.startedAt) session.startedAt = observedAt;
@@ -226,9 +226,13 @@ class AntigravityUsageProjection {
       const bucket = this.buckets[timeKey] ??= emptyUsageBucket();
       addStep(bucket, usage, model);
       addStep(session.usage, usage, model);
+      const byBucket = (session.usageByUtcBucket ??= {});
+      const sessionBucket = byBucket[timeKey] ??= emptyUsageBucket();
+      addStep(sessionBucket, usage, model);
       const projectUsage = { label: project.label, tokens: usage.tokens, turns: 1, ...price };
       addProjectUsage(bucket, project.handle, projectUsage);
       addProjectUsage(session.usage, project.handle, projectUsage);
+      addProjectUsage(sessionBucket, project.handle, projectUsage);
       const pool = modelPool(model);
       if (pool) addStep(this.poolBuckets[pool][timeKey] ??= emptyUsageBucket(), usage, model);
     }

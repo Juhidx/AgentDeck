@@ -174,6 +174,7 @@ export class AnalyticsExportArchiveController {
   private readonly portableExtractor = new PortableUsageExtractor();
   private readonly crossProjects = new CrossProviderProjectAggregator();
   private readonly workspaceProjectPaths = new Map<string, string>();
+  private readonly manualProjectPaths = new Map<string, string>();
   private readonly workspaceRoots: () => readonly string[];
   private readonly gitProjects: GitProjectResolver;
 
@@ -375,10 +376,10 @@ export class AnalyticsExportArchiveController {
   async syncProjectLedger(session: AnalyticsSessionContext, projectKey: string): Promise<void> {
     if (!this.host.isEnabled() || !this.host.isVisible(session)) return;
     try {
-      let repoRoot = this.workspaceProjectPaths.get(projectKey);
+      let repoRoot = this.workspaceProjectPaths.get(projectKey) ?? this.manualProjectPaths.get(projectKey);
       if (!repoRoot) {
         await this.collectWorkspaceLedgers();
-        repoRoot = this.workspaceProjectPaths.get(projectKey);
+        repoRoot = this.workspaceProjectPaths.get(projectKey) ?? this.manualProjectPaths.get(projectKey);
       }
       if (!repoRoot) {
         const picked = await vscode.window.showOpenDialog({
@@ -400,6 +401,7 @@ export class AnalyticsExportArchiveController {
           return;
         }
         repoRoot = chosen;
+        this.manualProjectPaths.set(projectKey, repoRoot);
         this.workspaceProjectPaths.set(projectKey, repoRoot);
       }
 
@@ -480,7 +482,7 @@ export class AnalyticsExportArchiveController {
   }
 
   private async collectWorkspaceLedgers(): Promise<{ bundle: AnalyticsPortableBundleV1; ledgerEnabled: boolean }[]> {
-    const roots = this.workspaceRoots();
+    const roots = [...new Set([...this.workspaceRoots(), ...this.manualProjectPaths.values()])];
     this.workspaceProjectPaths.clear();
     if (!roots.length) return [];
     const ledgers: { bundle: AnalyticsPortableBundleV1; ledgerEnabled: boolean }[] = [];

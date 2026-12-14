@@ -83,7 +83,12 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       const file = current?.files[handle];
       if (!file) continue;
       checkpoints[handle] = file;
-      if (file.claudeUsage && file.claudeProjects && file.claudeAttribution && (!enableContentAnalysis || file.claudeInputs)) {
+      const needsPortable = Boolean(
+        file.claudeUsage?.some(entry => entry.session && !entry.portableSession) ||
+        Object.values(file.claudeProjects ?? {}).some(project => project.repository && !project.repository.portableKey),
+      );
+      if (file.claudeUsage && file.claudeProjects && file.claudeAttribution && !needsPortable &&
+          (!enableContentAnalysis || file.claudeInputs)) {
         const { dev, ino, size, mtimeMs, byteOffset, discardingLine } = file;
         previous[handle] = { dev, ino, size, mtimeMs, byteOffset, ...(discardingLine && { discardingLine }) };
       }
@@ -135,7 +140,11 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       projectGrouping, flatHandle, unattributedHandle, resolveModel, enableContentAnalysis, calibrateContentFigures,
     });
     const apiEquivalentCost = projectUsagePrices(Object.values(buckets), pricing, policy);
-    projectUsagePrices(sessionRows.map(row => row.usage), pricing, policy);
+    projectUsagePrices(
+      sessionRows.flatMap(row => [row.usage, ...Object.values(row.usageByUtcBucket ?? {})]),
+      pricing,
+      policy,
+    );
     const updatedAt = indices.map(index => index.updatedAt).sort().at(-1);
     return {
       provider: 'claude', buckets, sessionRows, branchRows, workflowRows, apiEquivalentCost, ...(updatedAt && { updatedAt }),
@@ -298,6 +307,10 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
     if (usage.observedAt > current.row.lastActiveAt) current.row.lastActiveAt = usage.observedAt;
     addUsage(current.row.usage, usage);
     addProjectUsage(current.row.usage, handle, projectUsage);
+    const byBucket = (current.row.usageByUtcBucket ??= {});
+    const sessionBucket = byBucket[timeKey] ??= emptyUsageBucket();
+    addUsage(sessionBucket, usage);
+    addProjectUsage(sessionBucket, handle, projectUsage);
     sessions.set(usage.session, current);
   }
   const sessionRows: SessionAnalyticsRow[] = [];

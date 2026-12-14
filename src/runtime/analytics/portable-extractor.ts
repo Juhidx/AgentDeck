@@ -1,4 +1,5 @@
-import type { ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics';
+import type { ProjectUsageAggregate, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics';
+import { addProjectUsage, emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets';
 import {
   portableDigestPattern,
   portableGitProjectKeyPattern,
@@ -137,6 +138,7 @@ function extractBucketEntries(
   utcBucket: string,
   bucket: UtcBucketAggregate,
   sessionDigest?: string,
+  sessionCount = sessionDigest ? 1 : bucket.sessions,
 ): PortableUsageEntry[] {
   if (bucket.totalTokens <= 0 && bucket.turns <= 0) return [];
   const modelEntries = Object.entries(bucket.byModel).filter(([, m]) => m.tokens > 0 || m.turns > 0);
@@ -210,7 +212,7 @@ function extractBucketEntries(
         : Number((modelUsage.costUsd * projectTokenRatio).toFixed(8));
 
       const digestInput = sessionDigest
-        ? `${sessionDigest}:${project.projectKey}:${model}`
+        ? `${sessionDigest}:${utcBucket}:${project.projectKey}:${model}`
         : `${utcBucket}:${project.projectKey}:${model}`;
 
       pending.push({
@@ -239,7 +241,75 @@ function extractBucketEntries(
     }
   }
 
-  return apportionSessions(pending, sessionDigest ? 1 : bucket.sessions);
+  return apportionSessions(pending, sessionCount);
+}
+
+function subtractBucket(total: UtcBucketAggregate, covered: UtcBucketAggregate): UtcBucketAggregate {
+  const byModel: UtcBucketAggregate['byModel'] = {};
+  for (const [model, usage] of Object.entries(total.byModel)) {
+    const sub = covered.byModel[model];
+    const tokens = Math.max(0, usage.tokens - (sub?.tokens ?? 0));
+    const turns = Math.max(0, usage.turns - (sub?.turns ?? 0));
+    const costUsd = Math.max(0, Number((usage.costUsd - (sub?.costUsd ?? 0)).toFixed(8)));
+    if (tokens > 0 || turns > 0) {
+      byModel[model] = {
+        tokens,
+        turns,
+        costUsd,
+        ...(usage.effort ? { effort: usage.effort } : {}),
+      };
+    }
+  }
+  const byProjectHandle: Record<string, ProjectUsageAggregate> = {};
+  for (const [handle, slice] of Object.entries(total.byProjectHandle ?? {})) {
+    const sub = covered.byProjectHandle?.[handle];
+    const tokens = Math.max(0, slice.tokens - (sub?.tokens ?? 0));
+    const turns = Math.max(0, slice.turns - (sub?.turns ?? 0));
+    const costUsd = Math.max(0, Number((slice.costUsd - (sub?.costUsd ?? 0)).toFixed(8)));
+    const pricedTokens = slice.pricedTokens !== undefined
+      ? Math.max(0, slice.pricedTokens - (sub?.pricedTokens ?? 0))
+      : undefined;
+    if (tokens > 0 || turns > 0) {
+      byProjectHandle[handle] = {
+        label: slice.label,
+        ...(slice.portableKey ? { portableKey: slice.portableKey } : {}),
+        tokens,
+        turns,
+        costUsd,
+        ...(pricedTokens !== undefined ? { pricedTokens } : {}),
+      };
+    }
+  }
+  const cacheWrite5m = Math.max(0, (total.cacheWrite5mTokens ?? 0) - (covered.cacheWrite5mTokens ?? 0));
+  const cacheWrite1h = Math.max(0, (total.cacheWrite1hTokens ?? 0) - (covered.cacheWrite1hTokens ?? 0));
+  const reasoning = Math.max(0, (total.reasoningTokens ?? 0) - (covered.reasoningTokens ?? 0));
+  return {
+    turns: Math.max(0, total.turns - covered.turns),
+    sessions: Math.max(0, total.sessions - covered.sessions),
+    inputTokens: Math.max(0, total.inputTokens - covered.inputTokens),
+    outputTokens: Math.max(0, total.outputTokens - covered.outputTokens),
+    cacheReadTokens: Math.max(0, total.cacheReadTokens - covered.cacheReadTokens),
+    ...(cacheWrite5m > 0 ? { cacheWrite5mTokens: cacheWrite5m } : {}),
+    ...(cacheWrite1h > 0 ? { cacheWrite1hTokens: cacheWrite1h } : {}),
+    ...(reasoning > 0 ? { reasoningTokens: reasoning } : {}),
+    pricedTokens: Math.max(0, total.pricedTokens - covered.pricedTokens),
+    totalTokens: Math.max(0, total.totalTokens - covered.totalTokens),
+    costUsd: Math.max(0, Number((total.costUsd - covered.costUsd).toFixed(8))),
+    byModel,
+    ...(Object.keys(byProjectHandle).length > 0 ? { byProjectHandle } : {}),
+  };
+}
+
+function addCoveredBucket(map: Map<string, UtcBucketAggregate>, utcBucket: string, slice: UtcBucketAggregate): void {
+  let acc = map.get(utcBucket);
+  if (!acc) {
+    acc = emptyUsageBucket();
+    map.set(utcBucket, acc);
+  }
+  mergeUsageBucket(acc, slice);
+  for (const [handle, project] of Object.entries(slice.byProjectHandle ?? {})) {
+    addProjectUsage(acc, handle, project);
+  }
 }
 
 /**
@@ -258,28 +328,43 @@ export class PortableUsageExtractor {
     for (const snapshot of snapshots) {
       const ownerAccountKey = resolveOwnerAccountKey(snapshot.provider, myAccountKeys, activeAccountKeys);
       const activeSessions = (snapshot.sessionRows ?? []).filter(row => row.usage.totalTokens > 0 || row.usage.turns > 0);
-      const canUseSessionDigests = activeSessions.length > 0 && activeSessions.every(row =>
-        typeof row.portableSessionDigest === 'string' &&
-        portableDigestPattern.test(row.portableSessionDigest) &&
-        Boolean(utcHourBucketFromTimestamp(row.startedAt) ?? utcHourBucketFromTimestamp(row.lastActiveAt)));
+      const coveredByBucket = new Map<string, UtcBucketAggregate>();
 
-      if (canUseSessionDigests) {
-        for (const row of activeSessions) {
-          const utcBucket = utcHourBucketFromTimestamp(row.startedAt) ?? utcHourBucketFromTimestamp(row.lastActiveAt)!;
+      for (const row of activeSessions) {
+        if (typeof row.portableSessionDigest !== 'string' || !portableDigestPattern.test(row.portableSessionDigest)) {
+          continue;
+        }
+        const perBucket = row.usageByUtcBucket && Object.keys(row.usageByUtcBucket).length > 0
+          ? Object.entries(row.usageByUtcBucket).sort(([left], [right]) => left.localeCompare(right))
+          : (() => {
+            const utcBucket = utcHourBucketFromTimestamp(row.startedAt) ?? utcHourBucketFromTimestamp(row.lastActiveAt);
+            return utcBucket ? [[utcBucket, row.usage] as const] : [];
+          })();
+        if (!perBucket.length) continue;
+
+        let assignedSession = false;
+        for (const [utcBucket, slice] of perBucket) {
+          if (slice.totalTokens <= 0 && slice.turns <= 0) continue;
+          const sessionCount = assignedSession ? 0 : 1;
+          assignedSession = true;
           entries.push(...extractBucketEntries(
             snapshot.provider,
             ownerAccountKey,
             originId,
             utcBucket,
-            row.usage,
+            slice,
             row.portableSessionDigest,
+            sessionCount,
           ));
+          addCoveredBucket(coveredByBucket, utcBucket, { ...slice, sessions: sessionCount });
         }
-        continue;
       }
 
       for (const [utcBucket, bucket] of Object.entries(snapshot.buckets ?? {})) {
-        entries.push(...extractBucketEntries(snapshot.provider, ownerAccountKey, originId, utcBucket, bucket));
+        const covered = coveredByBucket.get(utcBucket);
+        const residual = covered ? subtractBucket(bucket, covered) : bucket;
+        if (residual.totalTokens <= 0 && residual.turns <= 0) continue;
+        entries.push(...extractBucketEntries(snapshot.provider, ownerAccountKey, originId, utcBucket, residual));
       }
     }
     return entries;

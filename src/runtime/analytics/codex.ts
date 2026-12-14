@@ -81,8 +81,10 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       const checkpoint = current?.files[handle];
       if (!checkpoint) continue;
       checkpoints[handle] = checkpoint;
-      // Rebuild older V1 checkpoints to recover structure, pricing inputs, and project attribution.
+      // Rebuild older V1 checkpoints to recover structure, pricing inputs, project attribution, and portable identity.
       if (!checkpoint.codex?.structure || !checkpoint.codex.pricingInputs || !checkpoint.codex.projectAttribution) continue;
+      if ((checkpoint.codex.lineage?.session && !checkpoint.codex.lineage.portableSession) ||
+          (checkpoint.codex.project?.repository && !checkpoint.codex.project.repository.portableKey)) continue;
       const { dev, ino, size, mtimeMs, byteOffset, discardingLine, content } = checkpoint;
       previous[handle] = { dev, ino, size, mtimeMs, byteOffset, ...(discardingLine && { discardingLine }), ...(content && { content }) };
       decoderState[handle] = checkpoint.codex;
@@ -150,7 +152,11 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
     const apiEquivalentCost = projectUsagePrices(Object.values(buckets), pricing, policy);
     const sessionRows = [...sessions.values()].sort((left, right) => right.lastActiveAt.localeCompare(left.lastActiveAt) ||
       left.sessionKey.localeCompare(right.sessionKey));
-    projectUsagePrices(sessionRows.map(row => row.usage), pricing, policy);
+    projectUsagePrices(
+      sessionRows.flatMap(row => [row.usage, ...Object.values(row.usageByUtcBucket ?? {})]),
+      pricing,
+      policy,
+    );
     return {
       provider: 'codex', buckets, apiEquivalentCost, sessionRows, ...(updatedAt && { updatedAt }),
       capabilities: { tokens: true, costs: true, sessions: true, projects: true, content: false, branches: false, quotaHistory: false },
@@ -192,16 +198,21 @@ function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsF
   if (row.parentSessionKey !== parentSessionKey) delete row.parentSessionKey;
   if (row.startedAt > startedAt) row.startedAt = startedAt;
   if (row.lastActiveAt < lastActiveAt) row.lastActiveAt = lastActiveAt;
-  for (const bucket of Object.values(file.buckets)) {
+  for (const [timeKey, bucket] of Object.entries(file.buckets)) {
     mergeUsageBucket(row.usage, bucket);
+    const byBucket = (row.usageByUtcBucket ??= {});
+    const targetBucket = byBucket[timeKey] ??= emptyUsageBucket();
+    mergeUsageBucket(targetBucket, bucket);
     if (bucket.totalTokens > 0 || bucket.turns > 0) {
-      addProjectUsage(row.usage, project.handle, {
+      const projectUsage = {
         label: project.label,
         ...(project.portableKey && { portableKey: project.portableKey }),
         tokens: bucket.totalTokens,
         turns: bucket.turns,
         ...priceBucket(bucket),
-      });
+      };
+      addProjectUsage(row.usage, project.handle, projectUsage);
+      addProjectUsage(targetBucket, project.handle, projectUsage);
     }
   }
   sessions.set(sessionKey, row);
@@ -247,8 +258,12 @@ function sameCursor(previous: ScanCursor | undefined, current: ScanCursor): bool
 
 function updateCheckpoint(previous: AnalyticsFileCheckpoint | undefined, scanned: AnalyticsScannedFile,
   archived: boolean): AnalyticsFileCheckpoint {
+  const hasPortable = Boolean(
+    (!previous?.codex?.lineage?.session || previous.codex.lineage.portableSession) &&
+    (!previous?.codex?.project?.repository || previous.codex.project.repository.portableKey),
+  );
   const baseline = !scanned.reset && previous?.codex?.structure && previous.codex.pricingInputs &&
-    previous.codex.projectAttribution ? previous : undefined;
+    previous.codex.projectAttribution && hasPortable ? previous : undefined;
   let granularity = baseline?.bucketGranularity ?? 'utc-hour';
   let buckets: Record<string, UtcBucketAggregate> = baseline ? structuredClone(baseline.buckets) : {};
   let inheritedUsage: Record<string, UtcBucketAggregate> = structuredClone(baseline?.inheritedUsage ?? {});

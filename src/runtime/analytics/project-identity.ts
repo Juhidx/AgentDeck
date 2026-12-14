@@ -178,6 +178,8 @@ export class GitProjectResolver {
             configPath = join(resolve(gitDir, commondir.trim()), 'config');
           }
         }
+      } else if (!info.isDirectory()) {
+        return undefined;
       }
       const config = (await readBoundedFile(configPath, { maxBytes: maxGitConfigBytes, whole: true })).bytes.toString('utf8');
       return parseOriginRemoteUrl(config);
@@ -214,9 +216,11 @@ export function resolvePortableProjectKeySync(repoRoot: string): string | undefi
 function readBoundedTextSync(filePath: string, maxBytes: number): string | undefined {
   let fd: number | undefined;
   try {
+    const before = lstatSync(filePath);
+    if (!before.isFile() || before.size > maxBytes) return undefined;
     fd = openSync(filePath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
     const info = fstatSync(fd);
-    if (!info.isFile() || info.size > maxBytes) return undefined;
+    if (!info.isFile() || info.size > maxBytes || info.dev !== before.dev || info.ino !== before.ino) return undefined;
     const buffer = Buffer.allocUnsafe(info.size);
     let offset = 0;
     while (offset < info.size) {
@@ -255,6 +259,8 @@ function readOriginRemoteSync(repoRoot: string): string | undefined {
           configPath = join(resolve(gitDir, commondir), 'config');
         }
       }
+    } else if (!info.isDirectory()) {
+      return undefined;
     }
     const config = readBoundedTextSync(configPath, maxGitConfigBytes);
     return config ? parseOriginRemoteUrl(config) : undefined;

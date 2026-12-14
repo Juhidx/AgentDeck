@@ -188,10 +188,15 @@ export function overlayImportedUsage(
 ): ProviderAnalyticsSnapshot {
   if (!snapshot.capabilities.tokens) return snapshot;
 
-  const ownedEntries = dedupePortableEntries(
+  const ownedByDigest = new Map<string, PortableUsageEntry>();
+  for (const entry of dedupePortableEntries(
     imported.entries.filter(entry =>
       entry.provider === snapshot.provider && isOwnedForOverlay(entry.ownerAccountKey, myAccountKeys)),
-  );
+  )) {
+    const existing = ownedByDigest.get(entry.entryDigest);
+    ownedByDigest.set(entry.entryDigest, existing ? maxEntryCounters(existing, entry) : entry);
+  }
+  const ownedEntries = [...ownedByDigest.values()];
   const ownedFallbacks = imported.bucketFallbacks.filter(fb =>
     fb.provider === snapshot.provider && isOwnedForOverlay(fb.ownerAccountKey, myAccountKeys));
 

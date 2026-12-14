@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
 const { readFileSync } = require('node:fs');
-const { mkdir, readFile, stat, writeFile } = require('node:fs/promises');
+const { mkdir, readFile, stat, symlink, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { setImmediate } = require('node:timers/promises');
@@ -19,7 +19,7 @@ const { scanAnalyticsLogs } = require('../dist/runtime/analytics/log-scan.js');
 const { AnalyticsArchiveStore } = require('../dist/runtime/analytics/portable-archive.js');
 const { PortableUsageExtractor } = require('../dist/runtime/analytics/portable-extractor.js');
 const { CrossProviderProjectAggregator } = require('../dist/runtime/analytics/project-aggregator.js');
-const { AccountOwnershipResolver, GitProjectResolver } = require('../dist/runtime/analytics/project-identity.js');
+const { AccountOwnershipResolver, GitProjectResolver, resolvePortableProjectKeySync } = require('../dist/runtime/analytics/project-identity.js');
 const { UsageAnalyticsRegistry } = require('../dist/runtime/analytics/registry.js');
 const { AnalyticsStateStore } = require('../dist/runtime/analytics/state.js');
 const { defaultAnalyticsPreferences } = require('../dist/shared/analytics-preferences.js');
@@ -757,4 +757,214 @@ test('Wave 5 B9 Explorer: Compare -> Projects reads workspace .agentdeck/usage.j
   assert.equal(refreshedProject.wholeProjectCost.accountCount, 2);
   assert.equal(refreshedProject.wholeProjectCost.combinedEstimatedCostUsd, 5.75);
   assert.ok(window);
+});
+
+test('Wave 5 review fixes: multi-day session buckets, residual unsessioned turns, multi-account overlay dedupe, symlink guard, and external repo sync', async t => {
+  // 1. Multi-day session emits per-UTC-bucket entries (not collapsed into startedAt) and preserves unsessioned residual turns.
+  const bucketDay1 = {
+    turns: 2,
+    sessions: 1,
+    inputTokens: 100,
+    outputTokens: 50,
+    cacheReadTokens: 0,
+    pricedTokens: 150,
+    totalTokens: 150,
+    costUsd: 0.5,
+    byModel: { 'claude-sonnet-4': { tokens: 150, costUsd: 0.5, turns: 2 } },
+    byProjectHandle: { p1: { label: 'repo-a', portableKey: 'git:github.com/org/repo-a', tokens: 150, costUsd: 0.5, turns: 2, pricedTokens: 150 } },
+  };
+  const bucketDay2Session = {
+    turns: 3,
+    sessions: 0,
+    inputTokens: 200,
+    outputTokens: 100,
+    cacheReadTokens: 0,
+    pricedTokens: 300,
+    totalTokens: 300,
+    costUsd: 1.0,
+    byModel: { 'claude-sonnet-4': { tokens: 300, costUsd: 1.0, turns: 3 } },
+    byProjectHandle: { p1: { label: 'repo-a', portableKey: 'git:github.com/org/repo-a', tokens: 300, costUsd: 1.0, turns: 3, pricedTokens: 300 } },
+  };
+  const bucketDay2Total = {
+    turns: 4,
+    sessions: 0,
+    inputTokens: 260,
+    outputTokens: 140,
+    cacheReadTokens: 0,
+    pricedTokens: 400,
+    totalTokens: 400,
+    costUsd: 1.25,
+    byModel: { 'claude-sonnet-4': { tokens: 400, costUsd: 1.25, turns: 4 } },
+    byProjectHandle: { p1: { label: 'repo-a', portableKey: 'git:github.com/org/repo-a', tokens: 400, costUsd: 1.25, turns: 4, pricedTokens: 400 } },
+  };
+  const sessionTotal = {
+    turns: 5,
+    sessions: 1,
+    inputTokens: 300,
+    outputTokens: 150,
+    cacheReadTokens: 0,
+    pricedTokens: 450,
+    totalTokens: 450,
+    costUsd: 1.5,
+    byModel: { 'claude-sonnet-4': { tokens: 450, costUsd: 1.5, turns: 5 } },
+    byProjectHandle: { p1: { label: 'repo-a', portableKey: 'git:github.com/org/repo-a', tokens: 450, costUsd: 1.5, turns: 5, pricedTokens: 450 } },
+  };
+  const snapshot = {
+    provider: 'claude',
+    capabilities: { tokens: true, costs: true, sessions: true, projects: true, content: false, branches: false, quotaHistory: false },
+    buckets: { '2026-03-01T10': bucketDay1, '2026-04-05T14': bucketDay2Total },
+    sessionRows: [{
+      sessionKey: 'sess-1',
+      portableSessionDigest: 'a'.repeat(24),
+      role: 'main',
+      startedAt: '2026-03-01T10:15:00.000Z',
+      lastActiveAt: '2026-04-05T14:20:00.000Z',
+      usage: sessionTotal,
+      usageByUtcBucket: { '2026-03-01T10': bucketDay1, '2026-04-05T14': bucketDay2Session },
+    }],
+  };
+  const extracted = new PortableUsageExtractor().extract([snapshot], '1'.repeat(16), new Set(['claude:acct']));
+  assert.equal(extracted.length, 3, 'expected 2 per-bucket session entries + 1 residual unsessioned bucket entry');
+  assert.equal(extracted.filter(e => e.utcBucket === '2026-03-01T10').reduce((s, e) => s + e.totalTokens, 0), 150);
+  assert.equal(extracted.filter(e => e.utcBucket === '2026-04-05T14').reduce((s, e) => s + e.totalTokens, 0), 400);
+  assert.equal(extracted.reduce((s, e) => s + e.sessions, 0), 1);
+
+  // 2. Multi-account ownedEntries sharing the same entryDigest collapse before overlay delta calculation.
+  const sharedDigest = 'b'.repeat(24);
+  const overlaid = overlayImportedUsage(
+    {
+      provider: 'claude',
+      capabilities: { tokens: true, costs: true, sessions: true, projects: true, content: false, branches: false, quotaHistory: false },
+      buckets: {},
+      sessionRows: [],
+    },
+    {
+      entries: [
+        {
+          entryDigest: sharedDigest,
+          ownerAccountKey: 'unattributed',
+          originId: '1'.repeat(16),
+          provider: 'claude',
+          utcBucket: '2026-04-05T14',
+          model: 'claude-sonnet-4',
+          projectKey: 'git:github.com/org/repo-a',
+          projectLabel: 'repo-a',
+          turns: 2,
+          sessions: 1,
+          inputTokens: 100,
+          outputTokens: 50,
+          cacheReadTokens: 0,
+          pricedTokens: 150,
+          totalTokens: 150,
+          costUsd: 0.5,
+        },
+        {
+          entryDigest: sharedDigest,
+          ownerAccountKey: 'claude:acct',
+          originId: '2'.repeat(16),
+          provider: 'claude',
+          utcBucket: '2026-04-05T14',
+          model: 'claude-sonnet-4',
+          projectKey: 'git:github.com/org/repo-a',
+          projectLabel: 'repo-a',
+          turns: 3,
+          sessions: 1,
+          inputTokens: 120,
+          outputTokens: 60,
+          cacheReadTokens: 0,
+          pricedTokens: 180,
+          totalTokens: 180,
+          costUsd: 0.6,
+        },
+      ],
+      bucketFallbacks: [],
+    },
+    new Set(['claude:acct']),
+  );
+  assert.equal(overlaid.buckets['2026-04-05T14']?.totalTokens, 180);
+  assert.equal(overlaid.buckets['2026-04-05T14']?.turns, 3);
+
+  // 3. Symlinked .git directory is rejected by readOriginRemoteSync / readOriginRemote.
+  const dir = await tempDirectory(t, 'agentdeck-wave5-review-');
+  const realGitDir = join(dir, 'real-git');
+  await mkdir(realGitDir, { recursive: true });
+  await writeFile(join(realGitDir, 'config'), '[remote "origin"]\n\turl = https://github.com/org/secret-repo.git\n');
+  const spoofRepo = join(dir, 'spoof-repo');
+  await mkdir(spoofRepo, { recursive: true });
+  let linked = false;
+  try {
+    await symlink(realGitDir, join(spoofRepo, '.git'), 'junction');
+    linked = true;
+  } catch {
+    // Skip symlink assertion on restricted Windows environments without symlink permission.
+  }
+  if (linked) {
+    assert.equal(resolvePortableProjectKeySync(spoofRepo), undefined);
+    const resolved = await new GitProjectResolver().resolve(spoofRepo);
+    assert.ok(!resolved.projectKey.includes('secret-repo'));
+  }
+
+  // 4. External repo picked via showOpenDialog in syncProjectLedger() persists across collectWorkspaceLedgers().
+  const extRepo = join(dir, 'external-repo');
+  await mkdir(join(extRepo, '.git'), { recursive: true });
+  await writeFile(join(extRepo, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  await writeFile(join(extRepo, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/org/external-app.git\n');
+  const expectedKey = GitProjectResolver.projectKeyFromRemote('https://github.com/org/external-app.git');
+  const archive = new AnalyticsArchiveStore(join(dir, 'analytics'));
+  const posted = [];
+  const { AnalyticsExportArchiveController } = loadExtensionModule(t, 'analytics-panel-actions', {
+    window: {
+      showOpenDialog: async () => [{ fsPath: extRepo }],
+      showWarningMessage: async () => 'Enable & Sync',
+    },
+  });
+  const extSnap = {
+    provider: 'codex',
+    capabilities: { tokens: true, costs: true, sessions: true, projects: true, content: false, branches: false, quotaHistory: false },
+    buckets: {
+      '2026-04-05T14': {
+        turns: 2,
+        sessions: 1,
+        inputTokens: 100,
+        outputTokens: 50,
+        cacheReadTokens: 0,
+        pricedTokens: 150,
+        totalTokens: 150,
+        costUsd: 0.75,
+        byModel: { 'gpt-5': { tokens: 150, costUsd: 0.75, turns: 2 } },
+        byProjectHandle: { pext: { label: 'external-app', portableKey: expectedKey, tokens: 150, costUsd: 0.75, turns: 2, pricedTokens: 150 } },
+      },
+    },
+    sessionRows: [],
+  };
+  const myCodexKey = `codex:${'a'.repeat(24)}`;
+  const controller = new AnalyticsExportArchiveController(
+    {
+      isEnabled: () => true,
+      currentSession: () => undefined,
+      isVisible: () => true,
+      post: (_session, message) => posted.push(message),
+      snapshot: () => extSnap,
+      collectLoadedSnapshots: () => [extSnap],
+      collectLiveSnapshots: () => [extSnap],
+      collectSnapshotsWithHydration: async () => [extSnap],
+      showExportTab: () => undefined,
+      loadInventory: () => undefined,
+    },
+    {},
+    {},
+    {},
+    archive,
+    { resolveMyAccountKeys: async () => new Set([myCodexKey]), resolveOwnership: async () => ({ myAccountKeys: new Set([myCodexKey]), activeAccountKeys: new Map([['codex', myCodexKey]]) }) },
+    () => [],
+  );
+  const fakeSession = { ready: true, provider: 'compare', tab: 'today', revision: 1, pricingRevision: 1, preferences: defaultAnalyticsPreferences() };
+  await controller.syncProjectLedger(fakeSession, expectedKey);
+  const crossMsg = await eventually(
+    () => posted.findLast(m => m.type === 'analytics:crossProjects'),
+    { attempts: 50, interval: 50, message: 'Expected analytics:crossProjects message' },
+  );
+  const cross = crossMsg.projects.find(p => p.projectKey === expectedKey);
+  assert.ok(cross, `Expected project ${expectedKey} in ${JSON.stringify(crossMsg.projects)}`);
+  assert.equal(cross.ledgerEnabled, true);
 });

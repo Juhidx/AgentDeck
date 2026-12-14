@@ -330,6 +330,7 @@ export interface SessionAnalyticsRow {
   startedAt: string;
   lastActiveAt: string;
   usage: UtcBucketAggregate;
+  usageByUtcBucket?: Record<string, UtcBucketAggregate>;
 }
 
 export interface CompareAnalyticsSnapshot {
