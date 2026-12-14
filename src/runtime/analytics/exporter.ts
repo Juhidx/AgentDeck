@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type {
   AnalyticsPreferences, ExportOptions, ExportPalette, ExportScale, ExportTheme,
-  ProviderAnalyticsSnapshot, UtcBucketAggregate,
+  ProviderAnalyticsSnapshot,
 } from '../../shared/analytics';
 import { emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets';
 import { formatAnalyticsCost } from '../../shared/analytics-currency';
@@ -218,18 +218,7 @@ export class SvgArtifactExporter {
 
 function resolveDays(snapshot: ProviderAnalyticsSnapshot, rangeDays: 30 | 90 | 365, timeZone: string, now: number) {
   const timeline = new AnalyticsTimeline(snapshot.buckets ?? {}, { timeZone, now });
-  if (rangeDays === 30) return timeline.recentDays(30);
-  if (rangeDays === 90) return timeline.recentDays(90);
-  const all = timeline.days('all');
-  const cutoff = new Date(now - 364 * 86_400_000).toISOString().slice(0, 10);
-  const map = new Map(all.map(day => [day.day, day.usage]));
-  const result: { day: string; usage: UtcBucketAggregate }[] = [];
-  for (let i = 364; i >= 0; i--) {
-    const day = new Date(now - i * 86_400_000).toISOString().slice(0, 10);
-    if (day < cutoff) continue;
-    result.push({ day, usage: map.get(day) ?? emptyUsageBucket() });
-  }
-  return result;
+  return timeline.recentDays(rangeDays);
 }
 
 function quantizeLevel(value: number, nonZeroSorted: readonly number[], scale: ExportScale): 0 | 1 | 2 | 3 | 4 {
@@ -374,6 +363,9 @@ function summarizeProviderRows(
       ? formatAnalyticsCost(usage.costUsd, opts.currency, opts.costDecimals)
       : (usage.totalTokens > 0 ? 'Unpriced' : '—');
     const coverage = usage.totalTokens > 0 ? `${((usage.pricedTokens / usage.totalTokens) * 100).toFixed(1)}%` : '—';
+    const sessions = snap.sessionRows
+      ? snap.sessionRows.filter(row => timeline.includes(Date.parse(row.lastActiveAt), opts.period)).length
+      : usage.sessions;
     return {
       provider: snap.provider,
       name: PROVIDER_CATALOG[snap.provider].name,
@@ -381,7 +373,7 @@ function summarizeProviderRows(
       tokens: usage.totalTokens,
       costText,
       coverage,
-      sessions: snap.sessionRows?.length ?? usage.sessions,
+      sessions,
     };
   });
 }

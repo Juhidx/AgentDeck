@@ -90,13 +90,25 @@ export class AnalyticsReconciliationMatrix {
     return preview;
   }
 
-  applySealed(importSealId: string, overlapPolicy: OverlapPolicy = 'keep-higher'): ReconciliationResult {
+  hasValidSeal(importSealId: string): boolean {
+    this.evictExpired();
+    return this.seals.has(importSealId);
+  }
+
+  applySealed(
+    importSealId: string,
+    overlapPolicy: OverlapPolicy = 'keep-higher',
+    refreshedExisting?: { entries: readonly PortableUsageEntry[]; fallbacks: readonly PortableBucketFallback[] },
+  ): ReconciliationResult {
     this.evictExpired();
     const sealed = this.seals.get(importSealId);
     if (!sealed) {
       throw new Error('Import preview seal is unknown or expired. Preview the bundle before importing.');
     }
-    const result = this.reconcile(sealed.input, overlapPolicy);
+    const input = refreshedExisting
+      ? { ...sealed.input, existingEntries: refreshedExisting.entries, existingFallbacks: refreshedExisting.fallbacks }
+      : sealed.input;
+    const result = this.reconcile(input, overlapPolicy);
     this.seals.delete(importSealId);
     return { ...result, preview: { ...result.preview, importSealId } };
   }

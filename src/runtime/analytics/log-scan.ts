@@ -185,13 +185,20 @@ async function scanZstdFile(
   }
   const usage = usageScan(request, source, false, claudeProjects);
   const line = usage && new BoundedUsageLine(segment => usage.accept(segment), false);
-  const result = await streamZstdLines(
-    source.path,
-    source.info.size,
-    signal,
-    (segment, complete) => line?.accept(segment, complete),
-    readProgress,
-  );
+  let result;
+  try {
+    result = await streamZstdLines(
+      source.path,
+      source.info.size,
+      signal,
+      (segment, complete) => line?.accept(segment, complete),
+      readProgress,
+      { expectedInfo: source.info },
+    );
+  } catch (error) {
+    if (error instanceof FileReplacedError || missingSource(error)) return undefined;
+    throw error;
+  }
   if (result.status === 'zstd-unsupported-runtime') {
     onZstdUnsupported();
     return undefined;
@@ -234,8 +241,9 @@ async function scanFile(source: ManifestFile, request: AnalyticsScanRequest, lim
           (info.size === source.info.size && info.mtimeMs !== source.info.mtimeMs) ||
           relative(source.path, await realpath(source.path)) !== '') return undefined;
 
-      const buffer = Buffer.alloc(Math.min(chunkBytes, limits.bytes, source.info.size - readStart));
-      const end = readStart + Math.min(limits.bytes, source.info.size - readStart);
+      const allowedBytes = Math.max(0, Math.min(limits.bytes, source.info.size - readStart));
+      const buffer = Buffer.alloc(Math.min(chunkBytes, allowedBytes));
+      const end = readStart + allowedBytes;
       const line = usage && new BoundedUsageLine(segment => usage.accept(segment), discardingLine);
       let position = readStart;
       let checkpoint = usageStart;
@@ -329,11 +337,19 @@ export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: A
   progress('indexing');
   for (const source of manifest) {
     signal.throwIfAborted();
-    const available = cap - bytesRead;
+    const available = Math.max(0, cap - bytesRead);
     const previous = request.previous[source.handle];
+    const isZst = source.relativePath.endsWith('.jsonl.zst');
     const { readStart: start } = scanOffsets(source.info, previous, !!request.codex?.verifyCopies);
-    if (source.info.size - start > available) budgetExhausted = true;
-    if ((available === 0 || remainingRecords === 0) && source.info.size !== start) {
+    const remainingFileBytes = isZst
+      ? (canResume(source.info, previous) && previous.byteOffset === source.info.size ? 0 : source.info.size)
+      : Math.max(0, source.info.size - start);
+    if (remainingFileBytes > available && !(isZst && bytesRead === 0)) budgetExhausted = true;
+    if ((available <= 0 || remainingRecords <= 0) && remainingFileBytes > 0) {
+      budgetExhausted = true;
+      continue;
+    }
+    if (isZst && remainingFileBytes > available && bytesRead > 0) {
       budgetExhausted = true;
       continue;
     }
@@ -343,9 +359,10 @@ export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: A
     }, () => { zstdUnsupported = true; }, projects);
     if (scanned) {
       files[source.handle] = scanned;
-      remainingRecords -= (scanned.codex?.records.length ?? 0) + (scanned.claude?.records.length ?? 0) +
+      const decodedCount = (scanned.codex?.records.length ?? 0) + (scanned.claude?.records.length ?? 0) +
         (scanned.claude?.inputs?.length ?? 0) + (scanned.antigravity?.length ?? 0);
-      if (scanned.cursor.byteOffset < source.info.size && remainingRecords === 0) budgetExhausted = true;
+      remainingRecords = Math.max(0, remainingRecords - decodedCount);
+      if (scanned.cursor.byteOffset < source.info.size && remainingRecords <= 0) budgetExhausted = true;
     }
     filesCompleted++;
     progress('indexing');

@@ -53,6 +53,7 @@ export class ByokAdvicePanel {
   private modelDraft = '';
   private syncedBaseUrl: string | undefined;
   private baseUrlDraft = '';
+  private baseUrlError = '';
 
   constructor(private readonly send: (action: ByokAdviceAction) => void) {}
 
@@ -92,6 +93,7 @@ export class ByokAdvicePanel {
     if (this.syncedBaseUrl !== baseUrl) {
       this.syncedBaseUrl = baseUrl;
       this.baseUrlDraft = baseUrl;
+      this.baseUrlError = '';
     }
 
     const card = keyed(analyticsCard('Opt-in BYOK AI Advice & Usage Optimizer'), 'insights-byok');
@@ -132,7 +134,7 @@ export class ByokAdvicePanel {
     card.append(configGrid);
 
     card.append(this.renderModelRow(advice));
-    if (advice.provider === 'openai-compatible') card.append(this.renderEndpointRow());
+    if (advice.provider === 'openai-compatible') card.append(this.renderEndpointRow(update));
     card.append(this.renderKeyRow());
 
     const activePreview = this.preview?.provider === provider ? this.preview : undefined;
@@ -152,7 +154,10 @@ export class ByokAdvicePanel {
     modelInput.dataset.focusId = 'advice-model';
     modelInput.placeholder = advice.provider === 'anthropic' ? 'claude-sonnet-4-6' : 'gpt-4.1-mini';
     modelInput.value = this.modelDraft;
-    modelInput.oninput = () => { this.modelDraft = modelInput.value; };
+    // Patched handlers run on the retained control, not on this detached template.
+    modelInput.oninput = event => {
+      if (event.currentTarget instanceof HTMLInputElement) this.modelDraft = event.currentTarget.value;
+    };
     modelLabel.append(modelInput);
     const saveModel = textNode('button', 'Save model');
     saveModel.type = 'button';
@@ -165,7 +170,8 @@ export class ByokAdvicePanel {
     return modelRow;
   }
 
-  private renderEndpointRow(): HTMLElement {
+  private renderEndpointRow(update: () => void): HTMLElement {
+    const container = document.createElement('div');
     const urlRow = document.createElement('div');
     urlRow.className = 'settings-inline';
     const urlLabel = textNode('label', 'HTTPS endpoint (optional)');
@@ -174,7 +180,11 @@ export class ByokAdvicePanel {
     urlInput.dataset.focusId = 'advice-baseurl';
     urlInput.placeholder = 'https://api.openai.com/v1/chat/completions';
     urlInput.value = this.baseUrlDraft;
-    urlInput.oninput = () => { this.baseUrlDraft = urlInput.value; };
+    urlInput.oninput = event => {
+      if (!(event.currentTarget instanceof HTMLInputElement)) return;
+      this.baseUrlDraft = event.currentTarget.value;
+      this.baseUrlError = '';
+    };
     urlLabel.append(urlInput);
     const saveUrl = textNode('button', 'Save endpoint');
     saveUrl.type = 'button';
@@ -182,12 +192,32 @@ export class ByokAdvicePanel {
     saveUrl.onclick = () => {
       const trimmed = this.baseUrlDraft.trim();
       if (trimmed) {
-        this.preview = undefined;
-        this.send({ type: 'analytics:patchPreferences', patch: { advice: { baseUrl: trimmed } } });
+        try {
+          const parsed = new URL(trimmed);
+          if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.search || parsed.hash) {
+            this.baseUrlError = 'Enter a valid HTTPS URL without credentials, query parameters, or fragments.';
+            update();
+            return;
+          }
+        } catch {
+          this.baseUrlError = 'Enter a valid HTTPS URL without credentials, query parameters, or fragments.';
+          update();
+          return;
+        }
       }
+      this.baseUrlError = '';
+      this.preview = undefined;
+      this.send({ type: 'analytics:patchPreferences', patch: { advice: { baseUrl: trimmed } } });
     };
     urlRow.append(urlLabel, saveUrl);
-    return urlRow;
+    container.append(urlRow);
+    if (this.baseUrlError) {
+      const error = textNode('p', this.baseUrlError);
+      error.className = 'settings-error';
+      error.setAttribute('role', 'alert');
+      container.append(error);
+    }
+    return container;
   }
 
   private renderKeyRow(): HTMLElement {
@@ -318,7 +348,9 @@ export class ByokAdvicePanel {
     input.type = 'checkbox';
     input.checked = checked;
     input.dataset.focusId = focusId;
-    input.onchange = () => onChange(input.checked);
+    input.onchange = event => {
+      if (event.currentTarget instanceof HTMLInputElement) onChange(event.currentTarget.checked);
+    };
     wrapper.append(input, document.createTextNode(label));
     return wrapper;
   }

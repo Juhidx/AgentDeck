@@ -303,9 +303,14 @@ export class ExportView extends AnalyticsView {
       const repo = this.repo.trim();
       const branch = this.branch.trim();
       const path = this.path.trim();
-      const [owner, repoName] = repo.split('/');
-      if (!owner || !repoName || !/^[A-Za-z0-9._-]+$/.test(owner) || !/^[A-Za-z0-9._-]+$/.test(repoName) ||
-          !branch || !path || path.includes('..') || path.startsWith('/')) {
+      const repoParts = repo.split('/');
+      const [owner, repoName] = repoParts;
+      const pathSegments = path.split('/');
+      if (repoParts.length !== 2 || !owner || !repoName ||
+          owner === '.' || owner === '..' || repoName === '.' || repoName === '..' ||
+          !/^[A-Za-z0-9._-]+$/.test(owner) || !/^[A-Za-z0-9._-]+$/.test(repoName) ||
+          !branch || /[\s\0]/.test(branch) || branch.includes('..') ||
+          !path || path.includes('\\') || pathSegments.some(segment => !segment || segment === '.' || segment === '..')) {
         this.publishError = 'Enter a valid owner/repo, branch, and relative file path.';
         update();
         return;
@@ -356,7 +361,10 @@ function textField(label: string, focusId: string, value: string, placeholder: s
   input.dataset.focusId = focusId;
   input.value = value;
   input.placeholder = placeholder;
-  input.oninput = () => onChange(input.value);
+  // Patched handlers run on the retained control, not on this detached template.
+  input.oninput = event => {
+    if (event.currentTarget instanceof HTMLInputElement) onChange(event.currentTarget.value);
+  };
   wrap.append(input);
   return wrap;
 }

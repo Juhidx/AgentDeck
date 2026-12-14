@@ -79,7 +79,7 @@ export class AnalyticsTimeline {
     return { ...scope, period, days: this.recentDays(period === '7d' ? 7 : 30) };
   }
 
-  recentDays(count: 7 | 30 | 90): readonly AnalyticsCalendarDay[] {
+  recentDays(count: 7 | 30 | 90 | 365): readonly AnalyticsCalendarDay[] {
     const end = this.asOfDayStartMs;
     return Array.from({ length: count }, (_, index) => this.daySummary(dateKey(end - (count - index - 1) * dayMs)));
   }

@@ -198,6 +198,8 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       post: (session, message) => this.post(session as PanelSession, message),
       snapshot: (session, provider) => (session as PanelSession).reader.snapshot(provider),
       collectLoadedSnapshots: session => this.collectLoadedSnapshots(session as PanelSession),
+      collectSnapshotsWithHydration: session => this.collectSnapshotsWithHydration(session as PanelSession | undefined),
+      showExportTab: session => this.showExportTab(session as PanelSession),
       loadInventory: session => this.loadInventory(session as PanelSession),
     };
     this.adviceController = new AnalyticsAdviceController(host, resolvedSecrets, resolvedAdvice, resolvedFeedback, resolvedInsights);
@@ -229,6 +231,13 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (affected.has(session.provider)) this.stopRefresh(session);
     for (const provider of event.providers ?? []) session.reader.invalidate(provider);
     if (event.providers?.length) session.pricingRevision++;
+    if (event.adviceChanged) {
+      this.adviceController.invalidateConsent();
+      if (session.tab === 'insights') this.adviceController.loadState(session);
+    }
+    if (event.importedChanged && session.provider === 'compare') {
+      this.exportArchive.loadCrossProjects(session);
+    }
     if (event.preferencesChanged) {
       void this.state.preferences().then(preferences => {
         if (this.session !== session) return;
@@ -239,10 +248,6 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
         if (affected.has(session.provider) && this.isVisible(session)) this.startRefresh(session, 'projection');
       }, () => undefined);
       return;
-    }
-    if (event.adviceChanged) {
-      this.adviceController.invalidateConsent();
-      if (session.tab === 'insights') this.adviceController.loadState(session);
     }
     if (session.tab === 'settings') this.loadInventory(session);
     if (affected.has(session.provider) && this.isVisible(session)) this.startRefresh(session, 'projection');
@@ -495,7 +500,8 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
         delete session.timer;
       }
       this.post(session, { type: 'analytics:preferences', preferences });
-      if (reprojectActive) this.startRefresh(session, 'projection');
+      const needsContentBackfill = patch.enableContentAnalysis === true && session.provider === 'claude';
+      if (reprojectActive) this.startRefresh(session, needsContentBackfill ? 'manual' : 'projection');
       else if (patch.showWeeklyEquivalentValue !== undefined) this.loadWeeklyValue(session);
       if (session.tab === 'settings') this.loadInventory(session);
     }).catch(() => {
@@ -535,9 +541,12 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       if (!this.isVisible(session)) return;
       this.post(session, { type: 'analytics:feedback', scope: 'maintenance', level: outcome.level, message: outcome.message });
       if (session.tab === 'settings') this.loadInventory(session);
-      if (action === 'clearAdvice' || action === 'clearByokKey') {
+      if (action === 'clearAdvice' || action === 'clearByokKey' || action === 'clearAllDerived') {
         this.adviceController.invalidateConsent();
         if (session.tab === 'insights') this.adviceController.loadState(session);
+      }
+      if ((action === 'clearImportedBackups' || action === 'clearAllDerived') && session.provider === 'compare') {
+        this.exportArchive.loadCrossProjects(session);
       }
     });
   }
@@ -549,6 +558,43 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       if (snap) snapshots.push(snap);
     }
     return snapshots;
+  }
+
+  private async collectSnapshotsWithHydration(session: PanelSession | undefined): Promise<ProviderAnalyticsSnapshot[]> {
+    if (session) {
+      if (typeof session.reader.hydrate === 'function') {
+        const controller = new AbortController();
+        for (const provider of DEFAULT_PROVIDER_ORDER) {
+          if (session.reader.snapshot(provider)) continue;
+          await session.reader.hydrate(provider, controller.signal).catch(() => undefined);
+        }
+      }
+      return this.collectLoadedSnapshots(session);
+    }
+    const reader = this.createReader();
+    const controller = new AbortController();
+    try {
+      const snapshots: ProviderAnalyticsSnapshot[] = [];
+      for (const provider of DEFAULT_PROVIDER_ORDER) {
+        const hydrated = typeof reader.hydrate === 'function'
+          ? await reader.hydrate(provider, controller.signal).catch(() => undefined)
+          : reader.snapshot(provider);
+        if (hydrated) snapshots.push(hydrated);
+      }
+      return snapshots;
+    } finally {
+      reader.dispose();
+    }
+  }
+
+  private showExportTab(session: PanelSession): void {
+    if (session.provider === 'compare') {
+      const targetProvider = DEFAULT_PROVIDER_ORDER.find(id => session.reader.snapshot(id)) ?? 'codex';
+      this.selectProvider(session, targetProvider);
+    }
+    if (session.tab !== 'export') {
+      this.selectTab(session, 'export');
+    }
   }
 
   private loadInventory(session: PanelSession): void {
@@ -581,6 +627,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (provider === 'compare') {
       this.post(session, { type: 'analytics:compare', compare: { providers: this.collectLoadedSnapshots(session) } });
       this.exportArchive.loadCrossProjects(session);
+      this.startRefresh(session);
       return;
     }
     const cached = session.reader.snapshot(provider);
@@ -705,11 +752,19 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (!session.pass) return;
     session.pass.abort();
     delete session.pass;
-    if (session.provider !== 'compare') session.reader.cancel(session.provider);
+    if (session.provider === 'compare') {
+      for (const provider of DEFAULT_PROVIDER_ORDER) session.reader.cancel(provider);
+    } else {
+      session.reader.cancel(session.provider);
+    }
   }
 
   private startRefresh(session: PanelSession, reason: RefreshReason = 'automatic'): void {
-    if (!session.ready || !this.isVisible(session) || session.pass || session.provider === 'compare') return;
+    if (!session.ready || !this.isVisible(session) || session.pass) return;
+    if (session.provider === 'compare') {
+      this.startCompareHydration(session, reason);
+      return;
+    }
     clearTimeout(session.timer);
     delete session.timer;
     const pass = new AbortController();
@@ -751,6 +806,44 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       this.sendSnapshot(session, snapshot);
       this.loadQuotaHistory(session);
     }
+  }
+
+  private startCompareHydration(session: PanelSession, reason: RefreshReason): void {
+    if (typeof session.reader.hydrate !== 'function' && reason !== 'manual' && session.preferencesLoaded) return;
+    clearTimeout(session.timer);
+    delete session.timer;
+    const pass = new AbortController();
+    session.pass = pass;
+    const isCurrent = () => this.isVisible(session) && session.pass === pass && session.provider === 'compare';
+    void (async () => {
+      if (!session.preferencesLoaded) {
+        const preferences = await this.state.preferences().catch(() => undefined);
+        if (!isCurrent()) return;
+        if (preferences) {
+          session.preferences = preferences;
+          session.preferencesLoaded = true;
+          this.post(session, { type: 'analytics:preferences', preferences });
+        }
+      }
+      let updated = false;
+      for (const provider of DEFAULT_PROVIDER_ORDER) {
+        if (!isCurrent()) return;
+        if (!session.reader.snapshot(provider) && typeof session.reader.hydrate === 'function') {
+          const cached = await session.reader.hydrate(provider, pass.signal).catch(() => undefined);
+          if (cached) updated = true;
+        }
+        if (reason === 'manual' && isCurrent() && typeof session.reader.refresh === 'function') {
+          const refreshed = await session.reader.refresh(provider, () => undefined).catch(() => undefined);
+          if (refreshed) updated = true;
+        }
+      }
+      if (updated && isCurrent()) {
+        this.post(session, { type: 'analytics:compare', compare: { providers: this.collectLoadedSnapshots(session) } });
+        this.exportArchive.loadCrossProjects(session);
+      }
+    })().finally(() => {
+      if (isCurrent()) delete session.pass;
+    });
   }
 
   private post(session: PanelSession, message: AnalyticsExtensionToWebview): void {
