@@ -80,10 +80,13 @@ export interface CrossProviderProjectSnapshot {
 }
 
 const hex16 = /^[a-f0-9]{16}$/;
-const hex24 = /^[a-f0-9]{24}$/;
+export const portableDigestPattern = /^[a-f0-9]{24}$/;
+export const portableGitProjectKeyPattern = /^(?:git:[a-f0-9]{24,64}|git-root:[a-f0-9]{7,64})$/;
+export const portableProjectKeyPattern = /^(?:unattributed|git:[a-f0-9]{24,64}|git-root:[a-f0-9]{7,64}|folder:[^/\\\0]{1,80})$/;
+const hex24 = portableDigestPattern;
 const ownerKeyPattern = /^(?:unattributed|(?:claude|codex|antigravity|copilot|cursor|kimi):[a-f0-9]{24})$/;
 const utcBucketPattern = /^\d{4}-\d{2}-\d{2}(?:T\d{2})?$/;
-const projectKeyPattern = /^(?:unattributed|git:[a-f0-9]{24,64}|git-root:[a-f0-9]{7,64}|folder:[^/\\\0]{1,80})$/;
+const projectKeyPattern = portableProjectKeyPattern;
 const maxEntries = 250_000;
 const forbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);
 

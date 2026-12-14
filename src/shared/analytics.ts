@@ -33,6 +33,7 @@ export interface UtcBucketAggregate {
 
 export interface ProjectUsageAggregate {
   label: string;
+  portableKey?: string;
   tokens: number;
   costUsd: number;
   turns: number;
@@ -57,8 +58,9 @@ export interface AnalyticsUtcHourIndexV1 {
     claudeUsage?: readonly ClaudeIndexedUsage[];
     claudeProjects?: Record<string, ClaudeProjectAttribution>;
     claudeAttribution?: true;
+    claudePortableAttribution?: true;
     claudeInputs?: readonly ClaudeIndexedInput[];
-    antigravity?: { session: string; steps: readonly AntigravityIndexedStep[] };
+    antigravity?: { session: string; portableSession?: string; steps: readonly AntigravityIndexedStep[] };
     inheritedUsage?: Record<string, UtcBucketAggregate>;
     codexProofs?: CodexLineageProofs;
     zstdHeaderHex?: string;           // <= 18 bytes validated RFC 8878 header (Codex .zst)
@@ -79,6 +81,7 @@ export interface ClaudeIndexedUsage {
   message: string;
   request?: string;
   session?: string;
+  portableSession?: string;
   observedAt: string;
   model?: string;
   project?: string;
@@ -117,7 +120,7 @@ export interface ClaudeContentAttribution {
 
 export interface ClaudeProjectAttribution {
   folderLabel: string;
-  repository?: { handle: string; label: string };
+  repository?: { handle: string; label: string; portableKey?: string };
 }
 
 export interface ClaudeBranchIdentity {
@@ -153,7 +156,7 @@ export interface CodexRolloutFingerprint {
 export interface CodexProjectIdentity {
   handle: string;
   folderLabel: string;
-  repository?: { handle: string; label: string };
+  repository?: { handle: string; label: string; portableKey?: string };
 }
 
 export interface CodexAnalyticsResume {
@@ -165,6 +168,7 @@ export interface CodexAnalyticsResume {
   pricingInputs?: true;
   project?: CodexProjectIdentity;
   projectAttribution?: true;
+  portableAttribution?: true;
 }
 
 export type AnalyticsSessionRole = 'root' | 'subagent' | 'approval-reviewer' | 'unknown';
@@ -183,6 +187,7 @@ export interface CodexHistoryProof {
 export interface CodexRolloutLineage {
   inspected?: true;
   session?: string;
+  portableSession?: string;
   startedAt?: string;
   role?: AnalyticsSessionRole;
   parent?: string;
@@ -321,11 +326,13 @@ export type CopilotPremiumObservation = Extract<CopilotQuotaSnapshot, { status: 
 
 export interface SessionAnalyticsRow {
   sessionKey: string;
+  portableSessionDigest?: string;
   role: AnalyticsSessionRole;
   parentSessionKey?: string;
   startedAt: string;
   lastActiveAt: string;
   usage: UtcBucketAggregate;
+  usageByUtcBucket?: Record<string, UtcBucketAggregate>;
 }
 
 export interface CompareAnalyticsSnapshot {

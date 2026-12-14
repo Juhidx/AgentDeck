@@ -16,6 +16,7 @@ export class CompareView {
     private readonly openExport: () => void,
     private readonly exportProject: (projectKey: string) => void = () => undefined,
     private readonly clock: () => number = () => Date.now(),
+    private readonly syncProjectLedger: (projectKey: string) => void = () => undefined,
   ) {}
 
   render(
@@ -232,6 +233,13 @@ export class CompareView {
       exportBtn.dataset.focusId = `compare-export-project-${project.projectKey}`;
       exportBtn.onclick = () => this.exportProject(project.projectKey);
       footer.append(exportBtn);
+      if (project.projectKey !== 'unattributed') {
+        const syncBtn = textNode('button', project.ledgerEnabled ? 'Sync .agentdeck/usage.json' : 'Sync to .agentdeck/usage.json');
+        syncBtn.type = 'button';
+        syncBtn.dataset.focusId = `compare-sync-ledger-${project.projectKey}`;
+        syncBtn.onclick = () => this.syncProjectLedger(project.projectKey);
+        footer.append(syncBtn);
+      }
       card.append(footer);
       wrap.append(card);
     }

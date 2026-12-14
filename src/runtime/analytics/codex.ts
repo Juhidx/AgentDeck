@@ -81,8 +81,9 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       const checkpoint = current?.files[handle];
       if (!checkpoint) continue;
       checkpoints[handle] = checkpoint;
-      // Rebuild older V1 checkpoints to recover structure, pricing inputs, and project attribution.
-      if (!checkpoint.codex?.structure || !checkpoint.codex.pricingInputs || !checkpoint.codex.projectAttribution) continue;
+      // Rebuild older V1 checkpoints to recover structure, pricing inputs, project attribution, and portable identity.
+      if (!checkpoint.codex?.structure || !checkpoint.codex.pricingInputs || !checkpoint.codex.projectAttribution ||
+          !checkpoint.codex.portableAttribution) continue;
       const { dev, ino, size, mtimeMs, byteOffset, discardingLine, content } = checkpoint;
       previous[handle] = { dev, ino, size, mtimeMs, byteOffset, ...(discardingLine && { discardingLine }), ...(content && { content }) };
       decoderState[handle] = checkpoint.codex;
@@ -150,7 +151,11 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
     const apiEquivalentCost = projectUsagePrices(Object.values(buckets), pricing, policy);
     const sessionRows = [...sessions.values()].sort((left, right) => right.lastActiveAt.localeCompare(left.lastActiveAt) ||
       left.sessionKey.localeCompare(right.sessionKey));
-    projectUsagePrices(sessionRows.map(row => row.usage), pricing, policy);
+    projectUsagePrices(
+      sessionRows.flatMap(row => [row.usage, ...Object.values(row.usageByUtcBucket ?? {})]),
+      pricing,
+      policy,
+    );
     return {
       provider: 'codex', buckets, apiEquivalentCost, sessionRows, ...(updatedAt && { updatedAt }),
       capabilities: { tokens: true, costs: true, sessions: true, projects: true, content: false, branches: false, quotaHistory: false },
@@ -159,44 +164,71 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
 }
 
 function codexProjectIdentity(project: CodexProjectIdentity | undefined,
-  grouping: AnalyticsPreferences['projectGrouping'], flatHandle: string, unattributedHandle: string) {
+  grouping: AnalyticsPreferences['projectGrouping'], flatHandle: string, unattributedHandle: string): {
+  handle: string;
+  label: string;
+  portableKey?: string;
+} {
   if (!project) return { handle: unattributedHandle, label: 'Unattributed' };
   if (grouping === 'flat') return { handle: flatHandle, label: 'All projects' };
   if (grouping === 'repo' && project.repository) return project.repository;
-  return { handle: project.handle, label: project.folderLabel };
+  const portableKey = project.repository?.portableKey && project.folderLabel === project.repository.label
+    ? project.repository.portableKey : undefined;
+  return { handle: project.handle, label: project.folderLabel, ...(portableKey && { portableKey }) };
 }
 
 function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsFileCheckpoint,
-  project: { handle: string; label: string }, priceBucket: (bucket: UtcBucketAggregate) => { costUsd: number; pricedTokens: number }): void {
+  project: { handle: string; label: string; portableKey?: string }, priceBucket: (bucket: UtcBucketAggregate) => { costUsd: number; pricedTokens: number }): void {
   const lineage = file.codex?.lineage;
   const lastActiveAt = file.codex?.structure?.lastActiveAt;
   if (!lineage?.session || !lineage.startedAt || !lastActiveAt) return;
-  const { session: sessionKey, role = 'unknown', startedAt, parent: parentSessionKey } = lineage;
-  const row = sessions.get(sessionKey) ?? { sessionKey, role, startedAt, lastActiveAt, usage: emptyUsageBucket(),
-    ...(parentSessionKey && { parentSessionKey }) };
+  const { session: sessionKey, portableSession, role = 'unknown', startedAt, parent: parentSessionKey } = lineage;
+  const row = sessions.get(sessionKey) ?? {
+    sessionKey,
+    ...(portableSession && { portableSessionDigest: portableSession }),
+    role,
+    startedAt,
+    lastActiveAt,
+    usage: emptyUsageBucket(),
+    ...(parentSessionKey && { parentSessionKey }),
+  };
+  if (portableSession && !row.portableSessionDigest) row.portableSessionDigest = portableSession;
   if (row.role !== role) row.role = 'unknown';
   if (row.parentSessionKey !== parentSessionKey) delete row.parentSessionKey;
   if (row.startedAt > startedAt) row.startedAt = startedAt;
   if (row.lastActiveAt < lastActiveAt) row.lastActiveAt = lastActiveAt;
-  for (const bucket of Object.values(file.buckets)) {
+  for (const [timeKey, bucket] of Object.entries(file.buckets)) {
     mergeUsageBucket(row.usage, bucket);
+    const byBucket = (row.usageByUtcBucket ??= {});
+    const targetBucket = byBucket[timeKey] ??= emptyUsageBucket();
+    mergeUsageBucket(targetBucket, bucket);
     if (bucket.totalTokens > 0 || bucket.turns > 0) {
-      addProjectUsage(row.usage, project.handle, {
-        label: project.label, tokens: bucket.totalTokens, turns: bucket.turns, ...priceBucket(bucket),
-      });
+      const projectUsage = {
+        label: project.label,
+        ...(project.portableKey && { portableKey: project.portableKey }),
+        tokens: bucket.totalTokens,
+        turns: bucket.turns,
+        ...priceBucket(bucket),
+      };
+      addProjectUsage(row.usage, project.handle, projectUsage);
+      addProjectUsage(targetBucket, project.handle, projectUsage);
     }
   }
   sessions.set(sessionKey, row);
 }
 
 function addBuckets(target: Record<string, UtcBucketAggregate>, source: Record<string, UtcBucketAggregate>,
-  project: { handle: string; label: string }, priceBucket: (bucket: UtcBucketAggregate) => { costUsd: number; pricedTokens: number }): void {
+  project: { handle: string; label: string; portableKey?: string }, priceBucket: (bucket: UtcBucketAggregate) => { costUsd: number; pricedTokens: number }): void {
   for (const [key, usage] of Object.entries(source)) {
     const destination = target[key] ??= emptyUsageBucket();
     mergeUsageBucket(destination, usage);
     if (usage.totalTokens > 0 || usage.turns > 0) {
       addProjectUsage(destination, project.handle, {
-        label: project.label, tokens: usage.totalTokens, turns: usage.turns, ...priceBucket(usage),
+        label: project.label,
+        ...(project.portableKey && { portableKey: project.portableKey }),
+        tokens: usage.totalTokens,
+        turns: usage.turns,
+        ...priceBucket(usage),
       });
     }
   }
@@ -226,7 +258,7 @@ function sameCursor(previous: ScanCursor | undefined, current: ScanCursor): bool
 function updateCheckpoint(previous: AnalyticsFileCheckpoint | undefined, scanned: AnalyticsScannedFile,
   archived: boolean): AnalyticsFileCheckpoint {
   const baseline = !scanned.reset && previous?.codex?.structure && previous.codex.pricingInputs &&
-    previous.codex.projectAttribution ? previous : undefined;
+    previous.codex.projectAttribution && previous.codex.portableAttribution ? previous : undefined;
   let granularity = baseline?.bucketGranularity ?? 'utc-hour';
   let buckets: Record<string, UtcBucketAggregate> = baseline ? structuredClone(baseline.buckets) : {};
   let inheritedUsage: Record<string, UtcBucketAggregate> = structuredClone(baseline?.inheritedUsage ?? {});
@@ -246,7 +278,7 @@ function updateCheckpoint(previous: AnalyticsFileCheckpoint | undefined, scanned
     granularity = 'utc-day';
   }
   return { ...scanned.cursor, ...(archived && { archived: true }),
-    codex: { ...scanned.codex?.state, pricingInputs: true, projectAttribution: true },
+    codex: { ...scanned.codex?.state, pricingInputs: true, projectAttribution: true, portableAttribution: true },
     bucketGranularity: granularity, buckets,
     ...(Object.keys(inheritedUsage).length > 0 && { inheritedUsage }), ...(baseline?.codexProofs && { codexProofs: baseline.codexProofs }) };
 }

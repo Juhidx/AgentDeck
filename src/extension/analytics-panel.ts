@@ -3,6 +3,7 @@ import { AccountIndexStore } from '../runtime/accounts/index-store';
 import { AdviceFeedbackStore, AdviceOrchestrator, type ByokSecretProvider } from '../runtime/analytics/advice';
 import { UsageAnalyticsCoordinator } from '../runtime/analytics/coordinator';
 import { SvgArtifactExporter } from '../runtime/analytics/exporter';
+import { createImportedUsageOverlay } from '../runtime/analytics/imported-overlay';
 import { UsageInsightEngine } from '../runtime/analytics/insights';
 import { indexedAnalyticsProviders } from '../runtime/analytics/maintenance';
 import { MilestoneEvaluator } from '../runtime/analytics/milestones';
@@ -38,7 +39,8 @@ const unknownCapabilities: AnalyticsCapabilities = {
   tokens: false, costs: false, sessions: false, projects: false, content: false, branches: false, quotaHistory: false,
 };
 
-type AnalyticsReader = Pick<UsageAnalyticsCoordinator, 'hydrate' | 'snapshot' | 'refresh' | 'invalidate' | 'cancel' | 'dispose'>;
+type AnalyticsReader = Pick<UsageAnalyticsCoordinator, 'hydrate' | 'snapshot' | 'refresh' | 'invalidate' | 'cancel' | 'dispose'> &
+  Partial<Pick<UsageAnalyticsCoordinator, 'liveSnapshot' | 'reapplyImportedOverlay'>>;
 type RefreshReason = 'automatic' | 'manual' | 'projection';
 type MaintenanceDependency = Pick<AnalyticsMaintenanceController, 'inventory' | 'refreshPricing' | 'rebuildIndex' | 'clearDerivedData'>;
 
@@ -61,6 +63,7 @@ export interface AnalyticsPanelDependencies {
   githubPublisher?: GitHubHeatmapPublisher;
   archiveStore?: AnalyticsArchiveStore;
   ownership?: AccountOwnershipResolver;
+  workspaceRoots?: () => readonly string[];
 }
 
 interface PanelSession extends AnalyticsSessionContext {
@@ -164,15 +167,6 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
         ...(githubPublisher && { githubPublisher }),
       };
 
-    this.createReader = deps.createReader ?? (() => new UsageAnalyticsCoordinator(createUsageAnalyticsRegistry()));
-    this.state = deps.state ?? new AnalyticsStateStore();
-    this.readAccounts = deps.readAccounts ?? (async provider => (await new AccountIndexStore(agentDeckHome(), provider).list()).accounts);
-    this.evidence = deps.evidence ?? new AnalyticsQuotaEvidence();
-    this.conversations = deps.conversations ?? new ConversationViewer();
-    this.resumes = deps.resumes ?? new ClaudeResume();
-    this.backgroundIndexMode = deps.backgroundIndexMode ?? (() => 'whenExplorerOpen');
-    this.onVisibilityChange = deps.onVisibilityChange ?? (() => undefined);
-
     const resolvedSecrets = deps.secrets ?? emptySecretProvider;
     const resolvedAdvice = deps.advice ?? new AdviceOrchestrator(resolvedSecrets);
     const resolvedFeedback = deps.adviceFeedback ?? new AdviceFeedbackStore();
@@ -182,6 +176,19 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     const resolvedGitHub = deps.githubPublisher ?? new GitHubHeatmapPublisher();
     const resolvedArchive = deps.archiveStore ?? new AnalyticsArchiveStore();
     const resolvedOwnership = deps.ownership ?? new AccountOwnershipResolver();
+
+    this.createReader = deps.createReader ?? (() => new UsageAnalyticsCoordinator(
+      createUsageAnalyticsRegistry(),
+      undefined,
+      createImportedUsageOverlay(resolvedArchive, resolvedOwnership),
+    ));
+    this.state = deps.state ?? new AnalyticsStateStore();
+    this.readAccounts = deps.readAccounts ?? (async provider => (await new AccountIndexStore(agentDeckHome(), provider).list()).accounts);
+    this.evidence = deps.evidence ?? new AnalyticsQuotaEvidence();
+    this.conversations = deps.conversations ?? new ConversationViewer();
+    this.resumes = deps.resumes ?? new ClaudeResume();
+    this.backgroundIndexMode = deps.backgroundIndexMode ?? (() => 'whenExplorerOpen');
+    this.onVisibilityChange = deps.onVisibilityChange ?? (() => undefined);
 
     if (deps.maintenance) {
       this.maintenance = deps.maintenance;
@@ -199,12 +206,17 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       snapshot: (session, provider) => (session as PanelSession).reader.snapshot(provider),
       collectLoadedSnapshots: session => this.collectLoadedSnapshots(session as PanelSession),
       collectSnapshotsWithHydration: session => this.collectSnapshotsWithHydration(session as PanelSession | undefined),
+      collectLiveSnapshots: session => this.collectLiveSnapshots(session as PanelSession),
+      collectLiveSnapshotsWithHydration: session => this.collectLiveSnapshotsWithHydration(session as PanelSession | undefined),
+      onImportedChanged: session => {
+        if (session) this.refreshImportedOverlay(session as PanelSession);
+      },
       showExportTab: session => this.showExportTab(session as PanelSession),
       loadInventory: session => this.loadInventory(session as PanelSession),
     };
     this.adviceController = new AnalyticsAdviceController(host, resolvedSecrets, resolvedAdvice, resolvedFeedback, resolvedInsights);
     this.exportArchive = new AnalyticsExportArchiveController(
-      host, resolvedExporter, resolvedMilestones, resolvedGitHub, resolvedArchive, resolvedOwnership,
+      host, resolvedExporter, resolvedMilestones, resolvedGitHub, resolvedArchive, resolvedOwnership, deps.workspaceRoots,
     );
   }
 
@@ -235,8 +247,9 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       this.adviceController.invalidateConsent();
       if (session.tab === 'insights') this.adviceController.loadState(session);
     }
-    if (event.importedChanged && session.provider === 'compare') {
-      this.exportArchive.loadCrossProjects(session);
+    if (event.importedChanged) {
+      this.refreshImportedOverlay(session);
+      if (session.provider === 'compare') this.exportArchive.loadCrossProjects(session);
     }
     if (event.preferencesChanged) {
       void this.state.preferences().then(preferences => {
@@ -425,6 +438,11 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
           this.exportArchive.commitImportBackup(session, request.importSealId, request.overlapPolicy);
         }
         break;
+      case 'analytics:syncProjectLedger':
+        if (session.provider === 'compare') {
+          void this.exportArchive.syncProjectLedger(session, request.projectKey);
+        }
+        break;
       case 'analytics:dataAction':
         if (session.tab === 'settings' &&
             (request.action === 'rebuildIndex' || request.action === 'clearAdvice' || request.action === 'clearByokKey' ||
@@ -560,6 +578,15 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     return snapshots;
   }
 
+  private collectLiveSnapshots(session: PanelSession): ProviderAnalyticsSnapshot[] {
+    const snapshots: ProviderAnalyticsSnapshot[] = [];
+    for (const provider of DEFAULT_PROVIDER_ORDER) {
+      const snap = session.reader.liveSnapshot?.(provider) ?? session.reader.snapshot(provider);
+      if (snap) snapshots.push(snap);
+    }
+    return snapshots;
+  }
+
   private async collectSnapshotsWithHydration(session: PanelSession | undefined): Promise<ProviderAnalyticsSnapshot[]> {
     if (session) {
       if (typeof session.reader.hydrate === 'function') {
@@ -585,6 +612,51 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     } finally {
       reader.dispose();
     }
+  }
+
+  private async collectLiveSnapshotsWithHydration(session: PanelSession | undefined): Promise<ProviderAnalyticsSnapshot[]> {
+    if (session) {
+      if (typeof session.reader.hydrate === 'function') {
+        const controller = new AbortController();
+        for (const provider of DEFAULT_PROVIDER_ORDER) {
+          if (session.reader.liveSnapshot?.(provider) ?? session.reader.snapshot(provider)) continue;
+          await session.reader.hydrate(provider, controller.signal).catch(() => undefined);
+        }
+      }
+      return this.collectLiveSnapshots(session);
+    }
+    const reader = this.createReader();
+    const controller = new AbortController();
+    try {
+      const snapshots: ProviderAnalyticsSnapshot[] = [];
+      for (const provider of DEFAULT_PROVIDER_ORDER) {
+        if (typeof reader.hydrate === 'function') {
+          await reader.hydrate(provider, controller.signal).catch(() => undefined);
+        }
+        const live = reader.liveSnapshot?.(provider) ?? reader.snapshot(provider);
+        if (live) snapshots.push(live);
+      }
+      return snapshots;
+    } finally {
+      reader.dispose();
+    }
+  }
+
+  private refreshImportedOverlay(session: PanelSession): void {
+    if (typeof session.reader.reapplyImportedOverlay === 'function') {
+      void session.reader.reapplyImportedOverlay().then(() => {
+        if (!this.isVisible(session)) return;
+        if (session.provider === 'compare') {
+          this.post(session, { type: 'analytics:compare', compare: { providers: this.collectLoadedSnapshots(session) } });
+          return;
+        }
+        const updated = session.reader.snapshot(session.provider);
+        if (updated) this.sendSnapshot(session, updated);
+      }, () => undefined);
+      return;
+    }
+    for (const provider of indexedAnalyticsProviders) session.reader.invalidate(provider);
+    if (this.isVisible(session)) this.startRefresh(session, 'projection');
   }
 
   private showExportTab(session: PanelSession): void {
