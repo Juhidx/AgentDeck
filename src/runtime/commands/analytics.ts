@@ -367,13 +367,12 @@ async function combinedProjects(projectFilter: string | undefined, asJson: boole
   ]);
   const cwd = resolve(process.cwd());
   const cwdRoot = repositoryRoot(cwd);
-  const ledgerDirs = new Set<string>(cwdRoot ? [cwdRoot, cwd] : [cwd]);
+  const ledgerDirs = new Set<string>([cwdRoot ?? cwd]);
   let resolvedFilterKey: string | undefined;
   if (projectFilter && await isExistingDirectory(projectFilter)) {
     const dir = resolve(projectFilter);
     const filterRoot = repositoryRoot(dir);
-    if (filterRoot) ledgerDirs.add(filterRoot);
-    ledgerDirs.add(dir);
+    ledgerDirs.add(filterRoot ?? dir);
     resolvedFilterKey = (await new GitProjectResolver().resolve(dir)).projectKey;
   }
   const projectLedgers = (await Promise.all([...ledgerDirs].map(dir => readLedgerFromDirectory(archive, dir))))

@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
 const { readFileSync } = require('node:fs');
-const { mkdir, readFile, stat, symlink, writeFile } = require('node:fs/promises');
+const { mkdir, readdir, readFile, stat, symlink, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { setImmediate } = require('node:timers/promises');
@@ -967,4 +967,93 @@ test('Wave 5 review fixes: multi-day session buckets, residual unsessioned turns
   const cross = crossMsg.projects.find(p => p.projectKey === expectedKey);
   assert.ok(cross, `Expected project ${expectedKey} in ${JSON.stringify(crossMsg.projects)}`);
   assert.equal(cross.ledgerEnabled, true);
+});
+
+test('Wave 5 re-review fixes: Claude pre-Wave-5 backfill with content analysis preserves portableSession and duplicate worktree ledgers deduplicate', async t => {
+  // 1. Pre-Wave-5 Claude checkpoint upgraded with enableContentAnalysis: true retains newly scanned portableSession.
+  const dir = await tempDirectory(t, 'agentdeck-wave5-rereview-');
+  const claudeRoot = join(dir, 'claude-home');
+  const projectDir = join(claudeRoot, 'projects', 'demo-proj');
+  await mkdir(projectDir, { recursive: true });
+  const transcriptPath = join(projectDir, 'sess-backfill.jsonl');
+  await writeFile(transcriptPath, `${JSON.stringify({
+    type: 'assistant',
+    timestamp: '2026-04-05T14:00:00.000Z',
+    sessionId: 'claude-sess-backfill-1',
+    requestId: 'req-1',
+    message: {
+      id: 'msg-1',
+      model: 'claude-sonnet-4-20250514',
+      usage: { input_tokens: 120, output_tokens: 40, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      content: [{ type: 'text', text: 'Done.' }],
+    },
+  })}\n`);
+
+  const state = new AnalyticsStateStore(join(dir, 'analytics'));
+  const store = new AnalyticsIndexStore(join(dir, 'analytics'));
+  const collector = new ClaudeAnalyticsCollector({
+    state,
+    store,
+    homes: () => [claudeRoot],
+    worker: { scan: (req, signal, onProgress) => scanAnalyticsLogs(req, signal, onProgress) },
+  });
+  const initial = await collector.refresh({ signal: new AbortController().signal, reportProgress: () => undefined });
+  assert.equal(initial.sessionRows?.length, 1);
+  assert.ok(initial.sessionRows?.[0]?.portableSessionDigest);
+
+  // Strip Wave 5 fields from persisted checkpoint to simulate a pre-Wave-5 cache on disk, then enable content analysis.
+  const analyticsDir = join(dir, 'analytics');
+  const indexName = (await readdir(analyticsDir)).find(name => name.startsWith('claude-') && name.endsWith('.index.json'));
+  assert.ok(indexName);
+  const indexPath = join(analyticsDir, indexName);
+  const legacyIndex = JSON.parse(await readFile(indexPath, 'utf8'));
+  for (const file of Object.values(legacyIndex.files)) {
+    delete file.claudePortableAttribution;
+    delete file.claudeInputs;
+    for (const row of file.claudeUsage ?? []) delete row.portableSession;
+  }
+  await writeFile(indexPath, JSON.stringify(legacyIndex), 'utf8');
+  await state.updatePreferences({ enableContentAnalysis: true });
+
+  const upgraded = await collector.refresh({ signal: new AbortController().signal, reportProgress: () => undefined });
+  assert.equal(upgraded.sessionRows?.length, 1);
+  assert.ok(upgraded.sessionRows?.[0]?.portableSessionDigest, 'expected portableSessionDigest after content-analysis upgrade');
+
+  // 2. Duplicate worktree ledgers deduplicate ledgerAllEntries so wholeProjectCost is never doubled.
+  const ledgerEntry = {
+    entryDigest: 'c'.repeat(24),
+    ownerAccountKey: `codex:${'d'.repeat(24)}`,
+    originId: '1'.repeat(16),
+    provider: 'codex',
+    utcBucket: '2026-04-05T14',
+    model: 'gpt-5',
+    projectKey: 'git:a365b227c7cedf7f75a5a57e',
+    projectLabel: 'demo-repo',
+    turns: 2,
+    sessions: 1,
+    inputTokens: 100,
+    outputTokens: 50,
+    cacheReadTokens: 0,
+    pricedTokens: 150,
+    totalTokens: 150,
+    costUsd: 2.5,
+  };
+  const bundle = {
+    schemaVersion: 1,
+    scope: 'project',
+    exportedAt: '2026-04-05T15:00:00.000Z',
+    originId: '1'.repeat(16),
+    project: { projectKey: ledgerEntry.projectKey, label: ledgerEntry.projectLabel },
+    entries: [ledgerEntry],
+  };
+  const aggregated = new CrossProviderProjectAggregator().aggregate({
+    myEntries: [ledgerEntry],
+    myAccountKeys: new Set([ledgerEntry.ownerAccountKey]),
+    projectLedgers: [
+      { bundle, ledgerEnabled: true },
+      { bundle: structuredClone(bundle), ledgerEnabled: true },
+    ],
+  });
+  assert.equal(aggregated.length, 1);
+  assert.equal(aggregated[0].wholeProjectCost?.combinedEstimatedCostUsd, 2.5);
 });

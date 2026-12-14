@@ -54,7 +54,10 @@ export class CrossProviderProjectAggregator {
 
     const snapshots: CrossProviderProjectSnapshot[] = [];
     for (const project of projects.values()) {
-      snapshots.push(buildSnapshot(project));
+      snapshots.push(buildSnapshot({
+        ...project,
+        ledgerAllEntries: dedupePortableEntries(project.ledgerAllEntries),
+      }));
     }
     return snapshots.sort((a, b) =>
       b.myUsage.combined.processedTokens - a.myUsage.combined.processedTokens || a.label.localeCompare(b.label));

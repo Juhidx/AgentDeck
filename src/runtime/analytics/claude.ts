@@ -153,7 +153,8 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
 
 function canBackfillContent(file: AnalyticsFileCheckpoint | undefined, cursor: ScanCursor): boolean {
   // Keep already indexed usage visible while the content scan catches up.
-  return !!file?.claudeAttribution && !file.claudeInputs && file.dev === cursor.dev && file.ino === cursor.ino &&
+  return !!file?.claudeAttribution && !!file.claudePortableAttribution && !file.claudeInputs &&
+    file.dev === cursor.dev && file.ino === cursor.ino &&
     (cursor.size > file.size || (cursor.size === file.size && cursor.mtimeMs === file.mtimeMs));
 }
 

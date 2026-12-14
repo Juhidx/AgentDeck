@@ -84,23 +84,30 @@ export class AntigravityAnalyticsCollector extends IncrementalLogAnalyticsCollec
     const manifest: AnalyticsScanFile[] = [];
     const sessions = new Map<string, { session: string; portableSession: string }>();
     const previous: Record<string, ScanCursor> = {};
+    let changed = false;
     for (const file of files) {
       signal.throwIfAborted();
       const relativePath = relative(root.directory, file.path).replaceAll('\\', '/');
       const handle = await this.state.handle('file', `${root.homeHash}\0${relativePath}`);
+      const portableSession = AccountOwnershipResolver.entryDigest('antigravity', file.sessionId.toLowerCase());
       sessions.set(handle, {
         session: await this.sessionHandle(file.sessionId),
-        portableSession: AccountOwnershipResolver.entryDigest('antigravity', file.sessionId.toLowerCase()),
+        portableSession,
       });
       manifest.push({ relativePath, handle });
       const checkpoint = current?.files[handle];
-      if (!checkpoint?.antigravity || !checkpoint.antigravity.portableSession) continue;
-      checkpoints[handle] = checkpoint;
+      if (!checkpoint?.antigravity) continue;
+      if (!checkpoint.antigravity.portableSession) {
+        checkpoints[handle] = { ...checkpoint, antigravity: { ...checkpoint.antigravity, portableSession } };
+        changed = true;
+      } else {
+        checkpoints[handle] = checkpoint;
+      }
       const { dev, ino, size, mtimeMs, byteOffset, discardingLine } = checkpoint;
       previous[handle] = { dev, ino, size, mtimeMs, byteOffset, ...(discardingLine && { discardingLine }) };
     }
 
-    let changed = Object.keys(checkpoints).length !== Object.keys(current?.files ?? {}).length;
+    changed ||= Object.keys(checkpoints).length !== Object.keys(current?.files ?? {}).length;
     let budgetExhausted = false;
     if (manifest.length) {
       const result = await this.worker.scan({ root: root.directory, files: manifest, previous, antigravity: true },
