@@ -260,9 +260,15 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
     const location = locations.get(key);
     const timeKey = location?.timeKey ?? usage.observedAt.slice(0, 13);
     const bucket = buckets[timeKey] ??= emptyUsageBucket();
-    const { handle, label } = projectIdentity(usage.project, location?.project, options);
+    const { handle, label, portableKey } = projectIdentity(usage.project, location?.project, options);
     const resolution = usage.model ? options.resolveModel(usage.model) : { source: 'unpriced' } as const;
-    const projectUsage = { label, tokens: usageTotal(usage), turns: 1, ...priceUsageTokens(pricingTokens(usage), resolution) };
+    const projectUsage = {
+      label,
+      ...(portableKey && { portableKey }),
+      tokens: usageTotal(usage),
+      turns: 1,
+      ...priceUsageTokens(pricingTokens(usage), resolution),
+    };
     addUsage(bucket, usage);
     addProjectUsage(bucket, handle, projectUsage);
     attribution.add(key, usage, projectUsage, location?.project);
@@ -272,9 +278,19 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
     }
     if (!usage.session) continue;
     const current = sessions.get(usage.session) ?? {
-      row: { sessionKey: usage.session, role: 'unknown', startedAt: usage.observedAt, lastActiveAt: usage.observedAt, usage: emptyUsageBucket() },
+      row: {
+        sessionKey: usage.session,
+        ...(usage.portableSession && { portableSessionDigest: usage.portableSession }),
+        role: 'unknown',
+        startedAt: usage.observedAt,
+        lastActiveAt: usage.observedAt,
+        usage: emptyUsageBucket(),
+      },
       firstBucket: bucket,
     };
+    if (usage.portableSession && !current.row.portableSessionDigest) {
+      current.row.portableSessionDigest = usage.portableSession;
+    }
     if (usage.observedAt < current.row.startedAt) {
       current.row.startedAt = usage.observedAt;
       current.firstBucket = bucket;
@@ -294,11 +310,17 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
   return { buckets, sessionRows, ...attribution.rows(), contentAttribution: content?.project(options.calibrateContentFigures) };
 }
 
-function projectIdentity(handle: string | undefined, project: ClaudeProjectAttribution | undefined, options: ClaudeProjectOptions) {
+function projectIdentity(handle: string | undefined, project: ClaudeProjectAttribution | undefined, options: ClaudeProjectOptions): {
+  handle: string;
+  label: string;
+  portableKey?: string;
+} {
   if (!handle || !project) return { handle: options.unattributedHandle, label: 'Unattributed' };
   if (options.projectGrouping === 'flat') return { handle: options.flatHandle, label: 'All projects' };
   if (options.projectGrouping === 'repo' && project.repository) return project.repository;
-  return { handle, label: project.folderLabel };
+  const portableKey = project.repository?.portableKey && project.folderLabel === project.repository.label
+    ? project.repository.portableKey : undefined;
+  return { handle, label: project.folderLabel, ...(portableKey && { portableKey }) };
 }
 
 function pricingTokens(usage: ClaudeIndexedUsage) {
