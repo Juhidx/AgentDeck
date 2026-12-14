@@ -24,7 +24,7 @@ const { UsageAnalyticsRegistry } = require('../dist/runtime/analytics/registry.j
 const { AnalyticsStateStore } = require('../dist/runtime/analytics/state.js');
 const { defaultAnalyticsPreferences } = require('../dist/shared/analytics-preferences.js');
 const { parseAnalyticsWebviewMessage } = require('../dist/shared/analytics-rpc.js');
-const { tempDirectory } = require('./helpers/fixture.cjs');
+const { eventually, tempDirectory } = require('./helpers/fixture.cjs');
 const { EventEmitter, loadExtensionModule } = require('./helpers/vscode.cjs');
 
 const execFileAsync = promisify(execFile);
@@ -671,10 +671,10 @@ test('Wave 5 B9 Explorer: Compare -> Projects reads workspace .agentdeck/usage.j
   opened.receive({ type: 'analytics:ready' });
   await setImmediate();
   opened.receive({ type: 'analytics:selectProvider', provider: 'compare' });
-  await new Promise(resolve => setTimeout(resolve, 40));
-
-  const crossMsg = opened.posted.findLast(m => m.type === 'analytics:crossProjects');
-  assert.ok(crossMsg);
+  const crossMsg = await eventually(
+    () => opened.posted.findLast(m => m.type === 'analytics:crossProjects'),
+    { message: 'Compare -> Projects did not post analytics:crossProjects' },
+  );
   const project = crossMsg.projects.find(p => p.projectKey === expectedProjectKey);
   assert.ok(project, 'Compare -> Projects must surface workspace Git project');
   assert.equal(project.label, 'AgentDeck');
@@ -683,8 +683,16 @@ test('Wave 5 B9 Explorer: Compare -> Projects reads workspace .agentdeck/usage.j
 
   // Project export preserves real label 'AgentDeck' (never the 24-hex hash!).
   opened.receive({ type: 'analytics:exportBackup', scope: 'project', projectKey: expectedProjectKey });
-  await new Promise(resolve => setTimeout(resolve, 40));
-  const exportedProject = JSON.parse(await readFile(exportOut, 'utf8'));
+  const exportedProject = await eventually(
+    async () => {
+      try {
+        return JSON.parse(await readFile(exportOut, 'utf8'));
+      } catch {
+        return undefined;
+      }
+    },
+    { message: 'Project export file was not written.' },
+  );
   assert.equal(exportedProject.project.label, 'AgentDeck');
   assert.equal(exportedProject.project.projectKey, expectedProjectKey);
   assert.equal(exportedProject.entries.length, 1);
@@ -721,7 +729,10 @@ test('Wave 5 B9 Explorer: Compare -> Projects reads workspace .agentdeck/usage.j
   const beforeSize = (await stat(join(repoDir, '.agentdeck', 'usage.json'))).size;
   warningDecision = undefined;
   opened.receive(syncRequest);
-  await new Promise(resolve => setTimeout(resolve, 40));
+  await eventually(
+    () => warningPrompts.length >= 1,
+    { message: 'Expected opt-in warning modal prompt.' },
+  );
   assert.equal(warningPrompts.length, 1);
   assert.match(warningPrompts[0].message, /zero raw paths/i);
   assert.equal(await archive.isLedgerEnabled(repoDir), false);
@@ -730,15 +741,18 @@ test('Wave 5 B9 Explorer: Compare -> Projects reads workspace .agentdeck/usage.j
   // Confirming opt-in modal enables ledger, writes owned entry, preserves foreign entry, and updates wholeProjectCost!
   warningDecision = 'Enable & Sync';
   opened.receive(syncRequest);
-  await new Promise(resolve => setTimeout(resolve, 60));
+  const refreshedProject = await eventually(
+    () => opened.posted
+      .findLast(m => m.type === 'analytics:crossProjects')
+      ?.projects.find(p => p.projectKey === expectedProjectKey && p.ledgerEnabled === true && p.wholeProjectCost?.accountCount === 2),
+    { message: 'Expected refreshed crossProjects after enabling project ledger.' },
+  );
   assert.equal(await archive.isLedgerEnabled(repoDir), true);
   const updatedLedger = await archive.readProjectLedger(repoDir);
   assert.equal(updatedLedger.entries.length, 2);
   assert.ok(updatedLedger.entries.some(entry => entry.ownerAccountKey === foreignKey));
   assert.ok(updatedLedger.entries.some(entry => entry.ownerAccountKey === myKey));
 
-  const refreshedCross = opened.posted.findLast(m => m.type === 'analytics:crossProjects');
-  const refreshedProject = refreshedCross.projects.find(p => p.projectKey === expectedProjectKey);
   assert.equal(refreshedProject.ledgerEnabled, true);
   assert.equal(refreshedProject.wholeProjectCost.accountCount, 2);
   assert.equal(refreshedProject.wholeProjectCost.combinedEstimatedCostUsd, 5.75);
