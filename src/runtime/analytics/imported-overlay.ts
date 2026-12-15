@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import type { ApiEquivalentCost, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics';
-import { addModelUsage, addProjectUsage, emptyUsageBucket } from '../../shared/analytics-buckets';
+import type { AnalyticsPreferences, ApiEquivalentCost, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics';
+import { addModelUsage, addPortableProjectUsage, addProjectUsage, emptyUsageBucket } from '../../shared/analytics-buckets';
 import {
   portableGitProjectKeyPattern,
   type PortableBucketFallback,
@@ -11,6 +11,7 @@ import { AnalyticsArchiveStore, type ImportedStoreState } from './portable-archi
 import { PortableUsageExtractor } from './portable-extractor';
 import { AccountOwnershipResolver } from './project-identity';
 import { dedupePortableEntries } from './reconciliation-matrix';
+import type { AnalyticsStateStore } from './state';
 
 export type ImportedUsageOverlay = (snapshot: ProviderAnalyticsSnapshot) => Promise<ProviderAnalyticsSnapshot>;
 
@@ -31,10 +32,14 @@ function cloneBucket(bucket: UtcBucketAggregate): UtcBucketAggregate {
   const byProjectHandle: UtcBucketAggregate['byProjectHandle'] = bucket.byProjectHandle
     ? Object.fromEntries(Object.entries(bucket.byProjectHandle).map(([handle, slice]) => [handle, { ...slice }]))
     : undefined;
+  const portableByProjectHandle: UtcBucketAggregate['portableByProjectHandle'] = bucket.portableByProjectHandle
+    ? Object.fromEntries(Object.entries(bucket.portableByProjectHandle).map(([handle, slice]) => [handle, { ...slice }]))
+    : undefined;
   return {
     ...bucket,
     byModel,
     ...(byProjectHandle && { byProjectHandle }),
+    ...(portableByProjectHandle && { portableByProjectHandle }),
   };
 }
 
@@ -81,15 +86,46 @@ function positiveDelta(incoming: PortableBucketFallback, baseline?: PortableBuck
   };
 }
 
+interface OverlayProjectTarget {
+  displayHandle: string;
+  displayLabel: string;
+  displayPortableKey?: string;
+  canonical?: {
+    handle: string;
+    label: string;
+    portableKey?: string;
+  };
+}
+
+function deltaAsFallback(template: PortableBucketFallback, delta: UsageDelta): PortableBucketFallback {
+  return {
+    ...template,
+    turns: delta.turns,
+    sessions: delta.sessions,
+    inputTokens: delta.inputTokens,
+    outputTokens: delta.outputTokens,
+    cacheReadTokens: delta.cacheReadTokens,
+    ...(delta.cacheWrite5mTokens > 0 && { cacheWrite5mTokens: delta.cacheWrite5mTokens }),
+    ...(delta.cacheWrite1hTokens > 0 && { cacheWrite1hTokens: delta.cacheWrite1hTokens }),
+    ...(delta.reasoningTokens > 0 && { reasoningTokens: delta.reasoningTokens }),
+    pricedTokens: delta.pricedTokens,
+    totalTokens: delta.totalTokens,
+    costUsd: delta.costUsd,
+  };
+}
+
 function applyDeltaToBucket(
   bucket: UtcBucketAggregate,
   record: PortableBucketFallback,
   delta: UsageDelta,
-  projectHandle: string,
+  projectTarget: OverlayProjectTarget,
 ): void {
   bucket.turns += delta.turns;
   bucket.sessions += delta.sessions;
-  bucket.inputTokens += delta.inputTokens;
+  // Live Codex buckets store total input (fresh + cache reads) in `inputTokens`.
+  bucket.inputTokens += record.provider === 'codex'
+    ? delta.inputTokens + delta.cacheReadTokens
+    : delta.inputTokens;
   bucket.outputTokens += delta.outputTokens;
   bucket.cacheReadTokens += delta.cacheReadTokens;
   if (delta.cacheWrite5mTokens > 0) bucket.cacheWrite5mTokens = (bucket.cacheWrite5mTokens ?? 0) + delta.cacheWrite5mTokens;
@@ -106,15 +142,24 @@ function applyDeltaToBucket(
   });
 
   if (delta.totalTokens > 0 || delta.turns > 0) {
-    const portableKey = portableGitProjectKeyPattern.test(record.projectKey) ? record.projectKey : undefined;
-    addProjectUsage(bucket, projectHandle, {
-      label: record.projectLabel,
-      ...(portableKey && { portableKey }),
+    addProjectUsage(bucket, projectTarget.displayHandle, {
+      label: projectTarget.displayLabel,
+      ...(projectTarget.displayPortableKey && { portableKey: projectTarget.displayPortableKey }),
       tokens: delta.totalTokens,
       turns: delta.turns,
       costUsd: delta.costUsd,
       pricedTokens: delta.pricedTokens,
     });
+    if (projectTarget.canonical) {
+      addPortableProjectUsage(bucket, projectTarget.canonical.handle, {
+        label: projectTarget.canonical.label,
+        ...(projectTarget.canonical.portableKey && { portableKey: projectTarget.canonical.portableKey }),
+        tokens: delta.totalTokens,
+        turns: delta.turns,
+        costUsd: delta.costUsd,
+        pricedTokens: delta.pricedTokens,
+      });
+    }
   }
 }
 
@@ -185,6 +230,7 @@ export function overlayImportedUsage(
   imported: ImportedStoreState,
   myAccountKeys: ReadonlySet<string>,
   activeAccountKeys?: ReadonlyMap<Provider, string>,
+  projectGrouping?: AnalyticsPreferences['projectGrouping'],
 ): ProviderAnalyticsSnapshot {
   if (!snapshot.capabilities.tokens) return snapshot;
 
@@ -219,27 +265,74 @@ export function overlayImportedUsage(
     liveByCell.set(cellKey, existingCell ? sumFallbackCounters(existingCell, entry) : entry);
   }
 
+  const hasPortableProjection = Object.values(snapshot.buckets ?? {}).some(bucket => bucket.portableByProjectHandle !== undefined);
+  let flatDisplayHandle: string | undefined;
   const projectHandleByKey = new Map<string, string>();
+  const canonicalHandleByKey = new Map<string, string>();
   for (const bucket of Object.values(snapshot.buckets ?? {})) {
     for (const [handle, slice] of Object.entries(bucket.byProjectHandle ?? {})) {
+      if (slice.label === 'All projects' && bucket.portableByProjectHandle) {
+        flatDisplayHandle ??= handle;
+      }
       if (slice.portableKey && !projectHandleByKey.has(slice.portableKey)) {
         projectHandleByKey.set(slice.portableKey, handle);
       }
       if (slice.label === 'Unattributed') {
         if (!projectHandleByKey.has('unattributed')) projectHandleByKey.set('unattributed', handle);
-      } else {
+      } else if (slice.label !== 'All projects') {
         const folderKey = `folder:${sanitizeFolderSegment(slice.label)}`;
         if (!projectHandleByKey.has(folderKey)) projectHandleByKey.set(folderKey, handle);
       }
     }
+    for (const [handle, slice] of Object.entries(bucket.portableByProjectHandle ?? {})) {
+      if (slice.portableKey && !canonicalHandleByKey.has(slice.portableKey)) {
+        canonicalHandleByKey.set(slice.portableKey, handle);
+      }
+      if (slice.label === 'Unattributed') {
+        if (!canonicalHandleByKey.has('unattributed')) canonicalHandleByKey.set('unattributed', handle);
+      } else {
+        const folderKey = `folder:${sanitizeFolderSegment(slice.label)}`;
+        if (!canonicalHandleByKey.has(folderKey)) canonicalHandleByKey.set(folderKey, handle);
+      }
+    }
   }
 
-  const resolveProjectHandle = (projectKey: string): string => {
-    const existing = projectHandleByKey.get(projectKey);
+  const isFlat = projectGrouping === 'flat' || (projectGrouping === undefined && flatDisplayHandle !== undefined);
+  if (isFlat && !flatDisplayHandle) {
+    flatDisplayHandle = importedProjectHandle('flat:all-projects');
+  }
+  const trackPortable = hasPortableProjection || isFlat;
+
+  const resolveProjectHandle = (projectKey: string, map: Map<string, string>): string => {
+    const existing = map.get(projectKey);
     if (existing) return existing;
     const created = importedProjectHandle(projectKey);
-    projectHandleByKey.set(projectKey, created);
+    map.set(projectKey, created);
     return created;
+  };
+
+  const resolveProjectTarget = (record: PortableBucketFallback): OverlayProjectTarget => {
+    const portableKey = portableGitProjectKeyPattern.test(record.projectKey) ? record.projectKey : undefined;
+    const canonical = trackPortable
+      ? {
+        handle: resolveProjectHandle(record.projectKey, canonicalHandleByKey),
+        label: record.projectLabel,
+        ...(portableKey && { portableKey }),
+      }
+      : undefined;
+    if (isFlat && flatDisplayHandle && record.projectKey !== 'unattributed') {
+      return {
+        displayHandle: flatDisplayHandle,
+        displayLabel: 'All projects',
+        ...(canonical && { canonical }),
+      };
+    }
+    return {
+      displayHandle: resolveProjectHandle(record.projectKey, projectHandleByKey),
+      displayLabel: record.projectLabel,
+      ...(portableKey && { displayPortableKey: portableKey }),
+      ...(canonical && { canonical }),
+    };
   };
 
   let mergedBuckets: Record<string, UtcBucketAggregate> | undefined;
@@ -259,7 +352,11 @@ export function overlayImportedUsage(
     const live = liveByDigest.get(entry.entryDigest);
     const delta = positiveDelta(entry, live);
     if (!delta) continue;
-    applyDeltaToBucket(mutableBucket(entry.utcBucket), entry, delta, resolveProjectHandle(entry.projectKey));
+    applyDeltaToBucket(mutableBucket(entry.utcBucket), entry, delta, resolveProjectTarget(entry));
+    const cellKey = `${entry.utcBucket}\0${entry.model}\0${entry.projectKey}`;
+    const applied = deltaAsFallback(entry, delta);
+    const existingCell = liveByCell.get(cellKey);
+    liveByCell.set(cellKey, existingCell ? sumFallbackCounters(existingCell, applied) : applied);
     changed = true;
   }
 
@@ -268,7 +365,9 @@ export function overlayImportedUsage(
     const live = liveByCell.get(cellKey);
     const delta = positiveDelta(fallback, live);
     if (!delta) continue;
-    applyDeltaToBucket(mutableBucket(fallback.utcBucket), fallback, delta, resolveProjectHandle(fallback.projectKey));
+    applyDeltaToBucket(mutableBucket(fallback.utcBucket), fallback, delta, resolveProjectTarget(fallback));
+    const applied = deltaAsFallback(fallback, delta);
+    liveByCell.set(cellKey, live ? sumFallbackCounters(live, applied) : applied);
     changed = true;
   }
 
@@ -283,14 +382,21 @@ export function overlayImportedUsage(
 export function createImportedUsageOverlay(
   archiveStore: Pick<AnalyticsArchiveStore, 'loadImported'> = new AnalyticsArchiveStore(),
   ownership: Pick<AccountOwnershipResolver, 'resolveMyAccountKeys'> & Partial<Pick<AccountOwnershipResolver, 'resolveOwnership'>> = new AccountOwnershipResolver(),
+  state?: Pick<AnalyticsStateStore, 'preferences'>,
 ): ImportedUsageOverlay {
   return async snapshot => {
     if (!snapshot.capabilities.tokens) return snapshot;
     const imported = await archiveStore.loadImported().catch(() => ({ entries: [], bucketFallbacks: [] }));
     if (!imported.entries.length && !imported.bucketFallbacks.length) return snapshot;
-    const { myAccountKeys, activeAccountKeys } = typeof ownership.resolveOwnership === 'function'
-      ? await ownership.resolveOwnership()
-      : { myAccountKeys: await ownership.resolveMyAccountKeys(), activeAccountKeys: new Map<Provider, string>() };
-    return overlayImportedUsage(snapshot, imported, myAccountKeys, activeAccountKeys);
+    const [{ myAccountKeys, activeAccountKeys }, preferences] = await Promise.all([
+      typeof ownership.resolveOwnership === 'function'
+        ? ownership.resolveOwnership()
+        : ownership.resolveMyAccountKeys().then(myAccountKeys => ({
+          myAccountKeys,
+          activeAccountKeys: new Map<Provider, string>(),
+        })),
+      state ? state.preferences().catch(() => undefined) : Promise.resolve(undefined),
+    ]);
+    return overlayImportedUsage(snapshot, imported, myAccountKeys, activeAccountKeys, preferences?.projectGrouping);
   };
 }

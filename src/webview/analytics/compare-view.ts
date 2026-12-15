@@ -1,4 +1,4 @@
-import { emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets.js';
+import { bucketInputStats, emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets.js';
 import type { CrossProviderProjectSnapshot } from '../../shared/analytics-portable.js';
 import { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
 import type { AnalyticsPreferences, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics.js';
@@ -110,8 +110,8 @@ export class CompareView {
       const coverage = usage30.totalTokens > 0
         ? format.percent.format(usage30.pricedTokens / usage30.totalTokens)
         : '—';
-      const cacheDenom = usage30.cacheReadTokens + Math.max(0, usage30.totalTokens - usage30.outputTokens - usage30.cacheReadTokens);
-      const cacheHit = cacheDenom > 0 ? format.percent.format(usage30.cacheReadTokens / cacheDenom) : '—';
+      const inputStats = bucketInputStats(usage30);
+      const cacheHit = inputStats.totalInput > 0 ? format.percent.format(inputStats.cacheRead / inputStats.totalInput) : '—';
 
       const stats = document.createElement('dl');
       stats.className = 'compare-stats';

@@ -100,7 +100,7 @@ function parseObservation(value: unknown): CopilotPremiumObservation | undefined
   const resetsAt = record.resetsAt === null ? null : isoTimestamp(record.resetsAt);
   if (!observedAt || resetsAt === undefined || !percentage(usedPercent) ||
       typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0 ||
-      (used !== null && (typeof used !== 'number' || !Number.isFinite(used) || used < 0 || used > limit)) ||
+      (used !== null && (typeof used !== 'number' || !Number.isFinite(used) || used < 0)) ||
       (unit !== 'requests' && unit !== 'credits')) return;
   const resetDate = resetsAt === null && typeof record.resetDate === 'string' &&
     isoTimestamp(record.resetDate)?.slice(0, 10) === record.resetDate ? record.resetDate : undefined;

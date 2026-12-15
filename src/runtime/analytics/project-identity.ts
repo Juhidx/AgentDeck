@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { multiAccountProviders, type MultiAccountProvider } from '../../shared/accounts';
+import type { AnalyticsPreferences } from '../../shared/analytics';
 import type { Provider } from '../../shared/providers';
 import { AccountIndexStore } from '../accounts/index-store';
-import { readBoundedFile } from '../files';
+import { readBoundedFile, readBoundedTextSync } from '../files';
 import { agentDeckHome } from '../paths';
 import { canonicalDirectory, folderLabel, repositoryRoot, validProjectLabel } from '../project-label';
 
@@ -18,6 +19,56 @@ const maxGitConfigBytes = 256 * 1024;
 export interface PortableProjectIdentity {
   projectKey: string;
   label: string;
+}
+
+export interface GroupedProjectSource {
+  handle: string;
+  folderLabel: string;
+  repository?: { handle: string; label: string; portableKey?: string };
+}
+
+export interface ResolvedProjectIdentity {
+  handle: string;
+  label: string;
+  portableKey?: string;
+}
+
+export interface ProjectedProjectAttribution {
+  display: ResolvedProjectIdentity;
+  canonical: ResolvedProjectIdentity;
+}
+
+/**
+ * Resolves both the display project attribution (honoring `projectGrouping`)
+ * and the canonical repo-level attribution used by portable export/overlay so
+ * changing UI grouping never alters portable project keys or entry digests.
+ */
+export function resolveGroupedProjectIdentity(
+  project: GroupedProjectSource | undefined,
+  grouping: AnalyticsPreferences['projectGrouping'],
+  flatHandle: string,
+  unattributedHandle: string,
+): ProjectedProjectAttribution {
+  if (!project) {
+    const unattributed: ResolvedProjectIdentity = { handle: unattributedHandle, label: 'Unattributed' };
+    return { display: unattributed, canonical: unattributed };
+  }
+  const canonical: ResolvedProjectIdentity = project.repository
+    ? project.repository
+    : { handle: project.handle, label: project.folderLabel };
+  if (grouping === 'flat') {
+    return { display: { handle: flatHandle, label: 'All projects' }, canonical };
+  }
+  if (grouping === 'repo' && project.repository) {
+    return { display: project.repository, canonical };
+  }
+  const portableKey = project.repository?.portableKey && project.folderLabel === project.repository.label
+    ? project.repository.portableKey
+    : undefined;
+  return {
+    display: { handle: project.handle, label: project.folderLabel, ...(portableKey && { portableKey }) },
+    canonical,
+  };
 }
 
 export interface AccountOwnershipState {
@@ -211,35 +262,6 @@ export function resolvePortableProjectKeySync(repoRoot: string): string | undefi
   }
   const rootCommit = readRootCommitSync(repoRoot);
   return rootCommit ? `git-root:${rootCommit}` : undefined;
-}
-
-function readBoundedTextSync(filePath: string, maxBytes: number): string | undefined {
-  let fd: number | undefined;
-  try {
-    const before = lstatSync(filePath);
-    if (!before.isFile() || before.size > maxBytes) return undefined;
-    fd = openSync(filePath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
-    const info = fstatSync(fd);
-    if (!info.isFile() || info.size > maxBytes || info.dev !== before.dev || info.ino !== before.ino) return undefined;
-    const buffer = Buffer.allocUnsafe(info.size);
-    let offset = 0;
-    while (offset < info.size) {
-      const read = readSync(fd, buffer, offset, info.size - offset, offset);
-      if (read <= 0) break;
-      offset += read;
-    }
-    return buffer.toString('utf8', 0, offset);
-  } catch {
-    return undefined;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        // Ignore close error on read-only metadata probe.
-      }
-    }
-  }
 }
 
 function readOriginRemoteSync(repoRoot: string): string | undefined {

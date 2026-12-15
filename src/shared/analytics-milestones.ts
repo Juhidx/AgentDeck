@@ -1,3 +1,4 @@
+import { bucketInputStats } from './analytics-buckets';
 import { AnalyticsTimeline } from './analytics-timeline';
 import type { ProviderAnalyticsSnapshot } from './analytics';
 import type { Provider } from './providers';
@@ -58,10 +59,13 @@ export function evaluateMilestones(
   const longestStreak = computeLongestStreak(activeDayList.map(day => day.day));
   const peak7dTokens = computePeak7dTokens(allDays);
   const totalTokens = allDays.reduce((sum, day) => sum + day.usage.totalTokens, 0);
-  const totalCacheRead = allDays.reduce((sum, day) => sum + day.usage.cacheReadTokens, 0);
-  const totalInput = allDays.reduce((sum, day) => sum + day.usage.inputTokens +
-    (provider === 'claude' ? day.usage.cacheReadTokens + (day.usage.cacheWrite5mTokens ?? 0) + (day.usage.cacheWrite1hTokens ?? 0) : 0) +
-    (provider === 'antigravity' ? day.usage.cacheReadTokens : 0), 0);
+  let totalCacheRead = 0;
+  let totalInput = 0;
+  for (const day of allDays) {
+    const stats = bucketInputStats(day.usage);
+    totalCacheRead += stats.cacheRead;
+    totalInput += stats.totalInput;
+  }
   const cacheHitPercent = totalInput > 0 ? Math.round((totalCacheRead / totalInput) * 1000) / 10 : 0;
   const distinctModels = new Set<string>();
   for (const day of activeDayList) {

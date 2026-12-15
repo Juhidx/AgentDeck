@@ -38,6 +38,10 @@ function freezeUsage(usage: UtcBucketAggregate): UtcBucketAggregate {
     for (const project of Object.values(usage.byProjectHandle)) Object.freeze(project);
     Object.freeze(usage.byProjectHandle);
   }
+  if (usage.portableByProjectHandle) {
+    for (const project of Object.values(usage.portableByProjectHandle)) Object.freeze(project);
+    Object.freeze(usage.portableByProjectHandle);
+  }
   return Object.freeze(usage);
 }
 

@@ -1,4 +1,4 @@
-import { emptyUsageBucket, mergeUsageBucket } from './analytics-buckets';
+import { bucketInputStats, emptyUsageBucket, mergeUsageBucket } from './analytics-buckets';
 import { AnalyticsTimeline } from './analytics-timeline';
 import type {
   AdviceRecommendation, AnalyticsPreferences, AnalyticsSessionRole, AnalyticsTimelinePeriod,
@@ -356,9 +356,10 @@ function buildCodexRules(usage: UtcBucketAggregate, sessions: readonly SessionAn
   }
 
   // 4. cache-context
-  const cacheHitRatio = pct(usage.cacheReadTokens, usage.inputTokens);
+  const inputStats = bucketInputStats(usage);
+  const cacheHitRatio = inputStats.cacheHitRatio;
   const compactions = usage.compactions ?? 0;
-  if (usage.inputTokens > 0) {
+  if (inputStats.totalInput > 0) {
     rules.push({
       id: 'codex:cache-context',
       rule: 'cache-context',
@@ -434,9 +435,7 @@ function estimateClaudeCacheEconomics(usage: UtcBucketAggregate): { realizedCach
 
 function buildClaudeEfficiency(usage: UtcBucketAggregate): ClaudeEfficiencyMetrics {
   const turns = Math.max(usage.turns, 0);
-  const totalInput = usage.inputTokens + usage.cacheReadTokens +
-    (usage.cacheWrite5mTokens ?? 0) + (usage.cacheWrite1hTokens ?? 0) + (usage.cacheWriteUnknownTokens ?? 0);
-  const cacheHitRatio = pct(usage.cacheReadTokens, totalInput);
+  const { cacheHitRatio } = bucketInputStats(usage);
   // Realized cache savings: cache reads are priced at 0.1x of fresh input (saving 0.9x of the fresh input rate).
   const { realizedCacheSavingsUsd } = estimateClaudeCacheEconomics(usage);
   const write5m = usage.cacheWrite5mTokens ?? 0;
@@ -501,8 +500,7 @@ function buildClaudeExperimentalInsights(
   content?: ClaudeContentAttribution,
 ): UsageInsightCard[] {
   const cards: UsageInsightCard[] = [];
-  const cacheWrites = (usage.cacheWrite5mTokens ?? 0) + (usage.cacheWrite1hTokens ?? 0) + (usage.cacheWriteUnknownTokens ?? 0);
-  const totalInput = usage.inputTokens + usage.cacheReadTokens + cacheWrites;
+  const { cacheWrite: cacheWrites, totalInput } = bucketInputStats(usage);
 
   // 1. Cache-churn bill
   if (cacheWrites > 0) {
@@ -623,8 +621,7 @@ function buildClaudeCostliestTurns(sessions: readonly SessionAnalyticsRow[]): Cl
 }
 
 function buildAntigravitySummary(usage: UtcBucketAggregate, sessions: readonly SessionAnalyticsRow[]): AntigravityEfficiencySummary {
-  const inputTotal = usage.inputTokens + usage.cacheReadTokens;
-  const cacheHitRatio = pct(usage.cacheReadTokens, inputTotal);
+  const { cacheHitRatio } = bucketInputStats(usage);
   const effortMap = new Map<string, { tokens: number; turns: number }>();
   for (const entry of Object.values(usage.byModel)) {
     const effort = entry.effort ?? 'standard';
