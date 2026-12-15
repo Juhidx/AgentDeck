@@ -41,6 +41,7 @@ export class AnalyticsViewStore {
   exportPreview: ExportPreviewState | undefined;
   importPreview: ReconciliationPreview | undefined;
   crossProjects: readonly CrossProviderProjectSnapshot[] = [];
+  milestoneEarnedDates: Readonly<Record<string, string>> = {};
 
   setInventory(entries: readonly LocalDataInventoryEntry[]): void {
     this.inventory = entries;
@@ -85,6 +86,10 @@ export class AnalyticsViewStore {
 
   setCrossProjects(projects: readonly CrossProviderProjectSnapshot[]): void {
     this.crossProjects = projects;
+  }
+
+  setMilestoneEarnedDates(earnedDates: Readonly<Record<string, string>>): void {
+    this.milestoneEarnedDates = earnedDates;
   }
 
   resetProviderScope(): void {

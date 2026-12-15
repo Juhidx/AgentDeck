@@ -42,3 +42,24 @@ export function numericField(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string' && /^\d{1,10}$/.test(value)) return Number(value);
 }
+
+export function sameDataValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i++) {
+      if (!sameDataValue(left[i], right[i])) return false;
+    }
+    return true;
+  }
+  const a = left as Record<string, unknown>;
+  const b = right as Record<string, unknown>;
+  const aKeys = Object.keys(a).filter(key => a[key] !== undefined);
+  const bKeys = Object.keys(b).filter(key => b[key] !== undefined);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (!Object.hasOwn(b, key) || !sameDataValue(a[key], b[key])) return false;
+  }
+  return true;
+}

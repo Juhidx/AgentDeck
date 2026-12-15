@@ -288,10 +288,11 @@ export abstract class QuotaCard {
     if (context) {
       const contextSection = keyed(document.createElement('div'), 'context-section');
       contextSection.className = 'quota-card-section';
-      contextSection.append(this.contextRenderer.renderExpanded(context, this.host, reading => {
-        const previewHost = card.querySelector<HTMLElement>('[data-patch-key="preview-context"]');
+      contextSection.append(this.contextRenderer.renderExpanded(context, this.host, (reading, liveCard) => {
+        const root = liveCard ?? card;
+        const previewHost = root.querySelector<HTMLElement>('[data-patch-key="preview-context"]');
         if (previewHost) patch(previewHost, [this.contextRenderer.renderCollapsedReading(reading, context.label)]);
-        const headerModel = card.querySelector<HTMLElement>('[data-patch-key="header-model"]');
+        const headerModel = root.querySelector<HTMLElement>('[data-patch-key="header-model"]');
         if (headerModel) {
           const nextParts = [headerData.isCached ? 'Cached' : '', headerData.subtitle, compactModelLabel(reading)].filter(Boolean);
           headerModel.textContent = nextParts.length ? `· ${nextParts.join(' · ')}` : '';

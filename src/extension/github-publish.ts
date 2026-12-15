@@ -8,6 +8,10 @@ export interface GitHubPublishTarget {
   path: string;
 }
 
+export interface GitHubPublishOptions {
+  beforeUpload?: () => boolean;
+}
+
 export interface GitHubPublishResult {
   status: 'published' | 'cancelled' | 'rejected' | 'error';
   message: string;
@@ -42,7 +46,11 @@ export class GitHubHeatmapPublisher {
     this.fetchImpl = deps.fetch ?? fetch;
   }
 
-  async publish(sealed: SealedExportPreview, target: GitHubPublishTarget): Promise<GitHubPublishResult> {
+  async publish(
+    sealed: SealedExportPreview,
+    target: GitHubPublishTarget,
+    options?: GitHubPublishOptions,
+  ): Promise<GitHubPublishResult> {
     const repoParts = target.repo.split('/');
     const [owner, repo] = repoParts;
     const pathSegments = target.path.split('/');
@@ -96,6 +104,9 @@ export class GitHubHeatmapPublisher {
     if (!confirmed) {
       return { status: 'cancelled', message: 'GitHub publish cancelled.' };
     }
+    if (options?.beforeUpload && !options.beforeUpload()) {
+      return { status: 'rejected', message: 'Export preview became stale while awaiting confirmation. Generate a fresh preview before publishing.' };
+    }
 
     const encodedPath = target.path.split('/').map(encodeURIComponent).join('/');
     const contentsUrl = `${apiBase}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}`;
@@ -104,11 +115,21 @@ export class GitHubHeatmapPublisher {
       method: 'GET',
       headers,
     });
-    if (headResponse?.ok) {
+    if (!headResponse) {
+      return { status: 'error', message: 'Network error while checking existing file on GitHub.' };
+    }
+    if (headResponse.ok) {
       const existing = await readHttpJson(headResponse, maxGitHubResponseBytes).catch(() => undefined) as { sha?: unknown } | undefined;
       if (typeof existing?.sha === 'string') existingSha = existing.sha;
+    } else if (headResponse.status === 404) {
+      await headResponse.body?.cancel().catch(() => undefined);
     } else {
-      await headResponse?.body?.cancel().catch(() => undefined);
+      await headResponse.body?.cancel().catch(() => undefined);
+      return { status: 'error', message: `Could not check target path on GitHub (HTTP ${headResponse.status}).` };
+    }
+
+    if (options?.beforeUpload && !options.beforeUpload()) {
+      return { status: 'rejected', message: 'Export preview became stale before upload. Generate a fresh preview before publishing.' };
     }
 
     const putResponse = await this.fetchWithTimeout(contentsUrl, {

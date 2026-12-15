@@ -33,6 +33,7 @@ interface ClearSelection {
 
 export class AnalyticsMaintenanceController implements vscode.Disposable {
   private activeRebuild: AbortController | undefined;
+  private activeRebuildTask: Promise<void> | undefined;
   private disposed = false;
 
   constructor(
@@ -89,10 +90,21 @@ export class AnalyticsMaintenanceController implements vscode.Disposable {
     );
     if (choice !== confirm || this.disposed) return { level: 'info', message: 'Index rebuild cancelled.', changed: false };
 
-    this.activeRebuild?.abort();
+    const previousRebuild = this.activeRebuild;
+    const previousTask = this.activeRebuildTask;
+    previousRebuild?.abort();
     const controller = new AbortController();
     this.activeRebuild = controller;
     this.onDidMutate({ providers: targets, cancelOnly: true });
+    if (previousTask) {
+      await previousTask.catch(() => undefined);
+    }
+    if (this.disposed || this.activeRebuild !== controller || controller.signal.aborted) {
+      return { level: 'info', message: 'Index rebuild cancelled.', changed: false };
+    }
+    let finishTask: (() => void) | undefined;
+    const currentTask = new Promise<void>(resolve => { finishTask = resolve; });
+    this.activeRebuildTask = currentTask;
     try {
       const run = async () => {
         const registry = this.createRegistry();
@@ -110,9 +122,13 @@ export class AnalyticsMaintenanceController implements vscode.Disposable {
           location: vscode.ProgressLocation.Notification,
           title: `AgentDeck: Rebuilding usage index (${names})`,
           cancellable: true,
-        }, (_progress, token) => {
-          token.onCancellationRequested(() => controller.abort());
-          return run();
+        }, async (_progress, token) => {
+          const cancelListener = token.onCancellationRequested(() => controller.abort());
+          try {
+            return await run();
+          } finally {
+            cancelListener?.dispose();
+          }
         });
       } else {
         await run();
@@ -132,6 +148,8 @@ export class AnalyticsMaintenanceController implements vscode.Disposable {
       if (options.notify) void this.ui.showWarningMessage(message);
       return { level: 'warn', message, changed: false };
     } finally {
+      finishTask?.();
+      if (this.activeRebuildTask === currentTask) this.activeRebuildTask = undefined;
       if (this.activeRebuild === controller) this.activeRebuild = undefined;
     }
   }
@@ -149,13 +167,26 @@ export class AnalyticsMaintenanceController implements vscode.Disposable {
         confirm,
       );
       if (choice !== confirm || this.disposed) return { level: 'info', message: 'Clear BYOK secret cancelled.', changed: false };
-      await this.byokSecrets?.delete();
+      try {
+        await this.byokSecrets?.delete();
+      } catch {
+        const message = 'Could not remove BYOK API key from VS Code SecretStorage. Try again.';
+        if (notify) void this.ui.showWarningMessage(message);
+        return { level: 'warn', message, changed: false };
+      }
       this.onDidMutate({ adviceChanged: true });
       const message = 'Removed BYOK API key from VS Code SecretStorage.';
       if (notify) void this.ui.showInformationMessage(message);
       return { level: 'info', message, changed: true };
     }
-    const entries = await this.maintenance.inventory();
+    let entries: LocalDataInventoryEntry[];
+    try {
+      entries = await this.maintenance.inventory();
+    } catch {
+      const message = 'Could not read local analytics inventory. Try again.';
+      if (notify) void this.ui.showWarningMessage(message);
+      return { level: 'warn', message, changed: false };
+    }
     if (this.disposed) return { level: 'info', message: 'Clear derived data cancelled.', changed: false };
 
     const selection = await this.resolveClearSelection(mode, provider, entries);
