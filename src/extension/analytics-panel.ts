@@ -121,12 +121,12 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     const resolvedArchive = deps.archiveStore ?? new AnalyticsArchiveStore();
     const resolvedOwnership = deps.ownership ?? new AccountOwnershipResolver();
 
+    this.state = deps.state ?? new AnalyticsStateStore();
     this.createReader = deps.createReader ?? (() => new UsageAnalyticsCoordinator(
       createUsageAnalyticsRegistry(),
       undefined,
-      createImportedUsageOverlay(resolvedArchive, resolvedOwnership),
+      createImportedUsageOverlay(resolvedArchive, resolvedOwnership, this.state),
     ));
-    this.state = deps.state ?? new AnalyticsStateStore();
     this.readAccounts = deps.readAccounts ?? (async provider => (await new AccountIndexStore(agentDeckHome(), provider).list()).accounts);
     this.evidence = deps.evidence ?? new AnalyticsQuotaEvidence();
     this.conversations = deps.conversations ?? new ConversationViewer();

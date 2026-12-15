@@ -1,24 +1,27 @@
-import { mkdir, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ProviderAnalyticsSnapshot } from '../../shared/analytics';
 import { evaluateMilestones, renderMilestoneBadgeSvg, type LocalMilestoneBadge, type MilestoneAwardRecord } from '../../shared/analytics-milestones';
 import { isProvider } from '../../shared/providers';
 import { object } from '../../shared/validation';
-import { errorCode, json, localDirectory, readBoundedFile, unlinkWithRetry, writeAtomically } from '../files';
-import { withFileLock } from '../locks';
-import { analyticsDirectory, analyticsDirectoryExists } from './index-store';
+import { json } from '../files';
+import { analyticsDirectory } from './index-store';
+import { LockedJsonStore } from './locked-json-store';
 
 const maxMilestonesBytes = 32 * 1024;
 const maxAwards = 200;
-const maxQuarantineFiles = 3;
 
 export class MilestoneEvaluator {
-  private readonly file: string;
-  private readonly lock: string;
+  private readonly store: LockedJsonStore<MilestoneAwardRecord[]>;
 
-  constructor(private readonly directory = analyticsDirectory(), private readonly clock: () => number = Date.now) {
-    this.file = join(directory, 'milestones.json');
-    this.lock = join(directory, '.state.lock');
+  constructor(directory = analyticsDirectory(), private readonly clock: () => number = Date.now) {
+    this.store = new LockedJsonStore({
+      filePath: join(directory, 'milestones.json'),
+      lockPath: join(directory, '.state.lock'),
+      maxBytes: maxMilestonesBytes,
+      parse: parseMilestoneDocument,
+      empty: () => [],
+      clock,
+    });
   }
 
   async evaluate(
@@ -44,65 +47,34 @@ export class MilestoneEvaluator {
     return renderMilestoneBadgeSvg(badge, theme);
   }
 
-  async loadAwards(): Promise<MilestoneAwardRecord[]> {
-    if (!await analyticsDirectoryExists(this.directory)) return [];
-    try {
-      const { bytes } = await readBoundedFile(this.file, { maxBytes: maxMilestonesBytes });
-      const parsed = object(JSON.parse(bytes.toString('utf8')) as unknown);
-      if (parsed?.schemaVersion === 1 && Array.isArray(parsed.awards)) {
-        return parsed.awards.flatMap(parseAward).slice(0, maxAwards);
-      }
-    } catch (error) {
-      if (errorCode(error) === 'ENOENT') return [];
-    }
-    await this.quarantine();
-    return [];
+  loadAwards(): Promise<MilestoneAwardRecord[]> {
+    return this.store.read();
   }
 
-  async clear(): Promise<boolean> {
-    if (!await analyticsDirectoryExists(this.directory)) return false;
-    return withFileLock(this.lock, async () => {
-      try {
-        await unlinkWithRetry(this.file);
-        return true;
-      } catch (error) {
-        if (errorCode(error) === 'ENOENT') return false;
-        throw error;
-      }
-    }, { waitMs: 2000 });
+  clear(): Promise<boolean> {
+    return this.store.clear();
   }
 
   private async recordAwards(additions: readonly MilestoneAwardRecord[]): Promise<void> {
-    await mkdir(this.directory, { recursive: true, mode: 0o700 });
-    await withFileLock(this.lock, async () => {
-      const current = await this.loadAwards();
-      const map = new Map(current.map(a => [a.id, a]));
+    await this.store.update(current => {
+      const map = new Map(current.map(award => [award.id, award]));
       for (const award of additions) {
         if (!map.has(award.id)) map.set(award.id, award);
       }
       const bounded = [...map.values()].slice(0, maxAwards);
       const serialized = json({ schemaVersion: 1, awards: bounded });
-      if (Buffer.byteLength(serialized, 'utf8') > maxMilestonesBytes) return;
-      await writeAtomically(this.file, serialized);
-    }, { waitMs: 2000 });
+      if (Buffer.byteLength(serialized, 'utf8') > maxMilestonesBytes) return { result: undefined };
+      return { content: serialized, result: undefined };
+    });
   }
+}
 
-  private async quarantine(): Promise<void> {
-    try {
-      await rename(this.file, `${this.file}.corrupt-${this.clock()}`);
-    } catch (error) {
-      if (errorCode(error) !== 'ENOENT') return;
-    }
-    const entries = await localDirectory(this.directory).catch(() => []);
-    const stale = entries
-      .filter(entry => entry.isFile() && /^milestones\.json\.corrupt-\d{1,15}$/.test(entry.name))
-      .map(entry => entry.name)
-      .sort()
-      .slice(0, -maxQuarantineFiles);
-    for (const name of stale) {
-      await unlinkWithRetry(join(this.directory, name)).catch(() => undefined);
-    }
+function parseMilestoneDocument(raw: unknown): MilestoneAwardRecord[] | undefined {
+  const parsed = object(raw);
+  if (parsed?.schemaVersion === 1 && Array.isArray(parsed.awards)) {
+    return parsed.awards.flatMap(parseAward).slice(0, maxAwards);
   }
+  return undefined;
 }
 
 function parseAward(raw: unknown): MilestoneAwardRecord[] {

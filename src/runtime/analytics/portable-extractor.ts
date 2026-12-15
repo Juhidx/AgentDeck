@@ -1,5 +1,5 @@
 import type { ProjectUsageAggregate, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics';
-import { addProjectUsage, emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets';
+import { bucketInputStats, emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets';
 import {
   portableDigestPattern,
   portableGitProjectKeyPattern,
@@ -46,7 +46,7 @@ interface ProjectSlice {
 
 function normalizedProjectSlices(bucket: UtcBucketAggregate): ProjectSlice[] {
   const byKey = new Map<string, ProjectSlice>();
-  for (const slice of Object.values(bucket.byProjectHandle ?? {})) {
+  for (const slice of Object.values(bucket.portableByProjectHandle ?? bucket.byProjectHandle ?? {})) {
     if (slice.tokens <= 0 && slice.turns <= 0) continue;
     const { projectKey, projectLabel } = portableProjectIdentity(slice.label, slice.portableKey);
     const existing = byKey.get(projectKey);
@@ -188,9 +188,10 @@ function extractBucketEntries(
       if (totalTokens <= 0 && turns <= 0) continue;
 
       const pt = 'pricingTokens' in modelUsage ? modelUsage.pricingTokens : undefined;
+      const fallbackFreshInput = pt ? 0 : bucketInputStats(bucket).freshInput;
       const inputTokens = pt
         ? Math.round(pt.freshInput * projectTokenRatio)
-        : scaledInt(bucket.inputTokens, share);
+        : scaledInt(fallbackFreshInput, share);
       const outputTokens = pt
         ? Math.round(pt.output * projectTokenRatio)
         : scaledInt(bucket.outputTokens, share);
@@ -244,6 +245,33 @@ function extractBucketEntries(
   return apportionSessions(pending, sessionCount);
 }
 
+function subtractProjectMap(
+  total: Record<string, ProjectUsageAggregate> | undefined,
+  covered: Record<string, ProjectUsageAggregate> | undefined,
+): Record<string, ProjectUsageAggregate> {
+  const result: Record<string, ProjectUsageAggregate> = {};
+  for (const [handle, slice] of Object.entries(total ?? {})) {
+    const sub = covered?.[handle];
+    const tokens = Math.max(0, slice.tokens - (sub?.tokens ?? 0));
+    const turns = Math.max(0, slice.turns - (sub?.turns ?? 0));
+    const costUsd = Math.max(0, Number((slice.costUsd - (sub?.costUsd ?? 0)).toFixed(8)));
+    const pricedTokens = slice.pricedTokens !== undefined
+      ? Math.max(0, slice.pricedTokens - (sub?.pricedTokens ?? 0))
+      : undefined;
+    if (tokens > 0 || turns > 0) {
+      result[handle] = {
+        label: slice.label,
+        ...(slice.portableKey ? { portableKey: slice.portableKey } : {}),
+        tokens,
+        turns,
+        costUsd,
+        ...(pricedTokens !== undefined ? { pricedTokens } : {}),
+      };
+    }
+  }
+  return result;
+}
+
 function subtractBucket(total: UtcBucketAggregate, covered: UtcBucketAggregate): UtcBucketAggregate {
   const byModel: UtcBucketAggregate['byModel'] = {};
   for (const [model, usage] of Object.entries(total.byModel)) {
@@ -260,28 +288,13 @@ function subtractBucket(total: UtcBucketAggregate, covered: UtcBucketAggregate):
       };
     }
   }
-  const byProjectHandle: Record<string, ProjectUsageAggregate> = {};
-  for (const [handle, slice] of Object.entries(total.byProjectHandle ?? {})) {
-    const sub = covered.byProjectHandle?.[handle];
-    const tokens = Math.max(0, slice.tokens - (sub?.tokens ?? 0));
-    const turns = Math.max(0, slice.turns - (sub?.turns ?? 0));
-    const costUsd = Math.max(0, Number((slice.costUsd - (sub?.costUsd ?? 0)).toFixed(8)));
-    const pricedTokens = slice.pricedTokens !== undefined
-      ? Math.max(0, slice.pricedTokens - (sub?.pricedTokens ?? 0))
-      : undefined;
-    if (tokens > 0 || turns > 0) {
-      byProjectHandle[handle] = {
-        label: slice.label,
-        ...(slice.portableKey ? { portableKey: slice.portableKey } : {}),
-        tokens,
-        turns,
-        costUsd,
-        ...(pricedTokens !== undefined ? { pricedTokens } : {}),
-      };
-    }
-  }
+  const byProjectHandle = subtractProjectMap(total.byProjectHandle, covered.byProjectHandle);
+  const portableByProjectHandle = total.portableByProjectHandle
+    ? subtractProjectMap(total.portableByProjectHandle, covered.portableByProjectHandle ?? covered.byProjectHandle)
+    : undefined;
   const cacheWrite5m = Math.max(0, (total.cacheWrite5mTokens ?? 0) - (covered.cacheWrite5mTokens ?? 0));
   const cacheWrite1h = Math.max(0, (total.cacheWrite1hTokens ?? 0) - (covered.cacheWrite1hTokens ?? 0));
+  const cacheWriteUnknown = Math.max(0, (total.cacheWriteUnknownTokens ?? 0) - (covered.cacheWriteUnknownTokens ?? 0));
   const reasoning = Math.max(0, (total.reasoningTokens ?? 0) - (covered.reasoningTokens ?? 0));
   return {
     turns: Math.max(0, total.turns - covered.turns),
@@ -291,12 +304,14 @@ function subtractBucket(total: UtcBucketAggregate, covered: UtcBucketAggregate):
     cacheReadTokens: Math.max(0, total.cacheReadTokens - covered.cacheReadTokens),
     ...(cacheWrite5m > 0 ? { cacheWrite5mTokens: cacheWrite5m } : {}),
     ...(cacheWrite1h > 0 ? { cacheWrite1hTokens: cacheWrite1h } : {}),
+    ...(cacheWriteUnknown > 0 ? { cacheWriteUnknownTokens: cacheWriteUnknown } : {}),
     ...(reasoning > 0 ? { reasoningTokens: reasoning } : {}),
     pricedTokens: Math.max(0, total.pricedTokens - covered.pricedTokens),
     totalTokens: Math.max(0, total.totalTokens - covered.totalTokens),
     costUsd: Math.max(0, Number((total.costUsd - covered.costUsd).toFixed(8))),
     byModel,
     ...(Object.keys(byProjectHandle).length > 0 ? { byProjectHandle } : {}),
+    ...(portableByProjectHandle && Object.keys(portableByProjectHandle).length > 0 ? { portableByProjectHandle } : {}),
   };
 }
 
@@ -307,9 +322,6 @@ function addCoveredBucket(map: Map<string, UtcBucketAggregate>, utcBucket: strin
     map.set(utcBucket, acc);
   }
   mergeUsageBucket(acc, slice);
-  for (const [handle, project] of Object.entries(slice.byProjectHandle ?? {})) {
-    addProjectUsage(acc, handle, project);
-  }
 }
 
 /**
