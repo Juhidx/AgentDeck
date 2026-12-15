@@ -4,6 +4,7 @@ import type { AnalyticsPreferences, AnalyticsPreferencesPatch, ProviderAnalytics
 import { keyed } from '../patch.js';
 import { AnalyticsView } from './analytics-view.js';
 import { analyticsCard, textNode, utf8ToBase64, type UsageFormat } from './usage-components.js';
+import { AnalyticsViewStore } from './view-store.js';
 
 export type MilestonesAction = { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch };
 
@@ -13,7 +14,10 @@ export class MilestonesView extends AnalyticsView {
   readonly label = 'Milestones';
   private readonly badgeSvgCache = new Map<string, string>();
 
-  constructor(private readonly send: (action: MilestonesAction) => void) { super(); }
+  constructor(
+    private readonly send: (action: MilestonesAction) => void,
+    private readonly store = new AnalyticsViewStore(),
+  ) { super(); }
 
   override supports(): boolean {
     return true;
@@ -35,7 +39,7 @@ export class MilestonesView extends AnalyticsView {
       return [card];
     }
 
-    const badges = evaluateMilestones(snapshot, preferences.timeZone);
+    const badges = evaluateMilestones(snapshot, preferences.timeZone, Date.now(), this.store.milestoneEarnedDates);
     const earnedCount = badges.filter(badge => badge.earned).length;
 
     const container = keyed(document.createElement('div'), 'milestones-view');
@@ -48,13 +52,13 @@ export class MilestonesView extends AnalyticsView {
     const grid = document.createElement('div');
     grid.className = 'milestones-grid';
     for (const badge of badges) {
-      grid.append(this.badgeCard(badge));
+      grid.append(this.badgeCard(badge, preferences.timeZone));
     }
     container.append(grid);
     return [container];
   }
 
-  private badgeCard(badge: LocalMilestoneBadge): HTMLElement {
+  private badgeCard(badge: LocalMilestoneBadge, timeZone: string): HTMLElement {
     const card = keyed(document.createElement('article'), `milestone-${badge.id}`);
     card.className = `analytics-card milestone-card${badge.earned ? ' is-earned' : ''}`;
 
@@ -66,7 +70,7 @@ export class MilestonesView extends AnalyticsView {
     const body = document.createElement('div');
     body.className = 'milestone-body';
     const progressText = `${badge.currentValue.toLocaleString()} / ${badge.targetValue.toLocaleString()} ${badge.unit}`;
-    const status = textNode('span', badge.earned ? 'Earned' : progressText);
+    const status = textNode('span', badge.earned ? formatEarnedStatus(badge.earnedAt, timeZone) : progressText);
     status.className = 'milestone-status';
 
     const progress = document.createElement('div');
@@ -94,5 +98,20 @@ export class MilestonesView extends AnalyticsView {
     }
     this.badgeSvgCache.set(key, uri);
     return uri;
+  }
+}
+
+function formatEarnedStatus(earnedAt: string | undefined, timeZone: string): string {
+  if (!earnedAt) return 'Earned';
+  const parsed = Date.parse(earnedAt);
+  if (!Number.isFinite(parsed)) return 'Earned';
+  try {
+    const formatted = new Intl.DateTimeFormat(undefined, {
+      dateStyle: 'medium',
+      ...(timeZone !== 'local' && { timeZone }),
+    }).format(parsed);
+    return `Earned · ${formatted}`;
+  } catch {
+    return `Earned · ${earnedAt.slice(0, 10)}`;
   }
 }

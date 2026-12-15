@@ -37,7 +37,7 @@ export class ContextSectionRenderer {
   renderExpanded(
     model: ContextCardModel,
     host: QuotaCardHost,
-    onConversationChanged?: (reading: AntigravityConversationContext) => void,
+    onConversationChanged?: (reading: AntigravityConversationContext, card: HTMLElement | null) => void,
   ): HTMLElement {
     const wrapper = keyed(document.createElement('div'), 'context-expanded');
     wrapper.className = 'quota-context-expanded';
@@ -75,7 +75,7 @@ export class ContextSectionRenderer {
         if (currentReadout) patch(currentReadout, [this.#renderReadout(conversation, model.label)]);
         const currentLeft = container?.querySelector<HTMLElement>('.quota-context-left');
         if (currentLeft) currentLeft.textContent = this.#leftTokensText(conversation);
-        onConversationChanged?.(conversation);
+        onConversationChanged?.(conversation, select.closest<HTMLElement>('.quota-card'));
       };
       controls.append(selection);
     }

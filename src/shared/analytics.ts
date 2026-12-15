@@ -29,6 +29,7 @@ export interface UtcBucketAggregate {
   byModel: Record<string, { tokens: number; costUsd: number; turns: number; effort?: string;
     pricingTokens?: { freshInput: number; cacheRead: number; output: number; cacheWrite5m?: number; cacheWrite1h?: number } }>;
   byProjectHandle?: Record<string, ProjectUsageAggregate>; // HMAC handle -> basename label only
+  portableByProjectHandle?: Record<string, ProjectUsageAggregate>; // Canonical repo-level attribution when display grouping diverges
 }
 
 export interface ProjectUsageAggregate {

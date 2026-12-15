@@ -4,6 +4,7 @@ import type { AnalyticsStateStore } from '../runtime/analytics/state';
 import type { AnalyticsPreferences, ProviderAnalyticsSnapshot } from '../shared/analytics';
 import { DEFAULT_PROVIDER_ORDER, type Provider } from '../shared/providers';
 import type { AnalyticsExtensionToWebview } from '../shared/rpc';
+import { sameDataValue } from '../shared/validation';
 import type { AnalyticsBackgroundIndexMode } from './settings';
 
 export type AnalyticsReader = Pick<UsageAnalyticsCoordinator, 'hydrate' | 'snapshot' | 'refresh' | 'invalidate' | 'cancel' | 'dispose'> &
@@ -31,6 +32,7 @@ export interface AnalyticsRefreshHost<TSession extends AnalyticsRefreshSession =
   onSnapshotRefreshed(session: TSession): void;
   onCachedSnapshotPresent(session: TSession): void;
   onCompareUpdated(session: TSession): void;
+  onPreferencesUpdated?(session: TSession): void;
 }
 
 /**
@@ -103,6 +105,7 @@ export class AnalyticsRefreshController<TSession extends AnalyticsRefreshSession
 
   refreshImportedOverlay(session: TSession): void {
     if (typeof session.reader.reapplyImportedOverlay === 'function') {
+      const before = session.provider === 'compare' ? undefined : session.reader.snapshot(session.provider);
       void session.reader.reapplyImportedOverlay().then(() => {
         if (!this.host.isVisible(session)) return;
         if (session.provider === 'compare') {
@@ -110,7 +113,9 @@ export class AnalyticsRefreshController<TSession extends AnalyticsRefreshSession
           return;
         }
         const updated = session.reader.snapshot(session.provider);
-        if (updated) this.host.sendSnapshot(session, updated);
+        if (updated && (!before || (updated !== before && !sameDataValue(before, updated)))) {
+          this.host.sendSnapshot(session, updated);
+        }
       }, () => undefined);
       return;
     }
@@ -165,16 +170,26 @@ export class AnalyticsRefreshController<TSession extends AnalyticsRefreshSession
     isCurrent: () => boolean,
     reason: RefreshReason,
   ): Promise<void> {
+    const previousPreferences = session.preferences;
+    const wasPreferencesLoaded = Boolean(session.preferencesLoaded);
     const preferences = await this.state.preferences();
     if (!isCurrent()) return;
+    const preferencesChanged = !wasPreferencesLoaded || !sameDataValue(previousPreferences, preferences);
     session.preferences = preferences;
     session.preferencesLoaded = true;
-    this.host.post(session, { type: 'analytics:preferences', preferences });
-    if (!session.reader.snapshot(provider)) {
+    if (preferencesChanged) {
+      this.host.post(session, { type: 'analytics:preferences', preferences });
+      this.host.onPreferencesUpdated?.(session);
+    }
+    let beforeRefresh = session.reader.snapshot(provider);
+    if (!beforeRefresh) {
       const cached = await session.reader.hydrate(provider, signal);
       if (!isCurrent()) return;
-      if (cached) this.host.sendSnapshot(session, cached);
-    } else {
+      if (cached) {
+        beforeRefresh = cached;
+        this.host.sendSnapshot(session, cached);
+      }
+    } else if (preferencesChanged || reason !== 'automatic') {
       this.host.onCachedSnapshotPresent(session);
     }
     if (reason === 'projection' ||
@@ -183,13 +198,15 @@ export class AnalyticsRefreshController<TSession extends AnalyticsRefreshSession
       if (isCurrent()) this.host.post(session, { type: 'analytics:progress', provider, progress });
     });
     if (snapshot && isCurrent()) {
-      this.host.sendSnapshot(session, snapshot);
+      if (!beforeRefresh || (snapshot !== beforeRefresh && !sameDataValue(beforeRefresh, snapshot))) {
+        this.host.sendSnapshot(session, snapshot);
+      }
       this.host.onSnapshotRefreshed(session);
     }
   }
 
   private startCompareHydration(session: TSession, reason: RefreshReason): void {
-    if (typeof session.reader.hydrate !== 'function' && reason !== 'manual' && session.preferencesLoaded) return;
+    if (typeof session.reader.hydrate !== 'function' && reason !== 'manual' && reason !== 'projection' && session.preferencesLoaded) return;
     this.clearTimer(session);
     const pass = new AbortController();
     session.pass = pass;
@@ -204,7 +221,7 @@ export class AnalyticsRefreshController<TSession extends AnalyticsRefreshSession
           this.host.post(session, { type: 'analytics:preferences', preferences });
         }
       }
-      let updated = false;
+      let updated = reason === 'projection';
       for (const provider of DEFAULT_PROVIDER_ORDER) {
         if (!isCurrent()) return;
         if (!session.reader.snapshot(provider) && typeof session.reader.hydrate === 'function') {

@@ -176,6 +176,7 @@ export class AnalyticsExplorer {
         if (this.activeTab === 'insights') this.queueView();
         return;
       case 'analytics:compare':
+        this.snapshots.clear();
         for (const snapshot of message.compare.providers) this.snapshots.set(snapshot.provider, snapshot);
         this.updateProviderTabs();
         if (this.activeProvider === 'compare') this.queueView();
@@ -191,6 +192,10 @@ export class AnalyticsExplorer {
       case 'analytics:crossProjects':
         this.store.setCrossProjects(message.projects);
         if (this.activeProvider === 'compare') this.queueView();
+        return;
+      case 'analytics:milestones':
+        this.store.setMilestoneEarnedDates(message.earnedDates);
+        if (this.activeTab === 'milestones') this.queueView();
         return;
     }
   }

@@ -17,6 +17,20 @@ import type {
 const warmCheckConcurrency = 8;
 const defaultIdleTimeoutMs = 20_000;
 
+function sanitizedWorkerEnv(): Record<string, string> {
+  // Pass only minimal executable-lookup variables so the read-only worker can
+  // invoke `git rev-list` for local-only repos without inheriting credentials.
+  const env: Record<string, string> = {};
+  const keys = process.platform === 'win32'
+    ? ['PATH', 'SystemRoot', 'WINDIR', 'PATHEXT', 'ComSpec']
+    : ['PATH'];
+  for (const key of keys) {
+    const value = process.env[key];
+    if (typeof value === 'string' && value.length > 0) env[key] = value;
+  }
+  return env;
+}
+
 interface WarmPartition {
   unchanged: Record<string, AnalyticsScannedFile>;
   unchangedCount: number;
@@ -261,7 +275,7 @@ export class AnalyticsWorkerClient {
       return worker;
     }
     this.spawns++;
-    return new Worker(this.entry, { workerData: { pooled: true }, env: {}, execArgv: [] });
+    return new Worker(this.entry, { workerData: { pooled: true }, env: sanitizedWorkerEnv(), execArgv: [] });
   }
 
   private parkIdleWorker(worker: Worker): void {

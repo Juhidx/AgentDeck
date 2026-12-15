@@ -9,7 +9,7 @@ import { redactCredentials } from '../private-text';
 import { validProjectLabel } from '../project-label';
 import { readStoredSessions } from '../session-store';
 import { scanAntigravityTranscriptRoot } from '../sources/antigravity-transcripts';
-import { addModelUsage, addProjectUsage, emptyUsageBucket } from '../../shared/analytics-buckets';
+import { addModelUsage, addPortableProjectUsage, addProjectUsage, emptyUsageBucket } from '../../shared/analytics-buckets';
 import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh, type AnalyticsRootScan } from './collector';
 import type { AnalyticsFileCheckpoint } from './index-schema';
 import type { AnalyticsIndexStore } from './index-store';
@@ -146,16 +146,25 @@ export class AntigravityAnalyticsCollector extends IncrementalLogAnalyticsCollec
     const steps = conversationSteps(indices);
     const labels = steps.size ? await this.projectLabels(steps) : new Map<string, string>();
     const projectHandles = new Map<string, string>();
-    for (const [session, entry] of steps) {
-      const observedLabel = labels.get(session);
-      const label = observedLabel ? (projectGrouping === 'flat' ? 'All projects' : observedLabel) : 'Unattributed';
-      const identity = observedLabel ? (projectGrouping === 'flat' ? 'all' : `label:${label}`) : 'unknown';
+    const resolveProjectHandle = async (identity: string): Promise<string> => {
       let handle = projectHandles.get(identity);
       if (!handle) {
         handle = await this.state.handle('project', `antigravity\0${identity}`);
         projectHandles.set(identity, handle);
       }
-      projection.addConversation(session, entry.steps.values(), { handle, label }, entry.portableSession);
+      return handle;
+    };
+    for (const [session, entry] of steps) {
+      const observedLabel = labels.get(session);
+      const canonicalLabel = observedLabel ?? 'Unattributed';
+      const canonicalIdentity = observedLabel ? `label:${observedLabel}` : 'unknown';
+      const displayLabel = observedLabel && projectGrouping === 'flat' ? 'All projects' : canonicalLabel;
+      const displayIdentity = observedLabel && projectGrouping === 'flat' ? 'all' : canonicalIdentity;
+      const display = { handle: await resolveProjectHandle(displayIdentity), label: displayLabel };
+      const canonical = projectGrouping === 'flat'
+        ? { handle: await resolveProjectHandle(canonicalIdentity), label: canonicalLabel }
+        : undefined;
+      projection.addConversation(session, entry.steps.values(), display, entry.portableSession, canonical);
     }
     const updatedAt = indices.map(index => index.updatedAt).sort().at(-1);
     return { provider: this.provider, ...projection.snapshot(), ...(updatedAt && { updatedAt }),
@@ -219,7 +228,8 @@ class AntigravityUsageProjection {
   constructor(private readonly catalog: Pick<PricingCatalog, 'resolve'>) {}
 
   addConversation(sessionKey: string, entries: Iterable<{ step: AntigravityIndexedStep }>,
-    project: { handle: string; label: string }, portableSessionDigest?: string): void {
+    project: { handle: string; label: string }, portableSessionDigest?: string,
+    canonicalProject?: { handle: string; label: string }): void {
     const steps = [...entries].map(({ step }) => step).filter(({ tokens }) => tokens.some(count => count > 0));
     if (!steps.length) return;
     const hours = new Set(steps.map(({ observedAt }) => observedAt.slice(0, 13)));
@@ -249,6 +259,12 @@ class AntigravityUsageProjection {
       addProjectUsage(bucket, project.handle, projectUsage);
       addProjectUsage(session.usage, project.handle, projectUsage);
       addProjectUsage(sessionBucket, project.handle, projectUsage);
+      if (canonicalProject) {
+        const canonicalUsage = { label: canonicalProject.label, tokens: usage.tokens, turns: 1, ...price };
+        addPortableProjectUsage(bucket, canonicalProject.handle, canonicalUsage);
+        addPortableProjectUsage(session.usage, canonicalProject.handle, canonicalUsage);
+        addPortableProjectUsage(sessionBucket, canonicalProject.handle, canonicalUsage);
+      }
       const pool = modelPool(model);
       if (pool) addStep(this.poolBuckets[pool][timeKey] ??= emptyUsageBucket(), usage, model);
     }

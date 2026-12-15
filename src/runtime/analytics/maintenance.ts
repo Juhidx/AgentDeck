@@ -50,7 +50,7 @@ function managedFile(name: string): ManagedFile | undefined {
   if (name === 'advice-feedback.json') return { name, category: 'advice' };
   if (name === 'milestones.json') return { name, category: 'milestones' };
   if (name === 'origin.id') return { name, category: 'salt' };
-  if (/^(?:preferences|pricing-cache|advice-feedback|milestones)\.json\.corrupt-\d{1,15}$/.test(name)) {
+  if (/^(?:preferences|pricing-cache|advice-feedback|milestones|ledgers)\.json\.corrupt-\d{1,15}$/.test(name)) {
     return { name, category: 'quarantine' };
   }
 }

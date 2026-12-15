@@ -8,6 +8,7 @@ import { AnalyticsArchiveStore } from '../runtime/analytics/portable-archive';
 import { AccountOwnershipResolver } from '../runtime/analytics/project-identity';
 import { AnalyticsQuotaEvidence } from '../runtime/analytics/quota-evidence';
 import { createUsageAnalyticsRegistry } from '../runtime/analytics/registry';
+import { AnalyticsStateStore } from '../runtime/analytics/state';
 import { errorCodeSuffix, RuntimeError } from '../runtime/files';
 import { syncInstalledRuntime } from '../runtime/install';
 import { antigravityHomes, antigravityTranscriptHomes } from '../runtime/paths';
@@ -167,9 +168,11 @@ class AgentDeckApp {
     );
     const archiveStore = new AnalyticsArchiveStore();
     const ownership = new AccountOwnershipResolver();
-    const importedOverlay = createImportedUsageOverlay(archiveStore, ownership);
+    const analyticsState = new AnalyticsStateStore();
+    const importedOverlay = createImportedUsageOverlay(archiveStore, ownership, analyticsState);
     const panel = new AnalyticsPanel(this.context.extensionUri, () => this.settings.analyticsEnabled, {
       createReader: () => new UsageAnalyticsCoordinator(createAnalyticsRegistry(), undefined, importedOverlay),
+      state: analyticsState,
       evidence: new AnalyticsQuotaEvidence(undefined, antigravityDataRoots),
       maintenance,
       backgroundIndexMode: () => this.settings.analyticsBackgroundIndex,

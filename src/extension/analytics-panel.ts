@@ -117,12 +117,12 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     const resolvedArchive = deps.archiveStore ?? new AnalyticsArchiveStore();
     const resolvedOwnership = deps.ownership ?? new AccountOwnershipResolver();
 
+    this.state = deps.state ?? new AnalyticsStateStore();
     this.createReader = deps.createReader ?? (() => new UsageAnalyticsCoordinator(
       createUsageAnalyticsRegistry(),
       undefined,
-      createImportedUsageOverlay(resolvedArchive, resolvedOwnership),
+      createImportedUsageOverlay(resolvedArchive, resolvedOwnership, this.state),
     ));
-    this.state = deps.state ?? new AnalyticsStateStore();
     const readAccounts = deps.readAccounts ?? (async provider => (await new AccountIndexStore(agentDeckHome(), provider).list()).accounts);
     const evidence = deps.evidence ?? new AnalyticsQuotaEvidence();
     this.conversations = deps.conversations ?? new ConversationViewer();
@@ -155,6 +155,11 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
         onSnapshotRefreshed: session => this.evidenceLoader.loadQuotaHistory(session),
         onCachedSnapshotPresent: session => this.evidenceLoader.loadWeeklyValue(session),
         onCompareUpdated: session => this.exportArchive.loadCrossProjects(session),
+        onPreferencesUpdated: session => {
+          if (session.tab === 'milestones' && session.preferences.enableAchievements) {
+            void this.exportArchive.syncMilestones(session);
+          }
+        },
       },
       this.createReader,
       this.state,
@@ -191,6 +196,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     const session = this.session;
     if (!session) return;
     const affected = new Set<Provider | 'compare'>(event.providers ?? []);
+    if (event.providers?.length) affected.add('compare');
     if (event.cancelOnly) {
       if (affected.has(session.provider)) this.refreshController.stopRefresh(session);
       for (const provider of event.providers ?? []) session.reader.cancel(provider);
@@ -214,11 +220,13 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
         session.preferencesLoaded = true;
         this.post(session, { type: 'analytics:preferences', preferences });
         if (session.tab === 'settings') this.loadInventory(session);
+        if (session.tab === 'milestones' && preferences.enableAchievements) void this.exportArchive.syncMilestones(session);
         if (affected.has(session.provider) && this.isVisible(session)) this.refreshController.startRefresh(session, 'projection');
       }, () => undefined);
       return;
     }
     if (session.tab === 'settings') this.loadInventory(session);
+    if (session.tab === 'milestones' && session.preferences.enableAchievements) void this.exportArchive.syncMilestones(session);
     if (affected.has(session.provider) && this.isVisible(session)) this.refreshController.startRefresh(session, 'projection');
   }
 
@@ -227,7 +235,12 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     const target = parseAnalyticsOpenTarget(input ?? {});
     if (!target) return;
     if (this.session) {
-      if (target.provider) this.selectProvider(this.session, target.provider, target.accountId);
+      if (target.provider) {
+        this.selectProvider(this.session, target.provider, target.accountId);
+      } else if (isImplementedAnalyticsTab(target.tab) && this.session.provider === 'compare') {
+        const targetProvider = DEFAULT_PROVIDER_ORDER.find(id => this.session?.reader.snapshot(id)) ?? 'codex';
+        this.selectProvider(this.session, targetProvider);
+      }
       if (isImplementedAnalyticsTab(target.tab)) this.selectTab(this.session, target.tab);
       this.session.panel.reveal(this.session.panel.viewColumn);
       return;
@@ -328,6 +341,9 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       this.evidenceLoader.loadAccounts(session);
       if (session.tab === 'settings') this.loadInventory(session);
       if (session.tab === 'insights') this.adviceController.loadState(session);
+      if (session.tab === 'milestones' && session.preferences.enableAchievements) {
+        void this.exportArchive.syncMilestones(session);
+      }
       this.refreshController.startRefresh(session);
       return;
     }
@@ -430,12 +446,12 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
         return true;
       case 'analytics:exportBackup':
         if (session.tab === 'export' || session.tab === 'settings' || session.provider === 'compare') {
-          void this.exportArchive.exportPortableBackup(request.scope, request.projectKey);
+          void this.exportArchive.exportPortableBackup(request.scope, request.projectKey).catch(() => undefined);
         }
         return true;
       case 'analytics:previewImportBackup':
         if (session.tab === 'export' || session.tab === 'settings') {
-          void this.exportArchive.importPortableBackup();
+          void this.exportArchive.importPortableBackup().catch(() => undefined);
         }
         return true;
       case 'analytics:commitImportBackup':
@@ -445,7 +461,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
         return true;
       case 'analytics:syncProjectLedger':
         if (session.provider === 'compare') {
-          void this.exportArchive.syncProjectLedger(session, request.projectKey);
+          void this.exportArchive.syncProjectLedger(session, request.projectKey).catch(() => undefined);
         }
         return true;
       default:
@@ -465,6 +481,11 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       this.post(session, { type: 'analytics:feedback', scope: 'conversation', level: 'warn',
         message: result === 'unavailable' ? 'No readable conversation rounds are available for this session.' :
           'The Claude conversation could not be read.' });
+    }, () => {
+      if (permitted()) {
+        this.post(session, { type: 'analytics:feedback', scope: 'conversation', level: 'warn',
+          message: 'The Claude conversation could not be read.' });
+      }
     });
   }
 
@@ -473,6 +494,11 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (!permitted()) return;
     void this.resumes.open(sessionKey, target, permitted).then(message => {
       if (message && permitted()) this.post(session, { type: 'analytics:feedback', scope: 'resume', level: 'warn', message });
+    }, () => {
+      if (permitted()) {
+        this.post(session, { type: 'analytics:feedback', scope: 'resume', level: 'warn',
+          message: 'The Claude session could not be resumed.' });
+      }
     });
   }
 
@@ -491,7 +517,9 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       const preferences = await this.state.updatePreferences(patch);
       if (this.session !== session) return;
       const reproject = affectedProvidersForPatch(patch);
-      const reprojectActive = session.provider !== 'compare' && reproject.includes(session.provider as IndexedAnalyticsProvider);
+      const reprojectActive = session.provider === 'compare'
+        ? reproject.length > 0
+        : reproject.includes(session.provider as IndexedAnalyticsProvider);
       if (reprojectActive) this.refreshController.stopRefresh(session);
       for (const provider of reproject) session.reader.invalidate(provider);
       if (patch.customModelPricingJson !== undefined || patch.claudePricingBackend !== undefined) session.pricingRevision++;
@@ -519,6 +547,10 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       if (!this.isVisible(session)) return;
       this.post(session, { type: 'analytics:feedback', scope: 'pricing', level: outcome.level, message: outcome.message });
       if (session.tab === 'settings') this.loadInventory(session);
+    }, () => {
+      if (!this.isVisible(session)) return;
+      this.post(session, { type: 'analytics:feedback', scope: 'pricing', level: 'warn',
+        message: 'Could not refresh the LiteLLM pricing catalog. Existing local rates remain active.' });
     });
   }
 
@@ -551,6 +583,10 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       if ((action === 'clearImportedBackups' || action === 'clearAllDerived') && session.provider === 'compare') {
         this.exportArchive.loadCrossProjects(session);
       }
+    }, () => {
+      if (!this.isVisible(session)) return;
+      this.post(session, { type: 'analytics:feedback', scope: 'maintenance', level: 'warn',
+        message: 'The analytics maintenance action could not be completed.' });
     });
   }
 
@@ -642,6 +678,9 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     this.post(session, { type: 'analytics:snapshot', provider: snapshot.provider, accountId: session.accountId,
       snapshot, dataRevision: ++session.revision });
     this.evidenceLoader.loadWeeklyValue(session);
+    if (session.tab === 'milestones' && session.preferences.enableAchievements) {
+      void this.exportArchive.syncMilestones(session);
+    }
   }
 
   private post(session: PanelSession, message: AnalyticsExtensionToWebview): void {

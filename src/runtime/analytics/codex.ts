@@ -1,11 +1,11 @@
 import { realpath } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import type { AnalyticsPreferences, AnalyticsUtcHourIndexV1, CodexAnalyticsResume, CodexProjectIdentity,
+import type { AnalyticsUtcHourIndexV1, CodexAnalyticsResume,
   ProviderAnalyticsSnapshot, SessionAnalyticsRow, UtcBucketAggregate } from '../../shared/analytics';
 import { errorCode } from '../files';
 import { codexHome } from '../paths';
 import { listArchivedCodexRollouts, listCodexRollouts } from '../sources/codex-source';
-import { addModelUsage, addProjectUsage, emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets';
+import { addModelUsage, addPortableProjectUsage, addProjectUsage, emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets';
 import { collectCodexLineageProofs, verifiedForks } from './codex-lineage';
 import type { CodexAnalyticsRecord } from './codex-usage';
 import { IncrementalLogAnalyticsCollector, type AnalyticsLogRoot, type AnalyticsRefresh, type AnalyticsRootScan } from './collector';
@@ -13,6 +13,7 @@ import type { AnalyticsFileCheckpoint } from './index-schema';
 import { AnalyticsIndexStore } from './index-store';
 import { priceUsageTokens, PricingCatalog } from './pricing';
 import { PricingOverrides } from './pricing-rates';
+import { resolveGroupedProjectIdentity, type ProjectedProjectAttribution } from './project-identity';
 import { AnalyticsStateStore } from './state';
 import { AnalyticsWorkerClient } from './worker-client';
 import { sameScanCursor, type AnalyticsScannedFile, type ScanCursor } from './worker-contract';
@@ -150,6 +151,7 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       bucketPrices.set(bucket, result);
       return result;
     };
+    const trackPortable = projectGrouping !== 'repo';
     const buckets: Record<string, UtcBucketAggregate> = {};
     const sessions = new Map<string, SessionAnalyticsRow>();
     let updatedAt: string | undefined;
@@ -157,10 +159,10 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       if (!updatedAt || index.updatedAt > updatedAt) updatedAt = index.updatedAt;
       const verified = verifiedForks(index.files);
       for (const file of distinctRollouts(Object.values(index.files))) {
-        const project = codexProjectIdentity(file.codex?.project, projectGrouping, flatHandle, unattributedHandle);
-        addBuckets(buckets, file.buckets, project, priceBucket);
-        if (file.inheritedUsage && !verified.has(file)) addBuckets(buckets, file.inheritedUsage, project, priceBucket);
-        addSession(sessions, file, project, priceBucket);
+        const project = resolveGroupedProjectIdentity(file.codex?.project, projectGrouping, flatHandle, unattributedHandle);
+        addBuckets(buckets, file.buckets, project, trackPortable, priceBucket);
+        if (file.inheritedUsage && !verified.has(file)) addBuckets(buckets, file.inheritedUsage, project, trackPortable, priceBucket);
+        addSession(sessions, file, project, trackPortable, priceBucket);
       }
     }
     let usd = 0;
@@ -181,18 +183,29 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
   }
 }
 
-function codexProjectIdentity(project: CodexProjectIdentity | undefined,
-  grouping: AnalyticsPreferences['projectGrouping'], flatHandle: string, unattributedHandle: string): {
-  handle: string;
-  label: string;
-  portableKey?: string;
-} {
-  if (!project) return { handle: unattributedHandle, label: 'Unattributed' };
-  if (grouping === 'flat') return { handle: flatHandle, label: 'All projects' };
-  if (grouping === 'repo' && project.repository) return project.repository;
-  const portableKey = project.repository?.portableKey && project.folderLabel === project.repository.label
-    ? project.repository.portableKey : undefined;
-  return { handle: project.handle, label: project.folderLabel, ...(portableKey && { portableKey }) };
+function addProjectSlice(
+  bucket: UtcBucketAggregate,
+  project: ProjectedProjectAttribution,
+  trackPortable: boolean,
+  usage: UtcBucketAggregate,
+  price: { costUsd: number; pricedTokens: number },
+): void {
+  addProjectUsage(bucket, project.display.handle, {
+    label: project.display.label,
+    ...(project.display.portableKey && { portableKey: project.display.portableKey }),
+    tokens: usage.totalTokens,
+    turns: usage.turns,
+    ...price,
+  });
+  if (trackPortable) {
+    addPortableProjectUsage(bucket, project.canonical.handle, {
+      label: project.canonical.label,
+      ...(project.canonical.portableKey && { portableKey: project.canonical.portableKey }),
+      tokens: usage.totalTokens,
+      turns: usage.turns,
+      ...price,
+    });
+  }
 }
 
 interface PricedBucket {
@@ -221,7 +234,8 @@ function mergePricedBucket(destination: UtcBucketAggregate, source: UtcBucketAgg
 }
 
 function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsFileCheckpoint,
-  project: { handle: string; label: string; portableKey?: string }, priceBucket: (bucket: UtcBucketAggregate) => PricedBucket): void {
+  project: ProjectedProjectAttribution, trackPortable: boolean,
+  priceBucket: (bucket: UtcBucketAggregate) => PricedBucket): void {
   const lineage = file.codex?.lineage;
   const lastActiveAt = file.codex?.structure?.lastActiveAt;
   if (!lineage?.session || !lineage.startedAt || !lastActiveAt) return;
@@ -247,36 +261,23 @@ function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsF
     const targetBucket = byBucket[timeKey] ??= emptyUsageBucket();
     mergePricedBucket(targetBucket, bucket, priced);
     if (bucket.totalTokens > 0 || bucket.turns > 0) {
-      const projectUsage = {
-        label: project.label,
-        ...(project.portableKey && { portableKey: project.portableKey }),
-        tokens: bucket.totalTokens,
-        turns: bucket.turns,
-        costUsd: priced.costUsd,
-        pricedTokens: priced.pricedTokens,
-      };
-      addProjectUsage(row.usage, project.handle, projectUsage);
-      addProjectUsage(targetBucket, project.handle, projectUsage);
+      const price = { costUsd: priced.costUsd, pricedTokens: priced.pricedTokens };
+      addProjectSlice(row.usage, project, trackPortable, bucket, price);
+      addProjectSlice(targetBucket, project, trackPortable, bucket, price);
     }
   }
   sessions.set(sessionKey, row);
 }
 
 function addBuckets(target: Record<string, UtcBucketAggregate>, source: Record<string, UtcBucketAggregate>,
-  project: { handle: string; label: string; portableKey?: string }, priceBucket: (bucket: UtcBucketAggregate) => PricedBucket): void {
+  project: ProjectedProjectAttribution, trackPortable: boolean,
+  priceBucket: (bucket: UtcBucketAggregate) => PricedBucket): void {
   for (const [key, usage] of Object.entries(source)) {
     const destination = target[key] ??= emptyUsageBucket();
     const priced = priceBucket(usage);
     mergePricedBucket(destination, usage, priced);
     if (usage.totalTokens > 0 || usage.turns > 0) {
-      addProjectUsage(destination, project.handle, {
-        label: project.label,
-        ...(project.portableKey && { portableKey: project.portableKey }),
-        tokens: usage.totalTokens,
-        turns: usage.turns,
-        costUsd: priced.costUsd,
-        pricedTokens: priced.pricedTokens,
-      });
+      addProjectSlice(destination, project, trackPortable, usage, { costUsd: priced.costUsd, pricedTokens: priced.pricedTokens });
     }
   }
 }

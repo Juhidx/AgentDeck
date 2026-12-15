@@ -111,7 +111,7 @@ function parseCopilotSnapshot(raw: unknown): CopilotQuotaSnapshot | undefined {
   const unit = premium?.unit;
   const limit = quotaNumber(premium?.limit);
   const used = premium?.used === null ? null : quotaNumber(premium?.used);
-  if ((unit !== 'requests' && unit !== 'credits') || !limit || used === undefined || (used !== null && used > limit)) return;
+  if ((unit !== 'requests' && unit !== 'credits') || !limit || used === undefined) return;
   const resetDate = resetsAt === null ? quotaCalendarDate(premium?.resetDate) : undefined;
   return {
     provider: 'copilot', status: 'available', observedAt,
@@ -128,10 +128,11 @@ export function normalizeCopilotQuota(payload: unknown, now = Date.now()): Copil
   if (!limit) return unavailable;
   const unit = account?.token_based_billing === true ? 'credits' : 'requests';
   // credits_used can represent an unmetered pool. Only the remaining balance shares the entitlement's basis.
-  const remaining = quotaNumber(premium.quota_remaining) ?? quotaNumber(premium.remaining);
+  const remaining = signedQuotaNumber(premium.quota_remaining) ?? signedQuotaNumber(premium.remaining);
   const used = remaining === undefined ? null : Math.max(0, limit - remaining);
-  const reportedLeft = quotaNumber(premium.percent_remaining);
-  const usedPercent = reportedLeft !== undefined ? Math.max(0, 100 - reportedLeft) : used === null ? undefined : used / limit * 100;
+  const reportedLeft = signedQuotaNumber(premium.percent_remaining);
+  const rawUsedPercent = reportedLeft !== undefined ? 100 - reportedLeft : used === null ? undefined : used / limit * 100;
+  const usedPercent = rawUsedPercent === undefined ? undefined : Math.min(100, Math.max(0, rawUsedPercent));
   if (usedPercent === undefined) return unavailable;
   const resetsAt = quotaResetTime(premium.quota_reset_at) ?? quotaResetTime(account?.quota_reset_date_utc);
   const resetDate = resetsAt === null ? quotaCalendarDate(account?.quota_reset_date) : undefined;
@@ -145,6 +146,11 @@ export function normalizeCopilotQuota(payload: unknown, now = Date.now()): Copil
 function quotaNumber(value: unknown): number | undefined {
   const numeric = typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : value;
   if (typeof numeric === 'number' && Number.isFinite(numeric) && numeric >= 0) return numeric;
+}
+
+function signedQuotaNumber(value: unknown): number | undefined {
+  const numeric = typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value) ? Number(value) : value;
+  if (typeof numeric === 'number' && Number.isFinite(numeric)) return numeric;
 }
 
 function quotaResetTime(value: unknown): string | null {

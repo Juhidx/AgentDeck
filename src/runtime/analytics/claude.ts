@@ -5,7 +5,7 @@ import type { AnalyticsPreferences, AnalyticsUtcHourIndexV1, ClaudeIndexedInput,
 import { errorCode } from '../files';
 import { claudeHomes } from '../paths';
 import { claudeTranscriptPaths } from '../sources/claude-source';
-import { addModelUsage, addProjectUsage, emptyUsageBucket } from '../../shared/analytics-buckets';
+import { addModelUsage, addPortableProjectUsage, addProjectUsage, emptyUsageBucket } from '../../shared/analytics-buckets';
 import { ClaudeAttribution } from './claude-attribution';
 import { ClaudeContentProjection, mergeClaudeOutput, preferredClaudeInput } from './claude-content';
 import { claudeUsageIdentityNamespace, maxClaudeTranscriptFiles } from './claude-identities';
@@ -14,6 +14,7 @@ import type { AnalyticsFileCheckpoint } from './index-schema';
 import type { AnalyticsIndexStore } from './index-store';
 import { PricingCatalog, type PricingResolution, type PricingTokens, priceUsageTokens } from './pricing';
 import { PricingOverrides } from './pricing-rates';
+import { resolveGroupedProjectIdentity } from './project-identity';
 import { AnalyticsStateStore } from './state';
 import { AnalyticsWorkerClient } from './worker-client';
 import { sameScanCursor, type AnalyticsScanFile, type AnalyticsScannedFile, type ScanCursor } from './worker-contract';
@@ -261,25 +262,45 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
     }
   }
 
+  const trackPortable = options.projectGrouping !== 'repo';
   const buckets: Record<string, UtcBucketAggregate> = {};
   const sessions = new Map<string, { row: SessionAnalyticsRow; firstBucket: UtcBucketAggregate }>();
   for (const [key, usage] of canonical) {
     const location = locations.get(key);
     const timeKey = location?.timeKey ?? usage.observedAt.slice(0, 13);
     const bucket = buckets[timeKey] ??= emptyUsageBucket();
-    const { handle, label, portableKey } = projectIdentity(usage.project, location?.project, options);
+    const projectSource = usage.project && location?.project
+      ? { handle: usage.project, ...location.project }
+      : undefined;
+    const project = resolveGroupedProjectIdentity(
+      projectSource,
+      options.projectGrouping,
+      options.flatHandle,
+      options.unattributedHandle,
+    );
     const resolution = usage.model ? options.resolveModel(usage.model) : { source: 'unpriced' } as const;
     const rowPricingTokens = pricingTokens(usage);
     const price = priceUsageTokens(rowPricingTokens, resolution);
+    const tokens = usageTotal(usage);
     const projectUsage = {
-      label,
-      ...(portableKey && { portableKey }),
-      tokens: usageTotal(usage),
+      label: project.display.label,
+      ...(project.display.portableKey && { portableKey: project.display.portableKey }),
+      tokens,
       turns: 1,
       ...price,
     };
+    const canonicalProjectUsage = trackPortable
+      ? {
+        label: project.canonical.label,
+        ...(project.canonical.portableKey && { portableKey: project.canonical.portableKey }),
+        tokens,
+        turns: 1,
+        ...price,
+      }
+      : undefined;
     addUsage(bucket, usage, rowPricingTokens, price);
-    addProjectUsage(bucket, handle, projectUsage);
+    addProjectUsage(bucket, project.display.handle, projectUsage);
+    if (canonicalProjectUsage) addPortableProjectUsage(bucket, project.canonical.handle, canonicalProjectUsage);
     attribution.add(key, usage, projectUsage, location?.project);
     if (location?.analyzedContent) {
       const [freshInput, cacheRead, output, write5m, write1h, writeUnknown] = usage.tokens;
@@ -306,11 +327,13 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
     }
     if (usage.observedAt > current.row.lastActiveAt) current.row.lastActiveAt = usage.observedAt;
     addUsage(current.row.usage, usage, rowPricingTokens, price);
-    addProjectUsage(current.row.usage, handle, projectUsage);
+    addProjectUsage(current.row.usage, project.display.handle, projectUsage);
+    if (canonicalProjectUsage) addPortableProjectUsage(current.row.usage, project.canonical.handle, canonicalProjectUsage);
     const byBucket = (current.row.usageByUtcBucket ??= {});
     const sessionBucket = byBucket[timeKey] ??= emptyUsageBucket();
     addUsage(sessionBucket, usage, rowPricingTokens, price);
-    addProjectUsage(sessionBucket, handle, projectUsage);
+    addProjectUsage(sessionBucket, project.display.handle, projectUsage);
+    if (canonicalProjectUsage) addPortableProjectUsage(sessionBucket, project.canonical.handle, canonicalProjectUsage);
     sessions.set(usage.session, current);
   }
   const sessionRows: SessionAnalyticsRow[] = [];
@@ -341,19 +364,6 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
     contentAttribution: content?.project(options.calibrateContentFigures),
     apiEquivalentCost,
   };
-}
-
-function projectIdentity(handle: string | undefined, project: ClaudeProjectAttribution | undefined, options: ClaudeProjectOptions): {
-  handle: string;
-  label: string;
-  portableKey?: string;
-} {
-  if (!handle || !project) return { handle: options.unattributedHandle, label: 'Unattributed' };
-  if (options.projectGrouping === 'flat') return { handle: options.flatHandle, label: 'All projects' };
-  if (options.projectGrouping === 'repo' && project.repository) return project.repository;
-  const portableKey = project.repository?.portableKey && project.folderLabel === project.repository.label
-    ? project.repository.portableKey : undefined;
-  return { handle, label: project.folderLabel, ...(portableKey && { portableKey }) };
 }
 
 function pricingTokens(usage: ClaudeIndexedUsage) {
