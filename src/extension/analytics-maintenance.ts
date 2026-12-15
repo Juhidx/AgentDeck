@@ -5,6 +5,7 @@ import type { ByokSecretProvider } from '../runtime/analytics/advice';
 import { PricingCatalog } from '../runtime/analytics/pricing';
 import { createUsageAnalyticsRegistry, type UsageAnalyticsRegistry } from '../runtime/analytics/registry';
 import type { IndexedAnalyticsProvider, IndexingProgress, LocalDataInventoryEntry } from '../shared/analytics';
+import { formatBytes } from '../shared/format';
 import { PROVIDER_CATALOG, type Provider } from '../shared/providers';
 
 export interface AnalyticsMutationEvent {
@@ -391,10 +392,4 @@ function summarizeEntries(entries: readonly LocalDataInventoryEntry[]): string {
   const files = entries.reduce((sum, entry) => sum + entry.count, 0);
   const bytes = entries.reduce((sum, entry) => sum + entry.bytes, 0);
   return `${files} ${files === 1 ? 'file' : 'files'}, ${formatBytes(bytes)}`;
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }

@@ -67,11 +67,19 @@ export class RelayPanel {
   private readonly pending = new Map<string, HTMLElement>();
   private jobs: RelaySidebarJob[] = [];
   private durationTimer: number | undefined;
+  private readonly onPageHide = () => this.stopDurationTimer();
+  private readonly onPageShow = () => this.syncDurationTimer();
 
   constructor(private readonly post: PostMessage, openAccounts: () => void, private readonly refreshLiveActions: () => void) {
     element('relay-quota-accounts', HTMLButtonElement).addEventListener('click', openAccounts);
-    window.addEventListener('pagehide', () => this.stopDurationTimer());
-    window.addEventListener('pageshow', () => this.syncDurationTimer());
+    window.addEventListener('pagehide', this.onPageHide);
+    window.addEventListener('pageshow', this.onPageShow);
+  }
+
+  dispose(): void {
+    this.stopDurationTimer();
+    window.removeEventListener('pagehide', this.onPageHide);
+    window.removeEventListener('pageshow', this.onPageShow);
   }
 
   private syncDurationTimer(): void {

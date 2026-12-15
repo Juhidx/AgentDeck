@@ -13,14 +13,14 @@ import { AnalyticsQuotaEvidence } from '../runtime/analytics/quota-evidence';
 import { createUsageAnalyticsRegistry } from '../runtime/analytics/registry';
 import { AnalyticsStateStore } from '../runtime/analytics/state';
 import { agentDeckHome } from '../runtime/paths';
-import { multiAccountProviders, type AccountSummary, type MultiAccountProvider } from '../shared/accounts';
+import type { AccountSummary, MultiAccountProvider } from '../shared/accounts';
 import type { AnalyticsCapabilities, AnalyticsPreferencesPatch, IndexedAnalyticsProvider, ProviderAnalyticsSnapshot } from '../shared/analytics';
 import { defaultAnalyticsPreferences } from '../shared/analytics-preferences';
 import { isImplementedAnalyticsTab, type ClaudeResumeTarget, type ImplementedAnalyticsTab } from '../shared/analytics-rpc';
 import { DEFAULT_PROVIDER_ORDER, type Provider } from '../shared/providers';
 import { parseAnalyticsOpenTarget, parseAnalyticsWebviewMessage,
   type AnalyticsExtensionToWebview, type AnalyticsOpenTarget, type AnalyticsWebviewToExtension } from '../shared/rpc';
-import { sameDataValue } from '../shared/validation';
+import { AnalyticsEvidenceLoader, type AnalyticsEvidenceSession } from './analytics-evidence-loader';
 import { analyticsHtml } from './analytics-html';
 import { AnalyticsMaintenanceController, type AnalyticsMutationEvent } from './analytics-maintenance';
 import {
@@ -29,6 +29,11 @@ import {
   type AnalyticsPanelActionHost,
   type AnalyticsSessionContext,
 } from './analytics-panel-actions';
+import {
+  AnalyticsRefreshController,
+  type AnalyticsReader,
+  type AnalyticsRefreshSession,
+} from './analytics-refresh-controller';
 import { ClaudeResume } from './claude-resume';
 import { ConversationViewer } from './conversation-viewer';
 import { GitHubHeatmapPublisher } from './github-publish';
@@ -36,14 +41,10 @@ import type { AnalyticsBackgroundIndexMode } from './settings';
 
 export const analyticsViewType = 'agentDeck.usageAnalytics';
 const title = 'AgentDeck: Usage Analytics';
-const refreshIntervalMs = 60_000;
 const unknownCapabilities: AnalyticsCapabilities = {
   tokens: false, costs: false, sessions: false, projects: false, content: false, branches: false, quotaHistory: false,
 };
 
-type AnalyticsReader = Pick<UsageAnalyticsCoordinator, 'hydrate' | 'snapshot' | 'refresh' | 'invalidate' | 'cancel' | 'dispose'> &
-  Partial<Pick<UsageAnalyticsCoordinator, 'liveSnapshot' | 'reapplyImportedOverlay'>>;
-type RefreshReason = 'automatic' | 'manual' | 'projection';
 type MaintenanceDependency = Pick<AnalyticsMaintenanceController, 'inventory' | 'refreshPricing' | 'rebuildIndex' | 'clearDerivedData'>;
 
 export interface AnalyticsPanelDependencies {
@@ -68,7 +69,7 @@ export interface AnalyticsPanelDependencies {
   workspaceRoots?: () => readonly string[];
 }
 
-interface PanelSession extends AnalyticsSessionContext {
+interface PanelSession extends AnalyticsSessionContext, AnalyticsEvidenceSession, AnalyticsRefreshSession {
   panel: vscode.WebviewPanel;
   reader: AnalyticsReader;
   provider: Provider | 'compare';
@@ -76,9 +77,6 @@ interface PanelSession extends AnalyticsSessionContext {
   accountId: string;
   preferredAccountId: string;
   accounts: Record<MultiAccountProvider, AccountSummary[]>;
-  accountRead?: symbol;
-  quotaRead?: symbol;
-  weeklyRead?: symbol;
   inventoryRead?: symbol;
   preferencesLoaded?: boolean;
   preferences: ReturnType<typeof defaultAnalyticsPreferences>;
@@ -87,8 +85,6 @@ interface PanelSession extends AnalyticsSessionContext {
   ready: boolean;
   revision: number;
   pricingRevision: number;
-  pass?: AbortController;
-  timer?: NodeJS.Timeout;
 }
 
 export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Disposable {
@@ -96,14 +92,13 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private preferenceWrites = Promise.resolve();
   private readonly createReader: () => AnalyticsReader;
   private readonly state: Pick<AnalyticsStateStore, 'preferences' | 'updatePreferences'>;
-  private readonly readAccounts: (provider: MultiAccountProvider) => Promise<AccountSummary[]>;
-  private readonly evidence: Pick<AnalyticsQuotaEvidence, 'historyFor' | 'weeklyFor'>;
   private readonly conversations: Pick<ConversationViewer, 'open' | 'cancel' | 'dispose'>;
   private readonly resumes: Pick<ClaudeResume, 'open' | 'cancel'>;
   private readonly maintenance: MaintenanceDependency;
   private readonly ownedMaintenance?: AnalyticsMaintenanceController;
-  private readonly backgroundIndexMode: () => AnalyticsBackgroundIndexMode;
   private readonly onVisibilityChange: (visible: boolean) => void;
+  private readonly evidenceLoader: AnalyticsEvidenceLoader<PanelSession>;
+  private readonly refreshController: AnalyticsRefreshController<PanelSession>;
   private readonly adviceController: AnalyticsAdviceController<PanelSession>;
   private readonly exportArchive: AnalyticsExportArchiveController<PanelSession>;
 
@@ -128,11 +123,11 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       undefined,
       createImportedUsageOverlay(resolvedArchive, resolvedOwnership, this.state),
     ));
-    this.readAccounts = deps.readAccounts ?? (async provider => (await new AccountIndexStore(agentDeckHome(), provider).list()).accounts);
-    this.evidence = deps.evidence ?? new AnalyticsQuotaEvidence();
+    const readAccounts = deps.readAccounts ?? (async provider => (await new AccountIndexStore(agentDeckHome(), provider).list()).accounts);
+    const evidence = deps.evidence ?? new AnalyticsQuotaEvidence();
     this.conversations = deps.conversations ?? new ConversationViewer();
     this.resumes = deps.resumes ?? new ClaudeResume();
-    this.backgroundIndexMode = deps.backgroundIndexMode ?? (() => 'whenExplorerOpen');
+    const backgroundIndexMode = deps.backgroundIndexMode ?? (() => 'whenExplorerOpen');
     this.onVisibilityChange = deps.onVisibilityChange ?? (() => undefined);
 
     if (deps.maintenance) {
@@ -143,18 +138,46 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       this.maintenance = this.ownedMaintenance;
     }
 
+    this.evidenceLoader = new AnalyticsEvidenceLoader(
+      {
+        isVisible: session => this.isVisible(session),
+        post: (session, message) => this.post(session, message),
+      },
+      readAccounts,
+      evidence,
+    );
+
+    this.refreshController = new AnalyticsRefreshController(
+      {
+        isVisible: session => this.isVisible(session),
+        post: (session, message) => this.post(session, message),
+        sendSnapshot: (session, snapshot) => this.sendSnapshot(session, snapshot),
+        onSnapshotRefreshed: session => this.evidenceLoader.loadQuotaHistory(session),
+        onCachedSnapshotPresent: session => this.evidenceLoader.loadWeeklyValue(session),
+        onCompareUpdated: session => this.exportArchive.loadCrossProjects(session),
+        onPreferencesUpdated: session => {
+          if (session.tab === 'milestones' && session.preferences.enableAchievements) {
+            void this.exportArchive.syncMilestones(session);
+          }
+        },
+      },
+      this.createReader,
+      this.state,
+      backgroundIndexMode,
+    );
+
     const host: AnalyticsPanelActionHost<PanelSession> = {
       isEnabled: () => this.enabled(),
       currentSession: () => this.session,
       isVisible: session => this.isVisible(session),
       post: (session, message) => this.post(session, message),
       snapshot: (session, provider) => session.reader.snapshot(provider),
-      collectLoadedSnapshots: session => this.collectLoadedSnapshots(session),
-      collectSnapshotsWithHydration: session => this.collectSnapshotsWithHydration(session),
-      collectLiveSnapshots: session => this.collectLiveSnapshots(session),
-      collectLiveSnapshotsWithHydration: session => this.collectLiveSnapshotsWithHydration(session),
+      collectLoadedSnapshots: session => this.refreshController.collectSnapshots(session, 'merged'),
+      collectSnapshotsWithHydration: session => this.refreshController.collectSnapshotsWithHydration(session, 'merged'),
+      collectLiveSnapshots: session => this.refreshController.collectSnapshots(session, 'live'),
+      collectLiveSnapshotsWithHydration: session => this.refreshController.collectSnapshotsWithHydration(session, 'live'),
       onImportedChanged: session => {
-        if (session) this.refreshImportedOverlay(session);
+        if (session) this.refreshController.refreshImportedOverlay(session);
       },
       showExportTab: session => this.showExportTab(session),
       loadInventory: session => this.loadInventory(session),
@@ -166,14 +189,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   }
 
   reconfigureBackgroundIndex(): void {
-    const session = this.session;
-    if (!session) return;
-    if (this.backgroundIndexMode() === 'off') {
-      clearTimeout(session.timer);
-      delete session.timer;
-    } else if (session.ready && this.isVisible(session) && !session.pass && session.preferences.autoRefreshExplorer) {
-      this.startRefresh(session);
-    }
+    this.refreshController.reconfigureBackgroundIndex(this.session);
   }
 
   handleMutation(event: AnalyticsMutationEvent): void {
@@ -182,11 +198,11 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     const affected = new Set<Provider | 'compare'>(event.providers ?? []);
     if (event.providers?.length) affected.add('compare');
     if (event.cancelOnly) {
-      if (affected.has(session.provider)) this.stopRefresh(session);
+      if (affected.has(session.provider)) this.refreshController.stopRefresh(session);
       for (const provider of event.providers ?? []) session.reader.cancel(provider);
       return;
     }
-    if (affected.has(session.provider)) this.stopRefresh(session);
+    if (affected.has(session.provider)) this.refreshController.stopRefresh(session);
     for (const provider of event.providers ?? []) session.reader.invalidate(provider);
     if (event.providers?.length) session.pricingRevision++;
     if (event.adviceChanged) {
@@ -194,7 +210,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       if (session.tab === 'insights') this.adviceController.loadState(session);
     }
     if (event.importedChanged) {
-      this.refreshImportedOverlay(session);
+      this.refreshController.refreshImportedOverlay(session);
       if (session.provider === 'compare') this.exportArchive.loadCrossProjects(session);
     }
     if (event.preferencesChanged) {
@@ -205,13 +221,13 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
         this.post(session, { type: 'analytics:preferences', preferences });
         if (session.tab === 'settings') this.loadInventory(session);
         if (session.tab === 'milestones' && preferences.enableAchievements) void this.exportArchive.syncMilestones(session);
-        if (affected.has(session.provider) && this.isVisible(session)) this.startRefresh(session, 'projection');
+        if (affected.has(session.provider) && this.isVisible(session)) this.refreshController.startRefresh(session, 'projection');
       }, () => undefined);
       return;
     }
     if (session.tab === 'settings') this.loadInventory(session);
     if (session.tab === 'milestones' && session.preferences.enableAchievements) void this.exportArchive.syncMilestones(session);
-    if (affected.has(session.provider) && this.isVisible(session)) this.startRefresh(session, 'projection');
+    if (affected.has(session.provider) && this.isVisible(session)) this.refreshController.startRefresh(session, 'projection');
   }
 
   open(input?: unknown): void {
@@ -285,18 +301,16 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
         this.onVisibilityChange(panel.visible);
         if (panel.visible) {
           if (session.ready) {
-            this.loadAccounts(session);
+            this.evidenceLoader.loadAccounts(session);
             if (session.tab === 'settings') this.loadInventory(session);
-            this.startRefresh(session);
+            this.refreshController.startRefresh(session);
           }
         } else {
           this.cancelSessionActions();
           this.exportArchive.clearPendingSeals();
-          delete session.accountRead;
-          delete session.quotaRead;
-          delete session.weeklyRead;
+          this.evidenceLoader.clearPendingReads(session);
           delete session.inventoryRead;
-          this.stopRefresh(session);
+          this.refreshController.stopRefresh(session);
         }
       }),
       webview.onDidReceiveMessage((input: unknown) => this.receive(session, input)),
@@ -312,7 +326,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     this.onVisibilityChange(false);
     this.cancelSessionActions();
     this.exportArchive.clearPendingSeals();
-    this.stopRefresh(session);
+    this.refreshController.stopRefresh(session);
     session.reader.dispose();
     for (const disposable of session.disposables) disposable.dispose();
   }
@@ -324,13 +338,13 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (request.type === 'analytics:ready') {
       session.ready = true;
       this.sendInit(session);
-      this.loadAccounts(session);
+      this.evidenceLoader.loadAccounts(session);
       if (session.tab === 'settings') this.loadInventory(session);
       if (session.tab === 'insights') this.adviceController.loadState(session);
       if (session.tab === 'milestones' && session.preferences.enableAchievements) {
         void this.exportArchive.syncMilestones(session);
       }
-      this.startRefresh(session);
+      this.refreshController.startRefresh(session);
       return;
     }
     if (!session.ready) return;
@@ -353,13 +367,13 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
         return true;
       case 'analytics:refresh':
         if (!request.provider || request.provider === session.provider) {
-          this.loadAccounts(session);
-          this.startRefresh(session, 'manual');
+          this.evidenceLoader.loadAccounts(session);
+          this.refreshController.startRefresh(session, 'manual');
         }
         return true;
       case 'analytics:cancelIndexing':
         if (!request.provider || request.provider === session.provider) {
-          this.stopRefresh(session);
+          this.refreshController.stopRefresh(session);
           this.post(session, { type: 'analytics:feedback', scope: 'indexing', level: 'info', message: 'Indexing paused.' });
         }
         return true;
@@ -506,7 +520,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       const reprojectActive = session.provider === 'compare'
         ? reproject.length > 0
         : reproject.includes(session.provider as IndexedAnalyticsProvider);
-      if (reprojectActive) this.stopRefresh(session);
+      if (reprojectActive) this.refreshController.stopRefresh(session);
       for (const provider of reproject) session.reader.invalidate(provider);
       if (patch.customModelPricingJson !== undefined || patch.claudePricingBackend !== undefined) session.pricingRevision++;
       if (patch.advice) this.adviceController.invalidateConsent();
@@ -515,14 +529,11 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       if (patch.enableAchievements) {
         void this.exportArchive.syncMilestones(session);
       }
-      if (!preferences.autoRefreshExplorer) {
-        clearTimeout(session.timer);
-        delete session.timer;
-      }
+      if (!preferences.autoRefreshExplorer) this.refreshController.clearTimer(session);
       this.post(session, { type: 'analytics:preferences', preferences });
       const needsContentBackfill = patch.enableContentAnalysis === true && session.provider === 'claude';
-      if (reprojectActive) this.startRefresh(session, needsContentBackfill ? 'manual' : 'projection');
-      else if (patch.showWeeklyEquivalentValue !== undefined) this.loadWeeklyValue(session);
+      if (reprojectActive) this.refreshController.startRefresh(session, needsContentBackfill ? 'manual' : 'projection');
+      else if (patch.showWeeklyEquivalentValue !== undefined) this.evidenceLoader.loadWeeklyValue(session);
       if (session.tab === 'settings') this.loadInventory(session);
     }).catch(() => {
       this.post(session, { type: 'analytics:preferences', preferences: session.preferences });
@@ -579,99 +590,6 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     });
   }
 
-  private collectLoadedSnapshots(session: PanelSession): ProviderAnalyticsSnapshot[] {
-    const snapshots: ProviderAnalyticsSnapshot[] = [];
-    for (const provider of DEFAULT_PROVIDER_ORDER) {
-      const snap = session.reader.snapshot(provider);
-      if (snap) snapshots.push(snap);
-    }
-    return snapshots;
-  }
-
-  private collectLiveSnapshots(session: PanelSession): ProviderAnalyticsSnapshot[] {
-    const snapshots: ProviderAnalyticsSnapshot[] = [];
-    for (const provider of DEFAULT_PROVIDER_ORDER) {
-      const snap = session.reader.liveSnapshot?.(provider) ?? session.reader.snapshot(provider);
-      if (snap) snapshots.push(snap);
-    }
-    return snapshots;
-  }
-
-  private async collectSnapshotsWithHydration(session: PanelSession | undefined): Promise<ProviderAnalyticsSnapshot[]> {
-    if (session) {
-      if (typeof session.reader.hydrate === 'function') {
-        const controller = new AbortController();
-        for (const provider of DEFAULT_PROVIDER_ORDER) {
-          if (session.reader.snapshot(provider)) continue;
-          await session.reader.hydrate(provider, controller.signal).catch(() => undefined);
-        }
-      }
-      return this.collectLoadedSnapshots(session);
-    }
-    const reader = this.createReader();
-    const controller = new AbortController();
-    try {
-      const snapshots: ProviderAnalyticsSnapshot[] = [];
-      for (const provider of DEFAULT_PROVIDER_ORDER) {
-        const hydrated = typeof reader.hydrate === 'function'
-          ? await reader.hydrate(provider, controller.signal).catch(() => undefined)
-          : reader.snapshot(provider);
-        if (hydrated) snapshots.push(hydrated);
-      }
-      return snapshots;
-    } finally {
-      reader.dispose();
-    }
-  }
-
-  private async collectLiveSnapshotsWithHydration(session: PanelSession | undefined): Promise<ProviderAnalyticsSnapshot[]> {
-    if (session) {
-      if (typeof session.reader.hydrate === 'function') {
-        const controller = new AbortController();
-        for (const provider of DEFAULT_PROVIDER_ORDER) {
-          if (session.reader.liveSnapshot?.(provider) ?? session.reader.snapshot(provider)) continue;
-          await session.reader.hydrate(provider, controller.signal).catch(() => undefined);
-        }
-      }
-      return this.collectLiveSnapshots(session);
-    }
-    const reader = this.createReader();
-    const controller = new AbortController();
-    try {
-      const snapshots: ProviderAnalyticsSnapshot[] = [];
-      for (const provider of DEFAULT_PROVIDER_ORDER) {
-        if (typeof reader.hydrate === 'function') {
-          await reader.hydrate(provider, controller.signal).catch(() => undefined);
-        }
-        const live = reader.liveSnapshot?.(provider) ?? reader.snapshot(provider);
-        if (live) snapshots.push(live);
-      }
-      return snapshots;
-    } finally {
-      reader.dispose();
-    }
-  }
-
-  private refreshImportedOverlay(session: PanelSession): void {
-    if (typeof session.reader.reapplyImportedOverlay === 'function') {
-      const before = session.provider === 'compare' ? undefined : session.reader.snapshot(session.provider);
-      void session.reader.reapplyImportedOverlay().then(() => {
-        if (!this.isVisible(session)) return;
-        if (session.provider === 'compare') {
-          this.post(session, { type: 'analytics:compare', compare: { providers: this.collectLoadedSnapshots(session) } });
-          return;
-        }
-        const updated = session.reader.snapshot(session.provider);
-        if (updated && (!before || (updated !== before && !sameDataValue(before, updated)))) {
-          this.sendSnapshot(session, updated);
-        }
-      }, () => undefined);
-      return;
-    }
-    for (const provider of indexedAnalyticsProviders) session.reader.invalidate(provider);
-    if (this.isVisible(session)) this.startRefresh(session, 'projection');
-  }
-
   private showExportTab(session: PanelSession): void {
     if (session.provider === 'compare') {
       const targetProvider = DEFAULT_PROVIDER_ORDER.find(id => session.reader.snapshot(id)) ?? 'codex';
@@ -703,36 +621,33 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (!changed && accountId === undefined) return;
     if (changed) {
       this.cancelSessionActions();
-      this.stopRefresh(session);
+      this.refreshController.stopRefresh(session);
     }
     session.provider = provider;
     session.preferredAccountId = provider === 'compare' ? 'all' : (accountId ?? 'all');
-    session.accountId = provider === 'compare' ? 'all' : (this.hasAccount(session, session.preferredAccountId) ? session.preferredAccountId : 'all');
+    session.accountId = provider === 'compare'
+      ? 'all'
+      : (this.evidenceLoader.hasAccount(session, session.preferredAccountId) ? session.preferredAccountId : 'all');
     this.post(session, { type: 'analytics:navigate', provider, accountId: session.accountId });
     if (provider === 'compare') {
-      this.post(session, { type: 'analytics:compare', compare: { providers: this.collectLoadedSnapshots(session) } });
+      this.post(session, { type: 'analytics:compare', compare: { providers: this.refreshController.collectSnapshots(session, 'merged') } });
       this.exportArchive.loadCrossProjects(session);
-      this.startRefresh(session);
+      this.refreshController.startRefresh(session);
       return;
     }
     const cached = session.reader.snapshot(provider);
     if (cached) this.sendSnapshot(session, cached);
-    this.loadAccounts(session);
-    if (changed) this.startRefresh(session);
-  }
-
-  private hasAccount(session: PanelSession, accountId: string): boolean {
-    const provider = multiAccountProviders.find(candidate => candidate === session.provider);
-    return accountId === 'all' || Boolean(provider && session.accounts[provider].some(account => account.accountId === accountId));
+    this.evidenceLoader.loadAccounts(session);
+    if (changed) this.refreshController.startRefresh(session);
   }
 
   private selectAccount(session: PanelSession, accountId: string): void {
-    if (session.provider === 'compare' || !this.hasAccount(session, accountId)) return;
+    if (session.provider === 'compare' || !this.evidenceLoader.hasAccount(session, accountId)) return;
     session.preferredAccountId = accountId;
     session.accountId = accountId;
     this.post(session, { type: 'analytics:navigate', provider: session.provider, accountId });
-    this.loadQuotaHistory(session);
-    this.loadWeeklyValue(session);
+    this.evidenceLoader.loadQuotaHistory(session);
+    this.evidenceLoader.loadWeeklyValue(session);
   }
 
   private selectTab(session: PanelSession, tab: ImplementedAnalyticsTab): void {
@@ -742,73 +657,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (tab === 'settings') this.loadInventory(session);
     if (tab === 'insights') this.adviceController.loadState(session);
     if (tab === 'milestones' && session.preferences.enableAchievements) void this.exportArchive.syncMilestones(session);
-    this.loadWeeklyValue(session);
-  }
-
-  private loadAccounts(session: PanelSession): void {
-    const provider = multiAccountProviders.find(candidate => candidate === session.provider);
-    if (!provider || !session.ready || !this.isVisible(session)) return;
-    const read = Symbol();
-    session.accountRead = read;
-    const current = () => session.accountRead === read && session.provider === provider && this.isVisible(session);
-    void this.readAccounts(provider).then(accounts => {
-      if (!current()) return;
-      session.accounts[provider] = accounts;
-      const { preferredAccountId } = session;
-      session.accountId = this.hasAccount(session, preferredAccountId) ? preferredAccountId : 'all';
-      session.preferredAccountId = session.accountId;
-      this.post(session, { type: 'analytics:accounts', provider, accounts, activeAccountId: session.accountId });
-      this.loadQuotaHistory(session);
-      this.loadWeeklyValue(session);
-    }).catch(() => {
-      if (!current()) return;
-      session.preferredAccountId = session.accountId;
-      this.post(session, { type: 'analytics:feedback', scope: 'accounts', level: 'warn',
-        message: 'Saved accounts could not be loaded.' });
-      this.loadQuotaHistory(session);
-      this.loadWeeklyValue(session);
-    });
-  }
-
-  private evidenceScope(session: PanelSession) {
-    const provider = multiAccountProviders.find(candidate => candidate === session.provider);
-    if (!provider || !session.ready || !this.isVisible(session) || session.accountId !== session.preferredAccountId) return;
-    return { provider, accountId: session.accountId };
-  }
-
-  private loadQuotaHistory(session: PanelSession): void {
-    const scope = this.evidenceScope(session);
-    if (!scope) return;
-    const read = Symbol();
-    session.quotaRead = read;
-    const publish = (outcome: Extract<AnalyticsExtensionToWebview, { type: 'analytics:quotaHistory' }>['outcome']) => {
-      if (session.quotaRead === read && this.matchesScope(session, scope)) {
-        this.post(session, { type: 'analytics:quotaHistory', ...scope, outcome });
-      }
-    };
-    void this.evidence.historyFor(scope.provider, scope.accountId).then(
-      samples => publish({ status: 'available', samples }), () => publish({ status: 'unreadable' }));
-  }
-
-  private loadWeeklyValue(session: PanelSession): void {
-    delete session.weeklyRead;
-    const scope = this.evidenceScope(session);
-    if (!scope || session.tab !== 'allTime' || !session.preferencesLoaded || !session.preferences.showWeeklyEquivalentValue) return;
-    const snapshot = session.reader.snapshot(scope.provider);
-    if (!snapshot?.capabilities.tokens) return;
-    const read = Symbol();
-    session.weeklyRead = read;
-    const publish = (outcome: Extract<AnalyticsExtensionToWebview, { type: 'analytics:weeklyValue' }>['outcome']) => {
-      if (session.weeklyRead === read && this.matchesScope(session, scope)) {
-        this.post(session, { type: 'analytics:weeklyValue', ...scope, outcome });
-      }
-    };
-    void this.evidence.weeklyFor(snapshot, scope.accountId).then(publish, () => publish({ status: 'unreadable' }));
-  }
-
-  private matchesScope(session: PanelSession, scope: { provider: Provider; accountId: string }): boolean {
-    return this.isVisible(session) && session.provider === scope.provider && session.accountId === scope.accountId &&
-      session.preferredAccountId === scope.accountId;
+    this.evidenceLoader.loadWeeklyValue(session);
   }
 
   private sendInit(session: PanelSession): void {
@@ -828,124 +677,10 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private sendSnapshot(session: PanelSession, snapshot: ProviderAnalyticsSnapshot): void {
     this.post(session, { type: 'analytics:snapshot', provider: snapshot.provider, accountId: session.accountId,
       snapshot, dataRevision: ++session.revision });
-    this.loadWeeklyValue(session);
+    this.evidenceLoader.loadWeeklyValue(session);
     if (session.tab === 'milestones' && session.preferences.enableAchievements) {
       void this.exportArchive.syncMilestones(session);
     }
-  }
-
-  private stopRefresh(session: PanelSession): void {
-    clearTimeout(session.timer);
-    delete session.timer;
-    if (!session.pass) return;
-    session.pass.abort();
-    delete session.pass;
-    if (session.provider === 'compare') {
-      for (const provider of DEFAULT_PROVIDER_ORDER) session.reader.cancel(provider);
-    } else {
-      session.reader.cancel(session.provider);
-    }
-  }
-
-  private startRefresh(session: PanelSession, reason: RefreshReason = 'automatic'): void {
-    if (!session.ready || !this.isVisible(session) || session.pass) return;
-    if (session.provider === 'compare') {
-      this.startCompareHydration(session, reason);
-      return;
-    }
-    clearTimeout(session.timer);
-    delete session.timer;
-    const pass = new AbortController();
-    session.pass = pass;
-    const provider = session.provider;
-    const isCurrent = () => this.isVisible(session) && session.pass === pass && session.provider === provider;
-    void this.refresh(session, provider, pass.signal, isCurrent, reason).catch(() => {
-      if (isCurrent()) this.post(session, { type: 'analytics:feedback', scope: 'indexing', level: 'error',
-        message: 'Could not load usage analytics. Try refreshing.' });
-    }).finally(() => {
-      if (!isCurrent()) return;
-      delete session.pass;
-      if (session.preferences.autoRefreshExplorer && this.backgroundIndexMode() !== 'off') {
-        session.timer = setTimeout(() => this.startRefresh(session), refreshIntervalMs);
-      }
-    });
-  }
-
-  private async refresh(session: PanelSession, provider: Provider, signal: AbortSignal,
-    isCurrent: () => boolean, reason: RefreshReason): Promise<void> {
-    const previousPreferences = session.preferences;
-    const wasPreferencesLoaded = Boolean(session.preferencesLoaded);
-    const preferences = await this.state.preferences();
-    if (!isCurrent()) return;
-    const preferencesChanged = !wasPreferencesLoaded || !sameDataValue(previousPreferences, preferences);
-    session.preferences = preferences;
-    session.preferencesLoaded = true;
-    if (preferencesChanged) {
-      this.post(session, { type: 'analytics:preferences', preferences });
-      if (session.tab === 'milestones' && preferences.enableAchievements) {
-        void this.exportArchive.syncMilestones(session);
-      }
-    }
-    let beforeRefresh = session.reader.snapshot(provider);
-    if (!beforeRefresh) {
-      const cached = await session.reader.hydrate(provider, signal);
-      if (!isCurrent()) return;
-      if (cached) {
-        beforeRefresh = cached;
-        this.sendSnapshot(session, cached);
-      }
-    } else if (preferencesChanged || reason !== 'automatic') {
-      this.loadWeeklyValue(session);
-    }
-    if (reason === 'projection' ||
-        (reason === 'automatic' && (!preferences.autoRefreshExplorer || this.backgroundIndexMode() === 'off'))) return;
-    const snapshot = await session.reader.refresh(provider, progress => {
-      if (isCurrent()) this.post(session, { type: 'analytics:progress', provider, progress });
-    });
-    if (snapshot && isCurrent()) {
-      if (!beforeRefresh || (snapshot !== beforeRefresh && !sameDataValue(beforeRefresh, snapshot))) {
-        this.sendSnapshot(session, snapshot);
-      }
-      this.loadQuotaHistory(session);
-    }
-  }
-
-  private startCompareHydration(session: PanelSession, reason: RefreshReason): void {
-    if (typeof session.reader.hydrate !== 'function' && reason !== 'manual' && reason !== 'projection' && session.preferencesLoaded) return;
-    clearTimeout(session.timer);
-    delete session.timer;
-    const pass = new AbortController();
-    session.pass = pass;
-    const isCurrent = () => this.isVisible(session) && session.pass === pass && session.provider === 'compare';
-    void (async () => {
-      if (!session.preferencesLoaded) {
-        const preferences = await this.state.preferences().catch(() => undefined);
-        if (!isCurrent()) return;
-        if (preferences) {
-          session.preferences = preferences;
-          session.preferencesLoaded = true;
-          this.post(session, { type: 'analytics:preferences', preferences });
-        }
-      }
-      let updated = reason === 'projection';
-      for (const provider of DEFAULT_PROVIDER_ORDER) {
-        if (!isCurrent()) return;
-        if (!session.reader.snapshot(provider) && typeof session.reader.hydrate === 'function') {
-          const cached = await session.reader.hydrate(provider, pass.signal).catch(() => undefined);
-          if (cached) updated = true;
-        }
-        if (reason === 'manual' && isCurrent() && typeof session.reader.refresh === 'function') {
-          const refreshed = await session.reader.refresh(provider, () => undefined).catch(() => undefined);
-          if (refreshed) updated = true;
-        }
-      }
-      if (updated && isCurrent()) {
-        this.post(session, { type: 'analytics:compare', compare: { providers: this.collectLoadedSnapshots(session) } });
-        this.exportArchive.loadCrossProjects(session);
-      }
-    })().finally(() => {
-      if (isCurrent()) delete session.pass;
-    });
   }
 
   private post(session: PanelSession, message: AnalyticsExtensionToWebview): void {

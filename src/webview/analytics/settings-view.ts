@@ -2,6 +2,7 @@ import { analyticsCurrencies, analyticsTimeZone } from '../../shared/analytics-p
 import { parsePricingOverrides } from '../../shared/analytics-pricing.js';
 import type { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
 import type { AnalyticsPreferences, AnalyticsPreferencesPatch, LocalDataInventoryEntry, ProviderAnalyticsSnapshot } from '../../shared/analytics.js';
+import { formatBytes } from '../../shared/format.js';
 import { PROVIDER_CATALOG, type Provider } from '../../shared/providers.js';
 import { keyed } from '../patch.js';
 import { AnalyticsView } from './analytics-view.js';
@@ -324,12 +325,6 @@ export class SettingsView extends AnalyticsView {
     label.append(input, document.createTextNode(` ${labelText}`));
     return label;
   }
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function formatModifiedRange(range: { oldest: string; newest: string }): string {

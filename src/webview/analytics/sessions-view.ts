@@ -16,6 +16,12 @@ type Period = keyof typeof periods;
 type Sort = keyof typeof sorts;
 export type ClaudeSessionAction = Extract<AnalyticsWebviewToExtension, { type: 'analytics:openConversation' | 'analytics:resumeSession' }>;
 
+interface IndexedSessionRow {
+  row: SessionAnalyticsRow;
+  lastActiveMs: number;
+  search: string;
+}
+
 export class SessionsView extends AnalyticsView {
   readonly label = 'Sessions';
   private readonly table = new DataTable();
@@ -25,6 +31,7 @@ export class SessionsView extends AnalyticsView {
   private query = '';
   private page = 0;
   private cachedDateFormat?: { timeZone: string; formatter: Intl.DateTimeFormat };
+  private cachedRows: { rows: readonly SessionAnalyticsRow[]; models: string[]; entries: IndexedSessionRow[] } | undefined;
 
   constructor(private readonly sendSessionAction: (request: ClaudeSessionAction) => void) { super(); }
 
@@ -36,6 +43,7 @@ export class SessionsView extends AnalyticsView {
     this.model = '';
     this.query = '';
     this.page = 0;
+    this.cachedRows = undefined;
   }
 
   render(timeline: AnalyticsTimeline, format: UsageFormat, update: () => void, snapshot: ProviderAnalyticsSnapshot): HTMLElement[] {
@@ -48,13 +56,15 @@ export class SessionsView extends AnalyticsView {
       return [card];
     }
 
-    const models = [...new Set(rows.flatMap(row => Object.keys(row.usage.byModel)))].sort();
+    const { models, entries } = this.indexedRows(rows);
     if (this.model && !models.includes(this.model)) this.model = '';
     card.append(this.controls(snapshot.provider, models, update),
       textNode('p', 'Dates filter by last activity. Each row shows whole-session usage.'));
     const query = this.query.trim().toLocaleLowerCase();
-    const matching = rows.filter(row => timeline.includes(Date.parse(row.lastActiveAt), this.period) &&
-      (!this.model || Object.hasOwn(row.usage.byModel, this.model)) && (!query || searchable(row).includes(query)));
+    const matching = entries
+      .filter(entry => timeline.includes(entry.lastActiveMs, this.period) &&
+        (!this.model || Object.hasOwn(entry.row.usage.byModel, this.model)) && (!query || entry.search.includes(query)))
+      .map(entry => entry.row);
     matching.sort((left, right) => compareSessions(left, right, this.sort));
     if (!matching.length) {
       card.append(textNode('p', rows.length ? 'No sessions match these filters.' : 'No sessions have been indexed.'));
@@ -89,6 +99,18 @@ export class SessionsView extends AnalyticsView {
     card.append(table);
     card.append(this.pagination(pages, lines.length, format, update));
     return [card];
+  }
+
+  private indexedRows(rows: readonly SessionAnalyticsRow[]): { models: string[]; entries: IndexedSessionRow[] } {
+    if (this.cachedRows?.rows === rows) return this.cachedRows;
+    const modelSet = new Set<string>();
+    const entries: IndexedSessionRow[] = rows.map(row => {
+      for (const model of Object.keys(row.usage.byModel)) modelSet.add(model);
+      return { row, lastActiveMs: Date.parse(row.lastActiveAt), search: searchable(row) };
+    });
+    const indexed = { rows, models: [...modelSet].sort(), entries };
+    this.cachedRows = indexed;
+    return indexed;
   }
 
   private dateTimeFormat(timeZone: string): Intl.DateTimeFormat {

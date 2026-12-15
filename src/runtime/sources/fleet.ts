@@ -1,14 +1,14 @@
 import { lstat, realpath } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { AgentEvent, eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
-import { normalizeProviderAlias } from '../../shared/providers';
+import { normalizeProviderAlias, type Provider } from '../../shared/providers';
 import { DurableJobSummary, isRelayProvider, relayLogStreams, RelayLogStream, RelayModelOverrides, RelayProvider,
   RelayQuiescence } from '../../shared/relay';
 import { LiveSession, SessionStatus } from '../../shared/sessions';
-import { errorCode, ignoreMissingOrTransient, localDirectory, object, readBoundedFile, RuntimeError } from '../files';
+import { errorCode, fileStamp, ignoreMissingOrTransient, localDirectory, object, readBoundedFile, RuntimeError, statStamp } from '../files';
 import { fleetDir } from '../paths';
 import { workspaceLabel } from '../project-label';
-import { FileReadCache } from '../read-cache';
+import { FileReadCache, LruCache } from '../read-cache';
 import { maxRelayStageManifestBytes, readRelayMetadata, readRelayOverrides, recoverableFailureFinishedAt, relayJobOwner, relayStageKind,
   relayStageParts } from '../relay-metadata';
 import { activityRetentionMs } from '../stored-event';
@@ -28,6 +28,8 @@ const states = {
   runner_lost: { status: 'failed', kind: 'agent.failed', sourceEvent: 'FleetRunnerLost' },
   cancelled: { status: 'interrupted', kind: 'agent.interrupted', sourceEvent: 'FleetCancelled' },
 } as const satisfies Record<string, { status: SessionStatus; kind: AgentEvent['kind']; sourceEvent: string }>;
+
+const terminalStates = new Set<keyof typeof states>(['done', 'failed', 'timed_out', 'runner_lost', 'cancelled']);
 
 interface FleetSnapshot {
   agent: unknown;
@@ -72,17 +74,52 @@ interface FleetJobQuery {
   includeLogSizes?: boolean;
 }
 
+interface ResolvedDurable {
+  snapshot: DurableSnapshot;
+  workspace: string;
+  metaPath: string;
+  metaStamp: string;
+}
+
+interface CachedTerminalDurable {
+  pointerStamp: string;
+  metaPath: string;
+  metaStamp: string;
+  workspace: string;
+  parentProvider?: Provider;
+  parentJobId?: string;
+  parentSessionId?: string;
+  snapshot: DurableSnapshot;
+  updatedAtMs: number;
+}
+
+interface CachedTerminalLegacy {
+  pointerStamp: string;
+  row: LiveSession | undefined;
+  updatedAtMs: number;
+}
+
+interface MetadataEntry {
+  record: Record<string, unknown> | undefined;
+  stamp: string;
+}
+
 /** Reads published Fleet snapshots and durable job metadata. */
 export class FleetJobReader {
-  private readonly metadata = new FileReadCache<Record<string, unknown> | undefined>(maxRows * 3);
-  private readonly loadMetadata = async (path: string, maxBytes: number) => {
-    const { bytes } = await readBoundedFile(path, { maxBytes, whole: true });
+  private readonly metadata = new FileReadCache<MetadataEntry>(maxRows * 3);
+  private readonly terminalDurable = new LruCache<string, CachedTerminalDurable>(maxRows * 4);
+  private readonly terminalLegacy = new LruCache<string, CachedTerminalLegacy>(maxRows * 4);
+  private readonly loadMetadata = async (path: string, maxBytes: number): Promise<MetadataEntry> => {
+    const { bytes, info } = await readBoundedFile(path, { maxBytes, whole: true });
     const data: unknown = JSON.parse(bytes.toString('utf8'));
-    return object(data);
+    return { record: object(data), stamp: statStamp(info) };
   };
 
-  private readonly readMetadata = (path: string, maxBytes = maxMetadataBytes) =>
+  private readonly readMetadataEntry = (path: string, maxBytes = maxMetadataBytes) =>
     readRelayMetadata(() => this.metadata.read(path, () => this.loadMetadata(path, maxBytes))).catch(() => undefined);
+
+  private readonly readMetadata = async (path: string, maxBytes = maxMetadataBytes) =>
+    (await this.readMetadataEntry(path, maxBytes))?.record;
 
   constructor(private readonly root?: string, private readonly clock = Date.now) {}
 
@@ -114,7 +151,7 @@ export class FleetJobReader {
     }
     const cutoff = this.clock() - activityRetentionMs;
     const rows = await this.scan(async (path, id) => {
-      const entry = await this.readRelayEntry(path, id, workspace, query.provider, query.includeLogSizes);
+      const entry = await this.readRelayEntry(path, id, workspace, query.provider, query.includeLogSizes, cutoff);
       const summary = entry?.summary;
       if (summary && (summary.status === 'running' || summary.status === 'cancelling' ||
           Date.parse(relayUpdatedAt(summary)) >= cutoff)) return entry;
@@ -125,11 +162,30 @@ export class FleetJobReader {
   }
 
   private async readRelayEntry(path: string, id: string, workspace?: string, expectedProvider?: RelayProvider,
-    includeLogSizes = false): Promise<RelayJobEntry | undefined> {
-    const pointer = await this.readMetadata(path);
-    if (pointer?.jobId !== id) return;
-    const job = await this.readDurable(pointer, id, workspace);
-    if (!job) return;
+    includeLogSizes = false, cutoff?: number): Promise<RelayJobEntry | undefined> {
+    const pointerStamp = await fileStamp(path);
+    if (!pointerStamp) return;
+    let job: DurableSnapshot | undefined;
+    let parentProvider: Provider | undefined;
+    const cached = await this.validTerminalDurable(path, pointerStamp);
+    if (cached) {
+      if (cutoff !== undefined && cached.updatedAtMs < cutoff) return;
+      if (workspace !== undefined && relative(workspace, cached.workspace) !== '') return;
+      job = cached.snapshot;
+      parentProvider = cached.parentProvider;
+    } else {
+      const pointerEntry = await this.readMetadataEntry(path);
+      const pointer = pointerEntry?.record;
+      if (!pointerEntry || pointer?.jobId !== id) return;
+      const resolved = await this.readDurable(pointer, id, workspace);
+      if (!resolved) return;
+      job = resolved.snapshot;
+      parentProvider = isProvider(pointer.parentProvider) ? pointer.parentProvider : undefined;
+      if (terminalStates.has(job.state)) {
+        this.cacheTerminalDurable(path, pointerEntry.stamp, pointer, id, resolved);
+      }
+      if (cutoff !== undefined && terminalStates.has(job.state) && snapshotUpdatedAtMs(job) < cutoff) return;
+    }
     const provider = normalizeProviderAlias(job.agent);
     if (!isRelayProvider(provider) || (expectedProvider !== undefined && provider !== expectedProvider)) return;
     const ownActive = job.ownedRun && (job.state === 'running' || job.state === 'queued') ? job.ownedRun : undefined;
@@ -142,7 +198,7 @@ export class FleetJobReader {
     ]);
     return {
       summary: {
-        jobId: id, provider, parentProvider: isProvider(pointer.parentProvider) ? pointer.parentProvider : undefined,
+        jobId: id, provider, parentProvider,
         workdirLabel: workspaceLabel(job.workdir), status: cancellationRequested ? 'cancelling' : job.state === 'done' ? 'completed' : job.state,
         startedAt: job.startedAt, lastHeartbeatAt: job.heartbeatAt, finishedAt: job.finishedAt,
         timeoutSeconds: job.timeoutSeconds, supervisor: job.supervisor, quiescence: job.quiescence,
@@ -206,37 +262,85 @@ export class FleetJobReader {
     return rows;
   }
 
+  private async validTerminalDurable(path: string, pointerStamp: string): Promise<CachedTerminalDurable | undefined> {
+    const cached = this.terminalDurable.get(path);
+    if (!cached || cached.pointerStamp !== pointerStamp) return;
+    if (await fileStamp(cached.metaPath) === cached.metaStamp) return cached;
+    this.terminalDurable.delete(path);
+  }
+
+  private cacheTerminalDurable(
+    path: string,
+    pointerStamp: string,
+    pointer: Record<string, unknown>,
+    id: string,
+    resolved: ResolvedDurable,
+  ): void {
+    const parentJobId = relayJobIdentifier(pointer.parentJobId);
+    const parentSessionId = eventIdentifier(pointer.parentSessionId);
+    const parentProvider = isProvider(pointer.parentProvider) ? pointer.parentProvider : undefined;
+    this.terminalDurable.set(path, {
+      pointerStamp,
+      metaPath: resolved.metaPath,
+      metaStamp: resolved.metaStamp,
+      workspace: resolved.workspace,
+      ...(parentProvider && { parentProvider }),
+      ...(parentJobId && parentJobId !== id && { parentJobId }),
+      ...(parentSessionId && { parentSessionId }),
+      snapshot: resolved.snapshot,
+      updatedAtMs: snapshotUpdatedAtMs(resolved.snapshot),
+    });
+  }
+
   private readDurable(pointer: Record<string, unknown>, id: string, workspace?: string) {
-    return readDurableSnapshot(pointer, id, this.readMetadata, workspace).catch(() => undefined);
+    return readDurableSnapshot(pointer, id, this.readMetadataEntry, workspace).catch(() => undefined);
   }
 
   private async readRow(path: string, id: string, cutoff: number): Promise<LiveSession | undefined> {
-    const record = await this.readMetadata(path);
-    if (!record) return;
+    const pointerStamp = await fileStamp(path);
+    if (!pointerStamp) return;
+    const cachedDurable = await this.validTerminalDurable(path, pointerStamp);
+    if (cachedDurable) {
+      if (cachedDurable.updatedAtMs < cutoff) return;
+      return durableLiveRow(cachedDurable.snapshot, id, cutoff, cachedDurable.parentJobId,
+        cachedDurable.parentProvider, cachedDurable.parentSessionId);
+    }
+    const cachedLegacy = this.terminalLegacy.get(path);
+    if (cachedLegacy && cachedLegacy.pointerStamp === pointerStamp) {
+      return cachedLegacy.updatedAtMs < cutoff ? undefined : cachedLegacy.row;
+    }
+    const pointerEntry = await this.readMetadataEntry(path);
+    const record = pointerEntry?.record;
+    if (!pointerEntry || !record) return;
     if (record.jobId === id && relayJobIdentifier(id)) {
-      const snapshot = await this.readDurable(record, id);
-      if (snapshot) {
-        const row = jobRow(snapshot, id, cutoff);
-        if (!row) return;
-        row.relayJobId = id;
-        row.origin = 'relay';
-        const parentJobId = relayJobIdentifier(record.parentJobId);
-        if (parentJobId && parentJobId !== id) row.parentJobId = parentJobId;
-        const parentSessionId = eventIdentifier(record.parentSessionId);
-        if (isProvider(record.parentProvider) && parentSessionId) {
-          row.parentProvider = record.parentProvider;
-          row.parentSessionId = parentSessionId;
+      const resolved = await this.readDurable(record, id);
+      if (resolved) {
+        if (terminalStates.has(resolved.snapshot.state)) {
+          this.cacheTerminalDurable(path, pointerEntry.stamp, record, id, resolved);
         }
-        return row;
+        const parentJobId = relayJobIdentifier(record.parentJobId);
+        const parentSessionId = eventIdentifier(record.parentSessionId);
+        const parentProvider = isProvider(record.parentProvider) ? record.parentProvider : undefined;
+        return durableLiveRow(resolved.snapshot, id, cutoff, parentJobId && parentJobId !== id ? parentJobId : undefined,
+          parentProvider, parentSessionId);
       }
       // Some producers carry a legacy snapshot on the same row as the pointer.
     }
-    if (record.id === id) return jobRow({
-      agent: record.agent, state: record.state, workdir: record.cwd,
-      startedAt: fleetTime(record.started), heartbeatAt: fleetTime(record.beat),
-      step: record.step, total: record.total,
-      feedSource: record.source, nativeSessionId: record.session_id,
-    }, id, cutoff);
+    if (record.id === id) {
+      const snapshot: FleetSnapshot = {
+        agent: record.agent, state: record.state, workdir: record.cwd,
+        startedAt: fleetTime(record.started), heartbeatAt: fleetTime(record.beat),
+        step: record.step, total: record.total,
+        feedSource: record.source, nativeSessionId: record.session_id,
+      };
+      const row = jobRow(snapshot, id, cutoff);
+      if (typeof snapshot.state === 'string' && terminalStates.has(snapshot.state as keyof typeof states)) {
+        const occurredAt = snapshot.finishedAt ?? snapshot.heartbeatAt ?? snapshot.startedAt;
+        const updatedAtMs = occurredAt ? Date.parse(occurredAt) : 0;
+        this.terminalLegacy.set(path, { pointerStamp: pointerEntry.stamp, row, updatedAtMs: Number.isFinite(updatedAtMs) ? updatedAtMs : 0 });
+      }
+      return row;
+    }
   }
 }
 
@@ -249,8 +353,8 @@ async function readLogSizes(directory: string) {
 }
 
 async function readDurableSnapshot(pointer: Record<string, unknown>, id: string,
-  readMetadata: (path: string) => Promise<Record<string, unknown> | undefined>,
-  workspaceScope?: string): Promise<DurableSnapshot | undefined> {
+  readMetadataEntry: (path: string, maxBytes?: number) => Promise<MetadataEntry | undefined>,
+  workspaceScope?: string): Promise<ResolvedDurable | undefined> {
   const { workdir, durableRunDir } = pointer;
   if (!absoluteLocalPath(workdir) || !absoluteLocalPath(durableRunDir)) return;
   const target = ['.worker-state', 'durable-jobs', 'runs', id];
@@ -266,17 +370,27 @@ async function readDurableSnapshot(pointer: Record<string, unknown>, id: string,
   ]);
   // Frenemy 2.0.0 writes the status into jobs/<id>.json. AgentDeck's documented
   // per-run layout keeps it in meta.json.
-  const record = run ? await readMetadata(join(run, 'meta.json')) : undefined;
+  const metaPath = run ? join(run, 'meta.json') : undefined;
+  const metaEntry = metaPath ? await readMetadataEntry(metaPath) : undefined;
+  const record = metaEntry?.record;
   const current = record && durableSnapshot(record, id, workdir);
-  if (run && current && record?.owner === relayJobOwner && record.id === id && isRelayProvider(record.agent)) {
+  if (run && metaPath && metaEntry && current && record?.owner === relayJobOwner && record.id === id && isRelayProvider(record.agent)) {
     const stageId = relayJobIdentifier(record.stage_id);
     const requestedOverrides = readRelayOverrides(record.requested_overrides);
-    return { ...current, ownedRun: { workspace, directory: run }, ...(stageId && { stageId }),
-      recoverableFailure: object(record.worker) !== undefined && recoverableFailureFinishedAt(record) !== undefined,
-      ...(requestedOverrides && { requestedOverrides }) };
+    return {
+      workspace,
+      metaPath,
+      metaStamp: metaEntry.stamp,
+      snapshot: { ...current, ownedRun: { workspace, directory: run }, ...(stageId && { stageId }),
+        recoverableFailure: object(record.worker) !== undefined && recoverableFailureFinishedAt(record) !== undefined,
+        ...(requestedOverrides && { requestedOverrides }) },
+    };
   }
-  const legacy = jobs && durableSnapshot(await readMetadata(join(jobs, `${id}.json`)), id, workdir);
-  return legacy || current;
+  const legacyPath = jobs ? join(jobs, `${id}.json`) : undefined;
+  const legacyEntry = legacyPath ? await readMetadataEntry(legacyPath) : undefined;
+  const legacy = legacyEntry && durableSnapshot(legacyEntry.record, id, workdir);
+  if (legacy && legacyPath && legacyEntry) return { workspace, metaPath: legacyPath, metaStamp: legacyEntry.stamp, snapshot: legacy };
+  if (current && metaPath && metaEntry) return { workspace, metaPath, metaStamp: metaEntry.stamp, snapshot: current };
 }
 
 async function resolveWorkspace(path: string): Promise<string> {
@@ -333,6 +447,31 @@ function readQuiescence(report: Record<string, unknown> | undefined): RelayQuies
 
 function relayUpdatedAt(job: DurableJobSummary): string {
   return job.finishedAt ?? job.lastHeartbeatAt ?? job.startedAt;
+}
+
+function snapshotUpdatedAtMs(snapshot: DurableSnapshot): number {
+  const parsed = Date.parse(snapshot.finishedAt ?? snapshot.heartbeatAt ?? snapshot.startedAt);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function durableLiveRow(
+  snapshot: DurableSnapshot,
+  id: string,
+  cutoff: number,
+  parentJobId?: string,
+  parentProvider?: Provider,
+  parentSessionId?: string,
+): LiveSession | undefined {
+  const row = jobRow(snapshot, id, cutoff);
+  if (!row) return;
+  row.relayJobId = id;
+  row.origin = 'relay';
+  if (parentJobId) row.parentJobId = parentJobId;
+  if (parentProvider && parentSessionId) {
+    row.parentProvider = parentProvider;
+    row.parentSessionId = parentSessionId;
+  }
+  return row;
 }
 
 function jobRow(snapshot: FleetSnapshot, id: string, cutoff: number): LiveSession | undefined {

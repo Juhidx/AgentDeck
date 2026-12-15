@@ -1,6 +1,6 @@
 import type { Stats } from 'node:fs';
 import { lstat, realpath } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { relative } from 'node:path';
 import type { IndexingProgress } from '../../shared/analytics';
 import { errorCode, FileReplacedError, openRegularFile, RuntimeError } from '../files';
 import { decodeAntigravityStep } from './antigravity-usage';
@@ -8,17 +8,14 @@ import { ClaudeProjectResolver } from './claude-projects';
 import { ClaudeUsageDecoder } from './claude-usage';
 import { CodexUsageDecoder } from './codex-usage';
 import { RolloutFingerprint } from './rollout-fingerprint';
+import { resolveCanonicalScanRoot, resolveScanSourcePath, validateScanRequest } from './scan-validation';
 import type { AnalyticsScanFile, AnalyticsScanRequest, AnalyticsScanResult, AnalyticsScannedFile, ScanCursor } from './worker-contract';
 import { hasNativeZstd, streamZstdLines } from './zstd';
 
 const scanConcurrency = 8;
 const chunkBytes = 64 * 1024;
-const defaultBudget = 32 * 1024 * 1024;
-const maxBudget = 256 * 1024 * 1024;
-const maxFiles = 16_384;
 const maxDecodedRecords = 16_384;
 const maxDecodedLineBytes = 1024 * 1024;
-const handlePattern = /^[a-f0-9]{64}$/;
 
 interface ManifestFile extends AnalyticsScanFile {
   path: string;
@@ -26,12 +23,9 @@ interface ManifestFile extends AnalyticsScanFile {
 }
 
 function sourcePath(root: string, value: string, allowZst: boolean): string {
-  const parts = value.split(/[\\/]/);
-  const validExt = value.endsWith('.jsonl') || (allowZst && value.endsWith('.jsonl.zst'));
-  if (!validExt || isAbsolute(value) || parts.some(part => !part || part === '.' || part === '..' || /[:\0]/.test(part))) {
-    throw new RuntimeError('Invalid analytics source path.');
-  }
-  return join(root, ...parts);
+  const resolved = resolveScanSourcePath(root, value, allowZst);
+  if (!resolved) throw new RuntimeError('Invalid analytics source path.');
+  return resolved;
 }
 
 async function listSources(root: string, files: readonly AnalyticsScanFile[], allowZst: boolean, signal: AbortSignal): Promise<ManifestFile[]> {
@@ -292,33 +286,10 @@ async function scanFile(source: ManifestFile, request: AnalyticsScanRequest, lim
 
 export async function scanAnalyticsLogs(request: AnalyticsScanRequest, signal: AbortSignal,
   onProgress: (progress: IndexingProgress) => void): Promise<AnalyticsScanResult> {
-  const root = resolve(request.root);
-  const cap = request.maxBytes ?? defaultBudget;
-  if (!isAbsolute(request.root) || !Number.isSafeInteger(cap) || cap < 1 || cap > maxBudget || request.files.length > maxFiles) {
-    throw new RuntimeError('Invalid analytics scan budget or root.');
-  }
-  if ((request.antigravity !== undefined && (request.antigravity !== true || request.codex || request.claude)) ||
-      (request.codex?.projectNamespace !== undefined && !handlePattern.test(request.codex.projectNamespace)) ||
-      (request.claude && (request.codex || !handlePattern.test(request.claude.identityNamespace) ||
-      (request.claude.analyzeContent !== undefined && request.claude.analyzeContent !== true)))) {
-    throw new RuntimeError('Invalid analytics decoder configuration.');
-  }
-  const handles = new Set<string>();
-  for (const file of request.files) {
-    if (!handlePattern.test(file.handle) || handles.has(file.handle)) throw new RuntimeError('Invalid analytics source handle.');
-    handles.add(file.handle);
-  }
+  const { cap, allowZst } = validateScanRequest(request);
   signal.throwIfAborted();
-  const rootInfo = await lstat(root);
-  if (!rootInfo.isDirectory()) {
-    throw new RuntimeError('The analytics source root must be a regular directory.');
-  }
-  const canonicalRoot = await realpath(root);
-  const canonicalInfo = await lstat(canonicalRoot);
-  if (!canonicalInfo.isDirectory() || canonicalInfo.dev !== rootInfo.dev || canonicalInfo.ino !== rootInfo.ino) {
-    throw new RuntimeError('The analytics source root changed during discovery.');
-  }
-  const manifest = await listSources(canonicalRoot, request.files, Boolean(request.codex), signal);
+  const canonicalRoot = await resolveCanonicalScanRoot(request.root);
+  const manifest = await listSources(canonicalRoot, request.files, allowZst, signal);
   const projectNamespace = request.claude?.identityNamespace ?? request.codex?.projectNamespace;
   const projects = projectNamespace ? new ClaudeProjectResolver(projectNamespace) : undefined;
   const files: Record<string, AnalyticsScannedFile> = {};

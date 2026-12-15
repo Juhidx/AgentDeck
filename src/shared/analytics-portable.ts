@@ -210,6 +210,11 @@ export function parsePortableBundle(input: unknown): AnalyticsPortableBundleV1 |
   };
 }
 
+export function sanitizeProjectSegment(label: string): string {
+  const cleaned = label.trim().replace(/[/\\\0:\s]+/g, '_').slice(0, 80);
+  return !cleaned || cleaned === '.' || cleaned === '..' ? 'project' : cleaned;
+}
+
 export function comparePortableEntries(left: PortableUsageEntry, right: PortableUsageEntry): number {
   return left.ownerAccountKey.localeCompare(right.ownerAccountKey)
     || left.provider.localeCompare(right.provider)

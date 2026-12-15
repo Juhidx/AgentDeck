@@ -76,6 +76,13 @@ export class DashboardController {
   #quotaOptIns: QuotaOptIns | undefined;
   #analyticsEnabled = false;
   #percentMode: QuotaPercentMode = 'used';
+  readonly #onMessage = ({ data: message }: MessageEvent<ExtensionToWebview>) => this.#receive(message);
+  readonly #onToggle = (event: Event) => {
+    const details = event.target;
+    if (details instanceof HTMLDetailsElement && details.isConnected && details.dataset.disclosure) {
+      this.#state.setOpen(details.dataset.disclosure, details.open);
+    }
+  };
 
   constructor(vscodeApi: VsCodeWebviewApi) {
     this.#postMessage = message => vscodeApi.postMessage(message);
@@ -114,6 +121,13 @@ export class DashboardController {
     this.#renderProviderCards('codex');
     this.#renderProviderCards('claude');
     this.#selectTab(this.#state.tab, { initial: true });
+  }
+
+  dispose(): void {
+    window.removeEventListener('message', this.#onMessage);
+    document.removeEventListener('toggle', this.#onToggle, true);
+    this.#activity.dispose();
+    this.#relayPanel.dispose();
   }
 
   #bindControls(): void {
@@ -180,13 +194,8 @@ export class DashboardController {
     }
     element('alert-strip-summary', HTMLButtonElement).addEventListener('click', () => this.#selectTab('alerts', { focus: true }));
 
-    window.addEventListener('message', ({ data: message }: MessageEvent<ExtensionToWebview>) => this.#receive(message));
-    document.addEventListener('toggle', event => {
-      const details = event.target;
-      if (details instanceof HTMLDetailsElement && details.isConnected && details.dataset.disclosure) {
-        this.#state.setOpen(details.dataset.disclosure, details.open);
-      }
-    }, true);
+    window.addEventListener('message', this.#onMessage);
+    document.addEventListener('toggle', this.#onToggle, true);
   }
 
   #applyProviderOrder(order: readonly Provider[]): void {
@@ -467,6 +476,9 @@ export class DashboardController {
 
 if (typeof acquireVsCodeApi === 'function') {
   const dashboardController = new DashboardController(acquireVsCodeApi());
+  window.addEventListener('pagehide', event => {
+    if (!event.persisted) dashboardController.dispose();
+  });
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => dashboardController.initialize(), { once: true });
   } else {

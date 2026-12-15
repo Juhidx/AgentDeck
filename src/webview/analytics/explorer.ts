@@ -3,7 +3,7 @@ import { multiAccountProviders, type AccountSummary, type MultiAccountProvider }
 import { defaultAnalyticsPreferences } from '../../shared/analytics-preferences.js';
 import { implementedAnalyticsTabs, isImplementedAnalyticsTab, type ImplementedAnalyticsTab } from '../../shared/analytics-rpc.js';
 import { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
-import type { IndexingProgress, ProviderAnalyticsSnapshot } from '../../shared/analytics.js';
+import type { AnalyticsPreferences, IndexingProgress, ProviderAnalyticsSnapshot } from '../../shared/analytics.js';
 import type { AnalyticsExtensionToWebview, AnalyticsWebviewToExtension } from '../../shared/rpc.js';
 import { element } from '../dom.js';
 import { keyed, patch } from '../patch.js';
@@ -43,6 +43,7 @@ export class AnalyticsExplorer {
   private activeTab: ImplementedAnalyticsTab = 'today';
   private activeAccountId = 'all';
   private preferences = defaultAnalyticsPreferences();
+  private cachedFormat?: { preferences: AnalyticsPreferences; format: UsageFormat };
   private timeline?: { snapshot: ProviderAnalyticsSnapshot; timeZone: string; projection: AnalyticsTimeline };
   private quotaHistory: Extract<AnalyticsExtensionToWebview, { type: 'analytics:quotaHistory' }>['outcome'] | undefined;
   private weeklyValue: Extract<AnalyticsExtensionToWebview, { type: 'analytics:weeklyValue' }>['outcome'] | undefined;
@@ -297,7 +298,10 @@ export class AnalyticsExplorer {
     window.clearTimeout(this.timer);
     this.timer = undefined;
     if (this.disposed) return;
-    const format = new UsageFormat(this.preferences);
+    if (this.cachedFormat?.preferences !== this.preferences) {
+      this.cachedFormat = { preferences: this.preferences, format: new UsageFormat(this.preferences) };
+    }
+    const { format } = this.cachedFormat;
     if (this.activeProvider === 'compare') {
       this.viewTabs.setVisible(false, () => this.providerTabs.button('compare')?.focus());
       this.view.removeAttribute('role');

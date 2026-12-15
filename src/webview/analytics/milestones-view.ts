@@ -3,13 +3,16 @@ import type { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
 import type { AnalyticsPreferences, AnalyticsPreferencesPatch, ProviderAnalyticsSnapshot } from '../../shared/analytics.js';
 import { keyed } from '../patch.js';
 import { AnalyticsView } from './analytics-view.js';
-import { analyticsCard, textNode, type UsageFormat } from './usage-components.js';
+import { analyticsCard, textNode, utf8ToBase64, type UsageFormat } from './usage-components.js';
 import { AnalyticsViewStore } from './view-store.js';
 
 export type MilestonesAction = { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch };
 
+const maxBadgeSvgCache = 64;
+
 export class MilestonesView extends AnalyticsView {
   readonly label = 'Milestones';
+  private readonly badgeSvgCache = new Map<string, string>();
 
   constructor(
     private readonly send: (action: MilestonesAction) => void,
@@ -62,7 +65,7 @@ export class MilestonesView extends AnalyticsView {
     const img = document.createElement('img');
     img.className = 'milestone-badge-svg';
     img.alt = `${badge.title} (${badge.earned ? 'Earned' : 'In progress'})`;
-    img.src = `data:image/svg+xml;base64,${utf8ToBase64(renderMilestoneBadgeSvg(badge))}`;
+    img.src = this.badgeSvgUri(badge);
 
     const body = document.createElement('div');
     body.className = 'milestone-body';
@@ -82,6 +85,20 @@ export class MilestonesView extends AnalyticsView {
     card.append(img, body);
     return card;
   }
+
+  private badgeSvgUri(badge: LocalMilestoneBadge): string {
+    const key = `${badge.id}|${badge.category}|${badge.title}|${badge.description}|` +
+      `${badge.earned ? 1 : 0}|${Math.round(badge.progress * 100)}|${Math.round(144 * badge.progress)}`;
+    const cached = this.badgeSvgCache.get(key);
+    if (cached) return cached;
+    const uri = `data:image/svg+xml;base64,${utf8ToBase64(renderMilestoneBadgeSvg(badge))}`;
+    if (this.badgeSvgCache.size >= maxBadgeSvgCache) {
+      const oldest = this.badgeSvgCache.keys().next().value;
+      if (oldest !== undefined) this.badgeSvgCache.delete(oldest);
+    }
+    this.badgeSvgCache.set(key, uri);
+    return uri;
+  }
 }
 
 function formatEarnedStatus(earnedAt: string | undefined, timeZone: string): string {
@@ -97,11 +114,4 @@ function formatEarnedStatus(earnedAt: string | undefined, timeZone: string): str
   } catch {
     return `Earned · ${earnedAt.slice(0, 10)}`;
   }
-}
-
-function utf8ToBase64(value: string): string {
-  const bytes = new TextEncoder().encode(value);
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
 }

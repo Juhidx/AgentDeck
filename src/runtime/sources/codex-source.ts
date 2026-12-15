@@ -16,6 +16,8 @@ import { promptContent, readTranscriptPrompt } from './transcript-prompt';
 const maxRollouts = 16;
 const maxDiscoveredRollouts = 2000;
 const fullRolloutSweepIntervalMs = 30_000;
+const unknownActiveSweepCooldownMs = 10_000;
+const maxUnknownActiveRetries = 256;
 const initialTailBytes = 256 * 1024;
 const maxTailBytes = 8 * 1024 * 1024;
 const quotaRecordTypes = /"(?:session_meta|turn_context|task_started|turn_started|task_complete|turn_complete|turn_aborted|thread_rolled_back|token_count)"/;
@@ -196,6 +198,7 @@ export class CodexSubagentReader {
   private readonly parentRollouts = new FileReadCache<LiveSession | undefined>(64);
   private trackedPaths: string[] = [];
   private trackedIds = new Set<string>();
+  private readonly unknownActiveRetryAt = new Map<string, number>();
   private lastFullSweepAt = -Infinity;
   private lastDirectoryStamp: string | undefined;
 
@@ -247,8 +250,17 @@ export class CodexSubagentReader {
 
   private async candidateRollouts(sessionsDir: string, now: number, activeCodexIds?: ReadonlySet<string>): Promise<RolloutCandidate[]> {
     const dirStamp = await newestRolloutDirectoryStamp(sessionsDir).catch(() => 'missing');
-    const hasUnknownActive = activeCodexIds !== undefined &&
-      [...activeCodexIds].some(id => !this.trackedIds.has(id));
+    let hasUnknownActive = false;
+    if (activeCodexIds !== undefined) {
+      for (const id of activeCodexIds) {
+        if (this.trackedIds.has(id)) {
+          this.unknownActiveRetryAt.delete(id);
+          continue;
+        }
+        const retryAt = this.unknownActiveRetryAt.get(id);
+        if (retryAt === undefined || now >= retryAt) hasUnknownActive = true;
+      }
+    }
     const needsFullSweep =
       now - this.lastFullSweepAt >= fullRolloutSweepIntervalMs ||
       dirStamp !== this.lastDirectoryStamp ||
@@ -261,6 +273,19 @@ export class CodexSubagentReader {
         this.trackedIds = new Set(candidates.map(candidate => rolloutSessionId(candidate.path)).filter((id): id is string => Boolean(id)));
         this.lastDirectoryStamp = dirStamp;
         this.lastFullSweepAt = now;
+        if (activeCodexIds !== undefined) {
+          for (const id of activeCodexIds) {
+            if (this.trackedIds.has(id)) {
+              this.unknownActiveRetryAt.delete(id);
+            } else {
+              if (this.unknownActiveRetryAt.size >= maxUnknownActiveRetries) {
+                const oldest = this.unknownActiveRetryAt.keys().next().value;
+                if (oldest !== undefined) this.unknownActiveRetryAt.delete(oldest);
+              }
+              this.unknownActiveRetryAt.set(id, now + unknownActiveSweepCooldownMs);
+            }
+          }
+        }
         return candidates;
       } catch {
         return [];

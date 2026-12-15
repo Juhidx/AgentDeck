@@ -3,6 +3,7 @@ import type { AnalyticsPreferences, ApiEquivalentCost, ProviderAnalyticsSnapshot
 import { addModelUsage, addPortableProjectUsage, addProjectUsage, emptyUsageBucket } from '../../shared/analytics-buckets';
 import {
   portableGitProjectKeyPattern,
+  sanitizeProjectSegment,
   type PortableBucketFallback,
   type PortableUsageEntry,
 } from '../../shared/analytics-portable';
@@ -14,11 +15,6 @@ import { dedupePortableEntries } from './reconciliation-matrix';
 import type { AnalyticsStateStore } from './state';
 
 export type ImportedUsageOverlay = (snapshot: ProviderAnalyticsSnapshot) => Promise<ProviderAnalyticsSnapshot>;
-
-function sanitizeFolderSegment(label: string): string {
-  const cleaned = label.trim().replace(/[/\\\0:\s]+/g, '_').slice(0, 80);
-  return !cleaned || cleaned === '.' || cleaned === '..' ? 'project' : cleaned;
-}
 
 function importedProjectHandle(projectKey: string): string {
   return createHash('sha256').update('imported-project\0').update(projectKey).digest('hex');
@@ -280,7 +276,7 @@ export function overlayImportedUsage(
       if (slice.label === 'Unattributed') {
         if (!projectHandleByKey.has('unattributed')) projectHandleByKey.set('unattributed', handle);
       } else if (slice.label !== 'All projects') {
-        const folderKey = `folder:${sanitizeFolderSegment(slice.label)}`;
+        const folderKey = `folder:${sanitizeProjectSegment(slice.label)}`;
         if (!projectHandleByKey.has(folderKey)) projectHandleByKey.set(folderKey, handle);
       }
     }
@@ -291,7 +287,7 @@ export function overlayImportedUsage(
       if (slice.label === 'Unattributed') {
         if (!canonicalHandleByKey.has('unattributed')) canonicalHandleByKey.set('unattributed', handle);
       } else {
-        const folderKey = `folder:${sanitizeFolderSegment(slice.label)}`;
+        const folderKey = `folder:${sanitizeProjectSegment(slice.label)}`;
         if (!canonicalHandleByKey.has(folderKey)) canonicalHandleByKey.set(folderKey, handle);
       }
     }

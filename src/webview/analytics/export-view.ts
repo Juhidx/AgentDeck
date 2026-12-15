@@ -6,7 +6,7 @@ import type {
 import { PROVIDER_CATALOG, type Provider } from '../../shared/providers.js';
 import { keyed } from '../patch.js';
 import { AnalyticsView } from './analytics-view.js';
-import { analyticsCard, analyticsPicker, textNode, type UsageFormat } from './usage-components.js';
+import { analyticsCard, analyticsPicker, textNode, utf8ByteLength, utf8ToBase64, type UsageFormat } from './usage-components.js';
 import { AnalyticsViewStore, type ExportPreviewState } from './view-store.js';
 
 export type { ExportPreviewState };
@@ -78,6 +78,7 @@ export class ExportView extends AnalyticsView {
   private path = 'agentdeck/heatmap.svg';
   private publishError = '';
   private lastPreviewId: string | undefined;
+  private cachedPreviewEncoding: { content: string; bytes: number; svgDataUri?: string } | undefined;
 
   constructor(
     private readonly send: (action: ExportAction) => void,
@@ -93,6 +94,7 @@ export class ExportView extends AnalyticsView {
     this.store.clearImportPreview();
     this.publishError = '';
     this.lastPreviewId = undefined;
+    this.cachedPreviewEncoding = undefined;
   }
 
   setPreview(preview: ExportPreviewState): void {
@@ -337,19 +339,27 @@ export class ExportView extends AnalyticsView {
       return card;
     }
 
-    const bytes = new TextEncoder().encode(preview.content).byteLength;
+    const isSvg = preview.format.startsWith('svg-');
+    let encoded = this.cachedPreviewEncoding;
+    if (!encoded || encoded.content !== preview.content) {
+      encoded = { content: preview.content, bytes: utf8ByteLength(preview.content) };
+      this.cachedPreviewEncoding = encoded;
+    }
+    if (isSvg && encoded.svgDataUri === undefined) {
+      encoded.svgDataUri = `data:image/svg+xml;base64,${utf8ToBase64(preview.content)}`;
+    }
     const meta = document.createElement('p');
     meta.className = 'export-preview-meta';
-    meta.textContent = `Format: ${preview.format} · Sealed #${preview.previewId.slice(0, 8)} · ${bytes.toLocaleString()} bytes · Zero network`;
+    meta.textContent = `Format: ${preview.format} · Sealed #${preview.previewId.slice(0, 8)} · ${encoded.bytes.toLocaleString()} bytes · Zero network`;
     card.append(meta);
 
-    if (preview.format.startsWith('svg-')) {
+    if (isSvg) {
       const frame = document.createElement('div');
       frame.className = 'export-svg-frame';
       const img = document.createElement('img');
       img.className = 'export-svg-preview';
       img.alt = `Sealed ${preview.format} preview`;
-      img.src = `data:image/svg+xml;base64,${utf8ToBase64(preview.content)}`;
+      img.src = encoded.svgDataUri!;
       frame.append(img);
       card.append(frame);
     } else {
@@ -375,11 +385,4 @@ function textField(label: string, focusId: string, value: string, placeholder: s
   };
   wrap.append(input);
   return wrap;
-}
-
-function utf8ToBase64(value: string): string {
-  const bytes = new TextEncoder().encode(value);
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
 }

@@ -5,6 +5,7 @@ import type {
 import type { Provider } from '../../shared/providers';
 import { DEFAULT_PROVIDER_ORDER, PROVIDER_CATALOG } from '../../shared/providers';
 import { emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets';
+import { mapConcurrent } from '../concurrency';
 import { UsageAnalyticsCoordinator } from '../analytics/coordinator';
 import { createImportedUsageOverlay } from '../analytics/imported-overlay';
 import { UsageInsightEngine } from '../analytics/insights';
@@ -34,23 +35,7 @@ export function selectedProviders(provider: AnalyticsReportScope['provider']): r
   return provider === 'all' ? DEFAULT_PROVIDER_ORDER : [provider];
 }
 
-export async function mapConcurrent<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  worker: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  if (!items.length) return [];
-  const limit = Math.max(1, Math.min(concurrency, items.length));
-  const results = new Array<R>(items.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: limit }, async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await worker(items[index]!, index);
-    }
-  }));
-  return results;
-}
+export { mapConcurrent };
 
 export class AnalyticsReports {
   constructor(

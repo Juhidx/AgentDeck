@@ -31,6 +31,13 @@ export class InsightsView extends AnalyticsView {
   private readonly table = new DataTable();
   private readonly advicePanel: ByokAdvicePanel;
   private copiedRuleId: string | undefined;
+  private cachedReport: {
+    timeline: AnalyticsTimeline;
+    snapshot: ProviderAnalyticsSnapshot;
+    timeZone: string;
+    preferences: AnalyticsPreferences;
+    report: ProviderInsightsReport;
+  } | undefined;
 
   constructor(
     private readonly send: (action: InsightsAction) => void,
@@ -47,6 +54,7 @@ export class InsightsView extends AnalyticsView {
   override reset(): void {
     this.advicePanel.reset();
     this.copiedRuleId = undefined;
+    this.cachedReport = undefined;
   }
 
   setAdviceState(hasApiKey: boolean, feedback: AdviceFeedbackSummary): void {
@@ -63,11 +71,24 @@ export class InsightsView extends AnalyticsView {
 
   render(timeline: AnalyticsTimeline, format: UsageFormat, update: () => void,
     snapshot: ProviderAnalyticsSnapshot, preferences: AnalyticsPreferences): HTMLElement[] {
-    const report = buildProviderInsights(snapshot, {
-      period: '30d',
-      timeZone: timeline.timeZone,
-      preferences,
-    });
+    if (!this.cachedReport ||
+        this.cachedReport.timeline !== timeline ||
+        this.cachedReport.snapshot !== snapshot ||
+        this.cachedReport.timeZone !== timeline.timeZone ||
+        this.cachedReport.preferences !== preferences) {
+      this.cachedReport = {
+        timeline,
+        snapshot,
+        timeZone: timeline.timeZone,
+        preferences,
+        report: buildProviderInsights(snapshot, {
+          period: '30d',
+          timeZone: timeline.timeZone,
+          preferences,
+        }),
+      };
+    }
+    const { report } = this.cachedReport;
 
     const split = keyed(document.createElement('div'), 'insights-split');
     split.className = 'insights-split';

@@ -10,6 +10,7 @@ type WeeklyValueMessage = Extract<AnalyticsExtensionToWebview, { type: 'analytic
 
 export class QuotaEvidenceView {
   private readonly table = new DataTable();
+  private cachedCalendar?: { timeZone: string; formatter: Intl.DateTimeFormat };
 
   history(outcome: QuotaHistoryMessage['outcome'] | undefined, accountId: string, timeline: AnalyticsTimeline,
     period: AnalyticsTimelinePeriod, format: UsageFormat): HTMLElement {
@@ -89,6 +90,9 @@ export class QuotaEvidenceView {
   }
 
   private calendar(timeZone: string): Intl.DateTimeFormat {
-    return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone });
+    if (this.cachedCalendar?.timeZone === timeZone) return this.cachedCalendar.formatter;
+    const formatter = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone });
+    this.cachedCalendar = { timeZone, formatter };
+    return formatter;
   }
 }
