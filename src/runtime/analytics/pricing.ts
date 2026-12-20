@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import type { AnalyticsPreferences, IndexedAnalyticsProvider, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics';
 import { agentDeckHome } from '../paths';
 import { LiteLlmPricingCache, type PricingCache } from './pricing-cache';
-import { builtInPrices, estimatedClaudePrice, PricingOverrides, type TokenPrice } from './pricing-rates';
+import { builtInPrice, estimatedClaudePrice, PricingOverrides, stripPricingProviderPrefix, type TokenPrice } from './pricing-rates';
 
 export type PricingPolicy =
   | { mode: 'exact' | 'strict' }
@@ -110,15 +110,18 @@ export class PricingCatalog {
   }
 
   private resolveUncached(model: string, policy: PricingPolicy): PricingResolution {
-    const exact = builtInPrices.get(model);
+    const exact = builtInPrice(model);
+    const bare = stripPricingProviderPrefix(model);
+    const cached = this.cache?.rates.get(model) ?? (bare !== model ? this.cache?.rates.get(bare) : undefined);
     if (policy.mode === 'exact' || (policy.mode === 'heatmap-estimate' && policy.provider === 'codex')) {
-      return exact ? { source: 'built-in', price: exact } : { source: 'unpriced' };
+      if (exact) return { source: 'built-in', price: exact };
+      if (cached) return { source: 'litellm', price: cached };
+      return { source: 'unpriced' };
     }
     const override = this.overrides.resolve(model);
     if (override === 'ignore') return { source: 'ignored' };
     if (override) return { source: 'override', price: override };
 
-    const cached = this.cache?.rates.get(model);
     const family = policy.mode === 'estimated' ? estimatedClaudePrice(model) : undefined;
     const price = cached ?? exact ?? family;
     if (price) {

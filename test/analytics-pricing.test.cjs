@@ -119,3 +119,32 @@ test('LiteLLM refresh aborts a pending request at its deadline', async t => {
   await assert.rejects(catalog.refreshLiteLlm(), { name: 'AbortError' });
   assert.deepEqual(await readdir(directory), []);
 });
+
+test('built-in pricing covers current OpenAI, Gemini, and Claude 5.5 models including provider-qualified IDs and LiteLLM exact fallback', async t => {
+  const directory = join(await tempDirectory(t, 'AgentDeck pricing models '), 'analytics');
+  const store = new LiteLlmPricingCache(directory, async () => Response.json({
+    'future-openai-model': { mode: 'chat', input_cost_per_token: 0.000003, output_cost_per_token: 0.000012 },
+  }));
+  const catalog = new PricingCatalog(new PricingOverrides(JSON.stringify({
+    'future-openai-model': { input: 99, output: 99 },
+  })), store);
+  await catalog.refreshLiteLlm();
+
+  for (const model of [
+    'gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-luna', 'codex-auto-review',
+    'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-pro-orchestrator-neon', 'gemini-3.8-flash',
+    'claude-opus-5-5', 'claude-sonnet-5-5',
+    'google/gemini-4-neon', 'anthropic/claude-opus-5-5', 'openai/gpt-6.3-astra',
+  ]) {
+    assert.equal(catalog.resolve(model, strict).source, 'built-in', `${model} should resolve in strict mode`);
+    assert.equal(catalog.resolve(model, exact).source, 'built-in', `${model} should resolve in exact mode`);
+  }
+
+  assert.equal(catalog.resolve('google/gemini-4-neon', exact).price.input, 3);
+  assert.equal(catalog.resolve('gpt-6.3-astra', exact).price.input, 8);
+  assert.equal(catalog.resolve('claude-opus-5-5', exact).price.output, 20);
+  assert.deepEqual(catalog.resolve('future-openai-model', exact), {
+    source: 'litellm', price: { input: 3, output: 12 },
+  });
+  assert.equal(catalog.resolve('future-openai-model', strict).source, 'override');
+});

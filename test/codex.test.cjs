@@ -333,3 +333,39 @@ test('the CLI returns normalized Codex quotas and shares its cache only within t
   assert.equal(quota(secondProfile).status, 'no-data');
   assert.equal(quota(firstProfile, '--refresh').windows[0].usedPercent, 5);
 });
+
+test('readCodexQuotas honors model_auto_compact_token_limit and profile overrides in config.toml', async t => {
+  const home = await temporaryHome(t);
+  await writeRollout(home, '2026-12-20T10-00-00-astra-ctx', [
+    JSON.stringify({ type: 'turn_context', timestamp: '2026-12-20T10:00:00Z', payload: { turn_id: 't1', model: 'gpt-6.3-astra', effort: 'high' } }),
+    JSON.stringify({
+      type: 'event_msg', timestamp: '2026-12-20T10:01:00Z',
+      payload: {
+        type: 'token_count', turn_id: 't1',
+        info: { last_token_usage: { total_tokens: 140_000 }, model_context_window: 258_400 },
+      },
+    }),
+  ]);
+
+  const withoutConfig = await readCodexQuotas(home);
+  assert.equal(withoutConfig.context.active.capacityTokens, 258_400);
+
+  await writeFile(join(home, 'config.toml'), [
+    'model = "gpt-6.3-astra"',
+    'model_context_window = 872_000',
+    'model_auto_compact_token_limit = 700_000 # autocompact threshold',
+  ].join('\n'));
+  const withTopLevel = await readCodexQuotas(home);
+  assert.equal(withTopLevel.context.active.capacityTokens, 700_000);
+  assert.equal(withTopLevel.context.active.usedPercent, 20);
+
+  await writeFile(join(home, 'config.toml'), [
+    'profile = "wide"',
+    'model_auto_compact_token_limit = 500_000',
+    '[profiles.wide]',
+    'model_auto_compact_token_limit = 700000',
+  ].join('\n'));
+  const withProfile = await readCodexQuotas(home);
+  assert.equal(withProfile.context.active.capacityTokens, 700_000);
+  assert.equal(withProfile.context.active.usedPercent, 20);
+});

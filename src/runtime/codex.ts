@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { CodexQuotaSnapshot, CodexConversationContext, quotaReadErrorCode } from '../shared/quotas';
 import { errorCode } from './files';
 import { codexHome } from './paths';
-import { readCodexRollout, recentCodexRollouts } from './sources/codex-source';
+import { readCodexContextConfig, readCodexRollout, recentCodexRollouts } from './sources/codex-source';
 
 type QuotaReading = Extract<CodexQuotaSnapshot, { status: 'available' }>;
 
@@ -13,9 +13,10 @@ export async function readCodexQuotas(home = codexHome()): Promise<CodexQuotaSna
   let code: string | undefined;
 
   try {
+    const config = await readCodexContextConfig(home);
     for (const path of await recentCodexRollouts(join(home, 'sessions'))) {
       try {
-        const { quota, context } = await readCodexRollout(path);
+        const { quota, context } = await readCodexRollout(path, config);
         if (quota && (!newest || quota.observedAt >= newest.observedAt)) newest = quota;
         if (context) contexts.push(context);
       } catch (error) {

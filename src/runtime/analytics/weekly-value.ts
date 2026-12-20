@@ -46,7 +46,7 @@ const weeklyProviders = {
 
 export interface WeeklyValueOptions {
   history?: Pick<QuotaHistory, 'read'>;
-  pricing?: Pick<PricingCatalog, 'resolve'>;
+  pricing?: Pick<PricingCatalog, 'resolve'> & Partial<Pick<PricingCatalog, 'load'>>;
   clock?: () => number;
   profile?: (provider: IndexedAnalyticsProvider) => string;
 }
@@ -63,7 +63,7 @@ interface PeriodEvidence {
 
 export class WeeklyValueService {
   private readonly history: Pick<QuotaHistory, 'read'>;
-  private readonly pricing: Pick<PricingCatalog, 'resolve'>;
+  private readonly pricing: Pick<PricingCatalog, 'resolve'> & Partial<Pick<PricingCatalog, 'load'>>;
   private readonly clock: () => number;
   private readonly profile: (provider: IndexedAnalyticsProvider) => string;
 
@@ -86,6 +86,7 @@ export class WeeklyValueService {
     const adapter = weeklyProviders[provider];
     const verified = scope.kind === 'verified-account';
     const now = this.clock();
+    await this.pricing.load?.().catch(() => undefined);
     const samples = await this.history.read(provider, verified ? scope.profile : this.profile(provider),
       verified ? scope.accountId : defaultQuotaAccount);
     const weeklySamples = samples.filter(sample => sample.durationMinutes === weekMinutes && sample.observedAt <= now)
@@ -146,7 +147,7 @@ export class WeeklyValueService {
     for (const [model, usage] of Object.entries(bucket.byModel)) {
       if (!usage.pricingTokens) continue;
       const resolution = this.pricing.resolve(model, { mode: 'exact' });
-      if (resolution.source !== 'built-in') continue;
+      if (resolution.source !== 'built-in' && resolution.source !== 'litellm') continue;
       const price = priceUsageTokens(usage.pricingTokens, resolution);
       usd += price.costUsd;
       pricedTokens += price.pricedTokens;
