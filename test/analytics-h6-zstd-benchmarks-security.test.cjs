@@ -331,4 +331,13 @@ test('CodexAnalyticsCollector indexes .jsonl.zst rollouts in sessions/ and prese
     assert.equal(combined.byModel['gpt-6.2-sol']?.tokens, 450, 'compressed .jsonl.zst inside sessions/ must be indexed');
     assert.equal(combined.byModel['gpt-6.2-sol']?.effort, 'low');
   }
+
+  // Prototype-named effort labels (e.g. toString, __proto__) must not collide with Object.prototype.
+  const { addModelUsage } = require('../dist/shared/analytics-buckets');
+  const protoBucket = emptyUsageBucket();
+  addModelUsage(protoBucket, 'gpt-6.3-astra', { tokens: 100, turns: 1, costUsd: 0, effort: 'toString' });
+  addModelUsage(protoBucket, 'gpt-6.3-astra', { tokens: 50, turns: 1, costUsd: 0, effort: '__proto__' });
+  addModelUsage(protoBucket, 'gpt-6.3-astra', { tokens: 25, turns: 1, costUsd: 0, effort: 'toString' });
+  assert.equal(protoBucket.byModel['gpt-6.3-astra'].efforts.toString, 125);
+  assert.equal(Object.hasOwn(protoBucket.byModel['gpt-6.3-astra'].efforts, '__proto__'), false);
 });

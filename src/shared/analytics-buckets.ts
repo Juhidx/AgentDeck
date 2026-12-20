@@ -103,23 +103,34 @@ export function addModelUsage(bucket: UtcBucketAggregate, model: string, usage: 
   mergeModelEfforts(previous, previousTokens, usage);
 }
 
+function addEffortTokens(efforts: Map<string, number>, label: string, tokens: number): void {
+  if (!label || label === '__proto__' || tokens <= 0) return;
+  efforts.set(label, (efforts.get(label) ?? 0) + tokens);
+}
+
 function mergeModelEfforts(
   previous: UtcBucketAggregate['byModel'][string],
   previousTokens: number,
   usage: UtcBucketAggregate['byModel'][string],
 ): void {
   if (!previous.efforts && !usage.efforts && previous.effort === usage.effort) return;
-  const efforts: Record<string, number> = previous.efforts ? { ...previous.efforts } : {};
-  if (!previous.efforts && previous.effort && previousTokens > 0) {
-    efforts[previous.effort] = (efforts[previous.effort] ?? 0) + previousTokens;
+  const efforts = new Map<string, number>();
+  if (previous.efforts) {
+    for (const [label, tokens] of Object.entries(previous.efforts)) addEffortTokens(efforts, label, tokens);
+  } else if (previous.effort) {
+    addEffortTokens(efforts, previous.effort, previousTokens);
   }
   if (usage.efforts) {
-    for (const [label, tokens] of Object.entries(usage.efforts)) {
-      if (tokens > 0) efforts[label] = (efforts[label] ?? 0) + tokens;
-    }
-  } else if (usage.effort && usage.tokens > 0) {
-    efforts[usage.effort] = (efforts[usage.effort] ?? 0) + usage.tokens;
+    for (const [label, tokens] of Object.entries(usage.efforts)) addEffortTokens(efforts, label, tokens);
+  } else if (usage.effort) {
+    addEffortTokens(efforts, usage.effort, usage.tokens);
   }
-  if (Object.keys(efforts).length > 0) previous.efforts = efforts;
+  if (efforts.size > 0) {
+    const record: Record<string, number> = {};
+    for (const [label, tokens] of efforts) {
+      Object.defineProperty(record, label, { configurable: true, enumerable: true, writable: true, value: tokens });
+    }
+    previous.efforts = record;
+  }
   if (previous.effort !== usage.effort) delete previous.effort;
 }
