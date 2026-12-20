@@ -36,10 +36,10 @@ export class AccountIndexStore {
   }
 
   async list(): Promise<ProviderAccountsState> {
-    const reading = await this.read();
+    const reading = await this.read(true);
     if ('state' in reading) return reading.state;
     return this.withWriteLock(async () => {
-      const current = await this.read();
+      const current = await this.read(false);
       if ('state' in current) return current.state;
       try {
         await this.quarantine(current.corrupt);
@@ -52,12 +52,12 @@ export class AccountIndexStore {
   }
 
   async readIfValid(): Promise<ProviderAccountsState | undefined> {
-    const reading = await this.read();
+    const reading = await this.read(false);
     return 'state' in reading ? reading.state : undefined;
   }
 
   async loadForWrite(): Promise<ProviderAccountsState> {
-    const reading = await this.read();
+    const reading = await this.read(false);
     if ('state' in reading) return reading.state;
     await this.quarantine(reading.corrupt).catch(() => undefined);
     throw new RuntimeError('The account index is damaged. Restore a valid index before changing saved accounts.');
@@ -117,29 +117,18 @@ export class AccountIndexStore {
     return { schemaVersion: 1, provider: this.provider, policy: defaultPolicy(this.provider), accounts: [] };
   }
 
-  private async read(): Promise<IndexRead> {
+  private async read(useCache: boolean): Promise<IndexRead> {
     if (!(await accountDirectory(this.home, ['accounts', this.provider]))) return { state: this.emptyState() };
+    if (!useCache) return this.readUncached();
     let corrupt: Buffer | undefined;
     try {
       const cached = await accountIndexCache.read(this.path, async () => {
-        const data = await readAccountFile(this.path, indexLimit, true);
-        if (!data) return this.emptyState();
-        let value: Record<string, unknown> | undefined;
-        try {
-          value = object(JSON.parse(data.toString('utf8')));
-        } catch {
-          corrupt = data;
+        const result = await this.readUncached();
+        if ('corrupt' in result) {
+          corrupt = result.corrupt;
           throw new CorruptIndexSignal();
         }
-        if (typeof value?.schemaVersion === 'number' && value.schemaVersion > 1) {
-          throw new RuntimeError('The account index requires a newer version of AgentDeck.');
-        }
-        const state = parseState(value, this.provider);
-        if (!state) {
-          corrupt = data;
-          throw new CorruptIndexSignal();
-        }
-        return state;
+        return result.state;
       });
       return { state: cached ? structuredClone(cached) : this.emptyState() };
     } catch (error) {
@@ -147,6 +136,22 @@ export class AccountIndexStore {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { state: this.emptyState() };
       throw error;
     }
+  }
+
+  private async readUncached(): Promise<IndexRead> {
+    const data = await readAccountFile(this.path, indexLimit, true);
+    if (!data) return { state: this.emptyState() };
+    let value: Record<string, unknown> | undefined;
+    try {
+      value = object(JSON.parse(data.toString('utf8')));
+    } catch {
+      return { corrupt: data };
+    }
+    if (typeof value?.schemaVersion === 'number' && value.schemaVersion > 1) {
+      throw new RuntimeError('The account index requires a newer version of AgentDeck.');
+    }
+    const state = parseState(value, this.provider);
+    return state ? { state } : { corrupt: data };
   }
 
   private async quarantine(content: Buffer): Promise<void> {
