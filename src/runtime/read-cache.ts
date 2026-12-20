@@ -24,6 +24,10 @@ export class LruCache<Key, Value> {
   delete(key: Key): void {
     this.entries.delete(key);
   }
+
+  clear(): void {
+    this.entries.clear();
+  }
 }
 
 export class FileReadCache<Value> {
@@ -54,5 +58,17 @@ export class FileReadCache<Value> {
     } finally {
       if (this.loading.get(key) === request) this.loading.delete(key);
     }
+  }
+
+  delete(path: string): void {
+    const absolute = resolve(path);
+    const key = process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+    this.entries.delete(key);
+    this.loading.delete(key);
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.loading.clear();
   }
 }

@@ -5,8 +5,29 @@ import { object, readBoundedFile } from '../files';
 
 export type CopilotTokenSource = () => PromiseLike<string | undefined>;
 
+const ghPositiveTtlMs = 5 * 60_000;
+const ghInitialBackoffMs = 60_000;
+const ghMaxBackoffMs = 15 * 60_000;
+
+interface GhTokenCacheEntry {
+  token: string | undefined;
+  expiresAt: number;
+  failures: number;
+}
+
+let ghTokenCache: GhTokenCacheEntry | undefined;
+let ghTokenInFlight: Promise<string | undefined> | undefined;
+
+export function invalidateGhTokenCache(): void {
+  ghTokenCache = undefined;
+}
+
 export class CopilotAuth {
   constructor(private readonly sources: readonly CopilotTokenSource[] = [readGhToken, readLocalCopilotToken]) {}
+
+  invalidate(): void {
+    invalidateGhTokenCache();
+  }
 
   async token(): Promise<string | undefined> {
     for (const source of this.sources) {
@@ -20,13 +41,31 @@ export class CopilotAuth {
   }
 }
 
-export function readGhToken(): Promise<string | undefined> {
-  return new Promise(resolve => {
+export function readGhToken(clock = Date.now): Promise<string | undefined> {
+  const now = clock();
+  if (ghTokenCache && now < ghTokenCache.expiresAt) return Promise.resolve(ghTokenCache.token);
+  if (ghTokenInFlight) return ghTokenInFlight;
+  const run = new Promise<string | undefined>(resolve => {
     execFile(process.platform === 'win32' ? 'gh.exe' : 'gh', ['auth', 'token', '--hostname', 'github.com', '--no-refresh'], {
       cwd: homedir(), encoding: 'utf8', windowsHide: true, timeout: 3000, maxBuffer: 8 * 1024,
       env: { ...process.env, GH_PROMPT_DISABLED: '1', GH_DEBUG: '' },
-    }, (error, stdout) => resolve(error ? undefined : stdout));
+    }, (error, stdout) => {
+      const token = error ? undefined : stdout?.trim() || undefined;
+      const doneAt = clock();
+      if (token) {
+        ghTokenCache = { token, expiresAt: doneAt + ghPositiveTtlMs, failures: 0 };
+      } else {
+        const failures = (ghTokenCache?.failures ?? 0) + 1;
+        const backoff = Math.min(ghMaxBackoffMs, ghInitialBackoffMs * 2 ** (failures - 1));
+        ghTokenCache = { token: undefined, expiresAt: doneAt + backoff, failures };
+      }
+      resolve(token);
+    });
+  }).finally(() => {
+    if (ghTokenInFlight === run) ghTokenInFlight = undefined;
   });
+  ghTokenInFlight = run;
+  return run;
 }
 
 export async function readLocalCopilotToken(

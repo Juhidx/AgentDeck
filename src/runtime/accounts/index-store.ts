@@ -4,9 +4,12 @@ import { AccountSummary, AutoSwitchPolicy, isSavedAccountId, MultiAccountProvide
 import { json, object, quarantineCorruptFile, RuntimeError, writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
 import { safeAccountLabel } from '../private-text';
+import { FileReadCache } from '../read-cache';
 import { isoTimestamp, percentage } from '../../shared/validation';
 import { accountDirectory, readAccountFile } from './private-files';
 import { accountProviderPolicies } from './provider-policy';
+
+const accountIndexCache = new FileReadCache<ProviderAccountsState>(16);
 
 const indexLimit = 512 * 1024;
 const keySize = 32;
@@ -33,10 +36,10 @@ export class AccountIndexStore {
   }
 
   async list(): Promise<ProviderAccountsState> {
-    const reading = await this.read();
+    const reading = await this.read(true);
     if ('state' in reading) return reading.state;
     return this.withWriteLock(async () => {
-      const current = await this.read();
+      const current = await this.read(false);
       if ('state' in current) return current.state;
       try {
         await this.quarantine(current.corrupt);
@@ -49,12 +52,12 @@ export class AccountIndexStore {
   }
 
   async readIfValid(): Promise<ProviderAccountsState | undefined> {
-    const reading = await this.read();
+    const reading = await this.read(false);
     return 'state' in reading ? reading.state : undefined;
   }
 
   async loadForWrite(): Promise<ProviderAccountsState> {
-    const reading = await this.read();
+    const reading = await this.read(false);
     if ('state' in reading) return reading.state;
     await this.quarantine(reading.corrupt).catch(() => undefined);
     throw new RuntimeError('The account index is damaged. Restore a valid index before changing saved accounts.');
@@ -64,6 +67,7 @@ export class AccountIndexStore {
     const data = json(state);
     if (Buffer.byteLength(data) > indexLimit) throw new RuntimeError('The account index exceeds the supported size.');
     await writeAtomically(this.path, data);
+    accountIndexCache.delete(this.path);
   }
 
   async rename(accountId: string, label: string): Promise<AccountSummary> {
@@ -113,8 +117,28 @@ export class AccountIndexStore {
     return { schemaVersion: 1, provider: this.provider, policy: defaultPolicy(this.provider), accounts: [] };
   }
 
-  private async read(): Promise<IndexRead> {
+  private async read(useCache: boolean): Promise<IndexRead> {
     if (!(await accountDirectory(this.home, ['accounts', this.provider]))) return { state: this.emptyState() };
+    if (!useCache) return this.readUncached();
+    let corrupt: Buffer | undefined;
+    try {
+      const cached = await accountIndexCache.read(this.path, async () => {
+        const result = await this.readUncached();
+        if ('corrupt' in result) {
+          corrupt = result.corrupt;
+          throw new CorruptIndexSignal();
+        }
+        return result.state;
+      });
+      return { state: cached ? structuredClone(cached) : this.emptyState() };
+    } catch (error) {
+      if (error instanceof CorruptIndexSignal && corrupt) return { corrupt };
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { state: this.emptyState() };
+      throw error;
+    }
+  }
+
+  private async readUncached(): Promise<IndexRead> {
     const data = await readAccountFile(this.path, indexLimit, true);
     if (!data) return { state: this.emptyState() };
     let value: Record<string, unknown> | undefined;
@@ -131,9 +155,12 @@ export class AccountIndexStore {
   }
 
   private async quarantine(content: Buffer): Promise<void> {
+    accountIndexCache.delete(this.path);
     await quarantineCorruptFile(this.path, content, { keepOriginal: true, clock: this.clock });
   }
 }
+
+class CorruptIndexSignal extends Error {}
 
 export function accountLabel(input: string): string {
   const clean = safeAccountLabel(input);

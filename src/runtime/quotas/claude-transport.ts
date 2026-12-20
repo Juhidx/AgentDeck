@@ -39,9 +39,17 @@ export function parseCurlUsage(raw: string | undefined): UsageResponse {
   }
 }
 
+let cachedCurlKey: string | undefined;
+let cachedCurlPath: string | undefined;
+
 async function findCurl(): Promise<string | undefined> {
   const windows = process.platform === 'win32';
+  const key = `${process.env.PATH ?? ''}\0${windows ? process.env.SystemRoot ?? '' : ''}`;
+  if (cachedCurlKey === key) return cachedCurlPath;
   const name = windows ? 'curl.exe' : 'curl';
   const fallback = windows ? join(process.env.SystemRoot || 'C:\\Windows', 'System32') : '/usr/bin';
-  return findExecutable([...pathDirectories(), fallback], [name]);
+  const found = await findExecutable([...pathDirectories(), fallback], [name]);
+  cachedCurlKey = key;
+  cachedCurlPath = found;
+  return found;
 }
