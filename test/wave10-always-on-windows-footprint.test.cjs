@@ -97,7 +97,7 @@ test('Wave 10 P0-1: launcher routes companion commands through lean companion-di
   assert.equal(statusline.status, 0, statusline.stderr);
   const parsed = JSON.parse(statusline.stdout);
   assert.equal(parsed.statusLine.type, 'command');
-  const expectedArgs = [launcherPath(env.AGENTDECK_HOME), 'claude-statusline'];
+  const expectedArgs = [await fs.realpath(launcherPath(env.AGENTDECK_HOME)), 'claude-statusline'];
   assert.ok(
     process.platform === 'win32'
       ? matchesWindowsShellArguments(parsed.statusLine.command, expectedArgs)
