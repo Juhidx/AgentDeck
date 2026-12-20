@@ -25,6 +25,8 @@ export class ActivityPanel {
   private readonly home = agentDeckHome();
   private sessions: LiveSessionService | undefined;
   private watching = false;
+  private focused = true;
+  private pauseWhenUnfocused = true;
   private showingAlerts = false;
   private showingLive = false;
   private showingRelay = false;
@@ -112,8 +114,34 @@ export class ActivityPanel {
     if (this.shouldPoll) void this.poll();
   }
 
+  setFocused(focused: boolean): void {
+    if (this.disposed || this.focused === focused) return;
+    this.focused = focused;
+    this.applyFocusState();
+  }
+
+  setPauseWhenUnfocused(pause: boolean): void {
+    if (this.disposed || this.pauseWhenUnfocused === pause) return;
+    this.pauseWhenUnfocused = pause;
+    this.applyFocusState();
+  }
+
+  private applyFocusState(): void {
+    this.clock.clear(this.timer);
+    this.timer = undefined;
+    if (!this.shouldPoll) {
+      this.pendingPoll = false;
+      return;
+    }
+    this.eventStamp = undefined;
+    this.nextSupplementalRead = 0;
+    this.alertCoordinator.invalidateStamp();
+    void this.poll();
+  }
+
   private get shouldPoll(): boolean {
-    return !this.disposed && (this.watching || this.statusListener !== undefined);
+    return !this.disposed && !(this.pauseWhenUnfocused && !this.focused) &&
+      (this.watching || this.statusListener !== undefined);
   }
 
   private updateStatus(update: Partial<Omit<ActivityStatus, 'snoozedUntil'>> & { snoozedUntil?: string | undefined }): void {
@@ -330,7 +358,8 @@ export class ActivityPanel {
     if (!this.sessions || this.clock.now() < this.nextSupplementalRead) return;
     const rows = await this.sessions.readSupplemental();
     if (this.disposed) return;
-    this.nextSupplementalRead = this.clock.now() + (this.watching && this.showingLive ? 3000 : 10_000);
+    const supplementalInterval = this.watching ? (this.showingLive ? 3000 : 10_000) : 30_000;
+    this.nextSupplementalRead = this.clock.now() + supplementalInterval;
     if (this.watching) this.relayCoordinator.publishRunningCount(rows);
     if (sameLiveSessions(this.supplementalRows, rows)) return;
     this.supplementalRows = rows;

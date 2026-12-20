@@ -1,8 +1,9 @@
-import { join } from 'node:path';
-import { setTimeout } from 'node:timers/promises';
+import { type FSWatcher, watch } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { queueDesktopAlert } from './alerts/desktop';
 import { routeQuotaReset } from './alerts/router';
-import { readAlerts } from './alerts/store';
+import { alertPath, readAlerts } from './alerts/store';
 import { recordBackgroundFailure } from './background-diagnostics';
 import { detachedCompanion } from './detached-companion';
 import { errorCode } from './files';
@@ -10,10 +11,16 @@ import { installedRuntime } from './install';
 import { lockIsHeld, LockBusyError, withFileLock } from './locks';
 import { agentDeckHome } from './paths';
 import { defaultQuotaAccount } from './quota-scope';
-import { handleDueQuotaReset, readQuotaResets, resetCatchUpMs } from './quota-resets';
+import { handleDueQuotaReset, readQuotaResets, resetCatchUpMs, type ScheduledQuotaReset } from './quota-resets';
+import { FileReadCache } from './read-cache';
 
-const scheduleCheckMs = 15_000;
+const leaseRenewMs = 45_000;
+const maxRetryBackoffMs = 15_000;
+const startCooldownMs = 15_000;
 const retryableWatcherCodes = new Set(['EACCES', 'EAGAIN', 'EBUSY', 'EMFILE', 'ENFILE', 'EPERM']);
+const resetAlertEnabledCache = new FileReadCache<boolean>(8);
+const activeStartRequests = new Map<string, Promise<void>>();
+const confirmedWatchers = new Map<string, number>();
 
 interface QuotaResetWatcherDependencies {
   clock: () => number;
@@ -27,20 +34,87 @@ interface QuotaResetWatcherDependencies {
   launcher: Pick<typeof detachedCompanion, 'launch'>;
 }
 
+class HomeChangeSignal {
+  private readonly watchers: FSWatcher[] = [];
+  private readonly waiters = new Set<() => void>();
+  private generationValue = 0;
+
+  constructor(home: string) {
+    this.observe(home, new Set(['alerts.json', 'quota-resets.json']));
+    this.observe(join(home, 'runtime'), new Set(['current.json']));
+  }
+
+  get generation(): number {
+    return this.generationValue;
+  }
+
+  wait(ms: number, sinceGeneration: number): Promise<void> {
+    if (this.generationValue !== sinceGeneration || ms <= 0) return Promise.resolve();
+    return new Promise<void>(resolveWait => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.waiters.delete(finish);
+        resolveWait();
+      };
+      const timer = setTimeout(finish, ms);
+      this.waiters.add(finish);
+    });
+  }
+
+  close(): void {
+    for (const watcher of this.watchers.splice(0)) {
+      try { watcher.close(); } catch { /* ignore close errors */ }
+    }
+    for (const wake of [...this.waiters]) wake();
+  }
+
+  private observe(directory: string, targets: ReadonlySet<string>): void {
+    try {
+      const watcher = watch(directory, { persistent: false }, (_eventType, filename) => {
+        if (filename !== null && filename !== undefined) {
+          const name = process.platform === 'win32' ? filename.toString().toLowerCase() : filename.toString();
+          if (!targets.has(name)) return;
+        }
+        this.notify();
+      });
+      watcher.on('error', () => {
+        // Directory removal or platform watch failure falls back cleanly to lease-interval sleep.
+      });
+      this.watchers.push(watcher);
+    } catch {
+      // Missing directories or restricted environments fall back cleanly to lease-interval sleep.
+    }
+  }
+
+  private notify(): void {
+    this.generationValue++;
+    for (const wake of [...this.waiters]) wake();
+  }
+}
+
 export class QuotaResetWatcher {
   private readonly dependencies: QuotaResetWatcherDependencies;
   private readonly lockPath: string;
+  private readonly useChangeSignal: boolean;
 
   constructor(private readonly home = agentDeckHome(), dependencies: Partial<QuotaResetWatcherDependencies> = {}) {
     this.lockPath = join(home, 'quota-reset-watcher.lock');
+    this.useChangeSignal = dependencies.wait === undefined;
+    const releaseCache = new FileReadCache<string | null>(2);
+    const scheduleCache = new FileReadCache<ScheduledQuotaReset[]>(2);
     this.dependencies = {
       clock: Date.now,
-      wait: setTimeout,
+      wait: delay,
       isEnabled: resetAlertsEnabled,
       isLocked: lockIsHeld,
       withLease: withFileLock,
-      currentRelease: async home => (await installedRuntime(home))?.release ?? null,
-      readSchedule: readQuotaResets,
+      currentRelease: async targetHome =>
+        (await releaseCache.read(join(targetHome, 'runtime', 'current.json'), async () => (await installedRuntime(targetHome))?.release ?? null)) ?? null,
+      readSchedule: async (targetHome = agentDeckHome()) =>
+        (await scheduleCache.read(join(targetHome, 'quota-resets.json'), () => readQuotaResets(targetHome))) ?? [],
       processDue: processDueQuotaResets,
       launcher: detachedCompanion,
       ...dependencies,
@@ -48,15 +122,20 @@ export class QuotaResetWatcher {
   }
 
   async start(): Promise<void> {
+    await this.startWithStatus();
+  }
+
+  async startWithStatus(): Promise<'active' | 'idle'> {
     const { clock, isEnabled, isLocked, readSchedule, launcher } = this.dependencies;
     try {
-      if (!(await isEnabled(this.home))) return;
-      if (await isLocked(this.lockPath, true)) return;
+      if (!(await isEnabled(this.home))) return 'idle';
+      if (await isLocked(this.lockPath, true)) return 'active';
       const cutoff = clock() - resetCatchUpMs;
-      if (!(await readSchedule(this.home)).some(entry => !entry.handled && entry.resetsAt >= cutoff)) return;
-      await launcher.launch(this.home, ['watch-quota-resets']);
+      if (!(await readSchedule(this.home)).some(entry => !entry.handled && entry.resetsAt >= cutoff)) return 'idle';
+      return (await launcher.launch(this.home, ['watch-quota-resets'])) ? 'active' : 'idle';
     } catch (error) {
       await recordBackgroundFailure({ component: 'quota-reset-watcher', phase: 'start' }, error, this.home);
+      return 'idle';
     }
   }
 
@@ -78,6 +157,7 @@ export class QuotaResetWatcher {
 
   private async watchUnderLease(renewLease: () => Promise<void>): Promise<void> {
     const { clock, wait, isEnabled, currentRelease, readSchedule, processDue } = this.dependencies;
+    const changes = this.useChangeSignal ? new HomeChangeSignal(this.home) : undefined;
     let watchedRelease: string | null | undefined;
     let failures = 0;
     let renewAt = 0;
@@ -85,7 +165,7 @@ export class QuotaResetWatcher {
       if (clock() < renewAt) return true;
       try {
         await renewLease();
-        renewAt = clock() + scheduleCheckMs;
+        renewAt = clock() + leaseRenewMs;
         return true;
       } catch (error) {
         // A successor removes the old owner's heartbeat during recovery.
@@ -93,32 +173,69 @@ export class QuotaResetWatcher {
         throw error;
       }
     };
-    for (;;) {
-      try {
-        if (!(await keepLease())) return;
-        if (!(await isEnabled(this.home))) return;
-        const release = await currentRelease(this.home);
-        if (watchedRelease === undefined) watchedRelease = release;
-        if (release !== watchedRelease) return;
+    try {
+      for (;;) {
+        const observedGeneration = changes?.generation ?? 0;
+        try {
+          if (!(await keepLease())) return;
+          if (!(await isEnabled(this.home))) return;
+          const release = await currentRelease(this.home);
+          if (watchedRelease === undefined) watchedRelease = release;
+          if (release !== watchedRelease) return;
 
-        const pending = (await readSchedule(this.home)).filter(entry => !entry.handled);
-        if (!pending.length) return;
-        const next = Math.min(...pending.map(entry => entry.resetsAt));
-        const now = clock();
-        if (next > now) await wait(Math.min(next - now, scheduleCheckMs));
-        else await processDue(this.home, now, keepLease);
-        failures = 0;
-      } catch (error) {
-        if (!(error instanceof LockBusyError) && !retryableWatcherCodes.has(errorCode(error) ?? '')) throw error;
-        if (++failures > 8) throw error;
-        await wait(Math.min(250 * 2 ** (failures - 1), scheduleCheckMs));
+          const pending = (await readSchedule(this.home)).filter(entry => !entry.handled);
+          if (!pending.length) return;
+          const next = Math.min(...pending.map(entry => entry.resetsAt));
+          const now = clock();
+          if (next > now) {
+            const remainingLease = Math.max(0, renewAt - now);
+            const sleepMs = Math.min(next - now, remainingLease || leaseRenewMs);
+            if (changes) await changes.wait(sleepMs, observedGeneration);
+            else await wait(sleepMs);
+          } else {
+            await processDue(this.home, now, keepLease);
+          }
+          failures = 0;
+        } catch (error) {
+          if (!(error instanceof LockBusyError) && !retryableWatcherCodes.has(errorCode(error) ?? '')) throw error;
+          if (++failures > 8) throw error;
+          await wait(Math.min(250 * 2 ** (failures - 1), maxRetryBackoffMs));
+        }
       }
+    } finally {
+      changes?.close();
     }
   }
 }
 
+function normalizedHomeKey(home: string): string {
+  const absolute = resolve(home);
+  return process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+}
+
+export function clearQuotaResetWatcherStartCache(): void {
+  confirmedWatchers.clear();
+  activeStartRequests.clear();
+}
+
 export function startQuotaResetWatcher(home = agentDeckHome()): Promise<void> {
-  return new QuotaResetWatcher(home).start();
+  const key = normalizedHomeKey(home);
+  const confirmedAt = confirmedWatchers.get(key);
+  if (confirmedAt !== undefined && Date.now() - confirmedAt < startCooldownMs) return Promise.resolve();
+  const inFlight = activeStartRequests.get(key);
+  if (inFlight) return inFlight;
+  const run = new QuotaResetWatcher(home).startWithStatus().then(status => {
+    if (status === 'active') {
+      if (confirmedWatchers.size >= 64) confirmedWatchers.clear();
+      confirmedWatchers.set(key, Date.now());
+    } else {
+      confirmedWatchers.delete(key);
+    }
+  }).finally(() => {
+    if (activeStartRequests.get(key) === run) activeStartRequests.delete(key);
+  });
+  activeStartRequests.set(key, run);
+  return run;
 }
 
 export function watchQuotaResets(home = agentDeckHome()): Promise<void> {
@@ -126,8 +243,10 @@ export function watchQuotaResets(home = agentDeckHome()): Promise<void> {
 }
 
 async function resetAlertsEnabled(home: string): Promise<boolean> {
-  const { desktopEnabled, quotaReset } = (await readAlerts(home)).settings;
-  return desktopEnabled && quotaReset;
+  return (await resetAlertEnabledCache.read(alertPath(home), async () => {
+    const { desktopEnabled, quotaReset } = (await readAlerts(home)).settings;
+    return desktopEnabled && quotaReset;
+  })) ?? false;
 }
 
 export async function processDueQuotaResets(home = agentDeckHome(), now = Date.now(),
