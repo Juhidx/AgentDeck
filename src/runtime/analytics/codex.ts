@@ -74,7 +74,7 @@ export class CodexAnalyticsCollector extends IncrementalLogAnalyticsCollector {
     refresh: AnalyticsRefresh): Promise<AnalyticsRootScan> {
     const { signal } = refresh;
     const [active, archived] = await Promise.all([
-      listCodexRollouts(join(root.directory, 'sessions'), maxFiles + 1),
+      listCodexRollouts(join(root.directory, 'sessions'), maxFiles + 1, true),
       listArchivedCodexRollouts(join(root.directory, 'archived_sessions'), maxFiles + 1),
     ]);
     signal.throwIfAborted();

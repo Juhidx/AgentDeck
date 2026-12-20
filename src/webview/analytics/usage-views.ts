@@ -17,6 +17,21 @@ import { analyticsCard, DataTable, KpiStrip, StackedBarChart, textNode, usageMet
   type UsageMetric } from './usage-components.js';
 import { AnalyticsViewStore } from './view-store.js';
 
+function formatModelEffort(entry: UtcBucketAggregate['byModel'][string]): string {
+  if (entry.effort) return entry.effort;
+  if (!entry.efforts) return '—';
+  const items = Object.entries(entry.efforts)
+    .filter(([, tokens]) => tokens > 0)
+    .sort(([left, a], [right, b]) => b - a || left.localeCompare(right));
+  if (!items.length) return '—';
+  if (items.length === 1) return items[0]![0];
+  const total = items.reduce((sum, [, tokens]) => sum + tokens, 0);
+  return items.map(([label, tokens]) => {
+    const pct = Math.round((tokens / total) * 100);
+    return `${label} (${pct < 1 ? '<1%' : `${pct}%`})`;
+  }).join(', ');
+}
+
 abstract class CalendarView extends AnalyticsView {
   protected readonly kpis = new KpiStrip();
   protected readonly chart = new StackedBarChart();
@@ -31,7 +46,7 @@ abstract class CalendarView extends AnalyticsView {
       return card;
     }
     card.append(this.table.render(['Model', 'Effort', 'Tokens'], rows.map(([model, entry]) =>
-      [model, entry.effort ?? '—', format.number.format(entry.tokens)])));
+      [model, formatModelEffort(entry), format.number.format(entry.tokens)])));
     return card;
   }
 

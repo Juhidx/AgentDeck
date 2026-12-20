@@ -261,7 +261,15 @@ function sessionCells({ row, depth }: SessionLine, calendar: Intl.DateTimeFormat
   const entries = Object.entries(row.usage.byModel).sort((a, b) => b[1].tokens - a[1].tokens || a[0].localeCompare(b[0]));
   for (const [name, usage] of entries) {
     const model = textNode('div', name);
-    if (usage.effort) model.append(badge(usage.effort));
+    if (usage.effort) {
+      model.append(badge(usage.effort));
+    } else if (usage.efforts) {
+      const labels = Object.entries(usage.efforts)
+        .filter(([, tokens]) => tokens > 0)
+        .sort(([l, a], [r, b]) => b - a || l.localeCompare(r))
+        .map(([label]) => label);
+      for (const label of labels) model.append(badge(label));
+    }
     models.append(model);
   }
   if (!entries.length) models.textContent = '—';

@@ -27,6 +27,7 @@ export interface UtcBucketAggregate {
   totalTokens: number;
   costUsd: number;                    // USD storage invariant; display currencies multiply at render time
   byModel: Record<string, { tokens: number; costUsd: number; turns: number; effort?: string;
+    efforts?: Record<string, number>;
     pricingTokens?: { freshInput: number; cacheRead: number; output: number; cacheWrite5m?: number; cacheWrite1h?: number } }>;
   byProjectHandle?: Record<string, ProjectUsageAggregate>; // HMAC handle -> basename label only
   portableByProjectHandle?: Record<string, ProjectUsageAggregate>; // Canonical repo-level attribution when display grouping diverges

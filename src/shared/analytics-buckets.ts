@@ -77,9 +77,14 @@ export function addPortableProjectUsage(bucket: UtcBucketAggregate, handle: stri
 export function addModelUsage(bucket: UtcBucketAggregate, model: string, usage: UtcBucketAggregate['byModel'][string]): void {
   const previous = Object.hasOwn(bucket.byModel, model) ? bucket.byModel[model] : undefined;
   if (!previous) {
-    bucket.byModel[model] = { ...usage, ...(usage.pricingTokens && { pricingTokens: { ...usage.pricingTokens } }) };
+    bucket.byModel[model] = {
+      ...usage,
+      ...(usage.efforts && { efforts: { ...usage.efforts } }),
+      ...(usage.pricingTokens && { pricingTokens: { ...usage.pricingTokens } }),
+    };
     return;
   }
+  const previousTokens = previous.tokens;
   previous.tokens += usage.tokens;
   previous.turns += usage.turns;
   previous.costUsd += usage.costUsd;
@@ -94,6 +99,38 @@ export function addModelUsage(bucket: UtcBucketAggregate, model: string, usage: 
     if (usage.pricingTokens.cacheWrite1h !== undefined) {
       pricing.cacheWrite1h = (pricing.cacheWrite1h ?? 0) + usage.pricingTokens.cacheWrite1h;
     }
+  }
+  mergeModelEfforts(previous, previousTokens, usage);
+}
+
+function addEffortTokens(efforts: Map<string, number>, label: string, tokens: number): void {
+  if (!label || label === '__proto__' || tokens <= 0) return;
+  efforts.set(label, (efforts.get(label) ?? 0) + tokens);
+}
+
+function mergeModelEfforts(
+  previous: UtcBucketAggregate['byModel'][string],
+  previousTokens: number,
+  usage: UtcBucketAggregate['byModel'][string],
+): void {
+  if (!previous.efforts && !usage.efforts && previous.effort === usage.effort) return;
+  const efforts = new Map<string, number>();
+  if (previous.efforts) {
+    for (const [label, tokens] of Object.entries(previous.efforts)) addEffortTokens(efforts, label, tokens);
+  } else if (previous.effort) {
+    addEffortTokens(efforts, previous.effort, previousTokens);
+  }
+  if (usage.efforts) {
+    for (const [label, tokens] of Object.entries(usage.efforts)) addEffortTokens(efforts, label, tokens);
+  } else if (usage.effort) {
+    addEffortTokens(efforts, usage.effort, usage.tokens);
+  }
+  if (efforts.size > 0) {
+    const record: Record<string, number> = {};
+    for (const [label, tokens] of efforts) {
+      Object.defineProperty(record, label, { configurable: true, enumerable: true, writable: true, value: tokens });
+    }
+    previous.efforts = record;
   }
   if (previous.effort !== usage.effort) delete previous.effort;
 }
