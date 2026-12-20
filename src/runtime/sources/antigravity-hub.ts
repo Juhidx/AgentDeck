@@ -1,5 +1,5 @@
 import { lstat, opendir, realpath } from 'node:fs/promises';
-import { IncomingMessage, request } from 'node:http';
+import { Agent, IncomingMessage, request } from 'node:http';
 import { join, resolve } from 'node:path';
 import { numericField } from '../../shared/validation';
 import { object, readBoundedFile, RuntimeError } from '../files';
@@ -10,6 +10,14 @@ const maxHubFiles = 64;
 const maxDirectoryEntries = 2048;
 const maxResponseBytes = 512 * 1024;
 export const antigravityRequestTimeoutMs = 6000;
+
+const loopbackAgent = new Agent({
+  keepAlive: true,
+  keepAliveMsecs: 1000,
+  maxSockets: 4,
+  maxFreeSockets: 2,
+  timeout: 5_000,
+});
 
 export interface AntigravityHub {
   pid: number;
@@ -78,7 +86,7 @@ export class AntigravityHubSource {
     const body = JSON.stringify(payload);
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       const call = request({
-        host: '127.0.0.1', port: hub.port, method: 'POST', agent: false,
+        host: '127.0.0.1', port: hub.port, method: 'POST', agent: loopbackAgent,
         path: `/exa.language_server_pb.LanguageServerService/${method}`,
         signal: AbortSignal.timeout(antigravityRequestTimeoutMs),
         headers: {
@@ -86,6 +94,10 @@ export class AntigravityHubSource {
           'Connect-Protocol-Version': '1', 'X-Codeium-Csrf-Token': hub.token,
         },
       }, resolve);
+      call.once('socket', socket => {
+        socket.ref();
+        socket.once('free', () => socket.unref());
+      });
       call.once('error', reject);
       call.end(body);
     });
@@ -100,7 +112,7 @@ export class AntigravityHubSource {
       }
       return JSON.parse(Buffer.concat(chunks).toString('utf8'));
     } finally {
-      response.destroy();
+      if (!response.complete) response.destroy();
     }
   }
 }

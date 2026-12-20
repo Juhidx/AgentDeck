@@ -50,6 +50,7 @@ export class CopilotQuotaCollector extends QuotaCollector<'copilot'> {
 
   override async collect(force = false): Promise<CopilotQuotaSnapshot> {
     if (!this.enabled()) return disabled;
+    if (force) this.auth.invalidate();
     const token = await this.auth.token();
     if (!this.enabled()) return disabled;
     if (!token) return authRequired;
@@ -85,7 +86,11 @@ export class CopilotQuotaCollector extends QuotaCollector<'copilot'> {
           Number.isFinite(resetDelay) ? resetDelay : 0));
         return { snapshot: unavailable, retryAt: now + delay };
       }
-      return { snapshot: response.status === 401 || response.status === 403 ? authRequired : unavailable };
+      if (response.status === 401 || response.status === 403) {
+        this.auth.invalidate();
+        return { snapshot: authRequired };
+      }
+      return { snapshot: unavailable };
     } catch {
       return { snapshot: unavailable };
     }

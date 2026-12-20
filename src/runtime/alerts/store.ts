@@ -2,13 +2,14 @@ import { join } from 'node:path';
 import { activeAlertSnooze, alertCategory, AlertDelivery, AlertRecord, AlertSettings, AlertSnapshot,
   isSnoozeMinutes, parseAlertSettingsPatch } from '../../shared/alerts';
 import { eventIdentifier, isProvider, relayJobIdentifier } from '../../shared/events';
-import { isAntigravityQuotaPool } from '../../shared/quotas';
+import { isAntigravityQuotaPool, resetJitterMs } from '../../shared/quotas';
 import { isRelayRoute, isRelayTerminalStatus, providerForRoute, type RelayTerminalStatus } from '../../shared/relay';
 import { isoFromMillis, isoTimestamp } from '../../shared/validation';
-import { json, object, RuntimeError, writeAtomically } from '../files';
+import { errorCode, json, object, RuntimeError, writeAtomically } from '../files';
 import { CorruptJsonStateError, readJsonState } from '../json-state';
 import { withFileLock } from '../locks';
 import { agentDeckHome } from '../paths';
+import { FileReadCache } from '../read-cache';
 import { isQuotaAccountId, quotaAccountLabel } from '../quota-scope';
 import { redactCredentials } from '../private-text';
 import { parseStoredEvent } from '../stored-event';
@@ -38,8 +39,27 @@ interface StoredAlerts extends AlertSnapshot {
   unknownSettings?: Record<string, unknown>;
 }
 
+const storedAlertsCache = new FileReadCache<StoredAlerts>(8);
+
 export function alertPath(home = agentDeckHome()): string {
   return join(home, 'alerts.json');
+}
+
+export async function hasLowQuotaCycleFor(home: string, scopes: ReadonlySet<string>, now: number): Promise<boolean> {
+  if (!scopes.size) return false;
+  const path = alertPath(home);
+  try {
+    const stored = await storedAlertsCache.read(path, () => readStoredAlerts(path));
+    if (!stored) return false;
+    return stored.lowQuotaCycles.some(cycle =>
+      cycle.resetsAt >= now - resetJitterMs &&
+      (scopes.has(cycle.scope) || (cycle.profileScope !== undefined && scopes.has(cycle.profileScope))),
+    );
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return false;
+    // Let the locked edit path handle corrupt or unreadable alert files.
+    return true;
+  }
 }
 
 export async function readAlerts(home = agentDeckHome()): Promise<AlertSnapshot> {

@@ -13,15 +13,26 @@ try {
   process.env.AGENTDECK_HOME = __dirname;
   const distribution = join(runtime, 'releases', release, 'dist', 'runtime');
   const hookModule = join(distribution, 'hook-dispatch.js');
+  const companionModule = join(distribution, 'companion-dispatch.js');
   if (command === 'hook' && args.length === 3 && provider !== undefined && event !== undefined && existsSync(hookModule)) {
     const { dispatchHook } = require(hookModule) as typeof import('./hooks/dispatch');
     void dispatchHook(provider, event).catch(respondOnFailure);
+  } else if (isCompanionCommand(command, args) && existsSync(companionModule)) {
+    const { runCompanionCommand } = require(companionModule) as typeof import('./companion-dispatch');
+    void runCompanionCommand(args);
   } else {
     // Older releases may still be selected while a launcher is being upgraded.
     require(join(distribution, 'cli.js'));
   }
 } catch {
   respondOnFailure();
+}
+
+function isCompanionCommand(command: string | undefined, args: readonly string[]): boolean {
+  if (command === 'watch-quota-resets') return args.length === 1;
+  if (command === 'deliver-alert') return args.length === 2 && Boolean(args[1]);
+  if (command === 'claude-statusline') return args.length === 1 || (args.length === 2 && args[1] === 'config');
+  return false;
 }
 
 function respondOnFailure(): void {

@@ -34,11 +34,13 @@ export interface SavedAccountQuotaCollector {
 const collectionConcurrency = 4;
 
 export abstract class SavedAccountQuotaCollectorBase implements SavedAccountQuotaCollector {
+  private cachedObservations: QuotaObservations | undefined;
+
   constructor(private readonly provider: AccountQuotaCardSnapshot['provider'], private readonly profileKey: () => string,
     private readonly liveSource: AccountQuotaCardSnapshot['source'], private readonly options: QuotaCollectionOptions = {}) {}
 
   protected get observations(): QuotaObservations {
-    return new QuotaObservations(this.options.home, this.options.clock);
+    return this.cachedObservations ??= new QuotaObservations(this.options.home, this.options.clock);
   }
 
   abstract refreshSet(force: boolean): Promise<SavedQuotaRefresh>;

@@ -29,6 +29,12 @@ interface RolloutCandidate {
 }
 
 const inFlightRecentRollouts = new Map<string, Promise<RolloutCandidate[]>>();
+const quotaRolloutCache = new FileReadCache<RolloutReading>(64);
+const recentRolloutDirCache = new Map<string, {
+  tracked: RolloutCandidate[];
+  lastFullSweepAt: number;
+  lastDirectoryStamp: string;
+}>();
 
 type QuotaReading = Extract<CodexQuotaSnapshot, { status: 'available' }>;
 interface RolloutReading {
@@ -47,6 +53,99 @@ export function rolloutSessionId(path: string): string | undefined {
 }
 
 const threadIndexes = new FileReadCache<Map<string, string>>(4);
+const contextConfigs = new FileReadCache<CodexContextConfig | undefined>(4);
+const maxConfigBytes = 512 * 1024;
+
+export interface CodexContextConfig {
+  readonly modelAutoCompactTokenLimit?: number;
+  readonly modelContextWindow?: number;
+}
+
+export async function readCodexContextConfig(home = codexHome()): Promise<CodexContextConfig | undefined> {
+  const path = join(home, 'config.toml');
+  return contextConfigs.read(path, () => readContextConfigFile(path)).catch(() => undefined);
+}
+
+async function readContextConfigFile(path: string): Promise<CodexContextConfig | undefined> {
+  const { file, info } = await openRegularFile(path);
+  try {
+    const { bytes } = await readFileSlice(file, info.size, { maxBytes: maxConfigBytes });
+    return parseCodexContextConfig(bytes.toString('utf8'));
+  } finally {
+    await file.close();
+  }
+}
+
+export function parseCodexContextConfig(toml: string): CodexContextConfig | undefined {
+  let section: string | undefined;
+  let activeProfile: string | undefined;
+  const top: { limit?: number | undefined; window?: number | undefined } = {};
+  const profiles = new Map<string, { limit?: number | undefined; window?: number | undefined }>();
+  for (const rawLine of toml.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (line.startsWith('[')) {
+      const match = /^\[\s*([^\]]+?)\s*\](?:\s*#.*)?$/.exec(line);
+      section = match?.[1];
+      continue;
+    }
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    const rawValue = stripTomlComment(line.slice(eq + 1)).trim();
+    if (section === undefined) {
+      if (key === 'profile') activeProfile = parseTomlString(rawValue);
+      else if (key === 'model_auto_compact_token_limit') top.limit = parsePositiveTomlInt(rawValue);
+      else if (key === 'model_context_window') top.window = parsePositiveTomlInt(rawValue);
+      continue;
+    }
+    const profileMatch = /^profiles\s*\.\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))$/.exec(section);
+    const profileName = profileMatch && (profileMatch[1] ?? profileMatch[2] ?? profileMatch[3]);
+    if (!profileName) continue;
+    if (key === 'model_auto_compact_token_limit' || key === 'model_context_window') {
+      const entry = profiles.get(profileName) ?? {};
+      if (key === 'model_auto_compact_token_limit') entry.limit = parsePositiveTomlInt(rawValue);
+      else entry.window = parsePositiveTomlInt(rawValue);
+      profiles.set(profileName, entry);
+    }
+  }
+  const profile = activeProfile ? profiles.get(activeProfile) : undefined;
+  const modelAutoCompactTokenLimit = profile?.limit ?? top.limit;
+  const modelContextWindow = profile?.window ?? top.window;
+  if (modelAutoCompactTokenLimit === undefined && modelContextWindow === undefined) return undefined;
+  return {
+    ...(modelAutoCompactTokenLimit !== undefined && { modelAutoCompactTokenLimit }),
+    ...(modelContextWindow !== undefined && { modelContextWindow }),
+  };
+}
+
+function stripTomlComment(value: string): string {
+  let quote: '"' | "'" | undefined;
+  for (let index = 0; index < value.length; index++) {
+    const ch = value[index];
+    if (quote) {
+      if (quote === '"' && ch === '\\') { index++; continue; }
+      if (ch === quote) quote = undefined;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '#') {
+      return value.slice(0, index);
+    }
+  }
+  return value;
+}
+
+function parseTomlString(value: string): string | undefined {
+  if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
+    return value.slice(1, -1);
+  }
+}
+
+function parsePositiveTomlInt(value: string): number | undefined {
+  if (!/^\d[\d_]*$/.test(value)) return undefined;
+  const parsed = Number(value.replaceAll('_', ''));
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
 
 export async function readCodexThreadNames(ids: ReadonlySet<string>, home = codexHome()): Promise<Map<string, string>> {
   const names = new Map<string, string>();
@@ -147,7 +246,44 @@ async function datedFolders(path: string, pattern: RegExp): Promise<string[]> {
 }
 
 export async function recentCodexRollouts(sessions: string, limit = maxRollouts): Promise<string[]> {
-  return (await recentRolloutFiles(sessions, limit)).map(candidate => candidate.path);
+  return (await recentCodexRolloutCandidates(sessions, limit)).map(candidate => candidate.path);
+}
+
+export async function recentCodexRolloutCandidates(sessions: string, limit = maxRollouts, now = Date.now()): Promise<RolloutCandidate[]> {
+  const dirStamp = await newestRolloutDirectoryStamp(sessions).catch(() => 'missing');
+  const cached = recentRolloutDirCache.get(sessions);
+  const needsFullSweep = !cached ||
+    now - cached.lastFullSweepAt >= fullRolloutSweepIntervalMs ||
+    dirStamp !== cached.lastDirectoryStamp ||
+    cached.tracked.length < limit;
+
+  if (needsFullSweep) {
+    const candidates = await recentRolloutFiles(sessions, Math.max(limit, 32));
+    if (recentRolloutDirCache.size >= 16) {
+      const oldest = recentRolloutDirCache.keys().next().value;
+      if (oldest !== undefined) recentRolloutDirCache.delete(oldest);
+    }
+    recentRolloutDirCache.set(sessions, { tracked: candidates, lastFullSweepAt: now, lastDirectoryStamp: dirStamp });
+    return candidates.slice(0, limit);
+  }
+
+  const refreshed: RolloutCandidate[] = [];
+  for (let index = 0; index < cached.tracked.length; index += 16) {
+    const batch = await Promise.all(cached.tracked.slice(index, index + 16).map(async ({ path }) => {
+      const info = await lstat(path).catch(ignoreMissingOrTransient);
+      if (info?.isFile()) return { path, modifiedAt: info.mtimeMs, stamp: statStamp(info) };
+    }));
+    for (const item of batch) if (item) refreshed.push(item);
+  }
+  refreshed.sort((left, right) => right.modifiedAt - left.modifiedAt || left.path.localeCompare(right.path));
+  cached.tracked = refreshed;
+  return refreshed.slice(0, limit);
+}
+
+export function clearCodexRolloutCaches(): void {
+  quotaRolloutCache.clear();
+  recentRolloutDirCache.clear();
+  contextConfigs.clear();
 }
 
 async function recentRolloutFiles(sessions: string, limit: number): Promise<RolloutCandidate[]> {
@@ -382,7 +518,13 @@ function rolloutRecord(text: string): Record<string, unknown> | undefined {
   }
 }
 
-export async function readCodexRollout(path: string): Promise<RolloutReading> {
+export async function readCodexRollout(path: string, config?: CodexContextConfig, stamp?: string): Promise<RolloutReading> {
+  const raw = await quotaRolloutCache.read(path, () => readCodexRolloutUncached(path), stamp) ??
+    await readCodexRolloutUncached(path);
+  return applyCodexContextConfig(raw, config);
+}
+
+async function readCodexRolloutUncached(path: string): Promise<RolloutReading> {
   const { file, info: { size } } = await openRegularFile(path);
   try {
     const sessionId = rolloutSessionId(path);
@@ -399,6 +541,20 @@ export async function readCodexRollout(path: string): Promise<RolloutReading> {
   }
 }
 
+function applyCodexContextConfig(reading: RolloutReading, config?: CodexContextConfig): RolloutReading {
+  if (!config || !reading.context) return reading;
+  const capacity = config.modelAutoCompactTokenLimit ?? reading.context.capacityTokens ?? config.modelContextWindow;
+  if (!capacity || capacity === reading.context.capacityTokens) return reading;
+  return {
+    ...reading,
+    context: {
+      ...reading.context,
+      capacityTokens: capacity,
+      usedPercent: Math.min(100, reading.context.usedTokens / capacity * 100),
+    },
+  };
+}
+
 async function readTail(file: FileHandle, size: number, bytes: number): Promise<string> {
   const start = Math.max(0, size - bytes);
   const position = start > 0 ? start - 1 : 0;
@@ -410,7 +566,7 @@ async function readTail(file: FileHandle, size: number, bytes: number): Promise<
   return firstNewline === -1 ? '' : tail.subarray(firstNewline + 1).toString('utf8');
 }
 
-function readQuotaTail(tail: string, sessionId: string | undefined): RolloutReading {
+function readQuotaTail(tail: string, sessionId: string | undefined, config?: CodexContextConfig): RolloutReading {
   const result: RolloutReading = {};
   let turn: RolloutTurnContext | undefined;
   for (const line of tail.split('\n')) {
@@ -433,7 +589,7 @@ function readQuotaTail(tail: string, sessionId: string | undefined): RolloutRead
           turn = undefined;
           break;
         case 'token_count': {
-          const reading = parseTokenCount(payload, record.timestamp, sessionId, turn);
+          const reading = parseTokenCount(payload, record.timestamp, sessionId, turn, config);
           if (reading?.quota && (!result.quota || reading.quota.observedAt >= result.quota.observedAt)) result.quota = reading.quota;
           if (reading?.context && (!result.context || reading.context.observedAt >= result.context.observedAt)) result.context = reading.context;
           break;
@@ -445,7 +601,7 @@ function readQuotaTail(tail: string, sessionId: string | undefined): RolloutRead
 }
 
 function parseTokenCount(payload: Record<string, unknown>, timestamp: unknown, sessionId: string | undefined,
-  turn: RolloutTurnContext | undefined): RolloutReading | undefined {
+  turn: RolloutTurnContext | undefined, config?: CodexContextConfig): RolloutReading | undefined {
   const time = typeof timestamp === 'string' ? Date.parse(timestamp) : NaN;
   if (!Number.isFinite(time)) return;
 
@@ -460,8 +616,9 @@ function parseTokenCount(payload: Record<string, unknown>, timestamp: unknown, s
   const info = object(payload.info);
   const details = turn && turn.observedAt <= observedAt &&
     (payload.turn_id == null || payload.turn_id === turn.turnId) ? turn.details : undefined;
+  const capacity = config?.modelAutoCompactTokenLimit ?? info?.model_context_window ?? config?.modelContextWindow;
   const context = sessionId ? codexConversationContext(sessionId, observedAt,
-    object(info?.last_token_usage)?.total_tokens, info?.model_context_window, details) : undefined;
+    object(info?.last_token_usage)?.total_tokens, capacity, details) : undefined;
   return {
     ...(windows.length > 0 && { quota: { provider: 'codex', status: 'available', observedAt, windows } }),
     ...(context && { context }),

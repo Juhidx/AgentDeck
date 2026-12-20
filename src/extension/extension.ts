@@ -99,6 +99,8 @@ class AgentDeckApp {
       collectHookCardStatuses,
     );
     this.dashboard.setAnalyticsEnabled(this.settings.analyticsEnabled);
+    this.dashboard.setPauseWhenUnfocused(this.settings.refresh.pauseWhenUnfocused);
+    this.dashboard.setFocused(vscode.window.state.focused);
     this.configureQuotaDisplay();
     this.dashboard.trackActivityStatus((activity: ActivityStatus) => this.status.updateActivity(activity));
     this.publishQuotaOptIns();
@@ -378,6 +380,7 @@ class AgentDeckApp {
       vscode.window.onDidChangeWindowState(state => {
         this.scheduler.setFocus(state.focused);
         this.analyticsBackground.setFocused(state.focused);
+        this.dashboard.setFocused(state.focused);
       }),
       this.settings,
       this.settings.onChange(change => this.handleSettingsChange(change)),
@@ -420,7 +423,10 @@ class AgentDeckApp {
       this.analytics.reconfigureBackgroundIndex();
       this.analyticsBackground.reconfigure();
     }
-    if (change.refreshSchedule) this.scheduler.configure(this.settings.refresh);
+    if (change.refreshSchedule) {
+      this.scheduler.configure(this.settings.refresh);
+      this.dashboard.setPauseWhenUnfocused(this.settings.refresh.pauseWhenUnfocused);
+    }
     if (change.chatTitles) this.dashboard.updateChatTitleSettings(this.settings.chatTitles);
     if (change.antigravityData) this.dashboard.resetTitles();
     if (change.claudeUsage) this.dashboard.publishAccountMessage({ type: 'accounts:changed', provider: 'claude' });

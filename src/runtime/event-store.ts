@@ -88,14 +88,11 @@ export function eventChangePath(home = agentDeckHome()): string {
 }
 
 export async function activityChangeStamp(home = agentDeckHome()): Promise<string> {
-  try {
-    const { bytes } = await readBoundedFile(eventChangePath(home), { maxBytes: 256, whole: true });
-    return bytes.toString('utf8');
-  } catch (error) {
-    if (errorCode(error) !== 'ENOENT') throw error;
-    // Older runtimes have no change token until they publish another event.
-    return await fileStamp(join(home, 'events')) ?? 'missing';
-  }
+  // publishActivityChange atomically replaces .seq, so lstat's inode/mtime stamp uniquely identifies changes in 1 syscall.
+  const seq = await fileStamp(eventChangePath(home));
+  if (seq !== undefined) return seq;
+  // Older runtimes have no change token until they publish another event.
+  return await fileStamp(join(home, 'events')) ?? 'missing';
 }
 
 export async function storeEvent(event: AgentEvent, home = agentDeckHome()): Promise<void> {

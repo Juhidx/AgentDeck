@@ -7,7 +7,7 @@ import { recentEvents } from '../event-store';
 import { hasFocusedEditor } from '../focus';
 import { agentDeckHome } from '../paths';
 import { readSessionEvents } from '../session-store';
-import { editAlerts, LowQuotaCycle, lowQuotaCycleLimit, relayAlertId } from './store';
+import { editAlerts, hasLowQuotaCycleFor, LowQuotaCycle, lowQuotaCycleLimit, relayAlertId } from './store';
 
 const permissionOverlapMs = 3000;
 
@@ -42,6 +42,16 @@ export interface LowQuotaReading {
 
 export async function routeLowQuotaReadings(readings: readonly LowQuotaReading[], home: string, now: number): Promise<AlertRecord[]> {
   if (!readings.length) return [];
+  const hasBreach = readings.some(reading => 100 - reading.event.usedPercent <= lowQuotaThresholds[0]);
+  if (!hasBreach) {
+    const adoptionScopes = new Set<string>();
+    for (const reading of readings) {
+      if (!reading.profileScope) continue;
+      adoptionScopes.add(reading.scope);
+      adoptionScopes.add(reading.profileScope);
+    }
+    if (!adoptionScopes.size || !(await hasLowQuotaCycleFor(home, adoptionScopes, now))) return [];
+  }
   const focused = await hasFocusedEditor(home);
   return editAlerts(home, async state => {
     const category = 'lowQuota';

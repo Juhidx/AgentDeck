@@ -63,7 +63,18 @@ export class AutoSwitchService {
   }
 
   async switchForQuota(cards: readonly AccountQuotaCardSnapshot[], allowed: () => boolean): Promise<QuotaSwitchResult | undefined> {
-    if (cards.length < 2 || !allowed() || !(await this.index.list()).policy.enabled) return;
+    if (cards.length < 2 || !allowed()) return;
+    const initial = await this.index.list();
+    const initialNow = this.clock();
+    if (!initial.policy.enabled || isLocked(initial, initialNow)) return;
+    const initialPath = await this.switchPath();
+    const initialProfile = hash(dirname(initialPath));
+    const initialScoped = cards.filter(card => card.provider === this.index.provider && card.profileHash === initialProfile);
+    const initialActive = initialScoped.find(card => card.isActive);
+    if (!initialActive) return;
+    const initialSavedIds = new Set(initial.accounts.map(account => account.accountId));
+    const initialEligible = initialScoped.filter(card => initialSavedIds.has(card.accountId));
+    if (!chooseAutoSwitchAccount(initialEligible, initialActive.accountId, initial.policy, initialNow)) return;
     return this.index.withWriteLock(async () => {
       const state = await this.index.loadForWrite();
       const now = this.clock();

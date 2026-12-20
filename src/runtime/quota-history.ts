@@ -4,6 +4,7 @@ import { errorCode, object, openRegularFile, readBoundedFile, writeAtomically } 
 import { LockBusyError, withFileLock } from './locks';
 import { agentDeckHome } from './paths';
 import { defaultQuotaAccount, quotaSnapshotPath } from './quota-scope';
+import { FileReadCache } from './read-cache';
 
 const dayMs = 24 * 60 * 60 * 1000;
 const maxSampleAgeMs = 180 * dayMs;
@@ -11,11 +12,19 @@ const recentSampleLimit = 256;
 const compactionBatch = 64;
 type QuotaProvider = UsageQuotaSnapshot['provider'];
 
+interface StoredHistory {
+  samples: QuotaSample[];
+  malformed: boolean;
+  endsWithNewline: boolean;
+}
+
+const historyCache = new FileReadCache<StoredHistory | undefined>(32);
+
 export class QuotaHistory {
   constructor(private readonly home = agentDeckHome(), private readonly clock = Date.now) {}
 
   async read(provider: QuotaProvider, providerHome: string, accountId = defaultQuotaAccount): Promise<QuotaSample[]> {
-    const stored = await readHistory(this.path(provider, providerHome, accountId));
+    const stored = await readCachedHistory(this.path(provider, providerHome, accountId));
     return this.retain(stored?.samples ?? [], this.clock());
   }
 
@@ -27,9 +36,11 @@ export class QuotaHistory {
     });
     if (!samples.length) return;
     const path = this.path(snapshot.provider, providerHome, accountId);
+    const cached = await readCachedHistory(path).catch(() => undefined);
+    if (cached && samples.every(sample => cached.samples.some(entry => sameObservation(entry, sample)))) return;
     try {
       await withFileLock(`${path}.lock`, async () => {
-        const stored = await readHistory(path);
+        const stored = await readCachedHistory(path);
         const previous = stored?.samples ?? [];
         const fresh = samples.filter(sample => !previous.some(entry => sameObservation(entry, sample)));
         if (!fresh.length) return;
@@ -42,12 +53,14 @@ export class QuotaHistory {
         if (!stored || stored.malformed || combined.length - retained.length >= compactionBatch ||
             previous.some(sample => sample.observedAt < now - maxSampleAgeMs)) {
           await writeAtomically(path, serializeSamples(retained));
+          historyCache.delete(path);
           return;
         }
         // The lock serializes writers. Readers can ignore a partial final line after interruption.
         const { file } = await openRegularFile(path, 'append');
         try {
           await file.appendFile(`${stored.endsWithNewline ? '' : '\n'}${serializeSamples(additions)}`);
+          historyCache.delete(path);
         } finally {
           await file.close();
         }
@@ -78,7 +91,16 @@ export class QuotaHistory {
   }
 }
 
-async function readHistory(path: string): Promise<{ samples: QuotaSample[]; malformed: boolean; endsWithNewline: boolean } | undefined> {
+async function readCachedHistory(path: string): Promise<StoredHistory | undefined> {
+  try {
+    return await historyCache.read(path, () => readHistory(path));
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+async function readHistory(path: string): Promise<StoredHistory | undefined> {
   const result = await readBoundedFile(path, { maxBytes: 4 * 1024 * 1024, whole: true }).catch(error => {
     if (errorCode(error) !== 'ENOENT') throw error;
   });
