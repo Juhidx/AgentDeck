@@ -210,10 +210,14 @@ export class AnalyticsArchiveStore {
     return this.importedStore.clear();
   }
 
+  async isProjectKeyLedgerEnabled(projectKey: string): Promise<boolean> {
+    const enabled = await this.ledgersStore.read();
+    return enabled.has(projectKey);
+  }
+
   async isLedgerEnabled(repoRoot: string): Promise<boolean> {
     const project = await this.gitProjects.resolve(repoRoot);
-    const enabled = await this.ledgersStore.read();
-    return enabled.has(project.projectKey);
+    return this.isProjectKeyLedgerEnabled(project.projectKey);
   }
 
   async setLedgerEnabled(repoRoot: string, enable: boolean): Promise<PortableProjectIdentity> {

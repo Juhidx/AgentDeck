@@ -72,20 +72,26 @@ export class PricingCatalog {
   private refresh: Promise<{ fetchedAt: string; entryCount: number }> | undefined;
   private readonly unresolvedClaudeModels = new Set<string>();
   private readonly resolvedCache = new Map<string, PricingResolution>();
+  private lastOverridesJson: string | undefined;
 
   constructor(private overrides = new PricingOverrides(''),
     private readonly cacheStore = new LiteLlmPricingCache(join(agentDeckHome(), 'analytics'))) {}
 
   async load(): Promise<void> {
     const cache = await this.cacheStore.load();
-    if (!this.cache || (cache && cache.fetchedAt >= this.cache.fetchedAt)) {
+    if (cache && (!this.cache || cache.fetchedAt > this.cache.fetchedAt)) {
       this.cache = cache;
+      this.resolvedCache.clear();
+    } else if (!cache && this.cache) {
+      this.cache = undefined;
       this.resolvedCache.clear();
     }
   }
 
   updateOverrides(json: string): void {
+    if (json === this.lastOverridesJson) return;
     this.overrides = new PricingOverrides(json);
+    this.lastOverridesJson = json;
     this.unresolvedClaudeModels.clear();
     this.resolvedCache.clear();
   }

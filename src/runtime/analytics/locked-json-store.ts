@@ -4,6 +4,7 @@ import {
   errorCode, isTransientFileError, quarantineCorruptFile, readBoundedFile, unlinkWithRetry, writeAtomically,
 } from '../files';
 import { withFileLock } from '../locks';
+import { FileReadCache } from '../read-cache';
 import { analyticsDirectoryExists } from './index-store';
 
 export interface LockedJsonStoreOptions<T> {
@@ -14,6 +15,7 @@ export interface LockedJsonStoreOptions<T> {
   empty: () => T;
   clock?: () => number;
   waitMs?: number;
+  cache?: boolean;
 }
 
 type ParseFileOutcome<T> =
@@ -30,15 +32,37 @@ export class LockedJsonStore<T> {
   private readonly directory: string;
   private readonly clock: () => number;
   private readonly waitMs: number;
+  private readonly readCache: FileReadCache<T> | undefined;
 
   constructor(private readonly options: LockedJsonStoreOptions<T>) {
     this.directory = dirname(options.filePath);
     this.clock = options.clock ?? Date.now;
     this.waitMs = options.waitMs ?? 2000;
+    this.readCache = options.cache ? new FileReadCache<T>(4) : undefined;
   }
 
   async read(): Promise<T> {
     if (!await analyticsDirectoryExists(this.directory)) return this.options.empty();
+    if (this.readCache) {
+      let corrupt = false;
+      try {
+        const cached = await this.readCache.read(this.options.filePath, async () => {
+          const result = await this.parseFile();
+          if (result.status === 'ok') return result.value;
+          if (result.status === 'corrupt') corrupt = true;
+          throw new CacheBypassSignal();
+        });
+        if (cached !== undefined) return structuredClone(cached);
+        if (!corrupt) return this.options.empty();
+      } catch (error) {
+        if (!(error instanceof CacheBypassSignal)) {
+          if (!isTransientFileError(error)) throw error;
+        } else if (!corrupt) {
+          return this.options.empty();
+        }
+      }
+      return withFileLock(this.options.lockPath, () => this.readLocked(), { waitMs: this.waitMs });
+    }
     try {
       const result = await this.parseFile();
       if (result.status === 'missing') return this.options.empty();
@@ -53,6 +77,7 @@ export class LockedJsonStore<T> {
     const result = await this.parseFile();
     if (result.status === 'missing') return this.options.empty();
     if (result.status === 'ok') return result.value;
+    this.readCache?.delete(this.options.filePath);
     await quarantineCorruptFile(this.options.filePath, result.bytes, { clock: this.clock });
     return this.options.empty();
   }
@@ -64,7 +89,10 @@ export class LockedJsonStore<T> {
     return withFileLock(this.options.lockPath, async () => {
       const current = await this.readLocked();
       const { content, result } = await mutate(current);
-      if (content !== undefined) await writeAtomically(this.options.filePath, content);
+      if (content !== undefined) {
+        await writeAtomically(this.options.filePath, content);
+        this.readCache?.delete(this.options.filePath);
+      }
       return result;
     }, { waitMs: this.waitMs });
   }
@@ -74,6 +102,7 @@ export class LockedJsonStore<T> {
     return withFileLock(this.options.lockPath, async () => {
       try {
         await unlinkWithRetry(this.options.filePath);
+        this.readCache?.delete(this.options.filePath);
         return true;
       } catch (error) {
         if (errorCode(error) === 'ENOENT') return false;
@@ -99,3 +128,5 @@ export class LockedJsonStore<T> {
     return { status: 'corrupt', bytes };
   }
 }
+
+class CacheBypassSignal extends Error {}
