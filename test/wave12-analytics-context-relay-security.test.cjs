@@ -200,10 +200,14 @@ test('Wave 12 P2-3: LiveSessionsView uses one-shot dismiss timer and pauses time
   let intervals = 0;
   let timeouts = 0;
   let clearedIntervals = 0;
+  let lastTimeoutCallback;
   dom.window.setInterval = () => ++intervals;
   dom.window.clearInterval = () => { clearedIntervals++; };
-  dom.window.setTimeout = () => ++timeouts;
-  dom.window.clearTimeout = () => undefined;
+  dom.window.setTimeout = cb => {
+    lastTimeoutCallback = cb;
+    return ++timeouts;
+  };
+  dom.window.clearTimeout = () => { lastTimeoutCallback = undefined; };
 
   const state = new DashboardState(undefined, () => undefined);
   const view = new LiveSessionsView(() => undefined, state, () => undefined);
@@ -223,6 +227,22 @@ test('Wave 12 P2-3: LiveSessionsView uses one-shot dismiss timer and pauses time
   });
   assert.equal(intervals, 0, 'completed sessions should not start a 1Hz setInterval');
   assert.ok(timeouts >= 1, 'completed session should schedule a one-shot dismiss setTimeout');
+  assert.equal(dom.window.document.querySelector('button[data-focus-id="remove:codex:done-1"]'), null);
+
+  // Regression: if the Live tab panel is [hidden] when the one-shot dismiss timer fires,
+  // it must still re-render the row so the dismiss button is present when switching back.
+  const livePanel = dom.window.document.getElementById('live-sessions');
+  livePanel.setAttribute('hidden', '');
+  const realNow = Date.now;
+  Date.now = () => now + 61_000;
+  try {
+    lastTimeoutCallback();
+  } finally {
+    Date.now = realNow;
+  }
+  const removeBtn = dom.window.document.querySelector('button[data-focus-id="remove:codex:done-1"]');
+  assert.ok(removeBtn && removeBtn.textContent === 'Remove this row', 'one-shot dismiss timer must still render the dismiss button while another tab is active');
+  livePanel.removeAttribute('hidden');
 
   // Active session starts 1Hz setInterval, then visibilitychange(hidden) clears it.
   view.updateLive({
