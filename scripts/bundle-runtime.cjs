@@ -89,3 +89,28 @@ for (const forbidden of forbiddenBundleSubstrings) {
     `Hook dispatcher must not pull config-migration module matching "${forbidden}"`,
   );
 }
+
+// Keep long-lived background watchers and alert/statusline helpers off the full CLI bundle.
+const companionForbiddenSubstrings = [
+  'smol-toml', 'jsonc-parser', 'runtime/analytics/', 'runtime/relay/', 'hooks/legacy', 'hooks/adapter',
+];
+const { metafile: companionBundle } = buildSync({
+  absWorkingDir: resolve(__dirname, '..'),
+  entryPoints: ['src/runtime/companion-dispatch.ts'],
+  outfile: join(runtimeDirectory, 'companion-dispatch.js'),
+  bundle: true,
+  platform: 'node',
+  target: 'node20',
+  format: 'cjs',
+  minify: true,
+  keepNames: true,
+  metafile: true,
+});
+const companionInputs = Object.keys(companionBundle.inputs);
+const companionImports = Object.values(companionBundle.outputs)[0].imports;
+for (const forbidden of companionForbiddenSubstrings) {
+  assert.ok(
+    !companionInputs.some(input => input.includes(forbidden)) && !companionImports.some(entry => entry.path.includes(forbidden)),
+    `Companion dispatcher must not pull heavy module matching "${forbidden}"`,
+  );
+}

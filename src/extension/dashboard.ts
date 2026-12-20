@@ -81,6 +81,14 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
     this.post({ type: 'ui:analyticsEnabled', enabled });
   }
 
+  setFocused(focused: boolean): void {
+    this.activity.setFocused(focused);
+  }
+
+  setPauseWhenUnfocused(pause: boolean): void {
+    this.activity.setPauseWhenUnfocused(pause);
+  }
+
   private readonly handleActivityStatus = (status: ActivityStatus): void => {
     this.activityStatus = status;
     this.updateViewBadge(status.activeCount);
