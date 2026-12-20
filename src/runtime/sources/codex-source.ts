@@ -29,6 +29,12 @@ interface RolloutCandidate {
 }
 
 const inFlightRecentRollouts = new Map<string, Promise<RolloutCandidate[]>>();
+const quotaRolloutCache = new FileReadCache<RolloutReading>(64);
+const recentRolloutDirCache = new Map<string, {
+  tracked: RolloutCandidate[];
+  lastFullSweepAt: number;
+  lastDirectoryStamp: string;
+}>();
 
 type QuotaReading = Extract<CodexQuotaSnapshot, { status: 'available' }>;
 interface RolloutReading {
@@ -240,7 +246,44 @@ async function datedFolders(path: string, pattern: RegExp): Promise<string[]> {
 }
 
 export async function recentCodexRollouts(sessions: string, limit = maxRollouts): Promise<string[]> {
-  return (await recentRolloutFiles(sessions, limit)).map(candidate => candidate.path);
+  return (await recentCodexRolloutCandidates(sessions, limit)).map(candidate => candidate.path);
+}
+
+export async function recentCodexRolloutCandidates(sessions: string, limit = maxRollouts, now = Date.now()): Promise<RolloutCandidate[]> {
+  const dirStamp = await newestRolloutDirectoryStamp(sessions).catch(() => 'missing');
+  const cached = recentRolloutDirCache.get(sessions);
+  const needsFullSweep = !cached ||
+    now - cached.lastFullSweepAt >= fullRolloutSweepIntervalMs ||
+    dirStamp !== cached.lastDirectoryStamp ||
+    cached.tracked.length < limit;
+
+  if (needsFullSweep) {
+    const candidates = await recentRolloutFiles(sessions, Math.max(limit, 32));
+    if (recentRolloutDirCache.size >= 16) {
+      const oldest = recentRolloutDirCache.keys().next().value;
+      if (oldest !== undefined) recentRolloutDirCache.delete(oldest);
+    }
+    recentRolloutDirCache.set(sessions, { tracked: candidates, lastFullSweepAt: now, lastDirectoryStamp: dirStamp });
+    return candidates.slice(0, limit);
+  }
+
+  const refreshed: RolloutCandidate[] = [];
+  for (let index = 0; index < cached.tracked.length; index += 16) {
+    const batch = await Promise.all(cached.tracked.slice(index, index + 16).map(async ({ path }) => {
+      const info = await lstat(path).catch(ignoreMissingOrTransient);
+      if (info?.isFile()) return { path, modifiedAt: info.mtimeMs, stamp: statStamp(info) };
+    }));
+    for (const item of batch) if (item) refreshed.push(item);
+  }
+  refreshed.sort((left, right) => right.modifiedAt - left.modifiedAt || left.path.localeCompare(right.path));
+  cached.tracked = refreshed;
+  return refreshed.slice(0, limit);
+}
+
+export function clearCodexRolloutCaches(): void {
+  quotaRolloutCache.clear();
+  recentRolloutDirCache.clear();
+  contextConfigs.clear();
 }
 
 async function recentRolloutFiles(sessions: string, limit: number): Promise<RolloutCandidate[]> {
@@ -475,7 +518,13 @@ function rolloutRecord(text: string): Record<string, unknown> | undefined {
   }
 }
 
-export async function readCodexRollout(path: string, config?: CodexContextConfig): Promise<RolloutReading> {
+export async function readCodexRollout(path: string, config?: CodexContextConfig, stamp?: string): Promise<RolloutReading> {
+  const raw = await quotaRolloutCache.read(path, () => readCodexRolloutUncached(path), stamp) ??
+    await readCodexRolloutUncached(path);
+  return applyCodexContextConfig(raw, config);
+}
+
+async function readCodexRolloutUncached(path: string): Promise<RolloutReading> {
   const { file, info: { size } } = await openRegularFile(path);
   try {
     const sessionId = rolloutSessionId(path);
@@ -483,13 +532,27 @@ export async function readCodexRollout(path: string, config?: CodexContextConfig
     // Most rollouts fit the first read. Expand only when recent tool output has pushed the quota record farther back.
     for (const bytes of [initialTailBytes, 1024 * 1024, maxTailBytes]) {
       const tail = await readTail(file, size, bytes);
-      result = readQuotaTail(tail, sessionId, config);
+      result = readQuotaTail(tail, sessionId);
       if ((result.quota && (!sessionId || result.context)) || size <= bytes) break;
     }
     return result;
   } finally {
     await file.close();
   }
+}
+
+function applyCodexContextConfig(reading: RolloutReading, config?: CodexContextConfig): RolloutReading {
+  if (!config || !reading.context) return reading;
+  const capacity = config.modelAutoCompactTokenLimit ?? reading.context.capacityTokens ?? config.modelContextWindow;
+  if (!capacity || capacity === reading.context.capacityTokens) return reading;
+  return {
+    ...reading,
+    context: {
+      ...reading.context,
+      capacityTokens: capacity,
+      usedPercent: Math.min(100, reading.context.usedTokens / capacity * 100),
+    },
+  };
 }
 
 async function readTail(file: FileHandle, size: number, bytes: number): Promise<string> {

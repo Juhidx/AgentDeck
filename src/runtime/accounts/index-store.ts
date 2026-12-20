@@ -4,9 +4,12 @@ import { AccountSummary, AutoSwitchPolicy, isSavedAccountId, MultiAccountProvide
 import { json, object, quarantineCorruptFile, RuntimeError, writeAtomically } from '../files';
 import { LockBusyError, withFileLock } from '../locks';
 import { safeAccountLabel } from '../private-text';
+import { FileReadCache } from '../read-cache';
 import { isoTimestamp, percentage } from '../../shared/validation';
 import { accountDirectory, readAccountFile } from './private-files';
 import { accountProviderPolicies } from './provider-policy';
+
+const accountIndexCache = new FileReadCache<ProviderAccountsState>(16);
 
 const indexLimit = 512 * 1024;
 const keySize = 32;
@@ -64,6 +67,7 @@ export class AccountIndexStore {
     const data = json(state);
     if (Buffer.byteLength(data) > indexLimit) throw new RuntimeError('The account index exceeds the supported size.');
     await writeAtomically(this.path, data);
+    accountIndexCache.delete(this.path);
   }
 
   async rename(accountId: string, label: string): Promise<AccountSummary> {
@@ -115,25 +119,43 @@ export class AccountIndexStore {
 
   private async read(): Promise<IndexRead> {
     if (!(await accountDirectory(this.home, ['accounts', this.provider]))) return { state: this.emptyState() };
-    const data = await readAccountFile(this.path, indexLimit, true);
-    if (!data) return { state: this.emptyState() };
-    let value: Record<string, unknown> | undefined;
+    let corrupt: Buffer | undefined;
     try {
-      value = object(JSON.parse(data.toString('utf8')));
-    } catch {
-      return { corrupt: data };
+      const cached = await accountIndexCache.read(this.path, async () => {
+        const data = await readAccountFile(this.path, indexLimit, true);
+        if (!data) return this.emptyState();
+        let value: Record<string, unknown> | undefined;
+        try {
+          value = object(JSON.parse(data.toString('utf8')));
+        } catch {
+          corrupt = data;
+          throw new CorruptIndexSignal();
+        }
+        if (typeof value?.schemaVersion === 'number' && value.schemaVersion > 1) {
+          throw new RuntimeError('The account index requires a newer version of AgentDeck.');
+        }
+        const state = parseState(value, this.provider);
+        if (!state) {
+          corrupt = data;
+          throw new CorruptIndexSignal();
+        }
+        return state;
+      });
+      return { state: cached ? structuredClone(cached) : this.emptyState() };
+    } catch (error) {
+      if (error instanceof CorruptIndexSignal && corrupt) return { corrupt };
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { state: this.emptyState() };
+      throw error;
     }
-    if (typeof value?.schemaVersion === 'number' && value.schemaVersion > 1) {
-      throw new RuntimeError('The account index requires a newer version of AgentDeck.');
-    }
-    const state = parseState(value, this.provider);
-    return state ? { state } : { corrupt: data };
   }
 
   private async quarantine(content: Buffer): Promise<void> {
+    accountIndexCache.delete(this.path);
     await quarantineCorruptFile(this.path, content, { keepOriginal: true, clock: this.clock });
   }
 }
+
+class CorruptIndexSignal extends Error {}
 
 export function accountLabel(input: string): string {
   const clean = safeAccountLabel(input);
