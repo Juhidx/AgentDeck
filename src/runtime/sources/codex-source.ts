@@ -29,7 +29,7 @@ interface RolloutCandidate {
 }
 
 const inFlightRecentRollouts = new Map<string, Promise<RolloutCandidate[]>>();
-const quotaRolloutCache = new FileReadCache<RolloutReading>(64);
+const quotaRolloutCache = new FileReadCache<CachedRolloutReading>(64);
 const recentRolloutDirCache = new Map<string, {
   tracked: RolloutCandidate[];
   lastFullSweepAt: number;
@@ -40,6 +40,20 @@ type QuotaReading = Extract<CodexQuotaSnapshot, { status: 'available' }>;
 interface RolloutReading {
   quota?: QuotaReading;
   context?: CodexConversationContext;
+}
+
+interface RawRolloutContext {
+  sessionId: string;
+  observedAt: string;
+  usedTokens: number;
+  capacityTokens?: number;
+  details?: Partial<Record<keyof ContextModelDetails, unknown>>;
+}
+
+interface CachedRolloutReading {
+  quota?: QuotaReading;
+  rawContext?: RawRolloutContext;
+  fallbackContext?: RawRolloutContext;
 }
 
 interface RolloutTurnContext {
@@ -524,16 +538,16 @@ export async function readCodexRollout(path: string, config?: CodexContextConfig
   return applyCodexContextConfig(raw, config);
 }
 
-async function readCodexRolloutUncached(path: string): Promise<RolloutReading> {
+async function readCodexRolloutUncached(path: string): Promise<CachedRolloutReading> {
   const { file, info: { size } } = await openRegularFile(path);
   try {
     const sessionId = rolloutSessionId(path);
-    let result: RolloutReading = {};
+    let result: CachedRolloutReading = {};
     // Most rollouts fit the first read. Expand only when recent tool output has pushed the quota record farther back.
     for (const bytes of [initialTailBytes, 1024 * 1024, maxTailBytes]) {
       const tail = await readTail(file, size, bytes);
       result = readQuotaTail(tail, sessionId);
-      if ((result.quota && (!sessionId || result.context)) || size <= bytes) break;
+      if ((result.quota && (!sessionId || result.rawContext)) || size <= bytes) break;
     }
     return result;
   } finally {
@@ -541,17 +555,17 @@ async function readCodexRolloutUncached(path: string): Promise<RolloutReading> {
   }
 }
 
-function applyCodexContextConfig(reading: RolloutReading, config?: CodexContextConfig): RolloutReading {
-  if (!config || !reading.context) return reading;
-  const capacity = config.modelAutoCompactTokenLimit ?? reading.context.capacityTokens ?? config.modelContextWindow;
-  if (!capacity || capacity === reading.context.capacityTokens) return reading;
+function applyCodexContextConfig(reading: CachedRolloutReading, config?: CodexContextConfig): RolloutReading {
+  const configuredCapacity = config?.modelAutoCompactTokenLimit ?? config?.modelContextWindow;
+  const fallback = configuredCapacity ? reading.fallbackContext : undefined;
+  const raw = reading.rawContext && (!fallback || reading.rawContext.observedAt >= fallback.observedAt)
+    ? reading.rawContext
+    : fallback;
+  const capacity = raw ? (config?.modelAutoCompactTokenLimit ?? raw.capacityTokens ?? config?.modelContextWindow) : undefined;
+  const context = raw ? codexConversationContext(raw.sessionId, raw.observedAt, raw.usedTokens, capacity, raw.details) : undefined;
   return {
-    ...reading,
-    context: {
-      ...reading.context,
-      capacityTokens: capacity,
-      usedPercent: Math.min(100, reading.context.usedTokens / capacity * 100),
-    },
+    ...(reading.quota && { quota: reading.quota }),
+    ...(context && { context }),
   };
 }
 
@@ -566,8 +580,8 @@ async function readTail(file: FileHandle, size: number, bytes: number): Promise<
   return firstNewline === -1 ? '' : tail.subarray(firstNewline + 1).toString('utf8');
 }
 
-function readQuotaTail(tail: string, sessionId: string | undefined, config?: CodexContextConfig): RolloutReading {
-  const result: RolloutReading = {};
+function readQuotaTail(tail: string, sessionId: string | undefined): CachedRolloutReading {
+  const result: CachedRolloutReading = {};
   let turn: RolloutTurnContext | undefined;
   for (const line of tail.split('\n')) {
     if (!quotaRecordTypes.test(line)) continue;
@@ -589,9 +603,14 @@ function readQuotaTail(tail: string, sessionId: string | undefined, config?: Cod
           turn = undefined;
           break;
         case 'token_count': {
-          const reading = parseTokenCount(payload, record.timestamp, sessionId, turn, config);
+          const reading = parseTokenCount(payload, record.timestamp, sessionId, turn);
           if (reading?.quota && (!result.quota || reading.quota.observedAt >= result.quota.observedAt)) result.quota = reading.quota;
-          if (reading?.context && (!result.context || reading.context.observedAt >= result.context.observedAt)) result.context = reading.context;
+          if (reading?.rawContext && (!result.rawContext || reading.rawContext.observedAt >= result.rawContext.observedAt)) {
+            result.rawContext = reading.rawContext;
+          }
+          if (reading?.fallbackContext && (!result.fallbackContext || reading.fallbackContext.observedAt >= result.fallbackContext.observedAt)) {
+            result.fallbackContext = reading.fallbackContext;
+          }
           break;
         }
       }
@@ -601,7 +620,7 @@ function readQuotaTail(tail: string, sessionId: string | undefined, config?: Cod
 }
 
 function parseTokenCount(payload: Record<string, unknown>, timestamp: unknown, sessionId: string | undefined,
-  turn: RolloutTurnContext | undefined, config?: CodexContextConfig): RolloutReading | undefined {
+  turn: RolloutTurnContext | undefined): CachedRolloutReading | undefined {
   const time = typeof timestamp === 'string' ? Date.parse(timestamp) : NaN;
   if (!Number.isFinite(time)) return;
 
@@ -616,12 +635,23 @@ function parseTokenCount(payload: Record<string, unknown>, timestamp: unknown, s
   const info = object(payload.info);
   const details = turn && turn.observedAt <= observedAt &&
     (payload.turn_id == null || payload.turn_id === turn.turnId) ? turn.details : undefined;
-  const capacity = config?.modelAutoCompactTokenLimit ?? info?.model_context_window ?? config?.modelContextWindow;
-  const context = sessionId ? codexConversationContext(sessionId, observedAt,
-    object(info?.last_token_usage)?.total_tokens, capacity, details) : undefined;
+  const usedTokens = object(info?.last_token_usage)?.total_tokens;
+  const rawCapacity = info?.model_context_window;
+  const validSessionId = eventIdentifier(sessionId);
+  const hasValidUsage = validSessionId && finiteNumber(usedTokens) && Number.isSafeInteger(usedTokens) && usedTokens >= 0;
+  let rawContext: RawRolloutContext | undefined;
+  let fallbackContext: RawRolloutContext | undefined;
+  if (hasValidUsage) {
+    if (finiteNumber(rawCapacity) && Number.isSafeInteger(rawCapacity) && rawCapacity > 0) {
+      rawContext = { sessionId: validSessionId, observedAt, usedTokens, capacityTokens: rawCapacity, ...(details && { details }) };
+    } else if (rawCapacity == null) {
+      fallbackContext = { sessionId: validSessionId, observedAt, usedTokens, ...(details && { details }) };
+    }
+  }
   return {
     ...(windows.length > 0 && { quota: { provider: 'codex', status: 'available', observedAt, windows } }),
-    ...(context && { context }),
+    ...(rawContext && { rawContext }),
+    ...(fallbackContext && { fallbackContext }),
   };
 }
 

@@ -205,7 +205,7 @@ export class LiveSessionsView {
       const delayMs = Math.max(0, Math.min(2_147_483_647, this.#nextDismissibleAt - Date.now()));
       this.#dismissTimer = window.setTimeout(() => {
         this.#dismissTimer = undefined;
-        this.#tickLiveTimers();
+        if (!document.hidden) this.#renderLive();
       }, delayMs);
     } else {
       this.#stopDismissTimer();

@@ -56,6 +56,35 @@ test('Wave 11 P1-1: readCodexQuotas caches unchanged rollouts and re-applies con
   const third = await readCodexQuotas(home);
   assert.equal(third.context.active.capacityTokens, 700_000);
   assert.equal(rolloutOpens, 1, 'config.toml update must apply without re-reading unchanged rollout');
+
+  // Regression: rollout omitting info.model_context_window must still pick up config.toml fallback from cache.
+  const noCapHome = await tempDirectory(t, 'AgentDeck Wave11 codex-nocap ');
+  const noCapDir = join(noCapHome, 'sessions', '2026', '12', '20');
+  await fs.mkdir(noCapDir, { recursive: true });
+  const noCapRollout = join(noCapDir, 'rollout-2026-12-20T11-00-00-nocap-session.jsonl');
+  await fs.writeFile(noCapRollout, [
+    JSON.stringify({ type: 'turn_context', timestamp: '2026-12-20T11:00:00Z', payload: { turn_id: 't1', model: 'gpt-6.3-astra' } }),
+    JSON.stringify({
+      type: 'event_msg', timestamp: '2026-12-20T11:01:00Z',
+      payload: {
+        type: 'token_count', turn_id: 't1',
+        info: { last_token_usage: { total_tokens: 70_000 } },
+        rate_limits: { primary: { used_percent: 12, window_minutes: 300, resets_in_seconds: 3600 } },
+      },
+    }),
+  ].join('\n') + '\n');
+
+  const withoutConfig = await readCodexQuotas(noCapHome);
+  assert.equal(withoutConfig.context, undefined);
+
+  await fs.writeFile(join(noCapHome, 'config.toml'), 'model_context_window = 500000\n');
+  const withWindow = await readCodexQuotas(noCapHome);
+  assert.equal(withWindow.context.active.capacityTokens, 500_000);
+  assert.equal(withWindow.context.active.usedTokens, 70_000);
+
+  await fs.writeFile(join(noCapHome, 'config.toml'), 'model_context_window = 500000\nmodel_auto_compact_token_limit = 350000\n');
+  const withAutoCompact = await readCodexQuotas(noCapHome);
+  assert.equal(withAutoCompact.context.active.capacityTokens, 350_000);
 });
 
 test('Wave 11 P1-2: checkLowQuotaReadings skips alerts.json.lock on healthy readings when no cycle exists', async t => {
