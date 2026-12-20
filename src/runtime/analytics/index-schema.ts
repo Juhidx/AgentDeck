@@ -54,8 +54,9 @@ function compactUsage(row: Record<string, unknown>): boolean {
 
 function modelUsage(value: unknown): boolean {
   const row = object(value);
-  if (!row || !onlyKeys(row, ['tokens', 'turns', 'costUsd', 'effort', 'pricingTokens']) || !compactUsage(row) ||
-      (row.effort !== undefined && (typeof row.effort !== 'string' || !/^[a-z\d_-]{1,32}$/i.test(row.effort)))) return false;
+  if (!row || !onlyKeys(row, ['tokens', 'turns', 'costUsd', 'effort', 'efforts', 'pricingTokens']) || !compactUsage(row) ||
+      (row.effort !== undefined && (typeof row.effort !== 'string' || !/^[a-z\d_-]{1,32}$/i.test(row.effort))) ||
+      (row.efforts !== undefined && !rows(row.efforts, key => /^[a-z\d_-]{1,32}$/i.test(key), tokens => count(tokens)))) return false;
   if (row.pricingTokens === undefined) return true;
   const pricing = object(row.pricingTokens);
   return !!pricing && onlyKeys(pricing, ['freshInput', 'cacheRead', 'output', 'cacheWrite5m', 'cacheWrite1h']) &&

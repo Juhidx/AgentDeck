@@ -278,3 +278,57 @@ test('Zero-leakage security sweep: persisted analytics and exported SVGs contain
   assert.equal(sidebarBundle.includes('UsageAnalyticsCoordinator'), false);
   assert.equal(sidebarBundle.includes('SvgArtifactExporter'), false);
 });
+
+test('CodexAnalyticsCollector indexes .jsonl.zst rollouts in sessions/ and preserves multi-effort breakdowns', async t => {
+  const { emptyUsageBucket, mergeUsageBucket } = require('../dist/shared/analytics-buckets');
+  const root = await mkdtemp(join(tmpdir(), 'agentdeck-codex-zst-effort-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const codexDir = join(root, 'codex');
+  const analyticsDir = join(root, 'analytics');
+  const sessionsDir = join(codexDir, 'sessions', '2026', '12', '10');
+  await mkdir(sessionsDir, { recursive: true });
+
+  // Active uncompressed rollout with two different efforts on gpt-6.3-astra + single effort on codex-auto-review.
+  const activeLines = [
+    JSON.stringify({ type: 'turn_context', timestamp: '2026-12-10T10:00:00Z', payload: { turn_id: 't1', model: 'gpt-6.3-astra', effort: 'high' } }),
+    JSON.stringify({ type: 'event_msg', timestamp: '2026-12-10T10:01:00Z', payload: { type: 'token_count', turn_id: 't1', info: { last_token_usage: { input_tokens: 700, cached_input_tokens: 200, output_tokens: 100 } } } }),
+    JSON.stringify({ type: 'turn_context', timestamp: '2026-12-10T10:05:00Z', payload: { turn_id: 't2', model: 'gpt-6.3-astra', effort: 'medium' } }),
+    JSON.stringify({ type: 'event_msg', timestamp: '2026-12-10T10:06:00Z', payload: { type: 'token_count', turn_id: 't2', info: { last_token_usage: { input_tokens: 150, cached_input_tokens: 50, output_tokens: 50 } } } }),
+    JSON.stringify({ type: 'turn_context', timestamp: '2026-12-10T10:10:00Z', payload: { turn_id: 't3', model: 'codex-auto-review', effort: 'low' } }),
+    JSON.stringify({ type: 'event_msg', timestamp: '2026-12-10T10:11:00Z', payload: { type: 'token_count', turn_id: 't3', info: { last_token_usage: { input_tokens: 90, cached_input_tokens: 0, output_tokens: 10 } } } }),
+  ].join('\n') + '\n';
+  await writeFile(join(sessionsDir, 'rollout-2026-12-10T10-00-00-active-efforts.jsonl'), activeLines, 'utf8');
+
+  // Compressed .jsonl.zst rollout inside sessions/ (not archived_sessions/).
+  const zstLines = [
+    JSON.stringify({ type: 'turn_context', timestamp: '2026-12-10T08:00:00Z', payload: { turn_id: 'z1', model: 'gpt-6.2-sol', effort: 'low' } }),
+    JSON.stringify({ type: 'event_msg', timestamp: '2026-12-10T08:01:00Z', payload: { type: 'token_count', turn_id: 'z1', info: { last_token_usage: { input_tokens: 400, cached_input_tokens: 100, output_tokens: 50 } } } }),
+  ].join('\n') + '\n';
+  const zstPath = join(sessionsDir, 'rollout-2026-12-10T08-00-00-compressed-session.jsonl.zst');
+  if (hasNativeZstd() && typeof zlib.zstdCompressSync === 'function') {
+    await writeFile(zstPath, zlib.zstdCompressSync(Buffer.from(zstLines, 'utf8')));
+  } else {
+    await writeFile(zstPath, buildZstdHeader({ fcsFlag: 0, singleSegment: true, fcsBytes: [10] }));
+  }
+
+  const state = new AnalyticsStateStore(analyticsDir);
+  const store = new AnalyticsIndexStore(analyticsDir);
+  const collector = new CodexAnalyticsCollector({ home: codexDir, state, store });
+  t.after(() => collector.dispose());
+  const snap = await collector.refresh({ signal: new AbortController().signal, reportProgress: () => undefined });
+
+  const combined = emptyUsageBucket();
+  for (const bucket of Object.values(snap.buckets ?? {})) mergeUsageBucket(combined, bucket);
+
+  // Multi-effort model preserves per-effort token breakdown instead of wiping effort to undefined.
+  assert.equal(combined.byModel['gpt-6.3-astra'].effort, undefined);
+  assert.deepEqual(combined.byModel['gpt-6.3-astra'].efforts, { high: 800, medium: 200 });
+  // Single-effort model retains scalar effort for backwards compatibility.
+  assert.equal(combined.byModel['codex-auto-review'].effort, 'low');
+
+  if (hasNativeZstd() && typeof zlib.zstdCompressSync === 'function') {
+    assert.equal(combined.byModel['gpt-6.2-sol']?.tokens, 450, 'compressed .jsonl.zst inside sessions/ must be indexed');
+    assert.equal(combined.byModel['gpt-6.2-sol']?.effort, 'low');
+  }
+});

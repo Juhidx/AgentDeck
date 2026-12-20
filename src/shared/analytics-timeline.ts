@@ -30,6 +30,7 @@ function cachedCalendar(timeZone: string): Intl.DateTimeFormat {
 function freezeUsage(usage: UtcBucketAggregate): UtcBucketAggregate {
   if (Object.isFrozen(usage)) return usage;
   for (const model of Object.values(usage.byModel)) {
+    if (model.efforts) Object.freeze(model.efforts);
     if (model.pricingTokens) Object.freeze(model.pricingTokens);
     Object.freeze(model);
   }

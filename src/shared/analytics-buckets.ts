@@ -77,9 +77,14 @@ export function addPortableProjectUsage(bucket: UtcBucketAggregate, handle: stri
 export function addModelUsage(bucket: UtcBucketAggregate, model: string, usage: UtcBucketAggregate['byModel'][string]): void {
   const previous = Object.hasOwn(bucket.byModel, model) ? bucket.byModel[model] : undefined;
   if (!previous) {
-    bucket.byModel[model] = { ...usage, ...(usage.pricingTokens && { pricingTokens: { ...usage.pricingTokens } }) };
+    bucket.byModel[model] = {
+      ...usage,
+      ...(usage.efforts && { efforts: { ...usage.efforts } }),
+      ...(usage.pricingTokens && { pricingTokens: { ...usage.pricingTokens } }),
+    };
     return;
   }
+  const previousTokens = previous.tokens;
   previous.tokens += usage.tokens;
   previous.turns += usage.turns;
   previous.costUsd += usage.costUsd;
@@ -95,5 +100,26 @@ export function addModelUsage(bucket: UtcBucketAggregate, model: string, usage: 
       pricing.cacheWrite1h = (pricing.cacheWrite1h ?? 0) + usage.pricingTokens.cacheWrite1h;
     }
   }
+  mergeModelEfforts(previous, previousTokens, usage);
+}
+
+function mergeModelEfforts(
+  previous: UtcBucketAggregate['byModel'][string],
+  previousTokens: number,
+  usage: UtcBucketAggregate['byModel'][string],
+): void {
+  if (!previous.efforts && !usage.efforts && previous.effort === usage.effort) return;
+  const efforts: Record<string, number> = previous.efforts ? { ...previous.efforts } : {};
+  if (!previous.efforts && previous.effort && previousTokens > 0) {
+    efforts[previous.effort] = (efforts[previous.effort] ?? 0) + previousTokens;
+  }
+  if (usage.efforts) {
+    for (const [label, tokens] of Object.entries(usage.efforts)) {
+      if (tokens > 0) efforts[label] = (efforts[label] ?? 0) + tokens;
+    }
+  } else if (usage.effort && usage.tokens > 0) {
+    efforts[usage.effort] = (efforts[usage.effort] ?? 0) + usage.tokens;
+  }
+  if (Object.keys(efforts).length > 0) previous.efforts = efforts;
   if (previous.effort !== usage.effort) delete previous.effort;
 }
