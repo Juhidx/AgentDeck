@@ -523,9 +523,11 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
       if (typeof this.archiveStore.readProjectLedger !== 'function') continue;
       const bundle = await this.archiveStore.readProjectLedger(folderPath).catch(() => undefined);
       if (!bundle) continue;
-      const ledgerEnabled = typeof this.archiveStore.isLedgerEnabled === 'function'
-        ? await this.archiveStore.isLedgerEnabled(folderPath).catch(() => false)
-        : false;
+      const ledgerEnabled = identity && typeof this.archiveStore.isProjectKeyLedgerEnabled === 'function'
+        ? await this.archiveStore.isProjectKeyLedgerEnabled(identity.projectKey).catch(() => false)
+        : typeof this.archiveStore.isLedgerEnabled === 'function'
+          ? await this.archiveStore.isLedgerEnabled(folderPath).catch(() => false)
+          : false;
       ledgers.push({ bundle, ledgerEnabled });
     }
     this.workspaceProjectPaths.clear();

@@ -4,6 +4,7 @@ import { object, isoTimestamp } from '../../shared/validation';
 import { errorCode, json, quarantineCorruptFile, readBoundedFile, RuntimeError, writeAtomically } from '../files';
 import { readHttpBuffer } from '../http';
 import { withFileLock } from '../locks';
+import { FileReadCache } from '../read-cache';
 import { modelId, tokenPrice, type TokenPrice } from './pricing-rates';
 
 const sourceUrl = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
@@ -57,25 +58,30 @@ function readUpstreamPrice(value: unknown): TokenPrice | undefined {
 }
 
 export class LiteLlmPricingCache {
+  private readonly readCache = new FileReadCache<PricingCache | undefined>(4);
+
   constructor(private readonly directory: string, private readonly request = globalThis.fetch,
     private readonly deadlineMs = 15_000, private readonly clock = Date.now) {}
 
   async load(): Promise<PricingCache | undefined> {
     const path = join(this.directory, 'pricing-cache.json');
     try {
-      await lstat(path);
-      return await this.lock(async () => {
-        const { bytes } = await readBoundedFile(path, { maxBytes, whole: true });
-        const data = decode(bytes);
-        if (typeof data?.schemaVersion === 'number' && data.schemaVersion > 1) {
-          throw new RuntimeError('The analytics pricing cache requires a newer AgentDeck version.');
-        }
-        const fetchedAt = isoTimestamp(data?.fetchedAt);
-        const rates = readRates(object(data?.rates), tokenPrice);
-        if (data?.schemaVersion === 1 && fetchedAt && rates.size === data.entryCount && rates.size > 0) {
-          return { fetchedAt, rates };
-        }
-        await quarantineCorruptFile(path, bytes);
+      return await this.readCache.read(path, async () => {
+        await lstat(path);
+        return await this.lock(async () => {
+          const { bytes } = await readBoundedFile(path, { maxBytes, whole: true });
+          const data = decode(bytes);
+          if (typeof data?.schemaVersion === 'number' && data.schemaVersion > 1) {
+            throw new RuntimeError('The analytics pricing cache requires a newer AgentDeck version.');
+          }
+          const fetchedAt = isoTimestamp(data?.fetchedAt);
+          const rates = readRates(object(data?.rates), tokenPrice);
+          if (data?.schemaVersion === 1 && fetchedAt && rates.size === data.entryCount && rates.size > 0) {
+            return { fetchedAt, rates };
+          }
+          await quarantineCorruptFile(path, bytes);
+          this.readCache.delete(path);
+        });
       });
     } catch (error) {
       if (errorCode(error) !== 'ENOENT') throw error;
@@ -91,7 +97,9 @@ export class LiteLlmPricingCache {
       const fetchedAt = new Date(this.clock()).toISOString();
       const content = json({ schemaVersion: 1, fetchedAt, entryCount: rates.size, rates: Object.fromEntries(rates) });
       if (Buffer.byteLength(content) > maxBytes) throw new RuntimeError(`The analytics pricing cache exceeds ${maxCatalogMiB} MiB.`);
-      await writeAtomically(join(this.directory, 'pricing-cache.json'), content);
+      const path = join(this.directory, 'pricing-cache.json');
+      await writeAtomically(path, content);
+      this.readCache.delete(path);
       return { fetchedAt, rates };
     });
   }

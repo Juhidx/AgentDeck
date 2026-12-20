@@ -69,21 +69,27 @@ export class RelayPanel {
   private durationTimer: number | undefined;
   private readonly onPageHide = () => this.stopDurationTimer();
   private readonly onPageShow = () => this.syncDurationTimer();
+  private readonly onVisibilityChange = () => {
+    if (document.hidden) this.stopDurationTimer();
+    else this.syncDurationTimer();
+  };
 
   constructor(private readonly post: PostMessage, openAccounts: () => void, private readonly refreshLiveActions: () => void) {
     element('relay-quota-accounts', HTMLButtonElement).addEventListener('click', openAccounts);
     window.addEventListener('pagehide', this.onPageHide);
     window.addEventListener('pageshow', this.onPageShow);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
   }
 
   dispose(): void {
     this.stopDurationTimer();
     window.removeEventListener('pagehide', this.onPageHide);
     window.removeEventListener('pageshow', this.onPageShow);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
   }
 
   private syncDurationTimer(): void {
-    if (!this.jobs.some(job => isActive(job.status))) {
+    if (document.hidden || !this.jobs.some(job => isActive(job.status))) {
       this.stopDurationTimer();
       return;
     }

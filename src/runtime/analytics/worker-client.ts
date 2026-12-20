@@ -1,5 +1,5 @@
 import { lstat, realpath } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { IndexingProgress } from '../../shared/analytics';
 import { RuntimeError } from '../files';
@@ -335,6 +335,16 @@ export class AnalyticsWorkerClient {
       else isDirty[index] = true;
     }
 
+    const dirRealpathCache = new Map<string, Promise<string | undefined>>();
+    const canonicalParent = (parentDir: string): Promise<string | undefined> => {
+      let pending = dirRealpathCache.get(parentDir);
+      if (!pending) {
+        pending = realpath(parentDir).catch(() => undefined);
+        dirRealpathCache.set(parentDir, pending);
+      }
+      return pending;
+    };
+
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(warmCheckConcurrency, eligibleIndices.length) }, async () => {
       while (next < eligibleIndices.length) {
@@ -349,7 +359,9 @@ export class AnalyticsWorkerClient {
         }
         try {
           const info = await lstat(fullPath);
-          if (!info.isFile() || relative(fullPath, await realpath(fullPath)) !== '' ||
+          const parentDir = dirname(fullPath);
+          const resolvedParent = await canonicalParent(parentDir);
+          if (!info.isFile() || !resolvedParent || relative(parentDir, resolvedParent) !== '' ||
               info.dev !== prev.dev || info.ino !== prev.ino || info.size !== prev.size || info.mtimeMs !== prev.mtimeMs) {
             isDirty[index] = true;
             continue;

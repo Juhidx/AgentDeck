@@ -15,7 +15,8 @@ type WindowsLaunch = NonNullable<WorkerActivity['windows_launch']>;
 type LaunchEvidence = { pid: number; windows_launch: WindowsLaunch };
 
 const containment = 'windows_job_object_no_breakaway';
-const monitorInterval = 100;
+const preLaunchMonitorInterval = 100;
+const postLaunchMonitorInterval = 500;
 const readyName = 'supervisor-ready.json';
 const receiptName = 'supervisor-receipt.json';
 const fileTime = /^[1-9][0-9]{0,19}$/;
@@ -91,13 +92,15 @@ export class WindowsWorkerSupervisor implements ProcessSupervisor {
       });
       let exit: { code: number | null } | undefined;
       let spawnFailed = false;
+      const exitController = new AbortController();
       const completion = new Promise<void>(resolve => {
         child.once('error', () => {
           spawnFailed = child.pid === undefined;
           exit = { code: null };
+          exitController.abort();
           resolve();
         });
-        child.once('close', code => { exit = { code }; resolve(); });
+        child.once('close', code => { exit = { code }; exitController.abort(); resolve(); });
       });
       let deadline = request.timeoutSeconds ? performance.now() + request.timeoutSeconds * 1000 : Infinity;
       let launch: LaunchEvidence | undefined;
@@ -105,7 +108,13 @@ export class WindowsWorkerSupervisor implements ProcessSupervisor {
       try {
         while (true) {
           // A long-running worker must not accumulate handlers on its exit promise.
-          if (!exit) await delay(monitorInterval);
+          if (!exit) {
+            const interval = launch ? postLaunchMonitorInterval : preLaunchMonitorInterval;
+            const waitMs = Number.isFinite(deadline)
+              ? Math.max(0, Math.min(interval, deadline - performance.now()))
+              : interval;
+            if (waitMs > 0) await delay(waitMs, undefined, { signal: exitController.signal }).catch(() => undefined);
+          }
           const pid = child.pid;
           if (!launch && pid !== undefined) launch = await readLaunch(ready, request.jobId, tokenHash, pid);
           if (exit) {

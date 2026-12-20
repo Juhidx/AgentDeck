@@ -140,8 +140,17 @@ export class LiveSessionsView {
   #activeCount = 0;
   #nextDismissibleAt = Infinity;
   #liveTimer: number | undefined;
+  #dismissTimer: number | undefined;
   readonly #onPageHide = () => this.#stopLiveTimer();
   readonly #onPageShow = () => this.#syncLiveTimer();
+  readonly #onVisibilityChange = () => {
+    if (document.hidden) {
+      this.#stopLiveTimer();
+    } else {
+      this.#syncLiveTimer();
+      this.#tickLiveTimers();
+    }
+  };
 
   constructor(
     private readonly postMessage: PostMessage,
@@ -170,31 +179,56 @@ export class LiveSessionsView {
 
     window.addEventListener('pagehide', this.#onPageHide);
     window.addEventListener('pageshow', this.#onPageShow);
+    document.addEventListener('visibilitychange', this.#onVisibilityChange);
   }
 
   dispose(): void {
     this.#stopLiveTimer();
     window.removeEventListener('pagehide', this.#onPageHide);
     window.removeEventListener('pageshow', this.#onPageShow);
-  }
-
-  #needsLiveTimer(): boolean {
-    return this.#sessions.some(isWorking) || Number.isFinite(this.#nextDismissibleAt);
+    document.removeEventListener('visibilitychange', this.#onVisibilityChange);
   }
 
   #syncLiveTimer(): void {
-    if (!this.#needsLiveTimer()) {
+    if (document.hidden) {
       this.#stopLiveTimer();
       return;
     }
-    this.#liveTimer ??= window.setInterval(() => this.#tickLiveTimers(), 1000);
+    if (this.#sessions.some(isWorking)) {
+      this.#stopDismissTimer();
+      this.#liveTimer ??= window.setInterval(() => this.#tickLiveTimers(), 1000);
+      return;
+    }
+    this.#stopIntervalTimer();
+    if (Number.isFinite(this.#nextDismissibleAt)) {
+      this.#stopDismissTimer();
+      const delayMs = Math.max(0, Math.min(2_147_483_647, this.#nextDismissibleAt - Date.now()));
+      this.#dismissTimer = window.setTimeout(() => {
+        this.#dismissTimer = undefined;
+        this.#tickLiveTimers();
+      }, delayMs);
+    } else {
+      this.#stopDismissTimer();
+    }
   }
 
-  #stopLiveTimer(): void {
+  #stopIntervalTimer(): void {
     if (this.#liveTimer !== undefined) {
       window.clearInterval(this.#liveTimer);
       this.#liveTimer = undefined;
     }
+  }
+
+  #stopDismissTimer(): void {
+    if (this.#dismissTimer !== undefined) {
+      window.clearTimeout(this.#dismissTimer);
+      this.#dismissTimer = undefined;
+    }
+  }
+
+  #stopLiveTimer(): void {
+    this.#stopIntervalTimer();
+    this.#stopDismissTimer();
   }
 
   refreshRelayActions(): void {

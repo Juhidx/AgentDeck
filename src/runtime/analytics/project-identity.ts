@@ -219,14 +219,15 @@ export class GitProjectResolver {
       if (info.isFile()) {
         const text = (await readBoundedFile(gitPath, { maxBytes: maxGitPointerBytes, whole: true })).bytes.toString('utf8');
         const match = /^gitdir:\s*(.+)$/m.exec(text);
-        if (match?.[1]) {
-          const gitDir = resolve(repoRoot, match[1].trim());
+        const pointer = match?.[1]?.trim();
+        if (pointer && isSafeGitPointer(pointer)) {
+          const gitDir = resolve(repoRoot, pointer);
           configPath = join(gitDir, 'config');
           const commondir = await readBoundedFile(join(gitDir, 'commondir'), { maxBytes: maxGitPointerBytes, whole: true })
-            .then(result => result.bytes.toString('utf8'))
+            .then(result => result.bytes.toString('utf8').trim())
             .catch(() => undefined);
-          if (commondir?.trim()) {
-            configPath = join(resolve(gitDir, commondir.trim()), 'config');
+          if (commondir && isSafeGitPointer(commondir)) {
+            configPath = join(resolve(gitDir, commondir), 'config');
           }
         }
       } else if (!info.isDirectory()) {
@@ -264,6 +265,10 @@ export function resolvePortableProjectKeySync(repoRoot: string): string | undefi
   return rootCommit ? `git-root:${rootCommit}` : undefined;
 }
 
+export function isSafeGitPointer(pointer: string): boolean {
+  return Boolean(pointer) && !pointer.includes('\0') && !/^[/\\]{2}/.test(pointer);
+}
+
 function readOriginRemoteSync(repoRoot: string): string | undefined {
   const gitPath = join(repoRoot, '.git');
   let configPath = join(gitPath, 'config');
@@ -273,11 +278,11 @@ function readOriginRemoteSync(repoRoot: string): string | undefined {
       const text = readBoundedTextSync(gitPath, maxGitPointerBytes);
       const match = text ? /^gitdir:\s*(.+)$/m.exec(text) : null;
       const pointer = match?.[1]?.trim();
-      if (pointer && !pointer.includes('\0') && !/^[/\\]{2}/.test(pointer)) {
+      if (pointer && isSafeGitPointer(pointer)) {
         const gitDir = resolve(repoRoot, pointer);
         configPath = join(gitDir, 'config');
         const commondir = readBoundedTextSync(join(gitDir, 'commondir'), maxGitPointerBytes)?.trim();
-        if (commondir && !commondir.includes('\0') && !/^[/\\]{2}/.test(commondir)) {
+        if (commondir && isSafeGitPointer(commondir)) {
           configPath = join(resolve(gitDir, commondir), 'config');
         }
       }

@@ -242,6 +242,18 @@ namespace FrenemyWinJobSupervisor
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint WaitForMultipleObjects(uint nCount, IntPtr[] lpHandles, bool bWaitAll, uint dwMilliseconds);
 
+        private const uint FILE_NOTIFY_CHANGE_FILE_NAME = 0x00000001;
+        private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr FindFirstChangeNotificationW(string lpPathName, bool bWatchSubtree, uint dwNotifyFilter);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool FindNextChangeNotification(IntPtr hChangeHandle);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool FindCloseChangeNotification(IntPtr hChangeHandle);
+
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr GetStdHandle(int nStdHandle);
 
@@ -824,36 +836,77 @@ namespace FrenemyWinJobSupervisor
                 uint workerExitCode = 0;
                 bool haveWorkerExitCode = false;
 
-                IntPtr[] waitHandles = hParent != IntPtr.Zero
-                    ? new IntPtr[] { hWorkerProcess, hParent }
-                    : new IntPtr[] { hWorkerProcess };
+                string stopDirectory = Path.GetDirectoryName(stopFile);
+                IntPtr hStopWatch = !string.IsNullOrEmpty(stopDirectory)
+                    ? FindFirstChangeNotificationW(stopDirectory, false, FILE_NOTIFY_CHANGE_FILE_NAME)
+                    : INVALID_HANDLE_VALUE;
+                bool hasStopWatch = hStopWatch != IntPtr.Zero && hStopWatch != INVALID_HANDLE_VALUE;
 
-                while (true)
+                var handleList = new List<IntPtr> { hWorkerProcess };
+                int parentHandleIndex = -1;
+                int stopWatchHandleIndex = -1;
+                if (hParent != IntPtr.Zero)
                 {
-                    if (File.Exists(stopFile))
+                    parentHandleIndex = handleList.Count;
+                    handleList.Add(hParent);
+                }
+                if (hasStopWatch)
+                {
+                    stopWatchHandleIndex = handleList.Count;
+                    handleList.Add(hStopWatch);
+                }
+                IntPtr[] waitHandles = handleList.ToArray();
+                uint waitTimeoutMs = hasStopWatch ? 2000u : 50u;
+
+                try
+                {
+                    while (true)
                     {
-                        terminatedBy = "cancel";
-                        break;
-                    }
-                    uint w = WaitForMultipleObjects((uint)waitHandles.Length, waitHandles, false, 50);
-                    if (w == WAIT_OBJECT_0)
-                    {
-                        if (GetExitCodeProcess(hWorkerProcess, out workerExitCode))
+                        if (File.Exists(stopFile))
                         {
-                            haveWorkerExitCode = true;
+                            terminatedBy = "cancel";
+                            break;
                         }
-                        terminatedBy = "worker_exit";
-                        break;
+                        uint w = WaitForMultipleObjects((uint)waitHandles.Length, waitHandles, false, waitTimeoutMs);
+                        if (w == WAIT_OBJECT_0)
+                        {
+                            if (GetExitCodeProcess(hWorkerProcess, out workerExitCode))
+                            {
+                                haveWorkerExitCode = true;
+                            }
+                            terminatedBy = "worker_exit";
+                            break;
+                        }
+                        if (parentHandleIndex >= 0 && w == WAIT_OBJECT_0 + (uint)parentHandleIndex)
+                        {
+                            terminatedBy = "parent_exit";
+                            break;
+                        }
+                        if (stopWatchHandleIndex >= 0 && w == WAIT_OBJECT_0 + (uint)stopWatchHandleIndex)
+                        {
+                            if (!FindNextChangeNotification(hStopWatch))
+                            {
+                                FindCloseChangeNotification(hStopWatch);
+                                hasStopWatch = false;
+                                handleList.RemoveAt(stopWatchHandleIndex);
+                                stopWatchHandleIndex = -1;
+                                waitHandles = handleList.ToArray();
+                                waitTimeoutMs = 50u;
+                            }
+                            continue;
+                        }
+                        if (w != WAIT_TIMEOUT)
+                        {
+                            terminatedBy = "wait_error";
+                            break;
+                        }
                     }
-                    if (hParent != IntPtr.Zero && w == WAIT_OBJECT_0 + 1)
+                }
+                finally
+                {
+                    if (hasStopWatch)
                     {
-                        terminatedBy = "parent_exit";
-                        break;
-                    }
-                    if (w != WAIT_TIMEOUT)
-                    {
-                        terminatedBy = "wait_error";
-                        break;
+                        FindCloseChangeNotification(hStopWatch);
                     }
                 }
 

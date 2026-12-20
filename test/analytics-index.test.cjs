@@ -73,7 +73,7 @@ test('analytics quarantines corrupt checkpoints and preserves future versions on
         return readBoundedFile(...args);
       });
       try {
-        assert.deepEqual(await index.read(target), indexFor(target));
+        assert.deepEqual(await new AnalyticsIndexStore(directory).read(target), indexFor(target));
         assert.equal(attempts, 2);
       } finally {
         read.mock.restore();
