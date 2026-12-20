@@ -298,10 +298,10 @@ test('watcher rechecks for new deadlines after lease loss or runtime replacement
     let held = false;
     let release = 'old';
     let renewal = 0;
-    let schedule = [{ handled: false, resetsAt: now + 30_000 }];
+    let schedule = [{ handled: false, resetsAt: now + 90_000 }];
     const watcher = new QuotaResetWatcher(home, {
       clock: () => now,
-      wait: async delay => { assert.equal(delay, 15_000); calls.push('wait'); now += delay; release = 'new'; },
+      wait: async delay => { assert.equal(delay, 45_000); calls.push('wait'); now += delay; release = 'new'; },
       isEnabled: async () => true,
       isLocked: async () => { calls.push('check lock'); return held; },
       withLease: async (_path, useLease, options) => {

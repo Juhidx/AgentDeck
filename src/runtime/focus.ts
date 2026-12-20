@@ -1,17 +1,57 @@
 import { randomUUID } from 'node:crypto';
-import { unwatchFile, watchFile } from 'node:fs';
+import { type FSWatcher, unwatchFile, watch, watchFile } from 'node:fs';
 import { lstat, mkdir, readdir, unlink, utimes } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { errorCode, writeAtomically } from './files';
 import { agentDeckHome } from './paths';
 import { isProcessId, processStatus } from './processes';
 
 const maxFocusAge = 10_000;
+const fallbackSettingsPollMs = 15_000;
 
 export function watchFocusSettings(path: string, onChange: () => void): () => void {
-  // Stat watching follows atomic replacement and detects the first creation.
-  watchFile(path, { persistent: false, interval: 1500 }, onChange);
-  return () => { unwatchFile(path, onChange); };
+  const directory = dirname(path);
+  const target = basename(path);
+  const expected = process.platform === 'win32' ? target.toLowerCase() : target;
+  let closed = false;
+  let watcher: FSWatcher | undefined;
+  let fallbackActive = false;
+  const startFallback = () => {
+    if (closed || fallbackActive) return;
+    fallbackActive = true;
+    // Fallback for missing parent directories or filesystems without directory change notifications.
+    watchFile(path, { persistent: false, interval: fallbackSettingsPollMs }, onChange);
+  };
+  try {
+    // Watching the parent directory avoids idle stat polling while following atomic replacements and first creation.
+    watcher = watch(directory, { persistent: false }, (_eventType, filename) => {
+      if (closed) return;
+      if (filename !== null && filename !== undefined) {
+        const name = process.platform === 'win32' ? filename.toString().toLowerCase() : filename.toString();
+        if (name !== expected) return;
+      }
+      onChange();
+    });
+    watcher.on('error', () => {
+      try { watcher?.close(); } catch { /* ignore close errors */ }
+      watcher = undefined;
+      startFallback();
+    });
+  } catch {
+    startFallback();
+  }
+  return () => {
+    if (closed) return;
+    closed = true;
+    if (watcher) {
+      try { watcher.close(); } catch { /* ignore close errors */ }
+      watcher = undefined;
+    }
+    if (fallbackActive) {
+      unwatchFile(path, onChange);
+      fallbackActive = false;
+    }
+  };
 }
 
 export class EditorFocusLease {

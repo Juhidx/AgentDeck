@@ -3,32 +3,49 @@ import { alertPath, readAlerts } from '../runtime/alerts/store';
 import { fileStamp } from '../runtime/files';
 import { EditorFocusLease, watchFocusSettings } from '../runtime/focus';
 
+const focusLeaseRenewMs = 5_000;
+
 export class EditorFocusReporter implements vscode.Disposable {
   private readonly lease = new EditorFocusLease();
   private readonly listener = vscode.window.onDidChangeWindowState(state => this.setFocused(state.focused));
   private focused = false;
+  private disposed = false;
   private busy = false;
   private pending = false;
   private timer: NodeJS.Timeout | undefined;
   private settingsStamp: string | undefined;
   private suppressionEnabled = false;
   private readonly settingsPath = alertPath();
-  private readonly stopWatchingSettings: () => void;
+  private stopWatchingSettings: (() => void) | undefined;
 
   constructor() {
-    this.stopWatchingSettings = watchFocusSettings(this.settingsPath, () => { if (this.focused) void this.publish(); });
     this.setFocused(vscode.window.state.focused);
   }
 
   dispose(): void {
+    this.disposed = true;
     this.listener.dispose();
-    this.stopWatchingSettings();
+    this.stopSettingsWatch();
     this.setFocused(false);
   }
 
   private setFocused(focused: boolean): void {
     this.focused = focused;
+    if (focused && !this.disposed) this.startSettingsWatch();
+    else this.stopSettingsWatch();
     void this.publish();
+  }
+
+  private startSettingsWatch(): void {
+    if (this.disposed || this.stopWatchingSettings) return;
+    this.stopWatchingSettings = watchFocusSettings(this.settingsPath, () => {
+      if (this.focused && !this.disposed) void this.publish();
+    });
+  }
+
+  private stopSettingsWatch(): void {
+    this.stopWatchingSettings?.();
+    this.stopWatchingSettings = undefined;
   }
 
   private async publish(): Promise<void> {
@@ -50,7 +67,7 @@ export class EditorFocusReporter implements vscode.Disposable {
       const again = this.pending;
       this.pending = false;
       if (again) void this.publish();
-      else if (this.focused && this.suppressionEnabled) this.timer = setTimeout(() => { void this.publish(); }, 3000);
+      else if (this.focused && this.suppressionEnabled) this.timer = setTimeout(() => { void this.publish(); }, focusLeaseRenewMs);
     }
   }
 

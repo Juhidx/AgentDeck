@@ -17,8 +17,14 @@ const supervisorLicense = 'dist/runtime/relay/native/LICENSE';
 const notices = 'THIRD-PARTY-NOTICES.md';
 const analyticsWorker = 'dist/runtime/analytics/worker.js';
 const packageDocs = ['docs/HOOK-MIGRATION.md', 'docs/SOURCE-BASELINE.md', notices];
-const bundledRuntimeFiles = [bin.agentdeck.slice(2), analyticsWorker, 'dist/runtime/launcher.js', 'dist/runtime/hook-dispatch.js',
+const bundledRuntimeFiles = [bin.agentdeck.slice(2), analyticsWorker, 'dist/runtime/launcher.js',
+  'dist/runtime/hook-dispatch.js', 'dist/runtime/companion-dispatch.js',
   vendorLicense, jsonParserLicense, supervisorSource, supervisorLicense];
+const deferredHookChunks = [
+  'dist/runtime/alerts/router.js',
+  'dist/runtime/alerts/desktop.js',
+  'dist/runtime/sources/antigravity-transcripts.js',
+];
 const standaloneParsers = ['dist/runtime/vendor/smol-toml/index.js', 'dist/runtime/vendor/jsonc-parser/main.js'];
 const mediaFiles = ['media/agentdeck.svg', 'media/agentdeck-icon.png', 'media/dashboard.css', 'media/modules/dashboard.js',
   'media/analytics/analytics.js', 'media/analytics/analytics.css'];
@@ -36,10 +42,12 @@ async function verifyVsix(expected) {
     [`extension/${jsonParserLicense}`, expected.jsonParser],
     [`extension/${supervisorSource}`, expected.supervisorSource],
     [`extension/${supervisorLicense}`, expected.supervisorLicense],
+    ['extension/dist/runtime/hook-dispatch.js', expected.hookDispatch],
+    ['extension/dist/runtime/companion-dispatch.js', expected.companionDispatch],
   ]);
   const seen = new Set();
   const allowed = new Set(['package.json', 'readme.md', 'LICENSE.txt', extensionMain.slice(2),
-    ...packageDocs, ...bundledRuntimeFiles, ...mediaFiles]);
+    ...packageDocs, ...bundledRuntimeFiles, ...deferredHookChunks, ...mediaFiles]);
   let vsixCliBytes;
   let vsixManifestBytes;
   let workerBytes;
@@ -192,15 +200,24 @@ function verifyRuntime(expected) {
 }
 
 async function main() {
-  const [license, thirdParty, vendor, jsonParser, nativeSource, nativeLicense] = await Promise.all([
+  const [license, thirdParty, vendor, jsonParser, nativeSource, nativeLicense, hookDispatch, companionDispatch] = await Promise.all([
     readFile(join(root, 'LICENSE')),
     readFile(join(root, notices)),
     readFile(resolve(dirname(require.resolve('smol-toml')), '..', 'LICENSE')),
     readFile(resolve(dirname(require.resolve('jsonc-parser')), '..', '..', 'LICENSE.md')),
     readFile(join(root, 'src', 'runtime', 'relay', 'native', 'windows-job-supervisor.cs')),
     readFile(join(root, 'src', 'runtime', 'relay', 'native', 'LICENSE')),
+    readFile(join(dist, 'runtime', 'hook-dispatch.js')),
+    readFile(join(dist, 'runtime', 'companion-dispatch.js')),
   ]);
-  const expected = { license, notices: thirdParty, vendor, jsonParser, supervisorSource: nativeSource, supervisorLicense: nativeLicense };
+  const hookSource = hookDispatch.toString('utf8');
+  for (const deferred of ['./alerts/router.js', './alerts/desktop.js', './sources/antigravity-transcripts.js']) {
+    assert(hookSource.includes(deferred), `VSIX hook-dispatch.js must keep ${deferred} external.`);
+  }
+  const expected = {
+    license, notices: thirdParty, vendor, jsonParser, supervisorSource: nativeSource, supervisorLicense: nativeLicense,
+    hookDispatch, companionDispatch,
+  };
   assert(thirdParty.toString('utf8').includes('GrowthJack'), 'THIRD-PARTY-NOTICES.md must include GrowthJack MIT attribution.');
   await verifyVsix(expected);
   verifyRuntime(expected);

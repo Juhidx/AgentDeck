@@ -12,14 +12,18 @@ const entryPoints = [
   { input: analyticsWorker, output: analyticsWorker },
   { input: manifest.main, output: manifest.main },
   { input: manifest.bin.agentdeck, output: manifest.bin.agentdeck },
-  { input: 'dist/runtime/hooks/dispatch.js', output: 'dist/runtime/hook-dispatch.js' },
+  // Bundle deferred hook chunks independently so hook-dispatch.js keeps them external on fast beats.
+  { input: 'dist/runtime/alerts/router.js', output: 'dist/runtime/alerts/router.js' },
+  { input: 'dist/runtime/alerts/desktop.js', output: 'dist/runtime/alerts/desktop.js' },
+  { input: 'dist/runtime/sources/antigravity-transcripts.js', output: 'dist/runtime/sources/antigravity-transcripts.js' },
 ];
 const assets = [
   '.vscodeignore', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md',
   'docs/HOOK-MIGRATION.md', 'docs/SOURCE-BASELINE.md',
   'media/agentdeck.svg', 'media/agentdeck-icon.png', 'media/dashboard.css', 'media/modules/dashboard.js',
   'media/analytics/analytics.js', 'media/analytics/analytics.css',
-  'dist/runtime/launcher.js', 'dist/runtime/relay/native',
+  'dist/runtime/launcher.js', 'dist/runtime/hook-dispatch.js', 'dist/runtime/companion-dispatch.js',
+  'dist/runtime/relay/native',
   'dist/runtime/vendor/smol-toml/LICENSE', 'dist/runtime/vendor/jsonc-parser/LICENSE',
 ];
 
