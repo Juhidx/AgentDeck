@@ -71,7 +71,7 @@ export class FileAccountVault implements AccountVault, AutoSwitchCapableVault, B
       ...(state.lockUntil && { lockUntil: state.lockUntil }),
       ...(active && { activeAccountId: active.accountId }),
       accounts: state.accounts.map(account => account.accountId === active?.accountId && current ?
-        { ...account, authState: current.authState, isActive: true } : { ...account, isActive: false }),
+        activeSummary(account, current) : { ...account, isActive: false }),
     };
   }
 
