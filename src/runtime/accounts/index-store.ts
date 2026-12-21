@@ -15,7 +15,8 @@ const indexLimit = 512 * 1024;
 const keySize = 32;
 export const maxSavedAccounts = 1024;
 const planNames: Readonly<Record<string, string>> = {
-  free: 'Free', plus: 'Plus', pro: 'Pro', max: 'Max', ultra: 'Ultra', team: 'Team',
+  free: 'Free', plus: 'Plus', pro: 'Pro', prolite: 'Pro', promax: 'Pro (Max)', 'pro (max)': 'Pro (Max)',
+  max: 'Max', ultra: 'Ultra', team: 'Team',
   business: 'Business', enterprise: 'Enterprise', edu: 'Edu',
 };
 

@@ -10,7 +10,7 @@ const { FileAccountVault } = require('../dist/runtime/accounts/vault');
 const { AccountActionRegistry } = require('../dist/runtime/accounts/actions');
 const { AccountVaultRegistry } = require('../dist/runtime/accounts/registry');
 const { runAccounts } = require('../dist/runtime/commands/accounts');
-const { accountLabel } = require('../dist/runtime/accounts/index-store');
+const { AccountIndexStore, accountLabel } = require('../dist/runtime/accounts/index-store');
 const { accountDiagnostics } = require('../dist/runtime/accounts/diagnostics');
 const { CodexAccountSignIn } = require('../dist/runtime/accounts/codex-sign-in');
 const { importLegacyCodexAccounts } = require('../dist/runtime/accounts/legacy-codex');
@@ -86,9 +86,9 @@ async function fixture(t) {
   return { root, home, codex, claude, codexAuth, claudeAuth, env, run, accountDir };
 }
 
-function codexCredentials(access = fakeCodexToken, user = providerUser) {
+function codexCredentials(access = fakeCodexToken, user = providerUser, plan = 'plus') {
   const idToken = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': {
-    chatgpt_user_id: user, chatgpt_plan_type: 'plus',
+    chatgpt_user_id: user, chatgpt_plan_type: plan,
   } })).toString('base64url');
   return JSON.stringify({ auth_mode: 'chatgpt', tokens: {
     access_token: access, account_id: workspace, id_token: `fixture.${idToken}.signature`,
@@ -99,6 +99,25 @@ function fromCli(result) {
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
+
+test('Codex saved accounts show the active sign-in plan after an upgrade', async t => {
+  const { home, codex, codexAuth, run } = await fixture(t);
+  const vault = new FileAccountVault(new CodexCredentialFile(() => codex), home);
+  await writeFile(codexAuth, codexCredentials());
+  const original = await vault.importCurrent('Personal');
+  assert.equal(original.planTier, 'Plus');
+
+  await writeFile(codexAuth, codexCredentials(fakeCodexToken, providerUser, 'prolite'));
+  const { accounts } = fromCli(run('list', 'codex'));
+  assert.deepEqual(accounts.map(({ accountId, isActive, planTier }) => ({ accountId, isActive, planTier })),
+    [{ accountId: original.accountId, isActive: true, planTier: 'Pro' }]);
+  const index = new AccountIndexStore(home, 'codex');
+  assert.equal((await index.list()).accounts[0].planTier, 'Plus');
+
+  await writeFile(codexAuth, codexCredentials(fakeCodexToken, providerUser, 'promax'));
+  await vault.importCurrent();
+  assert.equal((await index.list()).accounts[0].planTier, 'Pro (Max)');
+});
 
 test('imported labels reject credentials from the saved sign-in and known token formats', async t => {
   const { home, codex } = await fixture(t);
