@@ -45,6 +45,14 @@ async function send(page, data) {
 }
 
 async function capture(page, folder, name) {
+  const required = {
+    loading: '#tab-quotas', quotas: '.quota-card-toggle[aria-expanded=true]',
+    collapsed: '.quota-card-toggle[aria-expanded=false]', accounts: '#managed-accounts li',
+    error: '#quotas', empty: '#live', live: '.live-session-card', workers: '.worker-card',
+    alerts: '.alert-list li', relay: '.relay-job', today: '.kpi-strip', projects: '.projects-view',
+    insights: '.insights-split', export: '.export-workspace', compare: '.compare-card',
+  };
+  await page.locator(required[name]).first().waitFor({ state: 'visible' });
   const size = page.viewportSize();
   const result = await page.evaluate(() => ({
     overflow: document.documentElement.scrollWidth - window.innerWidth,
@@ -159,10 +167,11 @@ async function explorer(page, folder) {
 async function main() {
   const folder = await mkdtemp(join(tmpdir(), 'AgentDeck-release-'));
   const root = join(folder, 'extension');
-  await extractVsix(join(__dirname, '../dist/agentdeck.vsix'), root);
-  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  let browser;
   const errors = [];
   try {
+    await extractVsix(join(__dirname, '../dist/agentdeck.vsix'), root);
+    browser = await chromium.launch({ channel: 'chrome', headless: true });
     console.log('Chrome', browser.version(), process.platform, folder);
     const files = new Map([
       ['/sidebar', dashboardHtml(origin, '/media/modules/dashboard.js', '/media/dashboard.css')],
@@ -210,8 +219,8 @@ async function main() {
       assert.deepEqual(errors, []);
     }
   } finally {
-    await browser.close();
-    await rm(root, cleanupOptions);
+    try { await browser?.close(); }
+    finally { await rm(root, cleanupOptions); }
   }
 }
 

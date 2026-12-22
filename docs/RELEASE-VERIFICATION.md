@@ -49,7 +49,7 @@ Windows-only staging and POSIX process checks run on their respective platforms.
 | 307–331 · F1–6 | Shared readers, router, provider history, worker correlation, one dispatcher and diagnostics | Matrix · wave2-hot-path-perf, wave9-polling-indexing-webview-oop, wave10-always-on-windows-footprint, wave12-analytics-context-relay-security |
 | 332–375 · A/D/G, F2 | Plan/apply/remove/rollback for Codex, Claude, Antigravity, Cursor and Kimi. Preserve other handlers, native stdout, timeout and backup contracts. | Matrix + Host · hooks, hook-migration, cursor, kimi, relay-migration, smoke cutover |
 | 376–403 · G/H6 | Respect original licenses and local-only defaults. No automatic grant redemption, remote account sync or replacement provider CLIs. | Matrix + Host · verify:packages, analytics-privacy, usage-grants, smoke upgrade, source review below |
-| H7, I, K6 · F11 | Independent homes and mixed owners, same-day union, duplicate import, stale seals, overlap policy, project filters, opt-in ledger and foreign partitions | Matrix · analytics-h7-portable-matrix-projects, wave5-portable-identity-and-explorer-parity, wave7-portable-identity-codex-persistence, analytics-explorer-parity |
+| H7, I, K6 · F11 | Independent homes and mixed owners, same-day union, duplicate import, stale seals, overlap policy, project filters, opt-in ledger and foreign partitions | Matrix · [independent Codex vaults through CLI and Explorer](../test/analytics-privacy.test.cjs), analytics-h7-portable-matrix-projects, wave5-portable-identity-and-explorer-parity, wave7-portable-identity-codex-persistence, analytics-explorer-parity |
 | 404–434 · G/L, F1 | Build, package, verify both installations, exercise CLI, run host and compare UI | Matrix + Host + Browser · CI jobs, commands and measurements below |
 
 ## Interface and design decisions
@@ -90,7 +90,9 @@ Windows x64, Chrome 159.0.8154.113, synthetic VS Code theme tokens. Sidebar widt
 No page-level horizontal overflow or broken tab targets were detected. Tests covered loading, empty and
 unreadable states, accessible control names, keyboard navigation, focus, selection, scroll and open details.
 The samples below use two animation frames as a first-paint proxy after delivering cached data.
-They exclude process startup and cold indexing. Timers measure time to the resulting DOM mutation.
+They exclude process startup and cold indexing. The 120/500 ms values govern when the Explorer schedules a patch.
+The measurements include browser timer overhead and the patch itself up to the observed DOM mutation.
+The local packaged host ran separately in VS Code 1.151.1 on Windows x64 with isolated provider homes.
 
 | Editor | Cached paint proxy | After scrolling stops (120 ms timer) | Continuous scroll (500 ms cap) |
 | --- | ---: | ---: | ---: |
