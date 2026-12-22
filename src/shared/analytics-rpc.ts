@@ -226,8 +226,10 @@ export function parseAnalyticsWebviewMessage(input: unknown): AnalyticsWebviewTo
     case 'analytics:previewExport': {
       const kind = exportPreviewKinds.find(candidate => candidate === value.kind);
       const options = parseExportOptions(value.options);
-      if (onlyFields(value, 'kind', 'options') && kind && options) {
-        return { type, kind, options };
+      const { requestId } = value;
+      if (requestId !== undefined && (typeof requestId !== 'number' || !Number.isSafeInteger(requestId) || requestId < 1)) return;
+      if (onlyFields(value, 'kind', 'options', 'requestId') && kind && options) {
+        return { type, kind, options, ...(requestId !== undefined && { requestId }) };
       }
       return;
     }
@@ -313,7 +315,7 @@ export type AnalyticsExtensionToWebview =
       outcome: WeeklyEquivalentValue | { status: 'unreadable' } }
   | { type: 'analytics:comparisonWeek'; provider: MultiAccountProvider; outcome: WeeklyEquivalentValue | { status: 'unreadable' } }
   | { type: 'analytics:compare'; compare: CompareAnalyticsSnapshot }
-  | { type: 'analytics:exportPreview'; previewId: string; format: 'svg-heatmap' | 'svg-amount' | 'svg-card' | 'markdown' | 'csv' | 'json';
+  | { type: 'analytics:exportPreview'; requestId?: number; previewId: string; format: 'svg-heatmap' | 'svg-amount' | 'svg-card' | 'markdown' | 'csv' | 'json';
       content: string; dataRevision: number; pricingRevision: number }
   | { type: 'analytics:advicePreview'; sealId: string; endpoint: string; bodyJson: string; sha256: string;
       metricCount: number; includesPromptSamples: boolean }
@@ -342,7 +344,7 @@ export type AnalyticsWebviewToExtension =
   | { type: 'analytics:refreshPricing' }
   | { type: 'analytics:invalidateAdvice' }
   | { type: 'analytics:configureByokKey' }
-  | { type: 'analytics:previewExport'; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json';
+  | { type: 'analytics:previewExport'; requestId?: number; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json';
       options: ExportOptions }
   | { type: 'analytics:saveBadge'; badgeId: string }
   | { type: 'analytics:saveExport'; previewId: string }

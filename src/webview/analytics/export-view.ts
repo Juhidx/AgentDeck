@@ -12,7 +12,7 @@ import { AnalyticsViewStore, type ExportPreviewState } from './view-store.js';
 export type { ExportPreviewState };
 
 export type ExportAction =
-  | { type: 'analytics:previewExport'; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json'; options: ExportOptions }
+  | { type: 'analytics:previewExport'; requestId: number; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json'; options: ExportOptions }
   | { type: 'analytics:saveExport'; previewId: string }
   | { type: 'analytics:publishGitHub'; previewId: string; owner: string; repo: string; branch: string; path: string }
   | { type: 'analytics:listProjects' }
@@ -79,6 +79,7 @@ export class ExportView extends AnalyticsView {
   private scale: ExportScale = 'quantile';
   private palette: ExportPalette = 'ocean';
   private theme: ExportTheme = 'dark';
+  private importSeal?: string;
   private overlapPolicy: OverlapPolicy = 'keep-higher';
   private repo = '';
   private branch = 'main';
@@ -152,6 +153,7 @@ export class ExportView extends AnalyticsView {
     card.append(actions);
     const projects = this.store.crossProjects.filter(project => project.projectKey !== 'unattributed');
     const chosen = projects.find(project => project.projectKey === this.selectedProject) ?? projects[0];
+    if (!chosen && this.store.projectsLoaded) card.append(textNode('p', 'No eligible projects in loaded usage.'));
     if (chosen) {
       const { projectKey, ledgerEnabled } = chosen;
       card.append(analyticsPicker('Project', 'portable-project',
@@ -173,6 +175,10 @@ export class ExportView extends AnalyticsView {
     const importPreview = this.store.importPreview;
     if (importPreview) {
       const p = importPreview;
+      if (this.importSeal !== p.importSealId) {
+        this.importSeal = p.importSealId;
+        this.overlapPolicy = 'keep-higher';
+      }
       card.append(textNode('p', `Matrix Preview (#${p.importSealId.slice(0, 8)}): +${p.addedCells} added · ${p.updatedCells} updated · ${p.skippedDuplicates} duplicates skipped · ${p.skippedForeignAccountCells} foreign or unmatched owners skipped · ${p.skippedUnattributedCells ?? 0} missing ownership evidence · ${p.ambiguousOverlaps} ambiguous`));
       if (p.ambiguousOverlaps > 0) {
         card.append(analyticsPicker('Overlap policy', 'export-overlap-policy',
@@ -303,7 +309,7 @@ export class ExportView extends AnalyticsView {
       const previewKind = this.format === 'md' ? 'markdown' : this.format === 'csv' ? 'csv' : this.format === 'json' ? 'json'
         : (this.kind === 'summary-table' ? 'activity-heatmap' : this.kind);
       this.send({
-        type: 'analytics:previewExport',
+        type: 'analytics:previewExport', requestId: ++this.store.exportRequestId,
         kind: previewKind,
         options: {
           provider: this.scope === 'compare' ? 'compare' : provider,

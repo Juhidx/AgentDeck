@@ -19,7 +19,7 @@ export function decodeAntigravityStep(line: Buffer): AntigravityIndexedStep | un
   const observedAt = zonedIsoTimestamp(row.created_at);
   if (step === undefined || !observedAt) return;
   const { freshInput, cacheRead, output } = antigravityUsageFields(row);
-  if (freshInput === undefined && cacheRead === undefined && output === undefined) return;
+  if (row.type !== 'CHECKPOINT' && freshInput === undefined && cacheRead === undefined && output === undefined) return;
   const tokens = [freshInput ?? 0, cacheRead ?? 0, output ?? 0] as const;
   if (!Number.isSafeInteger(tokens[0] + tokens[1] + tokens[2])) return;
   const context = antigravityModel(row);

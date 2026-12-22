@@ -203,12 +203,27 @@ test('Export and Settings share backup controls, enforce section choices and kee
   change('export-scale', 'linear');
   get('export-generate').click();
   assert.equal(requests.at(-1).options.scale, 'linear');
+  const requestId = requests.at(-1).requestId;
+  assert.ok(requestId > 0);
   change('export-kind', 'share-card');
+  send({ type: 'analytics:exportPreview', requestId, previewId: 'f'.repeat(32), format: 'svg-heatmap',
+    content: '<svg/>', dataRevision: 1, pricingRevision: 1 });
+  assert.equal(get('export-save').disabled, true);
   for (const section of ['tokens', 'cost', 'coverage']) get('export-section-' + section).click();
   assert.equal(get('export-generate').disabled, true);
   get('export-section-cost').click();
   get('export-generate').click();
   assert.deepEqual(requests.at(-1).options.sections, ['cost']);
+  const preview = { importSealId: 'a'.repeat(32), ambiguousOverlaps: 1, skippedForeignAccountCells: 3,
+    addedCells: 2, updatedCells: 1, skippedDuplicates: 0 };
+  send({ type: 'analytics:importPreview', preview });
+  assert.match(document.body.textContent, /3 foreign or unmatched owners skipped/);
+  change('export-overlap-policy', 'combine');
+  send({ type: 'analytics:importPreview', preview: { ...preview, importSealId: 'c'.repeat(32) } });
+  assert.equal(get('export-overlap-policy').value, 'keep-higher');
+  [...document.querySelectorAll('button')].find(item => item.textContent === 'Cancel import').click();
+  assert.equal(requests.at(-1).type, 'analytics:cancelImport');
+  assert.equal(get('export-portable-commit'), null);
   const projectKey = 'git:' + 'b'.repeat(24);
   send({ type: 'analytics:crossProjects', projects: [{ projectKey, label: 'Fixture', ledgerEnabled: false }] });
   for (const tab of ['export', 'settings']) {

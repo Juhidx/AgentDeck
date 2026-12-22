@@ -497,7 +497,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private handleExportMessage(session: PanelSession, request: AnalyticsWebviewToExtension): boolean {
     switch (request.type) {
       case 'analytics:previewExport':
-        if (session.tab === 'export') void this.exportArchive.previewExport(session, request.options);
+        if (session.tab === 'export') void this.exportArchive.previewExport(session, request.options, request.requestId);
         return true;
       case 'analytics:saveBadge':
         void this.exportArchive.saveBadge(session, request.badgeId);

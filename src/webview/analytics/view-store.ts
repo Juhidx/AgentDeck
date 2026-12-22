@@ -39,8 +39,10 @@ export class AnalyticsViewStore {
   adviceFeedback: AdviceFeedbackSummary = { entries: [], appliedCount: 0, helpfulCount: 0, snoozedIds: [] };
   advicePreview: AdvicePreviewState | undefined;
   adviceResult: AdviceResultState | undefined;
+  exportRequestId = 0;
   exportPreview: ExportPreviewState | undefined;
   importPreview: ReconciliationPreview | undefined;
+  projectsLoaded = false;
   crossProjects: readonly CrossProviderProjectSnapshot[] = [];
   milestoneEarnedDates: Readonly<Record<string, string>> = {};
 
@@ -74,6 +76,7 @@ export class AnalyticsViewStore {
   }
 
   clearExportPreview(): void {
+    this.exportRequestId++;
     this.exportPreview = undefined;
   }
 
@@ -86,6 +89,7 @@ export class AnalyticsViewStore {
   }
 
   setCrossProjects(projects: readonly CrossProviderProjectSnapshot[]): void {
+    this.projectsLoaded = true;
     this.crossProjects = projects;
   }
 
@@ -97,7 +101,7 @@ export class AnalyticsViewStore {
     this.sessionMetadata = {};
     this.advicePreview = undefined;
     this.adviceResult = undefined;
-    this.exportPreview = undefined;
+    this.clearExportPreview();
     this.importPreview = undefined;
   }
 }

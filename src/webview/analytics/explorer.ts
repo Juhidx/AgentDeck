@@ -203,6 +203,7 @@ export class AnalyticsExplorer {
         if (this.activeProvider === 'compare') this.queueView();
         return;
       case 'analytics:exportPreview':
+        if (message.requestId !== undefined && message.requestId !== this.store.exportRequestId) return;
         this.store.setExportPreview(message);
         if (this.activeTab === 'export') this.queueView();
         return;

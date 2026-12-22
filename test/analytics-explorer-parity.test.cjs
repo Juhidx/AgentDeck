@@ -75,6 +75,44 @@ test('Local SVG choices reject empty sections and preserve sealed bytes for each
   }
 });
 
+test('Revoking ledger consent during sync prevents the pending repository write', async t => {
+  const { AnalyticsArchiveStore } = require('../dist/runtime/analytics/portable-archive');
+  const root = await tempDirectory(t, 'Ledger revocation ');
+  const project = { projectKey: 'git:' + 'a'.repeat(24), label: 'Fixture' };
+  const archive = new AnalyticsArchiveStore(join(root, 'analytics'), Date.now, undefined, { resolve: async () => project });
+  const repo = join(root, 'repository');
+  await mkdir(repo);
+  await archive.setLedgerEnabled(repo, true);
+  const origin = archive.originId.bind(archive);
+  t.mock.method(archive, 'originId', async () => {
+    await archive.setLedgerEnabled(repo, false);
+    return origin();
+  });
+  const result = await archive.syncProjectLedger(repo, [], new Set());
+  assert.equal(result.status, 'disabled');
+  await assert.rejects(readFile(join(repo, '.agentdeck', 'usage.json')), { code: 'ENOENT' });
+});
+
+test('Failed account refresh removes old login evidence and a late response cannot restore it', async () => {
+  const { AnalyticsEvidenceLoader } = require('../dist/extension/analytics-evidence-loader');
+  const pending = [];
+  const sent = [];
+  const loader = new AnalyticsEvidenceLoader({ isVisible: () => true, post: (_, message) => sent.push(message) },
+    () => new Promise((resolve, reject) => pending.push({ resolve, reject })), { historyFor: async () => [] });
+  const old = { accountId: 'acct_old', label: 'Previous', isActive: true, weeklyReadings: [{}] };
+  const session = { provider: 'codex', ready: true, accountId: 'all', preferredAccountId: 'all', accounts: { codex: [old] } };
+  loader.loadAccounts(session);
+  loader.loadAccounts(session);
+  pending[1].reject(new Error('Unavailable'));
+  await new Promise(resolve => setImmediate(resolve));
+  pending[0].resolve([old]);
+  await new Promise(resolve => setImmediate(resolve));
+  const result = sent.filter(message => message.type === 'analytics:accounts');
+  assert.equal(result.length, 1);
+  assert.equal(result[0].accounts[0].isActive, false);
+  assert.deepEqual(result[0].accounts[0].weeklyReadings, []);
+});
+
 test('Individual badge save honors cancellation, disabled state, partial pricing and exact SVG bytes', async t => {
   const file = join(await tempDirectory(t, 'Explorer badge '), 'milestone.svg');
   let chosen;

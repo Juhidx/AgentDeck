@@ -246,7 +246,7 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
     this.exporter.clearPreviews?.();
   }
 
-  async previewExport(session: TSession, options: ExportOptions): Promise<void> {
+  async previewExport(session: TSession, options: ExportOptions, requestId?: number): Promise<void> {
     const generation = ++this.previewGeneration;
     const snapshots = this.host.collectLoadedSnapshots(session);
     const input = {
@@ -269,7 +269,7 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
     }
     if (!current()) return;
     this.host.post(session, {
-      type: 'analytics:exportPreview',
+      type: 'analytics:exportPreview', ...(requestId !== undefined && { requestId }),
       previewId: sealed.previewId,
       format: sealed.format,
       content: sealed.content,
@@ -554,7 +554,7 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
       this.readOwnership(),
       this.archiveStore.loadImported(),
       this.collectWorkspaceLedgers(),
-    ]).then(async ([originId, { myAccountKeys, activeAccountKeys }, imported, projectLedgers]) => {
+    ]).then(([originId, { myAccountKeys, activeAccountKeys }, imported, { ledgers: projectLedgers, enabled }]) => {
       const current = () => read === this.projectRead && this.host.isVisible(session) &&
         (session.provider === 'compare' || session.tab === 'settings' || session.tab === 'export');
       if (!current()) return;
@@ -565,13 +565,16 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
         myAccountKeys,
         projectLedgers,
       });
-      if (this.archiveStore.isProjectKeyLedgerEnabled) {
-        for (const project of projects) {
-          project.ledgerEnabled = await this.archiveStore.isProjectKeyLedgerEnabled(project.projectKey).catch(() => false);
-        }
+      if (enabled) {
+        for (const project of projects) project.ledgerEnabled = enabled.has(project.projectKey);
       }
-      if (current()) this.host.post(session, { type: 'analytics:crossProjects', projects });
-    }, () => undefined);
+      this.host.post(session, { type: 'analytics:crossProjects', projects });
+    }).catch(() => {
+      if (read === this.projectRead && this.host.isVisible(session)) {
+        this.host.post(session, { type: 'analytics:feedback', scope: 'export', level: 'warn',
+          message: 'Could not load projects. Refresh local usage and try again.' });
+      }
+    });
   }
 
   async saveBadge(session: TSession, badgeId: string): Promise<void> {
@@ -615,7 +618,8 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
     return { myAccountKeys: await this.ownership.resolveMyAccountKeys(), activeAccountKeys: new Map() };
   }
 
-  private async collectWorkspaceLedgers(): Promise<{ bundle: AnalyticsPortableBundleV1; ledgerEnabled: boolean }[]> {
+  private async collectWorkspaceLedgers() {
+    const enabled = await this.archiveStore.enabledLedgerKeys?.().catch(() => new Set<string>());
     const roots = [...new Set([...this.workspaceRoots(), ...this.manualProjectPaths.values()])];
     const resolvedPaths = new Map<string, string>();
     const ledgers: { bundle: AnalyticsPortableBundleV1; ledgerEnabled: boolean }[] = [];
@@ -625,17 +629,14 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
       if (typeof this.archiveStore.readProjectLedger !== 'function') continue;
       const bundle = await this.archiveStore.readProjectLedger(folderPath).catch(() => undefined);
       if (!bundle) continue;
-      const ledgerEnabled = identity && typeof this.archiveStore.isProjectKeyLedgerEnabled === 'function'
-        ? await this.archiveStore.isProjectKeyLedgerEnabled(identity.projectKey).catch(() => false)
-        : typeof this.archiveStore.isLedgerEnabled === 'function'
-          ? await this.archiveStore.isLedgerEnabled(folderPath).catch(() => false)
-          : false;
+      const ledgerEnabled = enabled && identity ? enabled.has(identity.projectKey)
+        : await this.archiveStore.isLedgerEnabled?.(folderPath).catch(() => false) ?? false;
       ledgers.push({ bundle, ledgerEnabled });
     }
     this.workspaceProjectPaths.clear();
     for (const [key, folderPath] of resolvedPaths) this.workspaceProjectPaths.set(key, folderPath);
     for (const [key, folderPath] of this.manualProjectPaths) this.workspaceProjectPaths.set(key, folderPath);
-    return ledgers;
+    return { enabled, ledgers };
   }
 
   private collectPortableEntries(
