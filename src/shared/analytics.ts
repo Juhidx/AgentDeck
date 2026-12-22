@@ -6,7 +6,7 @@ export type IndexedAnalyticsProvider = Extract<Provider, 'claude' | 'codex' | 'a
 export function isClaudeConversationKey(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 }
-export type AnalyticsViewTab = 'today' | '30d' | 'allTime' | 'sessions' | 'projects' |
+export type AnalyticsViewTab = 'today' | '7d' | '30d' | 'allTime' | 'sessions' | 'projects' |
   'insights' | 'branches' | 'export' | 'milestones' | 'settings';
 
 export interface UtcBucketAggregate {

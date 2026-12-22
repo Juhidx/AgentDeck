@@ -84,8 +84,10 @@ class TodayView extends CalendarView {
   }
 }
 
-class ThirtyDaysView extends CalendarView {
-  readonly label = '30 Days';
+class DailyUsageView extends CalendarView {
+  constructor(private readonly count: 7 | 30) { super(); }
+
+  readonly label = `${this.count} Days`;
   private readonly drillDown = new DrillDownChart(this.chart);
   private day: string | undefined;
   private metric: UsageMetric = 'composition';
@@ -95,10 +97,10 @@ class ThirtyDaysView extends CalendarView {
   }
 
   render(timeline: AnalyticsTimeline, format: UsageFormat, update: () => void): HTMLElement[] {
-    const days = timeline.recentDays(30);
+    const days = timeline.recentDays(this.count);
     const usage = this.summarize(days);
     const selected = days.find(day => day.day === this.day);
-    const chart = this.chart.render('30-day usage and cost', days.map(day => ({
+    const chart = this.chart.render(`${this.count}-day usage and cost`, days.map(day => ({
       ...day, label: day.day, selected: day === selected, select: () => { this.day = day.day; update(); },
     })), format, this.metric);
     chart.insertBefore(this.metricPicker(update), chart.children[1] ?? null);
@@ -206,7 +208,8 @@ export class AnalyticsViewRegistry {
     );
     this.views = {
       today: new TodayView(),
-      '30d': new ThirtyDaysView(),
+      '7d': new DailyUsageView(7),
+      '30d': new DailyUsageView(30),
       allTime: new AllTimeView(),
       sessions: new SessionsView(options.sendSessionAction),
       projects: new ProjectsView(options.setProjectGrouping),

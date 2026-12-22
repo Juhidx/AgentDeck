@@ -17,7 +17,7 @@ import type { QuotaSample } from './quotas';
 import { object } from './validation';
 
 export const implementedAnalyticsTabs = [
-  'today', '30d', 'allTime', 'sessions', 'projects', 'insights', 'branches', 'export', 'milestones', 'settings',
+  'today', '7d', '30d', 'allTime', 'sessions', 'projects', 'insights', 'branches', 'export', 'milestones', 'settings',
 ] as const;
 export type ImplementedAnalyticsTab = (typeof implementedAnalyticsTabs)[number];
 export type ClaudeResumeTarget = 'extension' | 'cli';

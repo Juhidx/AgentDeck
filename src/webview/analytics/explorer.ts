@@ -346,7 +346,7 @@ export class AnalyticsExplorer {
     const content = this.views.get(selected).render(projection, format, () => this.renderView(), activeSnapshot, this.preferences);
     if (selected === 'sessions' && activeSnapshot.quotaHistory) content.push(providerOverview(activeSnapshot, timeZone, format));
     const period = selected === 'allTime' ? 'all' : selected;
-    if ((period === 'today' || period === '30d' || period === 'all') &&
+    if ((period === 'today' || period === '7d' || period === '30d' || period === 'all') &&
         multiAccountProviders.some(provider => provider === this.activeProvider)) {
       content.push(this.quotaEvidence.history(this.quotaHistory, this.activeAccountId, projection, period, format));
       if (this.activeTab === 'allTime' && this.preferences.showWeeklyEquivalentValue) {

@@ -156,6 +156,10 @@ test('Explorer calendar renders 24 hours and drills through loaded daily and mon
   assert.equal(document.querySelectorAll('.kpi-strip > div').length, 4);
   assert.equal(document.querySelectorAll('.chart-bar').length, 24);
   assert.match(document.querySelector('[data-focus-id="chart-08:00"]').title, /Fresh input 5, Cache read 5/);
+  send({ type: 'analytics:navigate', tab: '7d' });
+  assert.equal(document.querySelectorAll('.chart-bar').length, 7);
+  document.querySelectorAll('.chart-bar')[6].click();
+  assert.equal(document.querySelectorAll('.chart-bar').length, 31);
   send({ type: 'analytics:navigate', tab: '30d' });
   assert.equal(document.querySelectorAll('.chart-bar').length, 30);
   const dayButton = document.querySelector(`[data-focus-id="chart-${day}"]`);
