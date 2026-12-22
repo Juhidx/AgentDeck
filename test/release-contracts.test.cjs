@@ -44,6 +44,18 @@ test('Both RPC inventories cover the TypeScript message unions in their correct 
     assert.ok(types.isUnion());
     const actual = types.types.map(item => item.value);
     const listed = [...section.matchAll(/`(ready|[a-z]+:[A-Za-z]+)`/g)].map(match => match[1]);
+    const inbound = name.endsWith('ToExtension');
+    const analytics = name.startsWith('Analytics');
+    const dispatcher = read(inbound
+      ? (analytics ? 'src/extension/analytics-panel.ts' : 'src/extension/dashboard.ts')
+      : (analytics ? 'src/webview/analytics/explorer.ts' : 'src/webview/dashboard.ts'));
+    const cases = text => new Set([...text.matchAll(/(?:case |=== )'([^']+)'/g)].map(match => match[1]));
+    const handlers = cases(dispatcher);
+    const parser = cases(source.text);
+    for (const tag of actual) {
+      if (!handlers.has(tag)) differences.push([name, 'handler', tag]);
+      if (inbound && !parser.has(tag)) differences.push([name, 'parser', tag]);
+    }
     for (const tag of actual) if (!listed.includes(tag)) differences.push([name, 'missing', tag]);
     for (const tag of listed) if (!actual.includes(tag)) differences.push([name, 'obsolete', tag]);
   }

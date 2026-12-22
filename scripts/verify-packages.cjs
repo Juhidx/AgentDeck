@@ -171,7 +171,7 @@ async function verifyVsixCli(manifestBytes, cliBytes, workerBytes) {
   }
 }
 
-function verifyRuntime(expected) {
+async function verifyRuntime(expected) {
   const archive = join(dist, `${name}-${version}.tgz`);
   const entries = execFileSync('tar', ['-tf', archive], { encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/);
   const seen = new Set(entries);
@@ -184,6 +184,23 @@ function verifyRuntime(expected) {
     assert(entry.startsWith('package/') && (packageFiles.includes(path) || isRuntimeScript(path)),
       `Unexpected runtime package entry ${entry}`);
     assert(!path.endsWith('.png'), `Unexpected raster PNG asset in runtime package: ${path}`);
+  }
+  const scratch = await mkdtemp(join(tmpdir(), 'agentdeck-runtime-cli-'));
+  try {
+    execFileSync('tar', ['-xf', archive, '-C', scratch], { windowsHide: true });
+    const cli = join(scratch, 'package', bin.agentdeck.slice(2));
+    const env = fixtureEnvironment(scratch);
+    const run = (...args) => execFileSync(process.execPath, [cli, ...args],
+      { cwd: scratch, env, windowsHide: true, timeout: 15000, encoding: 'utf8' });
+    assert.equal(run('--version').trim(), version);
+    assert.match(run('--help'), /hooks rollback.*<backup-id>/);
+    assert.match(run('analytics', '--help'), /archive import.*--dry-run/);
+    const report = JSON.parse(run('analytics', 'summary', '--provider', 'codex', '--period', '7d', '--json'));
+    assert.equal(report.providers[0].usage.totalTokens, 0);
+    run('hooks', 'plan', 'claude');
+    console.log('Standalone archive passed version, help, seven-day report and hook plan checks.');
+  } finally {
+    await rm(scratch, cleanupOptions);
   }
   const manifest = JSON.parse(execFileSync('tar', ['-xOf', archive, 'package/package.json'], { windowsHide: true }));
   assert.equal(manifest.name, name);
@@ -221,7 +238,7 @@ async function main() {
   };
   assert(thirdParty.toString('utf8').includes('GrowthJack'), 'THIRD-PARTY-NOTICES.md must include GrowthJack MIT attribution.');
   await verifyVsix(expected);
-  verifyRuntime(expected);
+  await verifyRuntime(expected);
   for (const archive of ['agentdeck.vsix', `${name}-${version}.tgz`]) {
     const digest = createHash('sha256').update(await readFile(join(dist, archive))).digest('hex');
     console.log(`SHA256 ${archive} ${digest}`);

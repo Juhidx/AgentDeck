@@ -59,6 +59,7 @@ async function capture(page, folder, name) {
 
 async function dashboard(page, folder) {
   await page.goto(origin + '/sidebar');
+  await page.getByRole('button', { name: 'Refresh all providers and accounts' }).waitFor();
   await capture(page, folder, 'loading');
   await send(page, { type: 'ui:analyticsEnabled', enabled: true });
   await send(page, { type: 'quotas:update', cards });
@@ -74,16 +75,20 @@ async function dashboard(page, folder) {
   await capture(page, folder, 'accounts');
   await page.locator('#back-to-quotas').click();
   await send(page, { type: 'quotas:update', cards: [{ ...cards[0], windows: [], status: 'unreadable', code: 'EBUSY' }] });
+  assert.match(await page.locator('#quotas').innerText(), /EBUSY/);
+  assert.equal(await page.getByRole('button', { name: 'Refresh all providers and accounts' }).isEnabled(), true);
   await capture(page, folder, 'error');
   await page.locator('#tab-quotas').press('ArrowRight');
   assert.equal(await page.locator('#tab-live').getAttribute('aria-selected'), 'true');
   await send(page, { type: 'live:update', rows: [], tree: [], activeCount: 0 });
+  assert.match(await page.locator('#live').innerText(), /No recent/);
   await capture(page, folder, 'empty');
   const rows = ['codex', 'claude'].map((provider, i) => ({ provider, sessionId: 'fixture' + i,
     status: 'active', startedAt: observedAt, projectLabel: 'Studio', last: { kind: 'agent.active', sourceEvent: 'Start', occurredAt: observedAt } }));
   await send(page, { type: 'live:update', rows, tree: [{ key: 'codex:fixture0', children: [{ key: 'claude:fixture1', children: [] }] }], activeCount: 2 });
   await capture(page, folder, 'live');
-  await page.locator('.live-session-card summary').first().click();
+  await page.locator('.live-session-card summary').first().press('Enter');
+  await page.locator('.worker-card').first().waitFor();
   await capture(page, folder, 'workers');
   await page.locator('#tab-alerts').click();
   await send(page, { type: 'alerts:update', snapshot: { settings: { sound: false, relayJob: true, minimumDurationSeconds: 0 },
@@ -98,8 +103,13 @@ async function dashboard(page, folder) {
 
 async function explorer(page, folder) {
   await page.goto(origin + '/explorer');
-  const elapsed = await send(page, init);
-  console.log('Cached init through layout (ms)', elapsed.toFixed(1));
+  const elapsed = await page.evaluate(message => new Promise(resolve => {
+    const start = performance.now();
+    window.dispatchEvent(new MessageEvent('message', { data: message }));
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve(performance.now() - start)));
+  }), init);
+  await page.getByRole('tab', { name: 'Today', exact: true, selected: true }).waitFor();
+  console.log('Cached init through first paint (ms)', elapsed.toFixed(1));
   assert.ok(elapsed < 100);
   await capture(page, folder, 'today');
   for (const [provider, tab] of [['claude', 'projects'], ['claude', 'insights'], ['claude', 'export'], ['compare', 'today']]) {
@@ -108,6 +118,7 @@ async function explorer(page, folder) {
   }
   await send(page, { type: 'analytics:navigate', provider: 'codex', tab: 'sessions' });
   const input = page.locator('#analytics-view input').first();
+  await page.getByRole('searchbox', { name: /Search sessions/ }).or(page.getByRole('textbox', { name: /Search sessions/ })).first().waitFor();
   await input.fill('fixture');
   await input.evaluate(node => node.setSelectionRange(1, 4));
   await send(page, { type: 'analytics:snapshot', provider: 'codex', snapshot: snapshots.codex, dataRevision: 1 });
@@ -116,6 +127,7 @@ async function explorer(page, folder) {
   const detail = page.locator('#analytics-view details').first();
   await detail.locator('summary').click();
   const y = await page.evaluate(() => { scrollTo(0, 125); return scrollY; });
+  assert.ok(y > 0);
   await send(page, { type: 'analytics:snapshot', provider: 'codex', snapshot: snapshots.codex, dataRevision: 2 });
   await page.waitForTimeout(170);
   assert.ok(await detail.evaluate(node => node.open));
