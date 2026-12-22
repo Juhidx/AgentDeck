@@ -531,4 +531,4 @@ Each milestone depends on the preceding one. Link the merged work and evidence t
 | I | [PR #71](https://github.com/Juhidx/AgentDeck/pull/71) | Prove account ownership across independent vaults, protect mixed history and enforce consent and deletion scope. |
 | J | [PR #72](https://github.com/Juhidx/AgentDeck/pull/72) | Verify turn-level costs, provider-specific histories, seven-day drill-downs and weekly comparisons. |
 | K | [PR #73](https://github.com/Juhidx/AgentDeck/pull/73) | Complete the Explorer, privacy-aware session metadata, sharing, badges and portable data controls. |
-| L | Open | Trace A–K to the release candidate and record packaged, platform, privacy and visual results. |
+| L | [PR #74](https://github.com/Juhidx/AgentDeck/pull/74) | [Release verification](RELEASE-VERIFICATION.md) records the trace, candidate hashes, platform checks, visual results and live limitations. |

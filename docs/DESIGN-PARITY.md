@@ -147,7 +147,11 @@ The visual checks use synthetic local records. Live GitHub publication is outsid
 
 ## Milestone L — Release verification and design sign-off
 
-- [ ] **L1. Trace the full design.** Start this checklist during I and complete it against the release candidate.
+[PR #74](https://github.com/Juhidx/AgentDeck/pull/74) records the release review and final checks.
+[Release verification](RELEASE-VERIFICATION.md) maps requirements to tests, identifies the candidate
+and archives, and separates fixture results from historical live checks and unverified operations.
+
+- [x] **L1. Trace the full design.** Start this checklist during I and complete it against the release candidate.
   Review every provider row, requirement and flow against [UI design](UI-DESIGN.md),
   [architecture](ARCHITECTURE.md), [flows](FLOWS.md), [source comparisons](SOURCE-BASELINE.md) and
   [acceptance](ACCEPTANCE.md). Include sidebar, accounts, hooks, alerts, Relay and runtime upgrades as well as
@@ -155,16 +159,16 @@ The visual checks use synthetic local records. Live GitHub publication is outsid
   Assign uncovered work to a milestone. Resolve conflicts with an explicit design decision before closing the gate.
   Reconcile the command and settings tables with the manifest, the two RPC tables with their parsers and
   dispatchers, and the CLI reference with actual help and fixture runs.
-- [ ] **L2. Verify the packaged UI.** Compare all binding mockups at full and ~500 px editor widths and
+- [x] **L2. Verify the packaged UI.** Compare all binding mockups at full and ~500 px editor widths and
   expanded, collapsed and narrow sidebar widths. Cover keyboard navigation, screen-reader labels, light, dark
   and forced colors, loading, empty and error states. Measure cached initialization under 100 ms, scroll deferral
   at 120/500 ms and preservation of focus, selection, scroll and open details. Record the rendering environment.
-- [ ] **L3. Verify runtime and release artifacts.** Run the checks in [AGENTS.md](../AGENTS.md), hosted Node 20/22
+- [x] **L3. Verify runtime and release artifacts.** Run the checks in [AGENTS.md](../AGENTS.md), hosted Node 20/22
   CI and CodeQL, both package builds, archive verification and isolated packaged smoke on Windows, macOS and Linux.
   Include H6 warm scans, idle and disabled indexing, cancellation, Zstd fallback, credential immutability, privacy
   scans, attribution, hook migration and rollback, and notification delivery with VS Code closed. Identify the
   tested commit and artifact hashes. Use temporary provider homes throughout automated checks.
-- [ ] **L4. Record the release decision.** Link I–K results, H7 independent-home evidence and live checks
+- [x] **L4. Record the release decision.** Link I–K results, H7 independent-home evidence and live checks
   including Claude resume and optional publishing. Distinguish fixture passes from actual provider results.
   Record unavailable credentials or platforms as unverified, including live Kimi without an account. Keep open
   failures visible until fixed or explicitly accepted by the maintainer. Update the release notes and status tables

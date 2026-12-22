@@ -600,17 +600,18 @@ export interface CrossProviderProjectSnapshot {
 ### CLI Commands (`agentdeck` / `launcher.cjs`)
 | Command | Status | Purpose |
 | :--- | :--- | :--- |
+| `agentdeck --help` / `agentdeck analytics --help` | `[DONE]` | List routes and analytics report flags, respectively. |
 | `agentdeck --version` | `[DONE]` | Print bundled/installed runtime version. |
 | `agentdeck runtime <install\|status>` | `[DONE]` | Install/upgrade runtime behind `launcher.cjs` or inspect `current.json`. |
 | `agentdeck runtime prepare-supervisor` | `[DONE]` | Compile or verify the cached Windows Job Object supervisor without launching a worker. |
 | `agentdeck uninstall [--workspace <path>]` | `[DONE]` | Remove AgentDeck-owned hooks and user MCP registrations (plus workspace hooks when `--workspace` is passed). Preserve unrelated entries and report per-config failures with backup IDs for successful removals. |
-| `agentdeck quotas [codex\|claude\|antigravity\|copilot] [--account <id>\|--all-accounts] [--refresh]` | `[DONE]` | Bare `quotas [--refresh]` preserves the single-object Codex output. For Codex, Claude, and Antigravity, `--account` returns one redacted card and `--all-accounts` returns `AccountQuotaCardSnapshot[]`. |
+| `agentdeck quotas [codex\|claude\|antigravity\|copilot] [--refresh]` or `agentdeck quotas <codex\|claude\|antigravity> <--account <id>\|--all-accounts> [--refresh]` | `[DONE]` | Bare `quotas [--refresh]` preserves the single-object Codex output. For Codex, Claude, and Antigravity, `--account` returns one redacted card and `--all-accounts` returns `AccountQuotaCardSnapshot[]`. |
 | `agentdeck claude-statusline [config]` | `[DONE]` | Zero-credential Claude Code statusline feed & snippet generator. |
 | `agentdeck events` / `agentdeck sessions` | `[DONE]` | Inspect recent sanitized events (<=50) or live session projections. |
 | `agentdeck alerts [settings key=value ...]` | `[DONE]` | Inspect or update shared `~/.agentdeck/alerts.json`. |
-| `agentdeck hooks <plan\|apply\|remove\|rollback> <codex\|claude\|antigravity\|cursor\|kimi> [--replace-legacy] [--workspace <path>]` | `[DONE]` | Idempotent hook cutover with dry-run plan, backups, and hash-checked rollback. Workspace scope is available for Antigravity and Cursor. |
+| `agentdeck hooks <plan\|apply> <provider> [--replace-legacy]`, `hooks remove <provider>`, `hooks rollback <provider> <backup-id>` | `[DONE]` | Idempotent hook cutover with dry-run plan, backups, and hash-checked rollback. Providers are Codex, Claude, Antigravity, Cursor and Kimi. Use `--workspace <path>` for Antigravity and Cursor workspace scope. |
 | `agentdeck mcp <codex\|claude\|agy\|copilot\|kimi>` | `[DONE]` | Run the stdio MCP Relay server for the selected provider route. |
-| `agentdeck mcp <plan\|apply\|remove\|rollback> <codex\|claude\|agy\|copilot\|kimi> [--replace-legacy]` | `[DONE]` | Preview, apply, removal, and hash-checked rollback for user-level driver configs. Apply adds executable peer routes and keeps unrelated registrations and gated targets in place until their AgentDeck replacements are ready. |
+| `agentdeck mcp <plan\|apply> <driver> [--replace-legacy]`, `mcp remove <driver>`, `mcp rollback <driver> <backup-id>` | `[DONE]` | Preview, apply, removal, and hash-checked rollback for user-level driver configs. Apply adds executable peer routes and keeps unrelated registrations and gated targets in place until their AgentDeck replacements are ready. |
 | `agentdeck relay recover <route> <job-id> [working-directory]` | `[DONE]` | Recover an owned job after confirming its runner has exited. Verify the original POSIX process group is absent or match the Windows supervisor receipt confirming an empty non-breakaway Job Object (or verified pre-launch non-start). Return the scope of the proof. |
 | `agentdeck relay status <route> [job-id] [working-directory]` | `[DONE]` | Read workspace-scoped Fleet summaries for the route, including the recorded stop scope when available. Omit the ID to list recent jobs in the current directory. |
 | `agentdeck relay cancel <route> <job-id> [working-directory]` | `[DONE]` | Ask the detached runner to cancel an owned job in the specified workspace. Use status to see its final outcome. |

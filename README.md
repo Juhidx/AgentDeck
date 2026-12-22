@@ -42,4 +42,14 @@ See [REQUIREMENTS.md](https://github.com/Juhidx/AgentDeck/blob/main/REQUIREMENTS
 and [docs/ACCEPTANCE.md](https://github.com/Juhidx/AgentDeck/blob/main/docs/ACCEPTANCE.md)
 for product requirements and regression gates. The
 [design parity milestones](https://github.com/Juhidx/AgentDeck/blob/main/docs/DESIGN-PARITY.md)
-track outstanding work and release verification.
+record the implementation and release checks.
+
+## 0.1.0 release candidate
+
+The Explorer distinguishes active and viewed accounts, shows weekly evidence and
+usage trends, and supports privacy-aware session labels, configurable SVG
+exports and opt-in project ledgers. Re-enabling a quota provider now queues a
+new reading even when a previous manual refresh is still running.
+
+See the [release verification record](https://github.com/Juhidx/AgentDeck/blob/main/docs/RELEASE-VERIFICATION.md)
+for test coverage, archive hashes and unverified external integrations.
