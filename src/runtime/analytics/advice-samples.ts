@@ -37,8 +37,9 @@ export class AdviceSamples {
     };
   }
 
-  async read(snapshot: ProviderAnalyticsSnapshot, signal: AbortSignal): Promise<string[]> {
-    const rows = (snapshot.sessionRows ?? []).filter(row => row.portableSessionDigest).slice(0, 3);
+  async read(snapshot: ProviderAnalyticsSnapshot, signal: AbortSignal, owner?: string): Promise<string[]> {
+    const rows = (snapshot.sessionRows ?? []).filter(row =>
+      row.portableSessionDigest && (!owner || row.portableOwner === owner)).slice(0, 3);
     if (!rows.length) return [];
     const samples = await this.readers[snapshot.provider]?.(rows, signal) ?? [];
     return samples.map(sample => redactPrompt(sample)).filter(Boolean);

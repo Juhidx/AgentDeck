@@ -19,11 +19,13 @@ import type { AnalyticsPortableBundleV1, OverlapPolicy, PortableUsageEntry } fro
 import type { ImplementedAnalyticsTab } from '../shared/analytics-rpc';
 import type { Provider } from '../shared/providers';
 import type { AnalyticsExtensionToWebview } from '../shared/rpc';
+import type { AnalyticsEvidenceSession } from './analytics-evidence-loader';
 import type { GitHubHeatmapPublisher } from './github-publish';
 
 export interface AnalyticsSessionContext {
   readonly provider: Provider | 'compare';
   readonly accountId: string;
+  readonly accounts: AnalyticsEvidenceSession['accounts'];
   readonly tab: ImplementedAnalyticsTab;
   readonly ready: boolean;
   readonly revision: number;
@@ -132,7 +134,15 @@ export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext 
         timeZone: session.preferences.timeZone,
         preferences: session.preferences,
       });
-      const promptSamples = includePromptSamples ? await this.samples.read(snapshot, pending.signal).catch(() => []) : [];
+      let promptSamples: string[] = [];
+      if (includePromptSamples) {
+        const selected = accountId && accountId !== 'all';
+        const owner = selected ? Object.values(session.accounts).flat()
+          .find(row => row.provider === provider && row.accountId === accountId)?.portableOwner : undefined;
+        if (!selected || owner) {
+          promptSamples = await this.samples.read(snapshot, pending.signal, owner).catch(() => []);
+        }
+      }
       if (!current()) return;
       if (includePromptSamples && !promptSamples.length) {
         this.host.post(session, { type: 'analytics:feedback', scope: 'advice', level: 'warn',

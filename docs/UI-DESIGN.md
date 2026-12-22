@@ -270,9 +270,9 @@ To preserve the simplicity and instant responsiveness of the Activity Bar sideba
 ### 7.1 Two-Level Navigation & View Availability
 
 The matrix below is the binding target. At `d67c8e5` the Explorer registers ten tabs and
-a separate Compare view. The [open milestones](DESIGN-PARITY.md) cover the following differences.
+a separate Compare view. The [design parity register](DESIGN-PARITY.md) tracks changes since that audit.
 
-| Surface | Shipped behavior | Open work |
+| Surface | Shipped behavior | Follow-up |
 | --- | --- | --- |
 | Accounts and header | Saved labels, viewed-account selection, scope note, refresh and pause | K1 adds active-login and weekly badges plus utility state. |
 | Calendar and Compare | Token providers have Today, 30 Days and All Time. Compare has provider cards and activity bars. | J4–J5 add weekly comparisons and seven-day usage. K2 adds the remaining calendar details. |

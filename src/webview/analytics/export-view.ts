@@ -125,7 +125,7 @@ export class ExportView extends AnalyticsView {
 
   private portableBackupCard(update: () => void): HTMLElement {
     const card = keyed(analyticsCard('Portable Backups & Matrix Import'), 'export-portable-backup');
-    card.append(textNode('p', 'Export zero-PII portable JSON backups (no paths, emails, or prompts) for cross-machine transfer or cloud backup. Matrix Compare merges only your signed-in accounts with 0% duplication.'));
+    card.append(textNode('p', 'Review unmatched owners and missing account evidence before importing. Project exports include only usage linked to your accounts.'));
     const actions = document.createElement('div');
     actions.className = 'analytics-actions export-actions';
     const exportBtn = textNode('button', 'Export Overall Backup…');

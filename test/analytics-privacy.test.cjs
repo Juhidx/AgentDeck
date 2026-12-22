@@ -130,7 +130,7 @@ test('advice preview reads samples only on explicit opt-in and cancels send duri
   const preferences = defaultAnalyticsPreferences();
   preferences.advice.enabled = true;
   preferences.advice.model = 'fixture';
-  const session = { preferences, provider: 'claude', tab: 'insights', revision: 1 };
+  const session = { preferences, provider: 'claude', accountId: 'all', accounts: { claude: [] }, tab: 'insights', revision: 1 };
   const snapshot = { provider: 'claude', capabilities: { tokens: true }, buckets: {},
     sessionRows: [{ sessionKey: 'a'.repeat(32), portableSessionDigest: 'b'.repeat(24), lastActiveAt: new Date().toISOString(),
       usage: { totalTokens: 0, byModel: {} } }] };
@@ -161,6 +161,10 @@ test('advice preview reads samples only on explicit opt-in and cancels send duri
   release(['stale selection']);
   await pendingPreview;
   assert.equal(messages.length, before);
+  await controller.prepare(session, 'claude', 'advice', true);
+  assert.match(messages.at(-1).message, /No eligible prompt samples/);
+  assert.equal(reads, 1);
+  session.accountId = 'all';
   await controller.prepare(session, 'claude', 'advice', true);
   const changedEndpoint = advice.send(messages.at(-1).sealId, preferences, 1);
   preferences.advice.baseUrl = 'https://other.invalid';
