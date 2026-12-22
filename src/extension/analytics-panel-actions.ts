@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { AdviceSamples } from '../runtime/analytics/advice-samples';
 import type { AdviceFeedbackStore, AdviceOrchestrator, ByokSecretProvider } from '../runtime/analytics/advice';
 import { BackupSelection } from '../runtime/analytics/backup-selection';
 import type { SvgArtifactExporter } from '../runtime/analytics/exporter';
@@ -49,15 +50,20 @@ export interface AnalyticsPanelActionHost<TSession extends AnalyticsSessionConte
  * and advice effectiveness feedback for `AnalyticsPanel`.
  */
 export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext = AnalyticsSessionContext> {
+  private pending: AbortController | undefined;
+
   constructor(
     private readonly host: AnalyticsPanelActionHost<TSession>,
     private readonly secrets: ByokSecretProvider,
     private readonly advice: AdviceOrchestrator,
     private readonly adviceFeedback: AdviceFeedbackStore,
     private readonly insights: UsageInsightEngine,
+    private readonly samples: Pick<AdviceSamples, 'read'> = new AdviceSamples(),
   ) {}
 
   invalidateConsent(): void {
+    this.pending?.abort();
+    this.pending = undefined;
     this.advice.invalidateConsent();
   }
 
@@ -96,12 +102,19 @@ export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext 
     }, () => undefined);
   }
 
-  prepare(
+  async prepare(
     session: TSession,
     provider: Provider,
     mode: 'advice' | 'optimizer',
     includePromptSamples: boolean,
-  ): void {
+  ): Promise<void> {
+    this.invalidateConsent();
+    if (!session.preferences.advice.enabled) return;
+    const pending = new AbortController();
+    this.pending = pending;
+    const revision = session.revision;
+    const current = () => !pending.signal.aborted && this.host.isVisible(session) && session.provider === provider &&
+      session.tab === 'insights' && session.revision === revision;
     const snapshot = this.host.snapshot(session, provider);
     if (!snapshot) {
       this.host.post(session, {
@@ -118,8 +131,15 @@ export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext 
         timeZone: session.preferences.timeZone,
         preferences: session.preferences,
       });
+      const promptSamples = includePromptSamples ? await this.samples.read(snapshot, pending.signal).catch(() => []) : [];
+      if (!current()) return;
+      if (includePromptSamples && !promptSamples.length) {
+        this.host.post(session, { type: 'analytics:feedback', scope: 'advice', level: 'warn',
+          message: 'No eligible prompt samples are available. Turn off samples to preview aggregates only.' });
+        return;
+      }
       const preview = this.advice.prepare({
-        provider, mode, includePromptSamples, report, preferences: session.preferences, sourceRevision: session.revision,
+        provider, mode, includePromptSamples, promptSamples, report, preferences: session.preferences, sourceRevision: session.revision,
       });
       this.host.post(session, { type: 'analytics:advicePreview', ...preview });
     } catch (error) {
@@ -129,7 +149,9 @@ export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext 
   }
 
   send(session: TSession, sealId: string): void {
-    void this.advice.send(sealId, session.preferences, session.revision).then(result => {
+    const revision = session.revision;
+    const current = () => this.host.isVisible(session) && session.revision === revision && session.tab === 'insights';
+    void this.advice.send(sealId, session.preferences, revision, current).then(result => {
       if (!this.host.isVisible(session)) return;
       this.host.post(session, { type: 'analytics:adviceResult', ...result });
       if (result.status === 'ok') {
@@ -205,6 +227,7 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
 
   clearPendingSeals(): void {
     this.archiveStore.clearPendingSeals();
+    this.exporter.clearPreviews?.();
   }
 
   previewExport(session: TSession, options: ExportOptions): void {

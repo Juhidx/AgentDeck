@@ -9,6 +9,7 @@ export type { AdvicePreviewState, AdviceResultState };
 
 export type ByokAdviceAction =
   | { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch }
+  | { type: 'analytics:invalidateAdvice' }
   | { type: 'analytics:configureByokKey' }
   | { type: 'analytics:prepareAdvice'; provider: Provider; mode: 'advice' | 'optimizer'; includePromptSamples: boolean }
   | { type: 'analytics:sendAdvice'; sealId: string }
@@ -47,6 +48,7 @@ export class ByokAdvicePanel {
   }
 
   reset(): void {
+    this.includePromptSamples = false;
     this.store.advicePreview = undefined;
     this.store.adviceResult = undefined;
   }
@@ -78,7 +80,7 @@ export class ByokAdvicePanel {
 
     const card = keyed(analyticsCard('Opt-in BYOK AI Advice & Usage Optimizer'), 'insights-byok');
     const statusBanner = textNode('p', advice.enabled
-      ? 'Opt-in · Aggregates Only · Exact Preview Sealed'
+      ? (this.includePromptSamples ? 'Preview includes up to three redacted prompts from recent local sessions.' : 'Aggregate metrics only')
       : 'Off by Default — Zero network requests until enabled and previewed.');
     statusBanner.className = 'advice-banner';
     card.append(statusBanner);
@@ -88,6 +90,7 @@ export class ByokAdvicePanel {
       this.send({ type: 'analytics:patchPreferences', patch: { advice: { enabled: checked } } });
     });
     const samplesToggle = this.toggle('Include bounded redacted prompt samples', 'advice-samples', this.includePromptSamples, checked => {
+      this.send({ type: 'analytics:invalidateAdvice' });
       this.includePromptSamples = checked;
       this.store.clearAdvicePreview();
       update();
@@ -99,6 +102,7 @@ export class ByokAdvicePanel {
     configGrid.append(
       analyticsPicker('Mode', 'advice-mode', adviceModes, this.mode, value => {
         if (value === 'advice' || value === 'optimizer') {
+          this.send({ type: 'analytics:invalidateAdvice' });
           this.mode = value;
           this.store.clearAdvicePreview();
           update();

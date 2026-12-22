@@ -252,8 +252,8 @@ export function buildProviderInsights(
     calibrateContentFigures: Boolean(snapshot.contentAttribution?.calibrated),
     showEfficiency: true,
     showInsights: true,
-    showUsageDiagnostics: true,
-    showCostliestTurns: true,
+    showUsageDiagnostics: false,
+    showCostliestTurns: false,
   };
 
   if (!snapshot.buckets || !snapshot.capabilities.tokens) {

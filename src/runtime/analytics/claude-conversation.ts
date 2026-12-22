@@ -1,13 +1,12 @@
 import { eventIdentifier } from '../../shared/events';
 import { errorCode, object, readBoundedFile } from '../files';
-import { redactCredentials } from '../private-text';
+import { redactPrompt } from '../private-text';
 import { userText } from '../sources/transcript-prompt';
 import { ClaudeSessionSource, claudeTranscriptRecord } from './claude-session-source';
 
 const maxTranscriptBytes = 2 * 1024 * 1024;
 const maxExcerptCharacters = 12_000;
 export const conversationRoundLimit = 10;
-const namedSecret = /(\b(?:[a-z][a-z0-9]*[_-])*(?:api[_-]?key|access[_-]?token|password|client[_-]?secret)["']?\s*[:=]\s*)(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*'|[^\s,;"']+)/gi;
 
 export interface ConversationExcerpt {
   readonly rounds: readonly { readonly prompt: string; readonly reply?: string }[];
@@ -64,8 +63,7 @@ async function readExcerpt(path: string, sessionId: string, signal: AbortSignal)
   }
   if (!rounds.length) return;
   const redact = (text: string) => {
-    const plain = text.replace(/[\p{Cc}\p{Cf}]/gu, char => char === '\n' || char === '\t' ? char : '');
-    const clean = redactCredentials(plain, { clippedStart: tail.offset > 0 }).replace(namedSecret, '$1[redacted]');
+    const clean = redactPrompt(text, tail.offset > 0);
     if (clean.length <= maxExcerptCharacters) return clean;
     limited = true;
     return `${clean.slice(0, maxExcerptCharacters)}…`;

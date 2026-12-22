@@ -12,7 +12,7 @@ import { AnalyticsViewStore } from './view-store.js';
 export type SettingsAction =
   | { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch }
   | { type: 'analytics:refreshPricing' }
-  | { type: 'analytics:dataAction'; action: 'rebuildIndex' | 'clearAdvice' | 'clearByokKey' | 'clearImportedBackups' | 'resetUi' | 'clearAllDerived'; provider?: Provider };
+  | { type: 'analytics:dataAction'; action: 'rebuildIndex' | 'clearQuotaHistory' | 'clearAdvice' | 'clearByokKey' | 'clearImportedBackups' | 'resetUi' | 'clearAllDerived'; provider?: Provider };
 
 const commonTimeZones: readonly (readonly [string, string])[] = [
   ['local', 'System local'],
@@ -286,7 +286,7 @@ export class SettingsView extends AnalyticsView {
     rebuildAll.type = 'button';
     rebuildAll.dataset.focusId = 'settings-rebuild-all';
     rebuildAll.onclick = () => this.send({ type: 'analytics:dataAction', action: 'rebuildIndex' });
-    const resetPrefs = textNode('button', 'Reset preferences');
+    const resetPrefs = textNode('button', 'Reset UI and sharing');
     resetPrefs.type = 'button';
     resetPrefs.dataset.focusId = 'settings-reset-prefs';
     resetPrefs.onclick = () => this.send({ type: 'analytics:dataAction', action: 'resetUi' });
@@ -306,9 +306,13 @@ export class SettingsView extends AnalyticsView {
     clearAll.type = 'button';
     clearAll.dataset.focusId = 'settings-clear-all';
     clearAll.onclick = () => this.send({ type: 'analytics:dataAction', action: 'clearAllDerived' });
-    actions.append(rebuildAll, resetPrefs, clearAdvice, clearByokKey, clearImported, clearAll);
+    const history = textNode('button', 'Clear quota history?');
+    history.type = 'button';
+    history.dataset.focusId = 'settings-clear-history';
+    history.onclick = () => this.send({ type: 'analytics:dataAction', action: 'clearQuotaHistory', provider: activeProvider });
+    actions.append(rebuildAll, history, resetPrefs, clearAdvice, clearByokKey, clearImported, clearAll);
     card.append(actions);
-    card.append(textNode('p', 'Rebuild and clear actions require native confirmation and only touch derived files under ~/.agentdeck/analytics/. Provider source logs and credentials are never modified.'));
+    card.append(textNode('p', 'Rebuild and clear actions require confirmation. Choose a separate history scope to clear quota observations. Provider source logs and credentials are never modified.'));
     return card;
   }
 

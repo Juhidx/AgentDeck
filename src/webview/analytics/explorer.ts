@@ -114,6 +114,7 @@ export class AnalyticsExplorer {
         return;
       case 'analytics:navigate':
         if (isImplementedAnalyticsTab(message.tab)) {
+          if (message.tab !== 'insights') this.views.get('insights').reset();
           this.activeTab = message.tab;
           this.saveState();
           this.renderView();
@@ -213,6 +214,7 @@ export class AnalyticsExplorer {
       this.renderStatus();
     }
     if (changedScope) {
+      this.views.get('insights').reset();
       this.quotaHistory = undefined;
       this.weeklyValue = undefined;
       this.renderView();

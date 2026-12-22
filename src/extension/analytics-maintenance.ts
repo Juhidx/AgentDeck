@@ -11,6 +11,7 @@ import { PROVIDER_CATALOG, type Provider } from '../shared/providers';
 export interface AnalyticsMutationEvent {
   providers?: readonly IndexedAnalyticsProvider[];
   preferencesChanged?: boolean;
+  resetUi?: boolean;
   adviceChanged?: boolean;
   importedChanged?: boolean;
   cancelOnly?: boolean;
@@ -192,19 +193,21 @@ export class AnalyticsMaintenanceController implements vscode.Disposable {
 
     const selection = await this.resolveClearSelection(mode, provider, entries);
     if (!selection) return { level: 'info', message: 'Clear derived data cancelled.', changed: false };
-    if (!selection.scopes.length) {
+    if (!selection.scopes.length && mode !== 'resetUi') {
       const message = 'No matching derived analytics files under ~/.agentdeck/analytics/.';
       if (notify) void this.ui.showInformationMessage(message);
       return { level: 'info', message, changed: false };
     }
 
-    const confirm = 'Clear Derived Data';
+    const reset = mode === 'resetUi';
+    const confirm = reset ? 'Reset UI and sharing' : 'Clear Derived Data';
     const choice = await this.ui.showWarningMessage(
-      `Clear ${selection.label} (${selection.description}) under ~/.agentdeck/analytics/? Provider source logs and credentials will not be modified.`,
+      reset ? 'Reset shared analytics display, timezone, pricing overrides, grouping, analysis, advice settings and auto-refresh to defaults? This clears Explorer filters, sharing destinations and pending previews. Stored API keys, imported backups and provider logs are preserved.' :
+        `Clear ${selection.label} (${selection.description}) under ~/.agentdeck/analytics/? Provider source logs and credentials will not be modified.`,
       { modal: true },
       confirm,
     );
-    if (choice !== confirm || this.disposed) return { level: 'info', message: 'Clear derived data cancelled.', changed: false };
+    if (choice !== confirm || this.disposed || !this.enabled()) return { level: 'info', message: 'Clear derived data cancelled.', changed: false };
 
     if (selection.providers.length) this.onDidMutate({ providers: selection.providers, cancelOnly: true });
     let removed = 0;
@@ -218,9 +221,11 @@ export class AnalyticsMaintenanceController implements vscode.Disposable {
       this.onDidMutate({
         providers: selection.providers,
         preferencesChanged: selection.preferencesChanged,
+        ...(reset && { resetUi: true }),
         adviceChanged,
         importedChanged,
       });
+      if (reset) return { level: 'info', message: 'Analytics UI and sharing preferences reset.', changed: true };
       const message = removed > 0
         ? `Cleared ${removed} derived analytics ${removed === 1 ? 'file' : 'files'}.`
         : 'No matching derived analytics files were present.';

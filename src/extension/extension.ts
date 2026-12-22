@@ -1,3 +1,6 @@
+import { dirname } from 'node:path';
+import { AdviceSamples } from '../runtime/analytics/advice-samples';
+import { HistoryClear } from '../runtime/analytics/history-clear';
 import * as vscode from 'vscode';
 import { AntigravityAccountVault } from '../runtime/accounts/antigravity';
 import { AutoSwitchCoordinator, publishAutoSwitchAlert } from '../runtime/accounts/auto-switch';
@@ -172,10 +175,15 @@ class AgentDeckApp {
     const ownership = new AccountOwnershipResolver();
     const analyticsState = new AnalyticsStateStore();
     const importedOverlay = createImportedUsageOverlay(archiveStore, ownership, analyticsState);
+    const evidence = new AnalyticsQuotaEvidence(undefined, antigravityDataRoots);
+    const storage = this.context.globalStorageUri;
+    const legacyProfile = storage && !storage.authority && (storage.scheme === 'file' || storage.scheme === 'vscode-userdata')
+      ? dirname(storage.with({ scheme: 'file' }).fsPath) : undefined;
     const panel = new AnalyticsPanel(this.context.extensionUri, () => this.settings.analyticsEnabled, {
       createReader: () => new UsageAnalyticsCoordinator(createAnalyticsRegistry(), undefined, importedOverlay),
       state: analyticsState,
-      evidence: new AnalyticsQuotaEvidence(undefined, antigravityDataRoots),
+      samples: new AdviceSamples(antigravityContextRoots),
+      evidence, historyClear: new HistoryClear(undefined, legacyProfile, evidence),
       maintenance,
       backgroundIndexMode: () => this.settings.analyticsBackgroundIndex,
       onVisibilityChange: visible => this.analyticsBackground.setPaused(visible),

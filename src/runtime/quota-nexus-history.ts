@@ -18,6 +18,10 @@ const providers = new Map<string, QuotaProvider>([
   ['ag', 'antigravity'], ['cc', 'claude'], ['cx', 'codex'], ['cp', 'copilot'],
 ]);
 
+export function quotaNexusHistoryPath(profile: string, home: string): string {
+  return join(home, 'quotas', 'history', `quota-nexus-${hash(profile)}.json`);
+}
+
 export async function mergeQuotaNexusHistory(source: unknown, profile: string, home = agentDeckHome()): Promise<void> {
   if (source === undefined || source === null) return;
   const history = object(source);
@@ -33,7 +37,7 @@ export async function mergeQuotaNexusHistory(source: unknown, profile: string, h
   });
   if (!incoming.length) return;
 
-  const path = join(home, 'quotas', 'history', `quota-nexus-${hash(profile)}.json`);
+  const path = quotaNexusHistoryPath(profile, home);
   await withFileLock(`${path}.lock`, async () => {
     const existing = await readArchive(path);
     const seriesById = new Map(existing.map(series => [series.id, series]));

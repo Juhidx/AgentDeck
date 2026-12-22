@@ -59,6 +59,7 @@ export interface PrepareAdviceInput {
 interface PreparedAiInvocation {
   readonly sealId: string;
   readonly endpoint: string;
+  readonly settings: string;
   readonly apiProvider: AnalyticsPreferences['advice']['provider'];
   readonly bodyBuffer: Buffer;
   readonly sha256: string;
@@ -134,6 +135,7 @@ export class AdviceOrchestrator {
     this.sealed.set(token, {
       sealId,
       endpoint,
+      settings: JSON.stringify(advice),
       apiProvider: advice.provider,
       bodyBuffer,
       sha256,
@@ -159,7 +161,7 @@ export class AdviceOrchestrator {
     };
   }
 
-  async send(sealId: string, preferences: AnalyticsPreferences, currentRevision: number): Promise<AdviceSendResult> {
+  async send(sealId: string, preferences: AnalyticsPreferences, currentRevision: number, stillCurrent = () => true): Promise<AdviceSendResult> {
     const token = this.tokens.get(sealId);
     if (!token) {
       return { sealId, status: 'invalidated', error: 'Preview seal was not found or has already been used.' };
@@ -184,6 +186,10 @@ export class AdviceOrchestrator {
     }
 
     const apiKey = (await this.secrets.get())?.trim();
+    if (!stillCurrent() || invocation.consentGeneration !== this.consentGeneration ||
+        invocation.settings !== JSON.stringify(preferences.advice)) {
+      return { sealId, status: 'invalidated', error: 'The advice selection changed. Preview again before sending.' };
+    }
     if (!apiKey) {
       return { sealId, status: 'error', error: 'No BYOK API key is configured in VS Code SecretStorage.' };
     }
@@ -398,7 +404,7 @@ function resolveAdviceEndpoint(advice: AnalyticsPreferences['advice']): string {
 function sanitizePromptSamples(samples: readonly string[]): string[] {
   return samples
     .slice(0, maxPromptSamples)
-    .map(sample => redactCredentials(sample).replace(/\s+/g, ' ').trim().slice(0, maxPromptSampleChars))
+    .map(sample => redactCredentials(sample).replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]').replace(/\s+/g, ' ').trim().slice(0, maxPromptSampleChars))
     .filter(sample => sample.length > 0);
 }
 

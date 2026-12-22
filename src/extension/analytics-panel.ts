@@ -1,7 +1,9 @@
 import * as vscode from 'vscode';
 import { AccountIndexStore } from '../runtime/accounts/index-store';
+import type { AdviceSamples } from '../runtime/analytics/advice-samples';
 import { AdviceFeedbackStore, AdviceOrchestrator, type ByokSecretProvider } from '../runtime/analytics/advice';
 import { UsageAnalyticsCoordinator } from '../runtime/analytics/coordinator';
+import { HistoryClear } from '../runtime/analytics/history-clear';
 import { SvgArtifactExporter } from '../runtime/analytics/exporter';
 import { createImportedUsageOverlay } from '../runtime/analytics/imported-overlay';
 import { UsageInsightEngine } from '../runtime/analytics/insights';
@@ -59,6 +61,7 @@ export interface AnalyticsPanelDependencies {
   onVisibilityChange?: (visible: boolean) => void;
   secrets?: ByokSecretProvider;
   advice?: AdviceOrchestrator;
+  samples?: Pick<AdviceSamples, 'read'>;
   adviceFeedback?: AdviceFeedbackStore;
   insights?: UsageInsightEngine;
   exporter?: SvgArtifactExporter;
@@ -66,6 +69,7 @@ export interface AnalyticsPanelDependencies {
   githubPublisher?: GitHubHeatmapPublisher;
   archiveStore?: AnalyticsArchiveStore;
   ownership?: AccountOwnershipResolver;
+  historyClear?: HistoryClear;
   workspaceRoots?: () => readonly string[];
 }
 
@@ -94,6 +98,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private readonly state: Pick<AnalyticsStateStore, 'preferences' | 'updatePreferences'>;
   private readonly conversations: Pick<ConversationViewer, 'open' | 'cancel' | 'dispose'>;
   private readonly resumes: Pick<ClaudeResume, 'open' | 'cancel'>;
+  private readonly historyClear: HistoryClear;
   private readonly maintenance: MaintenanceDependency;
   private readonly ownedMaintenance?: AnalyticsMaintenanceController;
   private readonly onVisibilityChange: (visible: boolean) => void;
@@ -117,6 +122,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     const resolvedArchive = deps.archiveStore ?? new AnalyticsArchiveStore();
     const resolvedOwnership = deps.ownership ?? new AccountOwnershipResolver();
 
+    this.historyClear = deps.historyClear ?? new HistoryClear();
     this.state = deps.state ?? new AnalyticsStateStore();
     this.createReader = deps.createReader ?? (() => new UsageAnalyticsCoordinator(
       createUsageAnalyticsRegistry(),
@@ -182,7 +188,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       showExportTab: session => this.showExportTab(session),
       loadInventory: session => this.loadInventory(session),
     };
-    this.adviceController = new AnalyticsAdviceController(host, resolvedSecrets, resolvedAdvice, resolvedFeedback, resolvedInsights);
+    this.adviceController = new AnalyticsAdviceController(host, resolvedSecrets, resolvedAdvice, resolvedFeedback, resolvedInsights, deps.samples);
     this.exportArchive = new AnalyticsExportArchiveController(
       host, resolvedExporter, resolvedMilestones, resolvedGitHub, resolvedArchive, resolvedOwnership, deps.workspaceRoots,
     );
@@ -195,6 +201,14 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   handleMutation(event: AnalyticsMutationEvent): void {
     const session = this.session;
     if (!session) return;
+    if (event.resetUi) {
+      // Recreate the webview to drop all form drafts and sharing targets, even when no preferences file existed.
+      const panel = session.panel;
+      this.release(session);
+      panel.webview.html = '';
+      this.attach(panel, { provider: 'codex', tab: 'settings' });
+      return;
+    }
     const affected = new Set<Provider | 'compare'>(event.providers ?? []);
     if (event.providers?.length) affected.add('compare');
     if (event.cancelOnly) {
@@ -307,6 +321,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
           }
         } else {
           this.cancelSessionActions();
+          this.adviceController.invalidateConsent();
           this.exportArchive.clearPendingSeals();
           this.evidenceLoader.clearPendingReads(session);
           delete session.inventoryRead;
@@ -325,6 +340,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     this.session = undefined;
     this.onVisibilityChange(false);
     this.cancelSessionActions();
+    this.adviceController.invalidateConsent();
     this.exportArchive.clearPendingSeals();
     this.refreshController.stopRefresh(session);
     session.reader.dispose();
@@ -397,6 +413,10 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
         if (session.tab === 'settings') this.refreshPricing(session);
         return true;
       case 'analytics:dataAction':
+        if (request.action === 'clearQuotaHistory') {
+          if (session.tab === 'settings' && request.provider === session.provider) void this.clearQuotaHistory(session);
+          return true;
+        }
         if (session.tab === 'settings' &&
             (request.action === 'rebuildIndex' || request.action === 'clearAdvice' || request.action === 'clearByokKey' ||
               request.action === 'clearImportedBackups' || request.action === 'resetUi' || request.action === 'clearAllDerived')) {
@@ -413,9 +433,12 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       case 'analytics:configureByokKey':
         if (session.tab === 'insights' || session.tab === 'settings') this.adviceController.configureByokKey(session);
         return true;
+      case 'analytics:invalidateAdvice':
+        this.adviceController.invalidateConsent();
+        return true;
       case 'analytics:prepareAdvice':
         if (session.tab === 'insights' && request.provider === session.provider) {
-          this.adviceController.prepare(session, request.provider, request.mode, request.includePromptSamples);
+          void this.adviceController.prepare(session, request.provider, request.mode, request.includePromptSamples);
         }
         return true;
       case 'analytics:sendAdvice':
@@ -513,6 +536,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   }
 
   private patchPreferences(session: PanelSession, patch: AnalyticsPreferencesPatch): void {
+    if (patch.advice) this.adviceController.invalidateConsent();
     this.preferenceWrites = this.preferenceWrites.then(async () => {
       const preferences = await this.state.updatePreferences(patch);
       if (this.session !== session) return;
@@ -552,6 +576,40 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       this.post(session, { type: 'analytics:feedback', scope: 'pricing', level: 'warn',
         message: 'Could not refresh the LiteLLM pricing catalog. Existing local rates remain active.' });
     });
+  }
+
+  private async clearQuotaHistory(session: PanelSession): Promise<void> {
+    const { provider, accountId } = session;
+    if (provider === 'compare' || session.preferredAccountId !== accountId) return;
+    const current = () => this.isVisible(session) && session.tab === 'settings' && session.provider === provider &&
+      session.accountId === accountId && this.evidenceLoader.hasAccount(session, accountId);
+    const feedback = (message: string, level: 'info' | 'warn' = 'info') =>
+      this.post(session, { type: 'analytics:feedback', scope: 'maintenance', level, message });
+    try {
+      const account = Object.values(session.accounts).flat().find(row => row.provider === provider && row.accountId === accountId);
+      if (accountId !== 'all' && !account) return;
+      const choices = await this.historyClear.choices({ provider, accountId, ...(account && { accountLabel: account.label }) });
+      if (!current()) return;
+      if (!choices.length) return feedback('No matching quota history is stored.');
+      const choice = await vscode.window.showQuickPick(choices, { title: 'Choose one quota history to clear' });
+      if (!choice || !current()) return;
+      const confirm = 'Clear quota history';
+      const answer = await vscode.window.showWarningMessage(`Clear ${choice.label}? This removes recorded observations. Reset schedules and saved accounts are preserved.`,
+        { modal: true }, confirm);
+      if (answer !== confirm || !current()) return;
+      if (!await choice.clear(current)) return feedback('History or selection changed. Review the current history and try again.', 'warn');
+      if (this.session !== session) return;
+      this.evidenceLoader.clearPendingReads(session);
+      this.evidenceLoader.loadAccounts(session);
+      if (provider === 'copilot') {
+        this.refreshController.stopRefresh(session);
+        session.reader.invalidate(provider);
+        this.refreshController.startRefresh(session, 'manual');
+      }
+      feedback('Cleared the selected quota history.');
+    } catch {
+      feedback('Could not clear the selected quota history. Refresh and try again.', 'warn');
+    }
   }
 
   private runDataAction(session: PanelSession,
@@ -619,6 +677,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private selectProvider(session: PanelSession, provider: Provider | 'compare', accountId?: string): void {
     const changed = session.provider !== provider;
     if (!changed && accountId === undefined) return;
+    this.adviceController.invalidateConsent();
     if (changed) {
       this.cancelSessionActions();
       this.refreshController.stopRefresh(session);
@@ -643,6 +702,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
 
   private selectAccount(session: PanelSession, accountId: string): void {
     if (session.provider === 'compare' || !this.evidenceLoader.hasAccount(session, accountId)) return;
+    this.adviceController.invalidateConsent();
     session.preferredAccountId = accountId;
     session.accountId = accountId;
     this.post(session, { type: 'analytics:navigate', provider: session.provider, accountId });
@@ -651,6 +711,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   }
 
   private selectTab(session: PanelSession, tab: ImplementedAnalyticsTab): void {
+    if (tab !== 'insights') this.adviceController.invalidateConsent();
     if (tab !== 'sessions') this.cancelSessionActions();
     session.tab = tab;
     this.post(session, { type: 'analytics:navigate', tab });

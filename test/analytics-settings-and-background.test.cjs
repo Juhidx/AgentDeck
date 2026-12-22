@@ -207,6 +207,15 @@ test('AnalyticsMaintenanceController requires native modal confirmation and rest
   assert.equal(cancelledClear.changed, false);
   assert.ok((await readdir(analyticsDir)).includes(`codex-${hash}.index.json`));
 
+  assert.equal((await controller.clearDerivedData('resetUi')).changed, false);
+  assert.equal((await state.preferences()).displayCurrency, 'EUR');
+  modalAnswer = 'confirm';
+  assert.equal((await controller.clearDerivedData('resetUi')).changed, true);
+  assert.equal((await state.preferences()).displayCurrency, 'USD');
+  assert.equal(mutations.at(-1).resetUi, true);
+  assert.equal((await controller.clearDerivedData('resetUi')).changed, true);
+  assert.match(warnings.at(-1).message, /sharing destinations/);
+
   // Confirming rebuild runs only for the requested provider.
   modalAnswer = 'confirm';
   const rebuilt = await controller.rebuildIndex('codex');
