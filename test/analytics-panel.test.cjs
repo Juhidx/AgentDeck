@@ -215,6 +215,41 @@ test('Copilot trends keep credential series, units and reset evidence independen
   assert.equal(view.querySelectorAll('meter').length, 2);
 });
 
+test('Compare waits for preferences and drops superseded weekly reads', async () => {
+  const { AnalyticsEvidenceLoader } = require('../dist/extension/analytics-evidence-loader');
+  const pending = [];
+  const posted = [];
+  const session = { provider: 'compare', preferences: { showWeeklyEquivalentValue: true },
+    reader: { snapshot: provider => provider === 'claude' ? { provider, capabilities: { tokens: true } } : undefined } };
+  const loader = new AnalyticsEvidenceLoader({ isVisible: () => true, post: (_, message) => posted.push(message) },
+    async () => [], { weeklyFor: (snapshot, account) => {
+      assert.equal(snapshot.provider, 'claude');
+      assert.equal(account, 'all');
+      return new Promise(resolve => pending.push(resolve));
+    } });
+  loader.loadComparison(session);
+  assert.equal(pending.length, 0);
+  session.preferencesLoaded = true;
+  loader.loadComparison(session);
+  session.preferences.showWeeklyEquivalentValue = false;
+  loader.loadComparison(session);
+  assert.equal(pending.length, 1);
+  pending.shift()({ status: 'unreadable' });
+  await setImmediate();
+  assert.deepEqual(posted, []);
+  session.preferences.showWeeklyEquivalentValue = true;
+  loader.loadComparison(session);
+  loader.loadWeeklyValue(session);
+  pending.shift()({ status: 'unreadable' });
+  await setImmediate();
+  assert.deepEqual(posted, [{ type: 'analytics:comparisonWeek', provider: 'claude', outcome: { status: 'unreadable' } }]);
+  loader.loadComparison(session);
+  session.provider = 'claude';
+  pending.shift()({ status: 'unreadable' });
+  await setImmediate();
+  assert.equal(posted.length, 1);
+});
+
 test('Compare renders weekly evidence by provider and withholds unsupported and unverified values', t => {
   const { window, send } = explorerFixture(t);
   const buckets = { '2026-03-16T01': { ...emptyUsageBucket(), totalTokens: 10 } };
@@ -401,6 +436,48 @@ test('Claude project grouping saves through shared preferences and rehydrates wi
   assert.equal(scans, 0);
   assert.equal(opened.posted.findLast(message => message.type === 'analytics:preferences').preferences.projectGrouping, 'folder');
   assert.equal(opened.posted.findLast(message => message.type === 'analytics:snapshot').snapshot.updatedAt, '2026-03-02T00:00:00Z');
+});
+
+test('Claude excerpts require a visible ranked turn and expire on navigation', async t => {
+  const opened = panelFixture();
+  const shown = [];
+  const { AnalyticsPanel } = loadExtensionModule(t, 'analytics-panel', {
+    ViewColumn: { Active: -1 }, window: { createWebviewPanel: () => opened.panel,
+      showInformationMessage: (_, options) => shown.push(options.detail) },
+  });
+  const sessionKey = 'a'.repeat(32);
+  const claudeTurns = Array.from({ length: 9 }, (_, i) => ({ sessionKey, turnKey: String(i).repeat(32),
+    observedAt: new Date().toISOString(), costUsd: i + 1, tokens: 10, pricedTokens: 10 }));
+  const snapshot = { provider: 'claude', capabilities: { tokens: true }, buckets: {}, claudeTurns };
+  const pending = [];
+  const analytics = new AnalyticsPanel('extension', () => true, {
+    createReader: () => ({ snapshot: provider => provider === 'claude' ? snapshot : undefined,
+      hydrate: async () => snapshot, dispose() {} }),
+    state: { preferences: async () => ({ ...defaultAnalyticsPreferences(), showCostliestTurns: true, autoRefreshExplorer: false }) },
+    readAccounts: async () => [],
+    evidence: { historyFor: async () => [], weeklyFor: async () => undefined },
+    snippets: { turnSnippet: (key, turn, signal) => new Promise(resolve => pending.push({ key, turn, signal, resolve })) },
+  });
+  t.after(() => analytics.dispose());
+  analytics.open({ provider: 'claude' });
+  opened.receive({ type: 'analytics:ready' });
+  await setImmediate();
+  const request = { type: 'analytics:showTurnSnippet', sessionKey, turnKey: claudeTurns[8].turnKey };
+  opened.receive(request);
+  opened.receive({ type: 'analytics:selectTab', tab: 'insights' });
+  opened.receive({ ...request, turnKey: claudeTurns[0].turnKey });
+  assert.equal(pending.length, 0);
+  opened.receive(request);
+  assert.equal(pending.length, 1);
+  opened.receive({ type: 'analytics:selectTab', tab: 'sessions' });
+  opened.receive({ type: 'analytics:selectTab', tab: 'insights' });
+  assert.equal(pending[0].signal.aborted, true);
+  pending[0].resolve('stale');
+  opened.receive(request);
+  pending[1].resolve('redacted excerpt');
+  await setImmediate();
+  assert.deepEqual(shown, ['redacted excerpt']);
+  assert.doesNotMatch(JSON.stringify(opened.posted), /redacted excerpt/);
 });
 
 test('Explorer authorizes conversation requests only for a current indexed Claude row on Sessions', async t => {

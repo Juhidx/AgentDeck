@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { buildProviderInsights } from '../shared/analytics-insights';
 import { AccountIndexStore } from '../runtime/accounts/index-store';
 import type { AdviceSamples } from '../runtime/analytics/advice-samples';
 import { ClaudeSessionSource } from '../runtime/analytics/claude-session-source';
@@ -55,6 +56,7 @@ export interface AnalyticsPanelDependencies {
   state?: Pick<AnalyticsStateStore, 'preferences' | 'updatePreferences'>;
   readAccounts?: (provider: MultiAccountProvider) => Promise<AccountSummary[]>;
   evidence?: Pick<AnalyticsQuotaEvidence, 'historyFor' | 'weeklyFor'>;
+  snippets?: Pick<ClaudeSessionSource, 'turnSnippet'>;
   conversations?: Pick<ConversationViewer, 'open' | 'cancel' | 'dispose'>;
   resumes?: Pick<ClaudeResume, 'open' | 'cancel'>;
   maintenance?: MaintenanceDependency;
@@ -94,6 +96,7 @@ interface PanelSession extends AnalyticsSessionContext, AnalyticsEvidenceSession
 
 export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Disposable {
   private session: PanelSession | undefined;
+  private readonly snippets: Pick<ClaudeSessionSource, 'turnSnippet'>;
   private snippetRead: AbortController | undefined;
   private preferenceWrites = Promise.resolve();
   private readonly createReader: () => AnalyticsReader;
@@ -114,6 +117,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     private readonly enabled: () => boolean,
     deps: AnalyticsPanelDependencies = {},
   ) {
+    this.snippets = deps.snippets ?? new ClaudeSessionSource();
     const resolvedSecrets = deps.secrets ?? emptySecretProvider;
     const resolvedAdvice = deps.advice ?? new AdviceOrchestrator(resolvedSecrets);
     const resolvedFeedback = deps.adviceFeedback ?? new AdviceFeedbackStore();
@@ -148,7 +152,10 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
 
     this.evidenceLoader = new AnalyticsEvidenceLoader(
       {
-        onAccountChanged: () => this.adviceController.invalidateConsent(),
+        onAccountChanged: () => {
+          this.snippetRead?.abort();
+          this.adviceController.invalidateConsent();
+        },
         isVisible: session => this.isVisible(session),
         post: (session, message) => this.post(session, message),
       },
@@ -538,14 +545,20 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
 
   private showTurnSnippet(session: PanelSession, sessionKey: string, turnKey: string): void {
     const { revision, accountId } = session;
-    const permitted = () => this.isVisible(session) && session.provider === 'claude' && session.tab === 'insights' &&
-      session.revision === revision && session.accountId === accountId && session.preferences.showCostliestTurns &&
-      session.reader.snapshot('claude')?.claudeTurns?.some(row => row.sessionKey === sessionKey && row.turnKey === turnKey);
+    const permitted = () => {
+      if (!this.isVisible(session) || session.provider !== 'claude' || session.tab !== 'insights' ||
+          session.revision !== revision || session.accountId !== accountId || !session.preferences.showCostliestTurns) return false;
+      const snapshot = session.reader.snapshot('claude');
+      if (!snapshot) return false;
+      const report = buildProviderInsights(snapshot, { preferences: session.preferences,
+        timeZone: session.preferences.timeZone, period: '30d' });
+      return report.claudeCostliestTurns?.some(row => row.sessionKey === sessionKey && row.turnKey === turnKey);
+    };
     if (!permitted()) return;
     this.snippetRead?.abort();
     const read = new AbortController();
     this.snippetRead = read;
-    void new ClaudeSessionSource().turnSnippet(sessionKey, turnKey, read.signal).catch(() => undefined).then(snippet => {
+    void this.snippets.turnSnippet(sessionKey, turnKey, read.signal).catch(() => undefined).then(snippet => {
       if (read.signal.aborted || !permitted()) return;
       void vscode.window.showInformationMessage('Local Claude prompt excerpt', { modal: true,
         detail: snippet ?? 'The prompt is unavailable in the recent transcript window.' });
@@ -571,6 +584,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       for (const provider of reproject) session.reader.invalidate(provider);
       if (patch.customModelPricingJson !== undefined || patch.claudePricingBackend !== undefined) session.pricingRevision++;
       if (patch.advice) this.adviceController.invalidateConsent();
+      if (!preferences.showCostliestTurns) this.snippetRead?.abort();
       session.preferences = preferences;
       session.preferencesLoaded = true;
       if (patch.enableAchievements) {
@@ -701,6 +715,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     const changed = session.provider !== provider;
     if (!changed && accountId === undefined) return;
     this.adviceController.invalidateConsent();
+    this.snippetRead?.abort();
     if (changed) {
       this.cancelSessionActions();
       this.refreshController.stopRefresh(session);
@@ -726,6 +741,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private selectAccount(session: PanelSession, accountId: string): void {
     if (session.provider === 'compare' || !this.evidenceLoader.hasAccount(session, accountId)) return;
     this.adviceController.invalidateConsent();
+    this.snippetRead?.abort();
     session.preferredAccountId = accountId;
     session.accountId = accountId;
     this.post(session, { type: 'analytics:navigate', provider: session.provider, accountId });
@@ -735,7 +751,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
 
   private selectTab(session: PanelSession, tab: ImplementedAnalyticsTab): void {
     if (tab !== 'insights') this.adviceController.invalidateConsent();
-    if (tab !== 'sessions') this.cancelSessionActions();
+    if (session.tab !== tab) this.cancelSessionActions();
     session.tab = tab;
     this.post(session, { type: 'analytics:navigate', tab });
     if (tab === 'settings') this.loadInventory(session);

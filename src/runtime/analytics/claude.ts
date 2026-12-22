@@ -117,7 +117,7 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
         if (before && !scanned.reset && sameScanCursor(before, cursor)) continue;
         const existing = checkpoints[handle];
         const baseline = (before && !scanned.reset) ||
-          (scanned.claude.inputs && canBackfillContent(existing, cursor)) ? existing : undefined;
+          canBackfill(existing, cursor, scanned.claude) ? existing : undefined;
         checkpoints[handle] = updateClaudeCheckpoint(cursor, scanned.claude, baseline);
         changed = true;
       }
@@ -155,9 +155,13 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
   }
 }
 
-function canBackfillContent(file: AnalyticsFileCheckpoint | undefined, cursor: ScanCursor): boolean {
-  // Keep already indexed usage visible while the content scan catches up.
-  return !!file?.claudeAttribution && !!file.claudePortableAttribution && !file.claudeInputs &&
+function canBackfill(file: AnalyticsFileCheckpoint | undefined, cursor: ScanCursor,
+  scanned: NonNullable<AnalyticsScannedFile['claude']>): boolean {
+  // Retain totals while a bounded opt-in pass adds evidence to the same transcript.
+  if (!file?.claudeAttribution || !file.claudePortableAttribution) return false;
+  const needsEvidence = (scanned.inputs && !file.claudeInputs) ||
+    (scanned.turn !== undefined && file.claudeTurn === undefined);
+  return needsEvidence &&
     file.dev === cursor.dev && file.ino === cursor.ino &&
     (cursor.size > file.size || (cursor.size === file.size && cursor.mtimeMs === file.mtimeMs));
 }
@@ -177,7 +181,10 @@ function updateClaudeCheckpoint(cursor: ScanCursor, scanned: NonNullable<Analyti
     const outputContent = mergeClaudeOutput(rows.get(key)?.outputContent, row.outputContent);
     retainRow(rows, row, key);
     const canonical = rows.get(key);
-    if (canonical && outputContent) rows.set(key, { ...canonical, outputContent });
+    if (!canonical) continue;
+    const turn = !canonical.turn && row.turn && canonical.session === row.session && canonical.observedAt === row.observedAt
+      ? row.turn : undefined;
+    if (turn || outputContent) rows.set(key, { ...canonical, ...(turn && { turn }), ...(outputContent && { outputContent }) });
   }
   const claudeUsage = [...rows.values()];
   const projects = { ...baseline?.claudeProjects, ...scanned.projects };

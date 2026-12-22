@@ -57,10 +57,16 @@ export class StoredHookActivityCollector extends HookActivityAnalyticsCollector 
     }
     let turns = 0;
     // Kimi may emit both prompt callbacks for one turn without a common ID.
-    // Prefer the turn-start stream when the session has it.
+    // Prefer turn starts for ambiguous callbacks, retaining distinct explicit turn IDs.
     const history: HookSessionActivity[] = [];
     for (const [id, { primary, fallback, times, parentKey, project }] of sessions) {
-      const turnStarts = [...(primary.size ? primary : fallback).values()].sort((a, b) => a - b);
+      const starts = primary.size ? primary : fallback;
+      if (primary.size && [...primary.keys()].every(key => key.startsWith('turn:'))) {
+        for (const [key, time] of fallback) {
+          if (key.startsWith('turn:') && !primary.has(key)) starts.set(key, time);
+        }
+      }
+      const turnStarts = [...starts.values()].sort((a, b) => a - b);
       turns += turnStarts.length;
       for (const time of turnStarts) times.add(time);
       if (times.size) history.push({ key: hash(this.provider + ':' + id), ...(parentKey && { parentKey }),

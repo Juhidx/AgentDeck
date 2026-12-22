@@ -8,7 +8,7 @@ const { AnalyticsTimeline } = require('../dist/shared/analytics-timeline');
 const { activityTimeline } = require('../dist/shared/activity-timeline');
 const { defaultAnalyticsPreferences } = require('../dist/shared/analytics-preferences');
 const { buildProviderInsights } = require('../dist/shared/analytics-insights');
-const { AnalyticsStateStore, AnalyticsIndexStore, ClaudeAnalyticsCollector, StoredHookActivityCollector } =
+const { AnalyticsStateStore, AnalyticsIndexStore, AnalyticsWorkerClient, ClaudeAnalyticsCollector, StoredHookActivityCollector } =
   require('../dist/runtime/analytics');
 const { ClaudeSessionSource } = require('../dist/runtime/analytics/claude-session-source');
 const { SvgArtifactExporter } = require('../dist/runtime/analytics/exporter');
@@ -19,7 +19,10 @@ test('Claude ranks deduplicated prompt turns across appends and reads redacted e
   const directory = join(env.AGENTDECK_HOME, 'analytics');
   const state = new AnalyticsStateStore(directory);
   const homes = () => [env.CLAUDE_CONFIG_DIR];
-  const collector = new ClaudeAnalyticsCollector({ homes, store: new AnalyticsIndexStore(directory), state });
+  const worker = new AnalyticsWorkerClient();
+  let maxBytes;
+  const collector = new ClaudeAnalyticsCollector({ homes, store: new AnalyticsIndexStore(directory), state,
+    worker: { scan: (request, ...args) => worker.scan({ ...request, maxBytes }, ...args), dispose: () => worker.dispose() } });
   t.after(() => collector.dispose());
   const now = Date.parse('2026-03-10T12:00:00Z');
   const timestamp = new Date(now).toISOString();
@@ -36,8 +39,12 @@ test('Claude ranks deduplicated prompt turns across appends and reads redacted e
     user('expensive', 'prompt-one', 'Fix this password=private-example-value'));
   await writeFile(join(folder, 'cheap.jsonl'), Array.from({ length: 10 }, (_, n) =>
     user('cheap', 'turn-' + n, 'test') + assistant('cheap', 'reply-' + n, 20)).join(''));
-  assert.equal((await refresh()).claudeTurns, undefined);
+  const initial = await refresh();
+  assert.equal(initial.claudeTurns, undefined);
   const preferences = await state.updatePreferences({ showCostliestTurns: true });
+  maxBytes = Buffer.byteLength(user('cheap', 'turn-0', 'test'));
+  assert.deepEqual((await refresh()).buckets, initial.buckets);
+  maxBytes = undefined;
   await refresh();
   await appendFile(path, assistant('expensive', 'one', 60) + assistant('expensive', 'one', 60) +
     user('expensive', 'tool', [{ type: 'tool_result', content: 'hidden output' }]) +
@@ -76,6 +83,10 @@ test('retained hook activity folds duplicate starts and repeated civil hours whi
   assert.equal(today.sessions, 1);
   const history = activityTimeline(snapshot.hookSessions, calendar, 'all', 'session');
   assert.equal(history.longestStreak, 2);
+  events.push({ ...event, turnId: 'legacy-only', sourceEvent: 'UserPromptSubmit' });
+  const mixed = await new StoredHookActivityCollector('kimi', 'fixture', async () => ({ events }))
+    .refresh({ signal: new AbortController().signal });
+  assert.equal(mixed.activity.turns, 4);
   assert.equal(history.groups[0].parentKey, history.groups[1].label);
   assert.equal(history.groups[1].project, 'Unattributed');
   assert.equal(activityTimeline(snapshot.hookSessions, calendar, 'all', 'month').groups.length, 2);
@@ -91,6 +102,7 @@ test('amount previews reprice the selected days, preserve interactive estimates 
     byModel: { [model]: { tokens: 1000000, turns: 1, costUsd: 99, pricingTokens: { freshInput: 1000000, cacheRead: 0, output: 0 } } } });
   const snapshots = [
     { provider: 'codex', capabilities: { costs: true }, buckets: { '2026-05-01T10': bucket('gpt-5.3-codex') } },
+    { provider: 'antigravity', capabilities: { costs: true }, buckets: { '2026-05-01T10': bucket('custom') } },
     { provider: 'claude', capabilities: { costs: true }, buckets: {
       '2026-05-01T10': bucket('claude-sonnet-unknown-fixture'), '2026-04-30T10': bucket('custom'),
       '2026-04-29T10': bucket('ignored'), '2026-04-28T10': bucket('free'),
@@ -105,6 +117,7 @@ test('amount previews reprice the selected days, preserve interactive estimates 
   await controller.previewExport({ preferences, revision: 1, pricingRevision: 1 }, options);
   const svg = messages[0].content;
   assert.match(svg, /Codex.*1[.,]75.*100\.0% coverage/);
+  assert.match(svg, /Antigravity.*7[.,]00.*100\.0% coverage/);
   assert.match(svg, /Claude Code.*7[.,]00.*50\.0% coverage/);
   assert.match(svg, /2026-05-01: Unpriced/);
   assert.match(svg, /2026-04-29: Unpriced/);

@@ -99,7 +99,7 @@ export class AnalyticsEvidenceLoader<TSession extends AnalyticsEvidenceSession =
   loadComparison(session: TSession): void {
     const read = Symbol();
     session.weeklyRead = read;
-    if (session.provider !== 'compare' || !session.preferences.showWeeklyEquivalentValue) return;
+    if (session.provider !== 'compare' || !session.preferencesLoaded || !session.preferences.showWeeklyEquivalentValue) return;
     for (const provider of multiAccountProviders) {
       const snapshot = session.reader.snapshot(provider);
       if (!snapshot?.capabilities.tokens) continue;
@@ -112,6 +112,7 @@ export class AnalyticsEvidenceLoader<TSession extends AnalyticsEvidenceSession =
   }
 
   loadWeeklyValue(session: TSession): void {
+    if (session.provider === 'compare') return;
     delete session.weeklyRead;
     const scope = this.evidenceScope(session);
     if (!scope || session.tab !== 'allTime' || !session.preferencesLoaded || !session.preferences.showWeeklyEquivalentValue) return;
