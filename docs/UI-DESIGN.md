@@ -24,7 +24,7 @@ Reference layout mockups live in `docs/mockups/`:
 > 2. **Status bar split**: Context Window lives in its own optional adjacent `StatusBarItem` (`agentDeck.contextWindow`, controlled by `agentDeck.contextWindow.display`) rather than being duplicated inside `agentDeck.quotas`.
 > 3. **Alert categories**: `tab-live-and-alerts.jpg` displays 5 representative category chips; the full `Alerts` UI exposes all **7** categories (`Completion`, `Input`, `Failure`, `Quota Resets`, `Low Quota`, `Auto-Switch`, `Relay Jobs`).
 > 4. **Privacy boundary on Live & Alert copy**: Mockup strings like `Editing src/runtime/hooks/config.ts` or `D:\Projects\AgentDeck` are layout placeholders — persisted `events/` and `alerts.json` remain strictly free of file paths/prompts, and persisted `sessions/` store **workspace basename only** (`projectLabel: "AgentDeck"`), normalized action labels, and optional allowlisted `toolName`.
-> 5. **One independent card per saved account (`analytics-overview.jpg`)**: Saved accounts are never hidden behind a dropdown and are not crammed into a single shared card — **each saved account gets its own independent, collapsible card** on the sidebar (e.g., 2x Codex cards, 2x Antigravity cards, 2x Claude Code cards), as specified in Section 5.2. `analytics-overview.jpg` supersedes the account dropdown in `tab-quotas.jpg`: (a) each saved account renders as its own `QuotaCard` (active card shows `● Active`, non-active cards show a header `Switch` button, and each card expands/collapses independently with its own bars, resets, and `Deep Usage ↗` link); (b) the Explorer's inline Multi-Account Strip sits on its own row between the single Provider Switcher (`Compare` appears once) and the complete View Tablist (`Today | 30 Days | All Time | Sessions | Projects | Insights | Branches | Export | Milestones | Data & Settings`).
+> 5. **One independent card per saved account (`analytics-overview.jpg`)**: Saved accounts are never hidden behind a dropdown and are not crammed into a single shared card — **each saved account gets its own independent, collapsible card** on the sidebar (e.g., 2x Codex cards, 2x Antigravity cards, 2x Claude Code cards), as specified in Section 5.2. `analytics-overview.jpg` supersedes the account dropdown in `tab-quotas.jpg`: (a) each saved account renders as its own `QuotaCard` (active card shows `● Active`, non-active cards show a header `Switch` button, and each card expands/collapses independently with its own bars, resets, and `Deep Usage ↗` link); (b) the Explorer's inline Multi-Account Strip sits on its own row between the single Provider Switcher (`Compare` appears once) and the complete View Tablist (`Today | 7 Days | 30 Days | All Time | Sessions | Projects | Insights | Branches | Export | Milestones | Data & Settings`).
 
 ---
 
@@ -269,17 +269,17 @@ To preserve the simplicity and instant responsiveness of the Activity Bar sideba
 
 ### 7.1 Two-Level Navigation & View Availability
 
-The matrix below is the binding target. At `d67c8e5` the Explorer registers ten tabs and
+The matrix below is the binding target. The Explorer registers eleven tabs and
 a separate Compare view. The [design parity register](DESIGN-PARITY.md) tracks changes since that audit.
 
 | Surface | Shipped behavior | Follow-up |
 | --- | --- | --- |
 | Accounts and header | Saved labels, viewed-account selection, scope note, refresh and pause | K1 adds active-login and weekly badges plus utility state. |
-| Calendar and Compare | Token providers have Today, 30 Days and All Time. Compare has provider cards and activity bars. | J4–J5 add weekly comparisons and seven-day usage. K2 adds the remaining calendar details. |
-| Copilot, Cursor and Kimi | Copilot has quota observations. Hook-based activity currently supplies totals. | J2–J3 add historical views backed by recorded activity. |
-| Sessions and Insights | Codex shows session handles. Claude ranks sessions. Attribution and efficiency appear in Insights. | J1 and K2–K3 cover turn ranking, Today and titles. |
+| Calendar and Compare | Token providers have Today, 7 Days, 30 Days and All Time. Compare shows separate weekly timelines for eligible providers. | K2 adds the remaining calendar details. |
+| Copilot, Cursor and Kimi | Copilot separates quota history by credential and unit. Cursor and Kimi show retained activity by period, session and project. | Gaps indicate missing evidence. |
+| Sessions and Insights | Codex shows session handles. Claude ranks deduplicated turns. Attribution and efficiency appear in Insights. | K2–K3 cover Today and titles. |
 | Advice and maintenance | Separate consent enables bounded redacted samples in the exact preview. Settings supports independent history clearing and UI reset. | K6 covers portable data controls. |
-| Export and Milestones | The picker offers quantile and log scales. Share cards have themes. Badges render in the view. | J6 and K4–K6 cover pricing, sharing controls, badge export and remaining backup actions. |
+| Export and Milestones | The picker offers quantile and log scales. Share cards have themes. Badges render in the view. | K4–K6 cover sharing controls, badge export and remaining backup actions. |
 
 Last 7 Days must be reachable in the usage calendar. A range selector within the existing daily view
 preserves the tab order in the mockup. Session filters and export periods alone do not satisfy J5.
@@ -291,6 +291,7 @@ preserves the tab order in the mockup. Session filters and export periods alone 
 | View Tab | Claude Code | Codex | Antigravity | Copilot | Cursor / Kimi | Compare |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Today** | 24h zero-filled chart, 4 KPIs, composition, models, Today's attribution (`>=5%`), opt-in efficiency chips, Weekly Pace | 24h chart, 4 KPIs (`API-Eq`, `Processed`, `Uncached`, `Cache Hit`), composition, models & efforts, limits & quality flags | 24h chart (UTC-hour projected), 4 KPIs, composition, models & efforts, optional CLI quota | Quota & request trend | Hook turns & 24h active hours | — |
+| **7 Days** | Seven civil dates ending today with cached hourly drill-down | Same | Same | Recorded quota observations | Retained activity | — |
 | **30 Days** | Rolling 30 civil days + 6-metric bar & stacked composition + zero-I/O click-to-24h drill-down | Same + indexed-subtotal progress indicator | Same (computed in memory from UTC-hour buckets) | 30d quota history | 30d session/turn trend | — |
 | **All Time** | Monthly (oldest-first) → Daily → 24h drill-down + Weekly API-Equivalent Value + factual streaks/peaks | Same | Same (Weekly Value splits `gemini` & `claude-gpt` pools, excludes `>=99.5%` saturated overage) | All-time quota history | Active days & streaks | Side-by-side non-summing KPI cards + per-provider Weekly Value timelines |
 | **Sessions** | Searchable/sortable (7d/30d/All + model filter), Resume in extension/CLI, opt-in sandboxed `enableScripts: false` Conversation Viewer | Root / Subagent / Reviewer tree, effort badges, patch/tool/compaction counts, memory-only redacted titles | Root / Subagent / Checkpoint counts, effort suffixes | Hook/MCP sessions | Hook sessions + subagents | — |
@@ -325,6 +326,7 @@ K6 retains explicit ledger enable/disable and selection requirements beyond the 
 | `analytics:snapshot` | `{ provider: Provider, accountId: string \| 'all', snapshot: ProviderAnalyticsSnapshot, dataRevision: number }` | Incremental or refreshed analytical snapshot patched via scroll-deferred live DOM updates. |
 | `analytics:progress` | `{ provider: Provider, progress: IndexingProgress }` | `250ms`-coalesced background backfill status (`"Indexed subtotal"` + cancelable pass state). |
 | `analytics:quotaHistory` | `{ provider: MultiAccountProvider, accountId: string, outcome }` | Send recorded profile readings for `all` or the selected saved account's readings. Keep duration and pool series separate and surface read failures in the history card. |
+| `analytics:comparisonWeek` | `{ provider: MultiAccountProvider, outcome }` | Deliver independent home-wide Weekly Value evidence to Compare. |
 | `analytics:weeklyValue` | `{ provider: MultiAccountProvider, accountId: string, outcome }` | Send Weekly Value to All Time when enabled. Current home-wide indices supply observed usage for `all` and mark saved-account estimates unavailable. |
 | `analytics:compare` | `{ compare: CompareAnalyticsSnapshot }` | Side-by-side non-summing multi-provider comparison snapshot. |
 | `analytics:exportPreview` | `{ previewId: string, format: 'svg-heatmap' \| 'svg-amount' \| 'svg-card' \| 'markdown' \| 'csv' \| 'json', content: string, dataRevision: number, pricingRevision: number }` | Immutable accepted preview artifact sealed to exact revision hashes before local save or GitHub publish. |
@@ -344,7 +346,8 @@ K6 retains explicit ledger enable/disable and selection requirements beyond the 
 | `analytics:ready` | `{}` | Explorer webview mounted and listeners attached. |
 | `analytics:selectProvider` | `{ provider: Provider \| 'compare' }` | Switch primary provider tab (triggers lazy incremental freshness check). |
 | `analytics:selectAccount` | `{ provider: Provider, accountId: string \| 'all' }` | Filter quota timelines and Weekly API-Equivalent Value to one saved account or `all` (retaining transparent home-wide scope note on token logs). |
-| `analytics:selectTab` | `{ tab: AnalyticsViewTab }` | Switch secondary analytical view tab (`today`, `30d`, `allTime`, `sessions`, `projects`, `insights`, `branches`, `export`, `milestones`, `settings`). |
+| `analytics:showTurnSnippet` | `{ sessionKey, turnKey }` | Request a redacted local Claude excerpt in a host dialog from Insights. |
+| `analytics:selectTab` | `{ tab: AnalyticsViewTab }` | Switch secondary analytical view tab (`today`, `7d`, `30d`, `allTime`, `sessions`, `projects`, `insights`, `branches`, `export`, `milestones`, `settings`). |
 | `analytics:refresh` | `{ provider?: Provider, force?: boolean }` | Trigger foreground incremental refresh. |
 | `analytics:cancelIndexing` | `{ provider?: Provider }` | Cancel active worker indexing pass cleanly (leaving last atomic checkpoint intact). |
 | `analytics:openConversation` | `{ provider: Provider, sessionKey: string }` | From Sessions, open a separate **`enableScripts: false`** Claude viewer for a current indexed handle. Read up to ten recent rounds on demand and redact credentials before rendering. |

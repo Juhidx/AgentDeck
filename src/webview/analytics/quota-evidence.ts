@@ -69,7 +69,7 @@ export class QuotaEvidenceView {
       return card;
     }
     const dateTime = this.calendar(timeline.timeZone);
-    card.append(this.table.render(['Week starting', 'Pool', 'Observed estimate', 'Coverage', 'Allowance'],
+    card.append(this.table.responsive(['Week starting', 'Pool', 'Observed estimate', 'Coverage', 'Allowance'],
       [...outcome.periods].reverse().map(week => this.weekRow(week, dateTime, format))));
     if (outcome.periods.some(week => week.boundaryApproximate)) {
       card.append(textNode('p', 'Some usage crosses a weekly boundary. Its assignment is approximate.'));

@@ -168,6 +168,22 @@ export class StackedBarChart {
 }
 
 export class DataTable {
+  responsive(columns: readonly string[], rows: readonly (readonly (string | HTMLElement)[])[]): HTMLTableElement {
+    const table = this.render(columns, rows);
+    table.className = 'responsive-table';
+    table.setAttribute('role', 'table');
+    for (const group of [table.tHead, ...table.tBodies]) group?.setAttribute('role', 'rowgroup');
+    for (const row of table.rows) {
+      row.setAttribute('role', 'row');
+      for (const [index, cell] of Array.from(row.cells).entries()) {
+        const header = cell.tagName === 'TH';
+        cell.setAttribute('role', header ? 'columnheader' : 'cell');
+        if (!header) cell.dataset.column = columns[index];
+      }
+    }
+    return table;
+  }
+
   render(columns: readonly string[], rows: readonly (readonly (string | HTMLElement)[])[]): HTMLTableElement {
     const table = document.createElement('table');
     const header = table.createTHead().insertRow();

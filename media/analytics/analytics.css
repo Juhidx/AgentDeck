@@ -536,6 +536,7 @@ input:focus-visible {
 
 .insights-local,
 .insights-advice {
+  container-type: inline-size;
   display: grid;
   gap: 0.85rem;
   min-width: 0;
@@ -794,6 +795,7 @@ input:focus-visible {
 }
 
 .compare-card {
+  container-type: inline-size;
   display: grid;
   gap: 0.55rem;
   align-content: start;
@@ -1026,12 +1028,12 @@ input:focus-visible {
   .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .session-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .session-actions { justify-content: flex-start; }
-  .sessions-table td[data-column="Actions"] { grid-column: 1 / -1; }
+  .responsive-table td[data-column="Actions"] { grid-column: 1 / -1; }
 
-  .sessions-table,
-  .sessions-table tbody { display: block; }
+  .responsive-table,
+  .responsive-table tbody { display: block; }
 
-  .sessions-table thead {
+  .responsive-table thead {
     position: absolute;
     clip-path: inset(50%);
     inline-size: 1px;
@@ -1039,20 +1041,20 @@ input:focus-visible {
     overflow: hidden;
   }
 
-  .sessions-table tbody tr {
+  .responsive-table tbody tr {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     padding-block: 0.3rem;
     border-block-start: 1px solid var(--vscode-panel-border);
   }
 
-  .sessions-table td,
-  .sessions-table td:last-child {
+  .responsive-table td,
+  .responsive-table td:last-child {
     border: 0;
     text-align: start;
   }
 
-  .sessions-table td::before {
+  .responsive-table td::before {
     content: attr(data-column);
     display: block;
     color: var(--vscode-descriptionForeground);

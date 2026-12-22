@@ -15,12 +15,12 @@ export function hookActivity(rows: readonly HookSessionActivity[], timeline: Ana
     return card;
   }
   const number = (count: number) => format.number.format(count);
-  card.append(textNode('p', `${number(report.sessions)} sessions · ${number(report.turns)} turns · ` +
-    `${report.activeDays} active days · Longest observed streak ${report.longestStreak} days`));
+  card.append(textNode('p', `Sessions ${number(report.sessions)} · Turns ${number(report.turns)} · Active days ${report.activeDays} · ` +
+    `Longest observed streak ${report.longestStreak} ${report.longestStreak === 1 ? 'day' : 'days'}`));
   const table = new DataTable();
   if (scale === 'session') {
     const date = calendar(timeline);
-    card.append(table.render(['Session', 'Parent', 'Project', 'Last active', 'Turns'], report.groups.map(group => [
+    card.append(table.responsive(['Session', 'Parent', 'Project', 'Last active', 'Turns'], report.groups.map(group => [
       group.label.slice(0, 12), group.parentKey?.slice(0, 12) ?? '—', group.project ?? 'Unattributed',
       date.format(group.lastActiveAt), number(group.turns),
     ])));
@@ -48,7 +48,7 @@ export function premiumTrends(series: readonly (readonly CopilotPremiumObservati
       .sort((a, b) => Date.parse(b.observedAt) - Date.parse(a.observedAt));
     if (!rows.length) continue;
     shown++;
-    card.append(textNode('h3', `Series ${index + 1}`), table.render(['Observed', 'Used', 'Allowance', 'Reset', 'Usage'],
+    card.append(textNode('h3', `Series ${index + 1}`), table.responsive(['Observed', 'Used', 'Allowance', 'Reset', 'Usage'],
       rows.map(row => {
         const meter = document.createElement('meter');
         meter.max = 100;

@@ -298,10 +298,11 @@ export class InsightsView extends AnalyticsView {
     }
     const date = new Intl.DateTimeFormat(undefined, { timeZone: report.timeZone === 'local' ? undefined : report.timeZone,
       dateStyle: 'medium', timeStyle: 'short' });
-    card.append(this.table.render(['Started', 'Model', 'Tokens', 'Coverage', 'Estimate', 'Driver', 'Local prompt'],
+    card.append(this.table.responsive(['Started', 'Model', 'Tokens', 'Coverage', 'Estimate', 'Driver', 'Local prompt'],
       rows.map(row => {
         const button = textNode('button', 'Show excerpt');
         button.type = 'button';
+        button.className = 'insights-btn';
         button.dataset.focusId = 'turn-' + row.sessionKey + '-' + row.turnKey;
         button.onclick = () => this.send({ type: 'analytics:showTurnSnippet', sessionKey: row.sessionKey, turnKey: row.turnKey });
         return [date.format(Date.parse(row.observedAt)), row.model, format.number.format(row.tokens),

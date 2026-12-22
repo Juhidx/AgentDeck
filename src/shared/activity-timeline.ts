@@ -13,7 +13,7 @@ export interface ActivityGroup {
   parentKey?: string;
 }
 
-export const activityCoverage = 'Retained hooks only. Up to 1,000 recent sessions across providers, with limited history per session. Gaps can reflect missing events.';
+export const activityCoverage = 'Hooks retain up to 7 days and 1,000 sessions across providers. Older events within busy sessions can be missing.';
 
 export function activityTimeline(rows: readonly HookSessionActivity[], calendar: AnalyticsTimeline,
   period: AnalyticsTimelinePeriod, scale: ActivityScale) {

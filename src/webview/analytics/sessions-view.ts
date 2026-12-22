@@ -82,22 +82,12 @@ export class SessionsView extends AnalyticsView {
     const columns = ['Session', 'Last active', 'Model and effort', 'Turns', 'Tokens', 'API-equivalent estimate'];
     if (structural) columns.push('Tools / patches / compactions');
     if (showConversation) columns.push('Actions');
-    const table = this.table.render(columns, lines.slice(offset, offset + pageSize).map(line => {
+    const table = this.table.responsive(columns, lines.slice(offset, offset + pageSize).map(line => {
       const cells = sessionCells(line, dateTime, format, structural);
       if (showConversation) cells.push(this.sessionActions(line.row.sessionKey));
       return cells;
     }));
-    table.className = 'sessions-table';
-    table.setAttribute('role', 'table');
-    for (const group of [table.tHead, ...table.tBodies]) group?.setAttribute('role', 'rowgroup');
-    for (const row of table.rows) {
-      row.setAttribute('role', 'row');
-      for (const [index, cell] of Array.from(row.cells).entries()) {
-        const header = cell.tagName === 'TH';
-        cell.setAttribute('role', header ? 'columnheader' : 'cell');
-        if (!header) cell.dataset.column = columns[index];
-      }
-    }
+    table.classList.add('sessions-table');
     card.append(table);
     card.append(this.pagination(pages, lines.length, format, update));
     return [card];

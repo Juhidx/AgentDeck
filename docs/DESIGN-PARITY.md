@@ -76,30 +76,36 @@ Live credentials, external advice endpoints and third-party accounts were outsid
 
 ## Milestone J — Analytics accuracy and provider coverage
 
-- [ ] **J1. Claude Costliest Turns.** [Current ranking](../src/shared/analytics-insights.ts) sorts whole sessions.
+[PR #72](https://github.com/Juhidx/AgentDeck/pull/72) records the verified build and checks.
+[Accuracy fixtures](../test/analytics-accuracy.test.cjs) cover incremental turn attribution,
+retained activity and amount exports. [Explorer tests](../test/analytics-panel.test.cjs)
+cover calendar navigation, separate Copilot series and weekly comparisons. Kimi evidence
+uses fixtures because a live account was unavailable.
+
+- [x] **J1. Claude Costliest Turns.** [Ranking](../src/shared/analytics-insights.ts) uses distinct user prompts.
   Define turn boundaries and aggregate deduplicated usage by turn. Show timestamp, model, priced coverage, estimate
   and cost driver. Test a session with many cheap turns against a single expensive turn, repeated assistant records,
   a missing boundary and an unknown price. Show a short redacted snippet only on separate local opt-in. Preserve
   numeric-only storage and the distinct whole-session view.
-- [ ] **J2. Cursor and Kimi activity.** The [hook reader](../src/runtime/analytics/hook-activity.ts) returns totals.
+- [x] **J2. Cursor and Kimi activity.** The [hook reader](../src/runtime/analytics/hook-activity.ts) retains bounded session evidence.
   Retain deduplicated timestamps, safe workspace basenames and available lineage for hourly, daily and monthly
   activity, active days, streaks, Sessions and Projects. Label retention limits and missing coverage. Test duplicate
   Kimi callbacks, session boundaries, unavailable labels and daylight-saving transitions. Use fixture evidence
   for Kimi where a live account is unavailable. Emit no inferred tokens or USD.
-- [ ] **J3. Copilot trends.** [Copilot](../src/runtime/analytics/copilot.ts) supplies premium observations and
+- [x] **J3. Copilot trends.** [Copilot](../src/runtime/analytics/copilot.ts) supplies premium observations and
   session counts. Show Today, 30 Days and All Time trends, with independent credential series and honest reset,
   unit and missing-data labels. Cover request and credit readings, rotations and partial history. Never convert
   quota percentages into invented requests, turns or costs.
-- [ ] **J4. Weekly Value in Compare.** [Compare](../src/webview/analytics/compare-view.ts) currently shows KPI
+- [x] **J4. Weekly Value in Compare.** [Compare](../src/webview/analytics/compare-view.ts) includes KPI
   cards and activity bars. Add each eligible provider's weekly timeline using the existing evidence rules.
   Verify boundaries, coverage, both Antigravity pools and saturation, unsupported providers and unverified accounts.
   Keep provider estimates and quotas separate. Preserve H7's explicitly labeled whole-project aggregate.
-- [ ] **J5. Seven-day usage.** The CLI and projection already support `7d`. Expose Last 7 Days alongside
+- [x] **J5. Seven-day usage.** The CLI and projection already support `7d`. Expose Last 7 Days alongside
   Last 30 Days in the Explorer, using a range control or tab. Check seven civil dates including today,
   zero-filled gaps, timezone changes, hourly drill-down with zero source reads, and daily spill notices.
   Verify that 30 Days, All Time and saved navigation still work.
-- [ ] **J6. Amount heatmap pricing.** The [renderer](../src/runtime/analytics/exporter.ts) reads projected
-  daily costs. The catalog defines a distinct heatmap policy, while interactive Claude estimates can use
+- [x] **J6. Amount heatmap pricing.** The [renderer](../src/runtime/analytics/exporter.ts) prices daily
+  model usage independently. The catalog defines a distinct heatmap policy, while interactive Claude estimates can use
   family fallback. Verify and enforce Exact Codex and Strict Claude/Antigravity heatmap prices through CLI
   and Explorer. Test a family-only match, custom rate, ignored model and zero-priced model. Show coverage
   and keep genuinely unpriced observations distinct from zero usage. Preserve interactive pricing.
