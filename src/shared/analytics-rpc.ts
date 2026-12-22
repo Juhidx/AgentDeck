@@ -235,11 +235,11 @@ export function parseAnalyticsWebviewMessage(input: unknown): AnalyticsWebviewTo
       return;
     }
     case 'analytics:exportBackup': {
-      const scope = value.scope === 'overall' || value.scope === 'project' ? value.scope : undefined;
-      const projectKey = typeof value.projectKey === 'string' && value.projectKey.length > 0 && value.projectKey.length <= 120
-        ? value.projectKey : undefined;
-      if (onlyFields(value, 'scope', 'projectKey') && scope && (value.projectKey === undefined || projectKey !== undefined)) {
-        return { type, scope, ...(projectKey && { projectKey }) };
+      const { scope, projectKey } = value;
+      if (scope === 'overall' && onlyFields(value, 'scope')) return { type, scope };
+      if (scope === 'project' && onlyFields(value, 'scope', 'projectKey') &&
+          typeof projectKey === 'string' && portableProjectKeyPattern.test(projectKey)) {
+        return { type, scope, projectKey };
       }
       return;
     }
@@ -317,7 +317,8 @@ export type AnalyticsWebviewToExtension =
       options: ExportOptions }
   | { type: 'analytics:saveExport'; previewId: string }
   | { type: 'analytics:publishGitHub'; previewId: string; owner: string; repo: string; branch: string; path: string }
-  | { type: 'analytics:exportBackup'; scope: 'overall' | 'project'; projectKey?: string }
+  | { type: 'analytics:exportBackup'; scope: 'overall'; projectKey?: never }
+  | { type: 'analytics:exportBackup'; scope: 'project'; projectKey: string }
   | { type: 'analytics:previewImportBackup' }
   | { type: 'analytics:commitImportBackup'; importSealId: string; overlapPolicy?: OverlapPolicy }
   | { type: 'analytics:syncProjectLedger'; projectKey: string }

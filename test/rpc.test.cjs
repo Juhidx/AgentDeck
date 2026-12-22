@@ -19,6 +19,16 @@ test('Explorer navigation validates provider, account and tab together', () => {
   assert.equal(parseWebviewMessage({ ...sidebar, accountId: '../private' }), undefined);
 });
 
+test('Explorer backup scope requires an explicit project key or an unscoped overall request', () => {
+  const project = { type: 'analytics:exportBackup', scope: 'project', projectKey: 'folder:AgentDeck' };
+  const overall = { type: 'analytics:exportBackup', scope: 'overall' };
+  for (const request of [project, overall]) assert.deepEqual(parseAnalyticsWebviewMessage(request), request);
+  for (const request of [{ ...overall, scope: 'project' }, { ...project, projectKey: '../escape' },
+    { ...project, projectKey: '' }, { ...project, scope: 'overall' }]) {
+    assert.equal(parseAnalyticsWebviewMessage(request), undefined);
+  }
+});
+
 test('Explorer actions validate selections, identifiers and maintenance requests', () => {
   const conversation = { type: 'analytics:openConversation', provider: 'codex', sessionKey: 'b'.repeat(64) };
   const claudeConversation = { ...conversation, provider: 'claude', sessionKey: 'b'.repeat(32) };
