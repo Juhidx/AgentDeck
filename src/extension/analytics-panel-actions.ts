@@ -1,4 +1,6 @@
 import * as vscode from 'vscode';
+import { writeAtomically } from '../runtime/files';
+import { evaluateMilestones, renderMilestoneBadgeSvg } from '../shared/analytics-milestones';
 import { AdviceSamples } from '../runtime/analytics/advice-samples';
 import type { AdviceFeedbackStore, AdviceOrchestrator, ByokSecretProvider } from '../runtime/analytics/advice';
 import { BackupSelection } from '../runtime/analytics/backup-selection';
@@ -392,6 +394,10 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
     }
   }
 
+  cancelImport(): void {
+    this.archiveStore.clearPendingSeals();
+  }
+
   async importPortableBackup(): Promise<void> {
     if (!this.host.isEnabled()) return;
     const uris = await vscode.window.showOpenDialog({
@@ -453,7 +459,7 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
     });
   }
 
-  async syncProjectLedger(session: TSession, projectKey: string): Promise<void> {
+  async syncProjectLedger(session: TSession, projectKey: string, action: 'confirm' | 'enable' | 'disable' | 'sync' = 'confirm'): Promise<void> {
     if (!this.host.isEnabled() || !this.host.isVisible(session)) return;
     try {
       let repoRoot = this.workspaceProjectPaths.get(projectKey) ?? this.manualProjectPaths.get(projectKey);
@@ -486,7 +492,16 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
       }
 
       const resolvedProject = await this.gitProjects.resolve(repoRoot);
+      if (resolvedProject.projectKey !== projectKey || !this.host.isVisible(session)) return;
+      if (action === 'enable' || action === 'disable') {
+        await this.archiveStore.setLedgerEnabled(repoRoot, action === 'enable');
+        this.loadCrossProjects(session);
+        this.host.post(session, { type: 'analytics:feedback', scope: 'export', level: 'info',
+          message: action === 'enable' ? 'Ledger enabled. Sync to write the repository file.' : 'Ledger disabled. Existing files are unchanged.' });
+        return;
+      }
       const alreadyEnabled = await this.archiveStore.isLedgerEnabled(repoRoot);
+      if (!alreadyEnabled && action === 'sync') return;
       if (!alreadyEnabled) {
         const confirm = 'Enable & Sync';
         const choice = await vscode.window.showWarningMessage(
@@ -529,15 +544,20 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
     }
   }
 
+  private projectRead = 0;
+
   loadCrossProjects(session: TSession): void {
+    const read = ++this.projectRead;
     if (!session.ready || !this.host.isVisible(session)) return;
     void Promise.all([
       this.archiveStore.originId(),
       this.readOwnership(),
       this.archiveStore.loadImported(),
       this.collectWorkspaceLedgers(),
-    ]).then(([originId, { myAccountKeys, activeAccountKeys }, imported, projectLedgers]) => {
-      if (!this.host.isVisible(session) || session.provider !== 'compare') return;
+    ]).then(async ([originId, { myAccountKeys, activeAccountKeys }, imported, projectLedgers]) => {
+      const current = () => read === this.projectRead && this.host.isVisible(session) &&
+        (session.provider === 'compare' || session.tab === 'settings' || session.tab === 'export');
+      if (!current()) return;
       const liveEntries = this.collectPortableEntries(session, originId, myAccountKeys, activeAccountKeys);
       const projects = this.crossProjects.aggregate({
         myEntries: [...liveEntries, ...imported.entries],
@@ -545,8 +565,35 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
         myAccountKeys,
         projectLedgers,
       });
-      this.host.post(session, { type: 'analytics:crossProjects', projects });
+      if (this.archiveStore.isProjectKeyLedgerEnabled) {
+        for (const project of projects) {
+          project.ledgerEnabled = await this.archiveStore.isProjectKeyLedgerEnabled(project.projectKey).catch(() => false);
+        }
+      }
+      if (current()) this.host.post(session, { type: 'analytics:crossProjects', projects });
     }, () => undefined);
+  }
+
+  async saveBadge(session: TSession, badgeId: string): Promise<void> {
+    const { provider, revision, preferences } = session;
+    const current = () => this.host.isVisible(session) && session.tab === 'milestones' &&
+      session.provider === provider && session.revision === revision && session.preferences === preferences &&
+      preferences.enableAchievements;
+    if (provider === 'compare' || !current()) return;
+    const snapshot = this.host.snapshot(session, provider);
+    if (!snapshot) return;
+    const badge = evaluateMilestones(snapshot, preferences.timeZone).find(item => item.id === badgeId);
+    if (!badge) return;
+    try {
+      const uri = await vscode.window.showSaveDialog({
+        defaultUri: vscode.Uri.file(badge.id.replace(':', '-') + '.svg'), filters: { SVG: ['svg'] },
+      });
+      if (!uri || !current()) return;
+      await writeAtomically(uri.fsPath, renderMilestoneBadgeSvg(badge));
+      void vscode.window.showInformationMessage('Saved milestone SVG.');
+    } catch {
+      void vscode.window.showWarningMessage('Could not save milestone SVG.');
+    }
   }
 
   async syncMilestones(session: TSession): Promise<void> {

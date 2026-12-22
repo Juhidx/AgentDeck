@@ -47,6 +47,7 @@ export class SettingsView extends AnalyticsView {
   constructor(
     private readonly send: (action: SettingsAction) => void,
     private readonly store = new AnalyticsViewStore(),
+    private readonly backups?: (update: () => void) => HTMLElement,
   ) { super(); }
 
   override supports(): boolean {
@@ -77,6 +78,7 @@ export class SettingsView extends AnalyticsView {
       this.pricingCard(update),
       this.inventoryCard(snapshot.provider),
     );
+    if (this.backups) container.append(this.backups(update));
     return [container];
   }
 

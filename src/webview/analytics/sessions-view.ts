@@ -34,7 +34,8 @@ export class SessionsView extends AnalyticsView {
   private cachedDateFormat?: { timeZone: string; formatter: Intl.DateTimeFormat };
   private cachedRows: { rows: readonly SessionAnalyticsRow[]; models: string[]; entries: IndexedSessionRow[] } | undefined;
 
-  constructor(private readonly sendSessionAction: (request: ClaudeSessionAction) => void) { super(); }
+  constructor(private readonly sendSessionAction: (request: ClaudeSessionAction) => void,
+    private readonly store?: import('./view-store.js').AnalyticsViewStore) { super(); }
 
   override supports(snapshot: ProviderAnalyticsSnapshot): boolean {
     return snapshot.capabilities.sessions;
@@ -65,7 +66,8 @@ export class SessionsView extends AnalyticsView {
     const query = this.query.trim().toLocaleLowerCase();
     const matching = entries
       .filter(entry => timeline.includes(entry.lastActiveMs, this.period) &&
-        (!this.model || Object.hasOwn(entry.row.usage.byModel, this.model)) && (!query || entry.search.includes(query)))
+        (!this.model || Object.hasOwn(entry.row.usage.byModel, this.model)) && (!query || entry.search.includes(query) ||
+          this.store?.sessionMetadata[entry.row.sessionKey]?.title?.toLocaleLowerCase().includes(query)))
       .map(entry => entry.row);
     matching.sort((left, right) => compareSessions(left, right, this.sort));
     if (!matching.length) {
@@ -80,10 +82,12 @@ export class SessionsView extends AnalyticsView {
     const structural = snapshot.provider === 'codex';
     const showConversation = snapshot.provider === 'claude';
     const columns = ['Session', 'Last active', 'Model and effort', 'Turns', 'Tokens', 'API-equivalent estimate'];
+    if (snapshot.provider === 'antigravity') columns.push('Checkpoints');
     if (structural) columns.push('Tools / patches / compactions');
     if (showConversation) columns.push('Actions');
     const table = this.table.responsive(columns, lines.slice(offset, offset + pageSize).map(line => {
-      const cells = sessionCells(line, dateTime, format, structural);
+      const cells = sessionCells(line, dateTime, format, structural, this.store?.sessionMetadata[line.row.sessionKey]);
+      if (snapshot.provider === 'antigravity') cells.push(line.row.checkpoints?.toString() ?? '—');
       if (showConversation) cells.push(this.sessionActions(line.row.sessionKey));
       return cells;
     }));
@@ -143,7 +147,7 @@ export class SessionsView extends AnalyticsView {
     search.maxLength = 200;
     search.dataset.focusId = 'session-search';
     search.value = this.query;
-    search.placeholder = 'Session ID, project, model, or role';
+    search.placeholder = 'Title, ID, project, model, or role';
     // Patched handlers run on the retained control, not on this detached template.
     search.oninput = event => {
       if (!(event.currentTarget instanceof HTMLInputElement)) return;
@@ -240,14 +244,14 @@ function sessionLines(rows: readonly SessionAnalyticsRow[]): SessionLine[] {
 }
 
 function sessionCells({ row, depth }: SessionLine, calendar: Intl.DateTimeFormat, format: UsageFormat,
-  structural: boolean): (string | HTMLElement)[] {
+  structural: boolean, display?: import('../../shared/analytics.js').SessionDisplayMetadata): (string | HTMLElement)[] {
   const title = document.createElement('div');
   title.className = 'session-identity';
   title.style.paddingInlineStart = `${depth * 0.65}rem`;
-  const id = textNode('code', row.sessionKey.slice(0, 12));
+  const id = textNode('code', display?.title ?? row.sessionKey.slice(0, 12));
   id.title = row.sessionKey;
   if (row.parentSessionKey) id.setAttribute('aria-label', `Session ${row.sessionKey}, parent ${row.parentSessionKey}`);
-  title.append(id, badge(roles[row.role]));
+  title.append(id, badge(roles[display?.role ?? row.role]));
   const models = document.createElement('div');
   models.className = 'session-models';
   const entries = Object.entries(row.usage.byModel).sort((a, b) => b[1].tokens - a[1].tokens || a[0].localeCompare(b[0]));

@@ -201,7 +201,8 @@ function antigravitySteps(value: unknown): boolean {
 
 function antigravityStep(value: unknown): boolean {
   const row = object(value);
-  return !!row && onlyKeys(row, ['step', 'observedAt', 'model', 'effort', 'tokens', 'portableOwner']) && count(row.step) &&
+  return !!row && onlyKeys(row, ['step', 'observedAt', 'model', 'effort', 'tokens', 'portableOwner', 'checkpoint']) &&
+    (row.checkpoint === undefined || typeof row.checkpoint === 'boolean') && count(row.step) &&
     (row.portableOwner === undefined || (typeof row.portableOwner === 'string' && /^antigravity:[a-f0-9]{24}$/.test(row.portableOwner))) &&
     typeof row.observedAt === 'string' && isoTimestamp(row.observedAt) === row.observedAt && numericVector(row.tokens, 3) &&
     (row.model === undefined || (typeof row.model === 'string' && antigravityModelId(row.model))) &&

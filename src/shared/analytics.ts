@@ -73,6 +73,7 @@ export interface AnalyticsUtcHourIndexV1 {
 }
 
 export interface AntigravityIndexedStep {
+  checkpoint?: boolean;
   portableOwner?: string;
   step: number;
   observedAt: string;
@@ -359,7 +360,13 @@ export type CopilotPremiumObservation = Extract<CopilotQuotaSnapshot, { status: 
   resetsAt: string | null;
 };
 
+export interface SessionDisplayMetadata {
+  title?: string;
+  role?: 'root' | 'subagent';
+}
+
 export interface SessionAnalyticsRow {
+  checkpoints?: number;
   portableOwner?: string;
   sessionKey: string;
   portableSessionDigest?: string;

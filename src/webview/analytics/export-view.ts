@@ -15,6 +15,11 @@ export type ExportAction =
   | { type: 'analytics:previewExport'; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json'; options: ExportOptions }
   | { type: 'analytics:saveExport'; previewId: string }
   | { type: 'analytics:publishGitHub'; previewId: string; owner: string; repo: string; branch: string; path: string }
+  | { type: 'analytics:listProjects' }
+  | { type: 'analytics:cancelImport' }
+  | { type: 'analytics:exportBackup'; scope: 'project'; projectKey: string }
+  | { type: 'analytics:syncProjectLedger'; projectKey: string }
+  | { type: 'analytics:setProjectLedger'; projectKey: string; enabled: boolean }
   | { type: 'analytics:exportBackup'; scope: 'overall' }
   | { type: 'analytics:previewImportBackup' }
   | { type: 'analytics:commitImportBackup'; importSealId: string; overlapPolicy?: OverlapPolicy };
@@ -125,7 +130,9 @@ export class ExportView extends AnalyticsView {
     return [workspace, this.portableBackupCard(update)];
   }
 
-  private portableBackupCard(update: () => void): HTMLElement {
+  private selectedProject = '';
+
+  portableBackupCard(update: () => void): HTMLElement {
     const card = keyed(analyticsCard('Portable Backups & Matrix Import'), 'export-portable-backup');
     card.append(textNode('p', 'Review unmatched owners and missing account evidence before importing. Project exports include only usage linked to your accounts.'));
     const actions = document.createElement('div');
@@ -138,8 +145,30 @@ export class ExportView extends AnalyticsView {
     importBtn.type = 'button';
     importBtn.dataset.focusId = 'export-portable-import';
     importBtn.onclick = () => this.send({ type: 'analytics:previewImportBackup' });
-    actions.append(exportBtn, importBtn);
+    const list = textNode('button', 'Load projects');
+    list.type = 'button';
+    list.onclick = () => this.send({ type: 'analytics:listProjects' });
+    actions.append(exportBtn, importBtn, list);
     card.append(actions);
+    const projects = this.store.crossProjects.filter(project => project.projectKey !== 'unattributed');
+    const chosen = projects.find(project => project.projectKey === this.selectedProject) ?? projects[0];
+    if (chosen) {
+      const { projectKey, ledgerEnabled } = chosen;
+      card.append(analyticsPicker('Project', 'portable-project',
+        projects.map(project => [project.projectKey, project.label + ' · ' + project.projectKey.slice(-6)] as const),
+        projectKey, key => { this.selectedProject = key; update(); }));
+      const controls = document.createElement('div');
+      controls.className = 'analytics-actions';
+      const backup = textNode('button', 'Export project…');
+      backup.onclick = () => this.send({ type: 'analytics:exportBackup', scope: 'project', projectKey });
+      const toggle = textNode('button', ledgerEnabled ? 'Disable ledger' : 'Enable ledger');
+      toggle.onclick = () => this.send({ type: 'analytics:setProjectLedger', projectKey, enabled: !ledgerEnabled });
+      const sync = textNode('button', 'Sync .agentdeck/usage.json');
+      sync.disabled = !ledgerEnabled;
+      sync.onclick = () => this.send({ type: 'analytics:syncProjectLedger', projectKey });
+      controls.append(backup, toggle, sync);
+      card.append(textNode('p', 'Sync writes owned usage to this repository and preserves other contributors’ entries.'), controls);
+    }
 
     const importPreview = this.store.importPreview;
     if (importPreview) {
@@ -161,7 +190,13 @@ export class ExportView extends AnalyticsView {
         this.store.clearImportPreview();
         update();
       };
-      card.append(commit);
+      const cancel = textNode('button', 'Cancel import');
+      cancel.onclick = () => {
+        this.send({ type: 'analytics:cancelImport' });
+        this.store.clearImportPreview();
+        update();
+      };
+      card.append(commit, cancel);
     }
     return card;
   }
@@ -243,8 +278,9 @@ export class ExportView extends AnalyticsView {
         box.type = 'checkbox';
         box.dataset.focusId = 'export-section-' + section;
         box.checked = this.sections.has(section);
-        box.onchange = () => {
-          if (box.checked) this.sections.add(section);
+        box.onchange = event => {
+          if (!(event.currentTarget instanceof HTMLInputElement)) return;
+          if (event.currentTarget.checked) this.sections.add(section);
           else this.sections.delete(section);
           this.store.clearExportPreview();
           update();

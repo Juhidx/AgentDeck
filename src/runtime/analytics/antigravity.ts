@@ -240,6 +240,7 @@ class AntigravityUsageProjection {
       sessionKey,
       ...(portableSessionDigest && { portableSessionDigest }),
       role: 'unknown',
+      ...(steps.every(step => step.checkpoint !== undefined) && { checkpoints: steps.filter(step => step.checkpoint).length }),
       startedAt: '',
       lastActiveAt: '',
       usage: emptyUsageBucket(),

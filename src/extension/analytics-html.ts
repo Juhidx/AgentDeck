@@ -13,6 +13,7 @@ export function analyticsHtml(source: string, script: string, style: string): st
     <header class="analytics-header">
       <h1>Usage Analytics</h1>
       <div class="analytics-actions">
+        <span id="analytics-utilities"></span>
         <p id="status" role="status">Loading usage analytics…</p>
         <button id="refresh" type="button" disabled>Refresh</button>
         <button id="cancel" type="button" disabled>Pause indexing</button>

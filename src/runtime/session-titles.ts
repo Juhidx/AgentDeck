@@ -4,7 +4,7 @@ import { LiveSession } from '../shared/sessions';
 import { statStamp } from './files';
 import { mapConcurrent } from './concurrency';
 import { antigravityTranscriptHomes } from './paths';
-import { redactCredentials } from './private-text';
+import { redactPrompt } from './private-text';
 import { FileReadCache, LruCache } from './read-cache';
 import { listAntigravityTranscripts, readAntigravitySubagentLabels, readAntigravityTranscriptPrompt } from './sources/antigravity-transcripts';
 import { findClaudeTranscripts, readClaudeTranscriptPrompt } from './sources/claude-source';
@@ -121,13 +121,14 @@ export class SessionTitleReader {
   }
 
   private format(prompt: string | undefined): string | undefined {
-    const text = prompt && userText(prompt);
-    return text ? displayTitle(text, this.maskEmails) : undefined;
+    return sessionDisplayTitle(prompt, this.maskEmails);
   }
 }
 
-function displayTitle(text: string, maskEmails: boolean): string | undefined {
-  let title = redactCredentials(text);
+export function sessionDisplayTitle(prompt: string | undefined, maskEmails: boolean): string | undefined {
+  const text = prompt && userText(prompt);
+  if (!text) return;
+  let title = redactPrompt(text);
   if (maskEmails) title = title.replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]');
   // An unquoted path can include spaces, so its ending cannot be inferred safely.
   title = title.replace(/(^|[\s`"'(=])(?:[a-z]:[\\/]|\\\\|~?[\\/]|[\w.-]+[\\/])\S[\s\S]*/i, '$1[path]');

@@ -77,6 +77,7 @@ test('Antigravity indexes transcript roots, corrects steps and joins only stored
   assert.equal(bucket.turns, 3);
   assert.equal(bucket.sessions, 2);
   assert.equal(initial.sessionRows.length, 2);
+  assert.deepEqual(initial.sessionRows.map(row => row.checkpoints).sort(), [0, 1]);
   assert.equal(initial.apiEquivalentCost.pricedTokens, 25);
   assert.equal(bucket.byModel['gemini-2.5-flash'].effort, 'high');
   assert.equal(bucket.byModel['claude-sonnet-4-6'].effort, 'low');

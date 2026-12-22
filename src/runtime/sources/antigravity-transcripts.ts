@@ -548,6 +548,13 @@ function systemMessagePrompt(content: string): string {
   return body.replace(/<\/SYSTEM_MESSAGE>\s*$/i, '').replace(/<ADDITIONAL_METADATA>[\s\S]*$/i, '').replace(/\r\n/g, '\n').trim();
 }
 
+export async function transcriptRole(path: string): Promise<'root' | 'subagent' | undefined> {
+  const head = await readTranscriptLines(path, maxTitleBytes, false);
+  const input = head.map(parseTranscriptLine).find(record => record?.type === 'USER_INPUT');
+  if (input?.source === 'USER_EXPLICIT') return 'root';
+  if (isNonUserInput(input) || (!input && head.some(line => parseTranscriptLine(line)?.type === 'SYSTEM_MESSAGE'))) return 'subagent';
+}
+
 function isNonUserInput(record: Record<string, unknown> | undefined): boolean {
   const source = record?.source;
   return typeof source === 'string' && source.length > 0 && source !== 'USER_EXPLICIT';

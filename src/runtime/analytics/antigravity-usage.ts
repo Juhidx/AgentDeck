@@ -24,7 +24,7 @@ export function decodeAntigravityStep(line: Buffer): AntigravityIndexedStep | un
   if (!Number.isSafeInteger(tokens[0] + tokens[1] + tokens[2])) return;
   const context = antigravityModel(row);
   const portableOwner = antigravityOwner(row.oauth_sub);
-  return { step, observedAt, tokens, ...(portableOwner && { portableOwner }), ...(context && antigravityModelId(context.model) && context) };
+  return { step, observedAt, tokens, checkpoint: row.type === 'CHECKPOINT', ...(portableOwner && { portableOwner }), ...(context && antigravityModelId(context.model) && context) };
 }
 
 export function antigravityModelId(model: string): boolean {

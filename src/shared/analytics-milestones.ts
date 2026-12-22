@@ -72,6 +72,21 @@ export function evaluateMilestones(
     for (const model of Object.keys(day.usage.byModel)) distinctModels.add(model);
   }
 
+  const efforts = new Set<string>();
+  let pricedUsd = 0;
+  let pricedTokens = 0;
+  for (const { usage } of activeDayList) {
+    if (usage.pricedTokens > 0) {
+      pricedUsd += usage.costUsd;
+      pricedTokens += usage.pricedTokens;
+    }
+    for (const model of Object.values(usage.byModel)) {
+      for (const [level, count] of Object.entries(model.efforts ?? {})) {
+        if (count > 0 && level !== 'unknown') efforts.add(level);
+      }
+      if (model.effort && model.effort !== 'unknown') efforts.add(model.effort);
+    }
+  }
   const definitions: Omit<Parameters<typeof makeBadge>[0], 'provider' | 'earnedDates'>[] = [
     {
       id: `${provider}:streak-7`,
@@ -147,6 +162,17 @@ export function evaluateMilestones(
     },
   ];
 
+  if (efforts.size) definitions.push({
+    id: provider + ':effort-breadth-3', category: 'breadth', title: 'Effort Explorer',
+    description: 'Used 3 distinct reasoning efforts.', currentValue: efforts.size, targetValue: 3, unit: 'efforts',
+  });
+  if (snapshot.capabilities.costs) {
+    for (const tier of [100, 1000]) definitions.push({
+      id: provider + ':equivalent-' + tier, category: 'volume', title: '$' + tier + ' API Equivalent',
+      description: pricedTokens < totalTokens ? 'Priced usage only • Partial coverage' : 'Estimated from priced usage.',
+      currentValue: Math.floor(pricedUsd * 100) / 100, targetValue: tier, unit: 'USD estimate',
+    });
+  }
   for (const def of definitions) {
     badges.push(makeBadge({ ...def, provider, earnedDates }));
   }
@@ -199,7 +225,7 @@ export function computeLongestStreak(sortedDays: readonly string[]): number {
   return longest;
 }
 
-function computePeak7dTokens(days: readonly { day: string; usage: { totalTokens: number } }[]): number {
+export function computePeak7dTokens(days: readonly { day: string; usage: { totalTokens: number } }[]): number {
   let peak = 0;
   for (let i = 0; i < days.length; i++) {
     const endMs = Date.parse(`${days[i]!.day}T00:00:00Z`);

@@ -140,6 +140,93 @@ function explorerFixture(t) {
   return { window, requests, send: data => window.dispatchEvent(new window.MessageEvent('message', { data })) };
 }
 
+test('Explorer separates the active login and viewed account, expires readings and never switches credentials', t => {
+  const { window, requests, send } = explorerFixture(t);
+  const { document } = window;
+  const now = Date.now();
+  const accounts = ['Work', 'Home'].map((label, index) => ({
+    accountId: 'acct_' + label, label, provider: 'antigravity', isActive: index === 0,
+    weeklyReadings: index === 0 ? ['gemini', 'claude-gpt'].map((pool, n) => ({
+      pool, usedPercent: 42, observedAt: now - n * 3600000, resetsAt: now + 3600000,
+    })) : [],
+  }));
+  send({ type: 'analytics:init', activeProvider: 'antigravity', activeAccountId: 'acct_Home', activeTab: 'today',
+    snapshots: {}, accountsByProvider: { antigravity: accounts },
+    preferences: { ...defaultAnalyticsPreferences(), timeZone: 'UTC', displayCurrency: 'EUR', autoRefreshExplorer: false } });
+  const button = id => document.querySelector('#accounts [data-focus-id="acct_' + id + '"]');
+  assert.match(button('Work').textContent, /Active login.*42% used.*stale/);
+  assert.match(button('Home').textContent, /unavailable.*Viewing/);
+  assert.match(document.querySelector('#account-scope').textContent, /all sessions/);
+  assert.match(document.querySelector('#analytics-utilities').textContent, /UTC.*EUR.*off/);
+  button('Work').click();
+  assert.deepEqual(requests.at(-1), { type: 'analytics:selectAccount', provider: 'antigravity', accountId: 'acct_Work' });
+  send({ type: 'analytics:accounts', provider: 'antigravity', activeAccountId: 'acct_Work',
+    accounts: accounts.map(account => ({ ...account, isActive: !account.isActive })) });
+  assert.match(button('Home').textContent, /Active login/);
+  assert.doesNotMatch(button('Work').textContent, /Active login/);
+});
+
+test('Claude Today applies the unrounded five percent cutoff and All Time facts survive disabled badges', t => {
+  const { window, send } = explorerFixture(t);
+  const day = new Date().toISOString().slice(0, 10);
+  const usage = { ...emptyUsageBucket(), inputTokens: 10000, totalTokens: 10000, turns: 2,
+    byModel: Object.fromEntries([['under', 499], ['exact', 500], ['rest', 9001]].map(([model, tokens]) =>
+      [model, { tokens, turns: 1, costUsd: 0 }])) };
+  const preferences = { ...defaultAnalyticsPreferences(), timeZone: 'UTC', enableAchievements: false, showInsights: true };
+  send({ type: 'analytics:init', activeProvider: 'claude', activeAccountId: 'all', activeTab: 'today',
+    snapshots: { claude: { provider: 'claude', capabilities: { tokens: true }, buckets: { [day + 'T09']: usage } } },
+    accountsByProvider: { claude: [] }, preferences });
+  const view = window.document.querySelector('#analytics-view');
+  const attr = view.querySelector('[data-patch-key="insights-today-attr"]');
+  assert.match(attr.textContent, /exact: 5%/);
+  assert.doesNotMatch(attr.textContent, /under/);
+  assert.match(view.textContent, /Weekly Pace.*Unavailable/);
+  send({ type: 'analytics:preferences', preferences: { ...preferences, showEfficiency: false, showInsights: false } });
+  assert.doesNotMatch(view.textContent, /Usage Attribution|Efficiency & Cache/);
+  send({ type: 'analytics:navigate', tab: 'allTime' });
+  assert.match(view.textContent, /Longest streak 1 day.*Rolling 7-day peak/);
+});
+
+test('Export and Settings share backup controls, enforce section choices and keep ledger writes explicit', t => {
+  const { window, requests, send } = explorerFixture(t);
+  const { document } = window;
+  send({ type: 'analytics:init', activeProvider: 'codex', activeAccountId: 'all', activeTab: 'export',
+    snapshots: { codex: { provider: 'codex', capabilities: { tokens: true }, buckets: {} } },
+    accountsByProvider: { codex: [] }, preferences: defaultAnalyticsPreferences() });
+  const get = id => document.querySelector('[data-focus-id="' + id + '"]');
+  const change = (id, value) => {
+    const select = get(id);
+    select.value = value;
+    select.dispatchEvent(new window.Event('change'));
+  };
+  change('export-scale', 'linear');
+  get('export-generate').click();
+  assert.equal(requests.at(-1).options.scale, 'linear');
+  change('export-kind', 'share-card');
+  for (const section of ['tokens', 'cost', 'coverage']) get('export-section-' + section).click();
+  assert.equal(get('export-generate').disabled, true);
+  get('export-section-cost').click();
+  get('export-generate').click();
+  assert.deepEqual(requests.at(-1).options.sections, ['cost']);
+  const projectKey = 'git:' + 'b'.repeat(24);
+  send({ type: 'analytics:crossProjects', projects: [{ projectKey, label: 'Fixture', ledgerEnabled: false }] });
+  for (const tab of ['export', 'settings']) {
+    send({ type: 'analytics:navigate', tab });
+    get('export-portable-overall').click();
+    assert.deepEqual(requests.at(-1), { type: 'analytics:exportBackup', scope: 'overall' });
+    const button = text => [...document.querySelectorAll('button')].find(item => item.textContent === text);
+    assert.ok(button('Sync .agentdeck/usage.json').disabled);
+    button('Enable ledger').click();
+    assert.deepEqual(requests.at(-1), { type: 'analytics:setProjectLedger', projectKey, enabled: true });
+    get('export-portable-import').click();
+    assert.equal(requests.at(-1).type, 'analytics:previewImportBackup');
+  }
+  send({ type: 'analytics:crossProjects', projects: [{ projectKey, label: 'Fixture', ledgerEnabled: true }] });
+  const disable = [...document.querySelectorAll('button')].find(item => item.textContent === 'Disable ledger');
+  disable.click();
+  assert.deepEqual(requests.at(-1), { type: 'analytics:setProjectLedger', projectKey, enabled: false });
+});
+
 test('Explorer calendar renders 24 hours and drills through loaded daily and monthly usage without RPC', t => {
   const { window, requests, send } = explorerFixture(t);
   const day = new Date().toISOString().slice(0, 10);

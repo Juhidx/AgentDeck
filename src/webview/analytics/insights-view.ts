@@ -116,8 +116,8 @@ export class InsightsView extends AnalyticsView {
 
     if (snapshot.provider === 'claude') {
       sections.push(this.contentAttributionCard(report.contentAttribution, preferences, format));
-      if (report.claudeEfficiency) sections.push(this.claudeEfficiencyCard(report, format));
-      if (report.claudeTodayAttribution?.length) sections.push(this.todayAttributionCard(report, format));
+      if (report.claudeEfficiency) sections.push(InsightsView.claudeEfficiencyCard(report, format));
+      if (report.claudeTodayAttribution?.length) sections.push(InsightsView.todayAttributionCard(report, format));
     }
 
     if (snapshot.provider === 'antigravity' && report.antigravitySummary) {
@@ -189,7 +189,7 @@ export class InsightsView extends AnalyticsView {
     return card;
   }
 
-  private claudeEfficiencyCard(report: ProviderInsightsReport, format: UsageFormat): HTMLElement {
+  static claudeEfficiencyCard(report: ProviderInsightsReport, format: UsageFormat): HTMLElement {
     const eff = report.claudeEfficiency!;
     const card = keyed(analyticsCard('Efficiency & Cache Warmth'), 'insights-efficiency');
     const chips = document.createElement('div');
@@ -205,7 +205,7 @@ export class InsightsView extends AnalyticsView {
     return card;
   }
 
-  private todayAttributionCard(report: ProviderInsightsReport, format: UsageFormat): HTMLElement {
+  static todayAttributionCard(report: ProviderInsightsReport, format: UsageFormat): HTMLElement {
     const card = keyed(analyticsCard("Today's Usage Attribution (≥5%)"), 'insights-today-attr');
     const chips = document.createElement('div');
     chips.className = 'insight-chips';

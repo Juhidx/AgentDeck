@@ -173,7 +173,7 @@ export async function readCodexThreadNames(ids: ReadonlySet<string>, home = code
   return names;
 }
 
-async function readThreadIndex(path: string): Promise<Map<string, string>> {
+export async function readThreadIndex(path: string): Promise<Map<string, string>> {
   const names = new Map<string, string>();
   const { file, info } = await openRegularFile(path);
   try {

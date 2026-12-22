@@ -81,6 +81,11 @@ textarea:focus-visible,
   outline-offset: 2px;
 }
 
+#accounts button {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 #account-scope {
   color: var(--vscode-descriptionForeground);
 }
@@ -271,6 +276,8 @@ input:focus-visible {
 }
 
 .session-identity {
+  max-inline-size: 30ch;
+  overflow-wrap: anywhere;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
