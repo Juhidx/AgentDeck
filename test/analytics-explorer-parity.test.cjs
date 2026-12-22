@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { mkdir, readFile, writeFile } = require('node:fs/promises');
+const { mkdir, readFile, symlink, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { tempDirectory } = require('./helpers/fixture.cjs');
 const { loadExtensionModule } = require('./helpers/vscode.cjs');
@@ -19,8 +19,10 @@ const snapshot = { provider: 'codex', capabilities: { tokens: true, costs: true 
 
 test('Session labels follow privacy controls and Antigravity requires positive role evidence', async t => {
   const home = await tempDirectory(t, 'Explorer metadata ');
+  const alias = join(await tempDirectory(t, 'Explorer alias '), 'home');
+  await symlink(home, alias, process.platform === 'win32' ? 'junction' : 'dir');
   const privacy = { enabled: false, maskEmails: true };
-  const reader = new SessionMetadataReader(() => privacy, () => [home], () => home);
+  const reader = new SessionMetadataReader(() => privacy, () => [alias], () => home);
   const read = (provider, ids) => reader.read({ provider, sessionRows: ids.map(id => ({
     sessionKey: 'key-' + id, portableSessionDigest: AccountOwnershipResolver.entryDigest(provider, id),
   })) }, new AbortController().signal);

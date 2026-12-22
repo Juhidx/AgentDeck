@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ProviderAnalyticsSnapshot, SessionDisplayMetadata } from '../../shared/analytics';
 import type { Provider } from '../../shared/providers';
@@ -49,7 +50,8 @@ export class SessionMetadataReader {
     const result: Metadata = {};
     for (const root of this.roots()) {
       signal.throwIfAborted();
-      const manifest = await scanAntigravityTranscriptRoot(root).catch(() => undefined);
+      // Resolve the configured root like the indexer before rejecting links below it.
+      const manifest = await realpath(root).then(scanAntigravityTranscriptRoot).catch(() => undefined);
       await mapConcurrent(manifest?.files ?? [], 4, async file => {
         signal.throwIfAborted();
         const key = keys.get(AccountOwnershipResolver.entryDigest('antigravity', file.sessionId.toLowerCase()));

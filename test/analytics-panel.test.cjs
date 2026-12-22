@@ -123,7 +123,7 @@ test('Analytics editor mounts lazily, hydrates cached usage, and cancels work on
   assert.equal(reader.disposed, true);
 });
 
-function explorerFixture(t) {
+function explorerFixture(t, setup) {
   const opened = panelFixture();
   const { AnalyticsPanel } = loadExtensionModule(t, 'analytics-panel', {
     ViewColumn: { Active: -1 }, window: { createWebviewPanel: () => opened.panel },
@@ -136,6 +136,7 @@ function explorerFixture(t) {
   t.after(() => window.close());
   const requests = [];
   window.acquireVsCodeApi = () => ({ postMessage: message => requests.push(structuredClone(message)), setState() {} });
+  setup?.(window);
   window.eval(readFileSync(join(__dirname, '../media/analytics/analytics.js'), 'utf8'));
   return { window, requests, send: data => window.dispatchEvent(new window.MessageEvent('message', { data })) };
 }
@@ -225,6 +226,31 @@ test('Export and Settings share backup controls, enforce section choices and kee
   const disable = [...document.querySelectorAll('button')].find(item => item.textContent === 'Disable ledger');
   disable.click();
   assert.deepEqual(requests.at(-1), { type: 'analytics:setProjectLedger', projectKey, enabled: false });
+});
+
+test('Explorer rolls the local date without new source requests and identifies partial Codex evidence', t => {
+  let tick;
+  let now = Date.parse('2026-05-01T23:59:55Z');
+  const { window, requests, send } = explorerFixture(t, browser => {
+    browser.Date.now = () => now;
+    browser.setInterval = fn => { tick = fn; return 1; };
+  });
+  const usage = { ...emptyUsageBucket(), inputTokens: 42, totalTokens: 42, turns: 1 };
+  const { document } = window;
+  send({ type: 'analytics:init', activeProvider: 'codex', activeAccountId: 'all', activeTab: 'today',
+    snapshots: { codex: { provider: 'codex', capabilities: { tokens: true }, buckets: { '2026-05-01T23': usage } } },
+    accountsByProvider: { codex: [] }, preferences: { ...defaultAnalyticsPreferences(), timeZone: 'UTC' } });
+  send({ type: 'analytics:progress', provider: 'codex', progress: { state: 'indexing', filesCompleted: 1, filesTotal: 3 } });
+  assert.match(document.querySelector('#status').textContent, /Indexed subtotal.*1 of 3/);
+  const view = document.querySelector('#analytics-view');
+  assert.match(view.textContent, /2026-05-01.*Incomplete pricing/);
+  send({ type: 'analytics:quotaHistory', provider: 'codex', accountId: 'all', outcome: { status: 'available',
+    samples: [{ durationMinutes: 300, kind: 'primary', observedAt: now, resetsAt: now + 600000, usedPercent: 31 }] } });
+  assert.match(view.textContent, /Current limits.*31% used/);
+  now += 30000;
+  tick();
+  assert.match(view.textContent, /2026-05-02.*No indexed tokens/);
+  assert.deepEqual(requests.map(request => request.type), ['analytics:ready']);
 });
 
 test('Explorer calendar renders 24 hours and drills through loaded daily and monthly usage without RPC', t => {
