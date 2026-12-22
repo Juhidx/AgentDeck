@@ -49,7 +49,9 @@ async function main() {
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(code)) {
     throw new Error('Pass the path to Code.exe with --code when running smoke tests on Windows.');
   }
-  const fixture = await mkdtemp(join(tmpdir(), 'AgentDeck VS Code smoke '));
+  // Keep the macOS test profile short enough for Electron's Unix socket names.
+  const scratch = downloaded && process.platform === 'darwin' ? '/private/tmp' : tmpdir();
+  const fixture = await mkdtemp(join(scratch, 'AgentDeck VS Code smoke '));
   const env = fixtureEnvironment(fixture, { AGENTDECK_SMOKE_ROOT: fixture, AGENTDECK_SMOKE_SCENARIOS: selection.join(',') });
   try {
     const profile = join(fixture, 'profile');
@@ -64,6 +66,8 @@ async function main() {
       // Hosted Ubuntu restricts user namespaces and the downloaded archive has no setuid helper.
       // Limit this Electron test flag to the disposable GitHub runner and downloaded fixture host.
       ...(downloaded && process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true' ? ['--no-sandbox'] : []),
+      ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
+      '--disable-updates', '--new-window',
       '--user-data-dir', profile, '--extensions-dir', extensions,
       '--extensionDevelopmentPath', extension, '--extensionTestsPath', join(root, 'test', 'vscode-smoke.cjs'),
       '--disable-extensions', '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--disable-gpu',
@@ -76,7 +80,7 @@ async function main() {
     if (selection.includes('runtime')) await releaseRelayAfterHost(fixture, env.FLEET_DIR).catch(() => undefined);
     if (values.keep) console.log(`Kept smoke fixtures at ${fixture}`);
     else {
-      const location = relative(resolve(tmpdir()), resolve(fixture));
+      const location = relative(resolve(scratch), resolve(fixture));
       assert.ok(location && !isAbsolute(location) && !location.includes(sep) && location.startsWith('AgentDeck VS Code smoke '));
       await rm(fixture, cleanupOptions);
     }
@@ -243,12 +247,15 @@ async function prepareQuotaNexusHistory(profile, env, now) {
 }
 
 async function runHost(code, args, env) {
-  const child = spawn(code, args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 180_000 });
+  const child = spawn(code, args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 180_000, killSignal: 'SIGKILL' });
   let stdout = '';
   let stderr = '';
   child.stdout.setEncoding('utf8').on('data', chunk => { stdout = (stdout + chunk).slice(-200_000); });
   child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-200_000); });
-  const [status, signal] = await once(child, 'close');
+  // macOS helpers may retain the pipes after the test host exits.
+  const [status, signal] = await once(child, 'exit');
+  child.stdout.destroy();
+  child.stderr.destroy();
   for (const line of stdout.split(/\r?\n/)) {
     if (line.startsWith('AgentDeck ')) console.log(line);
   }

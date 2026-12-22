@@ -73,8 +73,11 @@ export class QuotaRefreshScheduler {
   }
 
   async refreshAfterCurrent(): Promise<void> {
-    await this.pending?.catch(() => undefined);
-    if (!this.disposed) await this.refresh();
+    if (this.disposed) return;
+    // The running collection predates a settings or account change. Manual callers
+    // must join the queued refresh, even when the previous request was forced.
+    if (this.pending) this.pendingForce = false;
+    await this.refresh();
   }
 
   setFocus(focused: boolean): void {
