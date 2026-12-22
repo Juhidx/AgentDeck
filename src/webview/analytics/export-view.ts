@@ -25,8 +25,8 @@ export type ExportAction =
   | { type: 'analytics:commitImportBackup'; importSealId: string; overlapPolicy?: OverlapPolicy };
 
 const kindChoices: readonly (readonly [ExportOptions['kind'], string])[] = [
-  ['activity-heatmap', 'Combined Activity Heatmap (tokens)'],
-  ['amount-heatmap', 'API-Equivalent Amount Heatmap (separate rows)'],
+  ['activity-heatmap', 'Activity heatmap'],
+  ['amount-heatmap', 'Amount heatmap'],
   ['share-card', 'Share Card (summary SVG)'],
   ['summary-table', 'Summary Table (data export)'],
 ];
@@ -212,7 +212,7 @@ export class ExportView extends AnalyticsView {
     card.append(textNode('p', 'Previews render locally with zero network calls. Save and GitHub Publish use the exact sealed preview bytes.'));
 
     const scopeChoices: readonly (readonly ['compare' | 'provider', string])[] = [
-      ['compare', 'All indexed providers (Compare)'],
+      ['compare', 'All indexed providers'],
       ['provider', `${PROVIDER_CATALOG[provider].name} only`],
     ];
 
@@ -280,6 +280,7 @@ export class ExportView extends AnalyticsView {
     if (this.kind === 'share-card') {
       for (const [section, title] of [['tokens', 'Tokens'], ['cost', 'API-equivalent cost'], ['coverage', 'Pricing coverage']] as const) {
         const label = textNode('label', title);
+        label.className = 'export-section-choice';
         const box = document.createElement('input');
         box.type = 'checkbox';
         box.dataset.focusId = 'export-section-' + section;
