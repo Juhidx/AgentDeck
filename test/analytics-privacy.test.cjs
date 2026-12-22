@@ -152,6 +152,20 @@ test('advice preview reads samples only on explicit opt-in and cancels send duri
   controller.invalidateConsent();
   release('fixture-key');
   assert.equal((await pending).status, 'invalidated');
+  const delayed = new AnalyticsAdviceController({
+    isVisible: () => true, snapshot: () => snapshot, post: (_, message) => messages.push(message),
+  }, {}, advice, {}, new UsageInsightEngine(), { read: () => new Promise(resolve => { release = resolve; }) });
+  const before = messages.length;
+  const pendingPreview = delayed.prepare(session, 'claude', 'advice', true);
+  session.accountId = 'acct_changed';
+  release(['stale selection']);
+  await pendingPreview;
+  assert.equal(messages.length, before);
+  await controller.prepare(session, 'claude', 'advice', true);
+  const changedEndpoint = advice.send(messages.at(-1).sealId, preferences, 1);
+  preferences.advice.baseUrl = 'https://other.invalid';
+  release('fixture-key');
+  assert.equal((await changedEndpoint).status, 'invalidated');
   snapshot.sessionRows = [];
   await controller.prepare(session, 'claude', 'advice', true);
   assert.match(messages.at(-1).message, /No eligible prompt samples/);

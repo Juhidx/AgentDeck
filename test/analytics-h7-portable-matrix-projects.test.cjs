@@ -7,6 +7,7 @@ const { parsePortableBundle } = require('../dist/shared/analytics-portable.js');
 const { AccountOwnershipResolver, GitProjectResolver } = require('../dist/runtime/analytics/project-identity.js');
 const { AnalyticsReconciliationMatrix } = require('../dist/runtime/analytics/reconciliation-matrix.js');
 const { AnalyticsArchiveStore } = require('../dist/runtime/analytics/portable-archive.js');
+const { BackupSelection } = require('../dist/runtime/analytics/backup-selection.js');
 const { CrossProviderProjectAggregator } = require('../dist/runtime/analytics/project-aggregator.js');
 const { AnalyticsMaintenance } = require('../dist/runtime/analytics/maintenance.js');
 const { tempDirectory } = require('./helpers/fixture.cjs');
@@ -50,6 +51,9 @@ test('Explorer exports only the chosen project and currently owned imported entr
   t.mock.method(archive, 'loadImported', async () => ({ entries, bucketFallbacks }));
   const warnings = [];
   const owners = new Set([selected.ownerAccountKey]);
+  const unresolved = { ...selected, ownerAccountKey: 'unattributed' };
+  const scoped = new BackupSelection([selected, unresolved, foreign], { entries: [], bucketFallbacks: [] }, owners, 'project');
+  assert.deepEqual(scoped.entries, [selected]);
   let destination;
   let revoke = false;
   const { AnalyticsExportArchiveController } = loadExtensionModule(t, 'analytics-panel-actions', {
@@ -139,7 +143,9 @@ test('H7 Pass 1 & 2: Strict account-ownership isolation and partition-preserving
 
   // Seed existing ledger with Dev B's entries, then enable and sync as Dev A.
   await mkdir(join(repoDir, '.agentdeck'), { recursive: true });
-  await archive.exportProject(project, [devBEntry1, devBEntry2], join(repoDir, '.agentdeck', 'usage.json'));
+  const ledgerPath = join(repoDir, '.agentdeck', 'usage.json');
+  const { entryDigest: _digest, ...fallback } = devBEntry1;
+  await archive.exportProject(project, [devBEntry1, devBEntry2], ledgerPath, [fallback]);
   await archive.setLedgerEnabled(repoDir, true);
 
   const synced = await archive.syncProjectLedger(repoDir, [devAEntry], myAccountKeys);
@@ -150,13 +156,17 @@ test('H7 Pass 1 & 2: Strict account-ownership isolation and partition-preserving
   // Verify Dev B's entries remain untouched verbatim in .agentdeck/usage.json.
   const ledger = await archive.readProjectLedger(repoDir);
   assert.equal(ledger.entries.length, 3);
+  assert.deepEqual(ledger.bucketFallbacks, [fallback]);
   assert.deepEqual(ledger.entries.find(e => e.entryDigest === devBEntry1.entryDigest), devBEntry1);
   assert.deepEqual(ledger.entries.find(e => e.entryDigest === devBEntry2.entryDigest), devBEntry2);
 
   // Importing the shared ledger as Dev A strictly skips Dev B's foreign entries.
   const preview = await archive.previewImport(ledger, myAccountKeys, []);
   assert.equal(preview.addedCells, 1);
-  assert.equal(preview.skippedForeignAccountCells, 2);
+  assert.equal(preview.skippedForeignAccountCells, 3);
+  await assert.rejects(archive.commitImport(preview.importSealId, 'keep-higher', async () => new Set()), /ownership changed/);
+  await assert.rejects(archive.commitImport(preview.importSealId), /expired/);
+  assert.deepEqual((await archive.loadImported()).entries, []);
 
   // CrossProviderProjectAggregator keeps myUsage strictly Dev A-only while wholeProjectCost aggregates all accounts.
   const aggregator = new CrossProviderProjectAggregator();
@@ -172,6 +182,11 @@ test('H7 Pass 1 & 2: Strict account-ownership isolation and partition-preserving
   assert.equal(projSnap.wholeProjectCost.combinedEstimatedCostUsd, 14.0);
   assert.equal(projSnap.wholeProjectCost.byProviderCostUsd.claude.costUsd, 10.5);
   assert.equal(projSnap.wholeProjectCost.byProviderCostUsd.codex.costUsd, 3.5);
+  const wrong = { projectKey: 'folder:Another', label: 'Another' };
+  await archive.exportProject(wrong, [], ledgerPath);
+  const before = await readFile(ledgerPath);
+  await assert.rejects(archive.syncProjectLedger(repoDir, [devAEntry], myAccountKeys), /different project/);
+  assert.deepEqual(await readFile(ledgerPath), before);
 });
 
 test('H7 Pass 3 & 4: Zero-duplication reinstall reconciliation and multi-computer same-day union with strict idempotence', async t => {

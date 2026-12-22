@@ -23,6 +23,7 @@ import type { GitHubHeatmapPublisher } from './github-publish';
 
 export interface AnalyticsSessionContext {
   readonly provider: Provider | 'compare';
+  readonly accountId: string;
   readonly tab: ImplementedAnalyticsTab;
   readonly ready: boolean;
   readonly revision: number;
@@ -112,8 +113,8 @@ export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext 
     if (!session.preferences.advice.enabled) return;
     const pending = new AbortController();
     this.pending = pending;
-    const revision = session.revision;
-    const current = () => !pending.signal.aborted && this.host.isVisible(session) && session.provider === provider &&
+    const { accountId, revision } = session;
+    const current = () => session.accountId === accountId && !pending.signal.aborted && this.host.isVisible(session) && session.provider === provider &&
       session.tab === 'insights' && session.revision === revision;
     const snapshot = this.host.snapshot(session, provider);
     if (!snapshot) {
@@ -149,8 +150,9 @@ export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext 
   }
 
   send(session: TSession, sealId: string): void {
-    const revision = session.revision;
-    const current = () => this.host.isVisible(session) && session.revision === revision && session.tab === 'insights';
+    const { accountId, revision, provider } = session;
+    const current = () => session.accountId === accountId && session.provider === provider &&
+      this.host.isVisible(session) && session.revision === revision && session.tab === 'insights';
     void this.advice.send(sealId, session.preferences, revision, current).then(result => {
       if (!this.host.isVisible(session)) return;
       this.host.post(session, { type: 'analytics:adviceResult', ...result });
@@ -393,7 +395,7 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
         confirm,
       );
       if (choice !== confirm) return;
-      await this.archiveStore.commitImport(preview.importSealId, 'keep-higher');
+      await this.archiveStore.commitImport(preview.importSealId, 'keep-higher', async () => (await this.readOwnership()).myAccountKeys);
       this.host.onImportedChanged?.(this.host.currentSession());
       void vscode.window.showInformationMessage(`Imported ${preview.addedCells} new and ${preview.updatedCells} updated analytics entries.`);
     } catch (error) {
@@ -407,7 +409,8 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
   }
 
   commitImportBackup(session: TSession, importSealId: string, overlapPolicy?: OverlapPolicy): void {
-    void this.archiveStore.commitImport(importSealId, overlapPolicy ?? 'keep-higher').then(preview => {
+    void this.archiveStore.commitImport(importSealId, overlapPolicy ?? 'keep-higher',
+      async () => (await this.readOwnership()).myAccountKeys).then(preview => {
       if (!this.host.isVisible(session)) return;
       this.host.post(session, {
         type: 'analytics:feedback',

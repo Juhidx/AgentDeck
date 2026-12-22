@@ -117,7 +117,7 @@ export class ByokAdvicePanel {
     );
     card.append(configGrid);
 
-    card.append(this.renderModelRow(advice));
+    card.append(this.renderModelRow(advice, update));
     if (advice.provider === 'openai-compatible') card.append(this.renderEndpointRow(update));
     card.append(this.renderKeyRow());
 
@@ -129,7 +129,15 @@ export class ByokAdvicePanel {
     return card;
   }
 
-  private renderModelRow(advice: AnalyticsPreferences['advice']): HTMLElement {
+  private invalidateDraft(update: () => void): void {
+    this.send({ type: 'analytics:invalidateAdvice' });
+    if (this.store.advicePreview) {
+      this.store.clearAdvicePreview();
+      update();
+    }
+  }
+
+  private renderModelRow(advice: AnalyticsPreferences['advice'], update: () => void): HTMLElement {
     const modelRow = document.createElement('div');
     modelRow.className = 'settings-inline';
     const modelLabel = textNode('label', 'Model ID');
@@ -141,6 +149,7 @@ export class ByokAdvicePanel {
     // Patched handlers run on the retained control, not on this detached template.
     modelInput.oninput = event => {
       if (event.currentTarget instanceof HTMLInputElement) this.modelDraft = event.currentTarget.value;
+      this.invalidateDraft(update);
     };
     modelLabel.append(modelInput);
     const saveModel = textNode('button', 'Save model');
@@ -167,6 +176,7 @@ export class ByokAdvicePanel {
     urlInput.oninput = event => {
       if (!(event.currentTarget instanceof HTMLInputElement)) return;
       this.baseUrlDraft = event.currentTarget.value;
+      this.invalidateDraft(update);
       this.baseUrlError = '';
     };
     urlLabel.append(urlInput);

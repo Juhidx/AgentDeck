@@ -307,6 +307,65 @@ test('AnalyticsPanel scopes settings mutations to the Data & Settings tab and re
   assert.ok(opened.posted.some(message => message.type === 'analytics:inventory'));
 });
 
+test('Settings confirms scoped history deletion and recreates the Explorer after a sharing reset', async t => {
+  const opened = panelFixture();
+  let confirm = false;
+  let cleared = 0;
+  let readers = 0;
+  let invalidations = 0;
+  let discarded = 0;
+  const { AnalyticsPanel } = loadExtensionModule(t, 'analytics-panel', {
+    ViewColumn: { Active: -1 }, window: {
+      createWebviewPanel: () => opened.panel,
+      showQuickPick: async choices => choices[0],
+      showWarningMessage: async (message, options, button) => {
+        assert.ok(options.modal);
+        assert.match(message, /Codex native history/);
+        return confirm ? button : undefined;
+      },
+    },
+  });
+  const analytics = new AnalyticsPanel('extension', () => true, {
+    createReader: () => {
+      readers++;
+      return { snapshot: () => undefined, hydrate: async () => undefined, dispose() {}, cancel() {} };
+    },
+    state: { preferences: async () => defaultAnalyticsPreferences() },
+    readAccounts: async () => [],
+    maintenance: { inventory: async () => [] },
+    evidence: { historyFor: async () => [] },
+    historyClear: { choices: async () => [{ label: 'Codex native history', clear: async current => {
+      assert.equal(current(), true);
+      cleared++;
+      return true;
+    } }] },
+    backgroundIndexMode: () => 'off',
+    exporter: { clearPreviews: () => { discarded++; } },
+    advice: { invalidateConsent: () => { invalidations++; } },
+    secrets: { delete: () => assert.fail('Reset must preserve the secret') },
+  });
+  t.after(() => analytics.dispose());
+  analytics.open({ provider: 'codex', tab: 'settings' });
+  opened.receive({ type: 'analytics:ready' });
+  await setImmediate();
+  const request = { type: 'analytics:dataAction', action: 'clearQuotaHistory', provider: 'codex' };
+  opened.receive(request);
+  await setImmediate();
+  assert.equal(cleared, 0);
+  confirm = true;
+  opened.receive({ ...request, provider: 'claude' });
+  opened.receive(request);
+  await setImmediate();
+  assert.equal(cleared, 1);
+  analytics.handleMutation({ resetUi: true });
+  assert.equal(readers, 2);
+  assert.equal(invalidations, 1);
+  assert.equal(discarded, 1);
+  opened.receive({ type: 'analytics:ready' });
+  await setImmediate();
+  assert.equal(opened.posted.filter(message => message.type === 'analytics:init').length, 2);
+});
+
 test('AnalyticsBackgroundIndexer stays idle under whenExplorerOpen/off/disabled and pauses, cancels, and disposes cleanly under idle', async t => {
   const { AnalyticsBackgroundIndexer } = loadExtensionModule(t, 'analytics-background', {});
   let enabled = true;

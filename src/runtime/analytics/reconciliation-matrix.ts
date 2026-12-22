@@ -87,7 +87,7 @@ export class AnalyticsReconciliationMatrix {
       if (!oldest) break;
       this.seals.delete(oldest);
     }
-    this.seals.set(importSealId, { input, preview, createdAt: this.clock() });
+    this.seals.set(importSealId, { input: { ...input, myAccountKeys: new Set(input.myAccountKeys) }, preview, createdAt: this.clock() });
     return preview;
   }
 
@@ -100,11 +100,17 @@ export class AnalyticsReconciliationMatrix {
     importSealId: string,
     overlapPolicy: OverlapPolicy = 'keep-higher',
     refreshedExisting?: { entries: readonly PortableUsageEntry[]; fallbacks: readonly PortableBucketFallback[] },
+    currentOwners?: ReadonlySet<string>,
   ): ReconciliationResult {
     this.evictExpired();
     const sealed = this.seals.get(importSealId);
     if (!sealed) {
       throw new Error('Import preview seal is unknown or expired. Preview the bundle before importing.');
+    }
+    const owners = sealed.input.myAccountKeys;
+    if (currentOwners && (owners.size !== currentOwners.size || [...owners].some(key => !currentOwners.has(key)))) {
+      this.seals.delete(importSealId);
+      throw new Error('Account ownership changed after preview. Preview the backup again.');
     }
     const input = refreshedExisting
       ? { ...sealed.input, existingEntries: refreshedExisting.entries, existingFallbacks: refreshedExisting.fallbacks }

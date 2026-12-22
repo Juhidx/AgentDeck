@@ -418,7 +418,7 @@ async function archiveCommand(action: string | undefined,
       return output(asJson, { dryRun: true, preview },
         `Dry run: +${preview.addedCells} added, ${preview.updatedCells} updated, ${preview.skippedDuplicates} duplicates skipped, ${preview.skippedForeignAccountCells} foreign or unmatched owners skipped, ${preview.skippedUnattributedCells ?? 0} missing ownership evidence, ${preview.ambiguousOverlaps} ambiguous.`);
     }
-    const committed = await archive.commitImport(preview.importSealId, overlap);
+    const committed = await archive.commitImport(preview.importSealId, overlap, () => new AccountOwnershipResolver().resolveMyAccountKeys());
     return output(asJson, { dryRun: false, preview: committed },
       `Imported portable archive: +${committed.addedCells} added, ${committed.updatedCells} updated, ${committed.skippedDuplicates} duplicates skipped.`);
   }

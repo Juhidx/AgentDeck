@@ -146,6 +146,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
 
     this.evidenceLoader = new AnalyticsEvidenceLoader(
       {
+        onAccountChanged: () => this.adviceController.invalidateConsent(),
         isVisible: session => this.isVisible(session),
         post: (session, message) => this.post(session, message),
       },

@@ -3,7 +3,7 @@ import type { MultiAccountProvider } from '../../shared/accounts';
 import { agentDeckHome } from '../paths';
 import { ClaudeCredentialFile, CodexCredentialFile, credentialFileLimit } from './credentials';
 import { AccountIndexStore, identityFor } from './index-store';
-import { readAccountFile } from './private-files';
+import { accountDirectory, readAccountFile } from './private-files';
 
 const sources = { claude: new ClaudeCredentialFile(), codex: new CodexCredentialFile() };
 
@@ -17,7 +17,8 @@ export async function portableAccountOwners(provider: MultiAccountProvider) {
   let activeId = active?.portableOwner;
   if (activeId) owners.add(activeId);
   const legacy = source && state.accounts.some(row => !row.portableOwner);
-  const key = legacy ? await index.readIdentityKey().catch(() => undefined) : undefined;
+  const key = legacy && await accountDirectory(agentDeckHome(), ['accounts', provider, 'secrets']).catch(() => false)
+    ? await index.readIdentityKey().catch(() => undefined) : undefined;
   for (const account of state.accounts) {
     let owner = account.portableOwner;
     if (!owner && source && key && account.storageMode === 'vault-file') {

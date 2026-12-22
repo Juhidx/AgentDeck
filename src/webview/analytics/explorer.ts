@@ -128,6 +128,7 @@ export class AnalyticsExplorer {
         if (message.provider === this.activeProvider) this.navigate(message.provider, message.activeAccountId);
         return;
       case 'analytics:snapshot':
+        if (message.provider === this.activeProvider) this.store.clearAdvicePreview();
         this.snapshots.set(message.provider, message.snapshot);
         this.updateProviderTabs();
         if (message.provider === this.activeProvider || this.activeProvider === 'compare') {
@@ -154,6 +155,7 @@ export class AnalyticsExplorer {
         this.status.textContent = message.message;
         return;
       case 'analytics:preferences':
+        if (JSON.stringify(this.preferences.advice) !== JSON.stringify(message.preferences.advice)) this.store.clearAdvicePreview();
         this.preferences = message.preferences;
         if (this.activeProvider !== 'compare' && !this.snapshots.has(this.activeProvider)) this.renderStatus();
         this.queueView();

@@ -12,7 +12,7 @@ export class BackupSelection {
     // Imported history can outlive a saved login. Check ownership again on export.
     const eligible = (entry: PortableBucketFallback) => entry.ownerAccountKey === 'unattributed'
       ? scope === 'overall' : owners.has(entry.ownerAccountKey);
-    this.entries = [...live, ...imported.entries.filter(eligible)];
+    this.entries = [...live.filter(eligible), ...imported.entries.filter(eligible)];
     this.bucketFallbacks = imported.bucketFallbacks.filter(eligible);
   }
 
