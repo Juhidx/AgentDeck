@@ -24,9 +24,10 @@ with VS Code closed.
   Side-by-Side Compare & Cross-Provider Git Projects, Preview-First Exports
   (SVG heatmaps, share cards, Markdown/CSV/JSON, optional public GitHub
   publish), Vector Milestones, and Data & Settings.
-- Export and import account-owned portable backups with Matrix Compare
-  deduplication (zero duplicate counts on reinstall or multi-machine sync) and
-  optional opt-in per-repository `.agentdeck/usage.json` ledgers.
+- Export, preview and import portable backups with Matrix Compare and opt in to
+  per-repository `.agentdeck/usage.json` ledgers. Independently initialized
+  vaults can assign the same account different owner keys. Review skipped
+  entries in the import preview before relying on cross-machine totals.
 - Run `agentdeck analytics --help` for standalone usage reports, cross-provider
   Git project rollups (`projects --combined`), portable archives (`archive`),
   project ledgers (`ledger`), exports, pricing controls, and local index
@@ -39,4 +40,6 @@ configuration, and rollback commands.
 
 See [REQUIREMENTS.md](https://github.com/Juhidx/AgentDeck/blob/main/REQUIREMENTS.md)
 and [docs/ACCEPTANCE.md](https://github.com/Juhidx/AgentDeck/blob/main/docs/ACCEPTANCE.md)
-for the architecture and completed Milestone A–H verification gates.
+for product requirements and regression gates. The
+[design parity milestones](https://github.com/Juhidx/AgentDeck/blob/main/docs/DESIGN-PARITY.md)
+track outstanding work and release verification.

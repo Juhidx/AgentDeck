@@ -45,6 +45,9 @@ receive desktop and sound alerts while VS Code is closed.
 
 ## Provider × capability matrix
 
+This matrix defines the target behavior. The [design parity milestones](docs/DESIGN-PARITY.md)
+track gaps against the merged A–H7 baseline, including provider-specific limitations.
+
 | Provider | Quotas & Context | Usage Limit Resets | Deep Usage Analytics | Multi-Account | Live Jobs & Subagents | Delegation / MCP | Notifications & Hooks |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **Antigravity** | Local server quotas, `agy` hub discovery, transcript context + 10-conv dropdown | — | Full UTC-hour transcript indexing, effort/pool-split Weekly Value (overage-excluded), sessions, hook-correlated projects | Yes (switch & sign-in) | `AgyFeed` + hooks | `agy` MCP adapter + CLI | Global/workspace hooks + alerts |
@@ -161,7 +164,7 @@ Editor Explorer and the standalone CLI (`agentdeck analytics ...`):
     Amount Heatmaps (unknown models stay `Unpriced (—)` — no silent family
     guesses) and estimated lookup for Claude interactive views (Anthropic
     direct + AWS Bedrock `+10%` in-region toggle).
-  - Support bounded `customModelPricing` JSON overrides (wildcards + `0` /
+  - Support bounded `customModelPricingJson` overrides (wildcards + `0` /
     `"ignore"`), explicit manual single-flight LiteLLM catalog refresh, and
     display-only currency conversion (`≈` prefix, bundled reference rates, USD
     invariant in storage, zero exchange-rate network calls).
@@ -195,8 +198,9 @@ Editor Explorer and the standalone CLI (`agentdeck analytics ...`):
     `Tokens/msg`, realized cache savings, empirical Cache Warmth TTL), Today's
     Usage Attribution (`>=5%`), Experimental Insights (cache-churn bill, cache
     warmth by model, big one-shot turns `>4k`, 24h active hours, Skill ROI),
-    and opt-in Costliest Turns (numeric cost drivers by default; short redacted
-    memory-only prompt snippet only on explicit opt-in).
+    and opt-in Costliest Turns. After enabling the ranking, show numeric cost
+    drivers by default. A short redacted memory-only prompt snippet requires
+    separate consent. Local viewing never authorizes sending samples to an advice provider.
   - **Codex**: All 5 purely numeric structural insights (`multi-agent-share`,
     `effort-comparison`, `post-patch-tool-intensity`, `cache-context`,
     `approval-reviewer-share`) with quantified evidence pills and paste-ready
@@ -399,6 +403,11 @@ preserve five separate internal codebases.
 
 ## Implementation order and release checks
 
+Milestones A–H7 delivered the baseline below. Continue with
+[I–L](docs/DESIGN-PARITY.md) for portable ownership and consent, analytics
+accuracy, Explorer and export parity, then release verification. All original
+requirements remain acceptance criteria, including areas outside the first audit.
+
 1. Establish the source baseline and scaffold the VS Code extension, runtime,
    and shared event model.
 2. Implement the stable launcher, `~/.agentdeck/` shared state, and Codex and
@@ -421,5 +430,5 @@ Detailed technical contracts implementing these requirements live under `docs/`:
 - [Architecture](docs/ARCHITECTURE.md) — module boundaries, canonical schemas, CLI & settings reference, multi-window & security invariants.
 - [Core flows & state machines](docs/FLOWS.md) — hook contracts, session lifecycle, quota/reset pipeline, multi-account switching, and durable no-kill delegation.
 - [UI design & visual mockups](docs/UI-DESIGN.md) (`docs/mockups/`) — Option B tabbed webview layout, typed RPC contract, theme tokens, and status bar specs.
-- [Verification & acceptance gates](docs/ACCEPTANCE.md) — audit fixes (Milestone A) and concrete pass/fail criteria per milestone (Milestones B–H).
+- [Verification & acceptance gates](docs/ACCEPTANCE.md) — merged A–H7 work, regression criteria and I–L release gates.
 - [Deep usage analytics research](research/README.md) — code-level analysis of `growthjack.claude-code-usage` v2.5.2, integration architecture, and Critic/Examiner synthesis.
