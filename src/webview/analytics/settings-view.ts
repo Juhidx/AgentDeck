@@ -174,7 +174,7 @@ export class SettingsView extends AnalyticsView {
         checked => this.send({ type: 'analytics:patchPreferences', patch: { showInsights: checked } })),
       this.toggle('Show usage diagnostics', 'settings-diagnostics', preferences.showUsageDiagnostics,
         checked => this.send({ type: 'analytics:patchPreferences', patch: { showUsageDiagnostics: checked } })),
-      this.toggle('Show costliest sessions', 'settings-costliest', preferences.showCostliestTurns,
+      this.toggle('Show costliest Claude turns', 'settings-costliest', preferences.showCostliestTurns,
         checked => this.send({ type: 'analytics:patchPreferences', patch: { showCostliestTurns: checked } })),
       this.toggle('Enable local milestones (vector SVG only)', 'settings-milestones', preferences.enableAchievements,
         checked => this.send({ type: 'analytics:patchPreferences', patch: { enableAchievements: checked } })),

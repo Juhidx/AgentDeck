@@ -3,6 +3,7 @@ import type { AnalyticsWebviewToExtension } from '../../shared/analytics-rpc.js'
 import type { AnalyticsSessionRole, ProviderAnalyticsSnapshot, SessionAnalyticsRow } from '../../shared/analytics.js';
 import { isClaudeConversationKey } from '../../shared/analytics.js';
 import { keyed } from '../patch.js';
+import { hookActivity } from './activity-view.js';
 import { AnalyticsView } from './analytics-view.js';
 import { analyticsCard, analyticsPicker, DataTable, textNode, type UsageFormat } from './usage-components.js';
 
@@ -47,6 +48,7 @@ export class SessionsView extends AnalyticsView {
   }
 
   render(timeline: AnalyticsTimeline, format: UsageFormat, update: () => void, snapshot: ProviderAnalyticsSnapshot): HTMLElement[] {
+    if (snapshot.hookSessions) return [hookActivity(snapshot.hookSessions, timeline, 'all', 'session', format)];
     const card = keyed(analyticsCard(this.label), 'sessions-view');
     const rows = snapshot.sessionRows;
     if (!rows) {

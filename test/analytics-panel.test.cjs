@@ -193,6 +193,53 @@ test('Explorer calendar renders 24 hours and drills through loaded daily and mon
   assert.equal(document.querySelector('[data-patch-key="weekly-value"]'), null);
 });
 
+test('Copilot trends keep credential series, units and reset evidence independent', t => {
+  const { window, send } = explorerFixture(t);
+  const now = new Date();
+  const latest = { observedAt: now.toISOString(), resetsAt: null, used: null, limit: null, usedPercent: 70,
+    unit: 'credits', resetDate: '2027-01-01' };
+  const earlier = { ...latest, observedAt: new Date(now.getTime() - 12 * 86400000).toISOString(),
+    unit: 'requests', used: 25, limit: 50, usedPercent: 50 };
+  send({ type: 'analytics:init', activeProvider: 'copilot', activeAccountId: 'all', activeTab: 'today',
+    snapshots: { copilot: { provider: 'copilot', capabilities: { tokens: false, sessions: true, quotaHistory: true },
+      quotaHistory: { kind: 'copilot-premium', series: [[earlier], [latest]] } } },
+    accountsByProvider: {}, preferences: { ...defaultAnalyticsPreferences(), timeZone: 'UTC' } });
+  const view = window.document.getElementById('analytics-view');
+  assert.equal(view.querySelectorAll('meter').length, 1);
+  assert.match(view.textContent, /Series 2.*credits.*2027-01-01/);
+  assert.doesNotMatch(view.textContent, /requests|tokens|API-equivalent/i);
+  send({ type: 'analytics:navigate', tab: '30d' });
+  assert.equal(view.querySelectorAll('meter').length, 2);
+  assert.match(view.textContent, /Series 1.*requests.*Series 2.*credits/);
+  send({ type: 'analytics:navigate', tab: 'allTime' });
+  assert.equal(view.querySelectorAll('meter').length, 2);
+});
+
+test('Compare renders weekly evidence by provider and withholds unsupported and unverified values', t => {
+  const { window, send } = explorerFixture(t);
+  const buckets = { '2026-03-16T01': { ...emptyUsageBucket(), totalTokens: 10 } };
+  const snapshots = Object.fromEntries(['claude', 'antigravity'].map(provider =>
+    [provider, { provider, buckets, capabilities: { tokens: true } }]));
+  snapshots.cursor = { provider: 'cursor', capabilities: { tokens: false }, activity: { turns: 2, sessions: 1 } };
+  send({ type: 'analytics:init', activeProvider: 'compare', activeAccountId: 'all', activeTab: 'allTime',
+    snapshots, accountsByProvider: {}, preferences: { ...defaultAnalyticsPreferences(), timeZone: 'UTC' } });
+  send({ type: 'analytics:comparisonWeek', provider: 'claude',
+    outcome: { provider: 'claude', status: 'unavailable', reason: 'unverified-account' } });
+  send({ type: 'analytics:comparisonWeek', provider: 'antigravity', outcome: {
+    provider: 'antigravity', status: 'available', scope: 'home', periods: ['gemini', 'claude-gpt'].map(pool => ({
+      pool, startsAt: '2026-03-16T00:00:00Z', endsAt: '2026-03-23T00:00:00Z', alignment: 'monday-utc',
+      boundaryApproximate: true, allowance: { status: 'overage-excluded' },
+      usedCost: { usd: 1, totalTokens: 20, pricedTokens: 10, pricingCoverage: 0.5 },
+    })),
+  } });
+  const content = provider => window.document.querySelector(`[data-patch-key="compare-card-${provider}"]`).textContent;
+  assert.match(content('claude'), /requires token usage verified/);
+  assert.match(content('antigravity'), /Gemini/);
+  assert.match(content('antigravity'), /Claude and GPT/);
+  assert.match(content('antigravity'), /Saturated pool excluded/);
+  assert.doesNotMatch(content('cursor'), /Weekly API-equivalent/);
+});
+
 test('Explorer Sessions filters, sorts, and pages indexed metadata while preserving search focus', t => {
   const { window, requests, send } = explorerFixture(t);
   const { document } = window;

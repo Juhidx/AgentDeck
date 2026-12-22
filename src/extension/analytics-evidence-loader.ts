@@ -96,6 +96,21 @@ export class AnalyticsEvidenceLoader<TSession extends AnalyticsEvidenceSession =
     );
   }
 
+  loadComparison(session: TSession): void {
+    const read = Symbol();
+    session.weeklyRead = read;
+    if (session.provider !== 'compare' || !session.preferences.showWeeklyEquivalentValue) return;
+    for (const provider of multiAccountProviders) {
+      const snapshot = session.reader.snapshot(provider);
+      if (!snapshot?.capabilities.tokens) continue;
+      const publish = (outcome: Extract<AnalyticsExtensionToWebview, { type: 'analytics:weeklyValue' }>['outcome']) => {
+        if (session.weeklyRead !== read || session.provider !== 'compare' || !this.host.isVisible(session)) return;
+        this.host.post(session, { type: 'analytics:comparisonWeek', provider, outcome });
+      };
+      void this.evidence.weeklyFor(snapshot, 'all').then(publish, () => publish({ status: 'unreadable' }));
+    }
+  }
+
   loadWeeklyValue(session: TSession): void {
     delete session.weeklyRead;
     const scope = this.evidenceScope(session);

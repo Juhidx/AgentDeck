@@ -13,7 +13,7 @@ import {
 import { analyticsCard, DataTable, textNode, type UsageFormat } from './usage-components.js';
 import { AnalyticsViewStore } from './view-store.js';
 
-export type InsightsAction = ByokAdviceAction;
+export type InsightsAction = ByokAdviceAction | { type: 'analytics:showTurnSnippet'; sessionKey: string; turnKey: string };
 export type { AdvicePreviewState, AdviceResultState };
 
 const contentLegend: readonly { key: keyof ClaudeContentAttribution['categories']; label: string; tone: string }[] = [
@@ -126,7 +126,7 @@ export class InsightsView extends AnalyticsView {
 
     sections.push(this.rulesCard(report, update));
 
-    if (snapshot.provider === 'claude' && report.claudeCostliestTurns?.length) {
+    if (snapshot.provider === 'claude' && preferences.showCostliestTurns) {
       sections.push(this.costliestTurnsCard(report, format));
     }
 
@@ -289,18 +289,25 @@ export class InsightsView extends AnalyticsView {
   }
 
   private costliestTurnsCard(report: ProviderInsightsReport, format: UsageFormat): HTMLElement {
-    const card = keyed(analyticsCard('Costliest Sessions (Numeric-First)'), 'insights-costliest');
-    card.append(this.table.render(
-      ['Session', 'Model', 'Turns', 'Tokens', 'API-Eq Cost', 'Driver'],
-      (report.claudeCostliestTurns ?? []).map(row => [
-        row.sessionKey.slice(0, 12),
-        row.model,
-        format.number.format(row.turns),
-        format.number.format(row.tokens),
-        format.amount(row.costUsd),
-        row.driver,
-      ]),
-    ));
+    const card = keyed(analyticsCard('Costliest Claude turns'), 'insights-costliest');
+    const rows = report.claudeCostliestTurns ?? [];
+    card.append(textNode('p', 'Last 30 days. Only turns with a recorded user prompt boundary are ranked.'));
+    if (!rows.length) {
+      card.append(textNode('p', 'No eligible turns in this period.'));
+      return card;
+    }
+    const date = new Intl.DateTimeFormat(undefined, { timeZone: report.timeZone === 'local' ? undefined : report.timeZone,
+      dateStyle: 'medium', timeStyle: 'short' });
+    card.append(this.table.render(['Started', 'Model', 'Tokens', 'Coverage', 'Estimate', 'Driver', 'Local prompt'],
+      rows.map(row => {
+        const button = textNode('button', 'Show excerpt');
+        button.type = 'button';
+        button.dataset.focusId = 'turn-' + row.sessionKey + '-' + row.turnKey;
+        button.onclick = () => this.send({ type: 'analytics:showTurnSnippet', sessionKey: row.sessionKey, turnKey: row.turnKey });
+        return [date.format(Date.parse(row.observedAt)), row.model, format.number.format(row.tokens),
+          format.percent.format(row.pricedTokens / row.tokens),
+          format.cost({ costUsd: row.costUsd, totalTokens: row.tokens, pricedTokens: row.pricedTokens }), row.driver, button];
+      })));
     return card;
   }
 

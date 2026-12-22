@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { AccountIndexStore } from '../runtime/accounts/index-store';
 import type { AdviceSamples } from '../runtime/analytics/advice-samples';
+import { ClaudeSessionSource } from '../runtime/analytics/claude-session-source';
 import { AdviceFeedbackStore, AdviceOrchestrator, type ByokSecretProvider } from '../runtime/analytics/advice';
 import { UsageAnalyticsCoordinator } from '../runtime/analytics/coordinator';
 import { HistoryClear } from '../runtime/analytics/history-clear';
@@ -93,6 +94,7 @@ interface PanelSession extends AnalyticsSessionContext, AnalyticsEvidenceSession
 
 export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Disposable {
   private session: PanelSession | undefined;
+  private snippetRead: AbortController | undefined;
   private preferenceWrites = Promise.resolve();
   private readonly createReader: () => AnalyticsReader;
   private readonly state: Pick<AnalyticsStateStore, 'preferences' | 'updatePreferences'>;
@@ -401,6 +403,9 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
 
   private handleSessionAndSettingsMessage(session: PanelSession, request: AnalyticsWebviewToExtension): boolean {
     switch (request.type) {
+      case 'analytics:showTurnSnippet':
+        this.showTurnSnippet(session, request.sessionKey, request.turnKey);
+        return true;
       case 'analytics:openConversation':
         if (request.provider === 'claude') this.openConversation(session, request.sessionKey);
         return true;
@@ -458,7 +463,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private handleExportMessage(session: PanelSession, request: AnalyticsWebviewToExtension): boolean {
     switch (request.type) {
       case 'analytics:previewExport':
-        if (session.tab === 'export') this.exportArchive.previewExport(session, request.options);
+        if (session.tab === 'export') void this.exportArchive.previewExport(session, request.options);
         return true;
       case 'analytics:saveExport':
         if (session.tab === 'export') this.exportArchive.saveExport(session, request.previewId);
@@ -531,7 +536,24 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       Boolean(session.reader.snapshot('claude')?.sessionRows?.some(row => row.sessionKey === sessionKey));
   }
 
+  private showTurnSnippet(session: PanelSession, sessionKey: string, turnKey: string): void {
+    const { revision, accountId } = session;
+    const permitted = () => this.isVisible(session) && session.provider === 'claude' && session.tab === 'insights' &&
+      session.revision === revision && session.accountId === accountId && session.preferences.showCostliestTurns &&
+      session.reader.snapshot('claude')?.claudeTurns?.some(row => row.sessionKey === sessionKey && row.turnKey === turnKey);
+    if (!permitted()) return;
+    this.snippetRead?.abort();
+    const read = new AbortController();
+    this.snippetRead = read;
+    void new ClaudeSessionSource().turnSnippet(sessionKey, turnKey, read.signal).catch(() => undefined).then(snippet => {
+      if (read.signal.aborted || !permitted()) return;
+      void vscode.window.showInformationMessage('Local Claude prompt excerpt', { modal: true,
+        detail: snippet ?? 'The prompt is unavailable in the recent transcript window.' });
+    });
+  }
+
   private cancelSessionActions(): void {
+    this.snippetRead?.abort();
     this.conversations.cancel();
     this.resumes.cancel();
   }
@@ -556,7 +578,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
       }
       if (!preferences.autoRefreshExplorer) this.refreshController.clearTimer(session);
       this.post(session, { type: 'analytics:preferences', preferences });
-      const needsContentBackfill = patch.enableContentAnalysis === true && session.provider === 'claude';
+      const needsContentBackfill = (patch.enableContentAnalysis === true || patch.showCostliestTurns === true) && session.provider === 'claude';
       if (reprojectActive) this.refreshController.startRefresh(session, needsContentBackfill ? 'manual' : 'projection');
       else if (patch.showWeeklyEquivalentValue !== undefined) this.evidenceLoader.loadWeeklyValue(session);
       if (session.tab === 'settings') this.loadInventory(session);
@@ -748,6 +770,8 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private post(session: PanelSession, message: AnalyticsExtensionToWebview): void {
     if (session.ready && this.isVisible(session)) {
       void Promise.resolve(session.panel.webview.postMessage(message)).catch(() => undefined);
+      if (session.provider === 'compare' && (message.type === 'analytics:compare' || message.type === 'analytics:init' ||
+          message.type === 'analytics:preferences')) this.evidenceLoader.loadComparison(session);
     }
   }
 }
@@ -788,7 +812,7 @@ function canPatchPreferences(session: PanelSession, patch: AnalyticsPreferencesP
 
 function affectedProvidersForPatch(patch: AnalyticsPreferencesPatch): readonly IndexedAnalyticsProvider[] {
   if (patch.customModelPricingJson !== undefined || patch.projectGrouping !== undefined) return indexedAnalyticsProviders;
-  if (patch.claudePricingBackend !== undefined || patch.enableContentAnalysis !== undefined ||
+  if (patch.showCostliestTurns !== undefined || patch.claudePricingBackend !== undefined || patch.enableContentAnalysis !== undefined ||
       patch.calibrateContentFigures !== undefined) return ['claude'];
   return [];
 }

@@ -108,7 +108,7 @@ export async function runAnalytics(args: string[]): Promise<void> {
       const preferences = await new AnalyticsStateStore().preferences();
       const reportScope: AnalyticsReportScope = {
         provider, period, timeZone: timeZone ?? preferences.timeZone, currency: currency ?? preferences.displayCurrency,
-        costDecimals: preferences.costDecimals, weeklyValue: preferences.showWeeklyEquivalentValue,
+        preferences, costDecimals: preferences.costDecimals, weeklyValue: preferences.showWeeklyEquivalentValue,
       };
       return command === 'export' ? exportReport(values, reportScope, preferences, asJson) : report(command, reportScope, asJson);
     }
@@ -171,7 +171,8 @@ async function exportReport(values: { kind?: string; format?: string; out?: stri
     currency: scope.currency,
     costDecimals: scope.costDecimals,
   };
-  const sealed = exporter.preview({ snapshots, options, preferences, dataRevision: 1, pricingRevision: 1 });
+  const input = { snapshots, options, preferences, dataRevision: 1, pricingRevision: 1 };
+  const sealed = kind === 'amount-heatmap' ? await exporter.previewWithLocalPrices(input) : exporter.preview(input);
   if (!values.out) {
     if (asJson) {
       return print({ status: 'ok', kind, format, previewId: sealed.previewId, bytes: sealed.bytes.byteLength, content: sealed.content });

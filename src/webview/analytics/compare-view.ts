@@ -1,3 +1,4 @@
+import { QuotaEvidenceView, type WeeklyValueMessage } from './quota-evidence.js';
 import { bucketInputStats, emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets.js';
 import type { CrossProviderProjectSnapshot } from '../../shared/analytics-portable.js';
 import { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
@@ -9,6 +10,8 @@ import { analyticsCard, DataTable, textNode, type UsageFormat } from './usage-co
 export class CompareView {
   private section: 'overview' | 'projects' = 'overview';
   private readonly table = new DataTable();
+  private readonly evidence = new QuotaEvidenceView();
+  readonly weekly = new Map<Provider, WeeklyValueMessage['outcome']>();
   private readonly timelines = new WeakMap<Readonly<Record<string, UtcBucketAggregate>>, { timeZone: string; timeline: AnalyticsTimeline }>();
 
   constructor(
@@ -83,7 +86,12 @@ export class CompareView {
     }
 
     for (const snapshot of present) {
-      grid.append(this.providerCard(snapshot, preferences.timeZone, format));
+      const card = this.providerCard(snapshot, preferences.timeZone, format);
+      if (preferences.showWeeklyEquivalentValue && snapshot.capabilities.tokens && snapshot.buckets) {
+        const timeline = this.timelineFor(snapshot.buckets, preferences.timeZone);
+        card.append(this.evidence.weekly(this.weekly.get(snapshot.provider), timeline, format));
+      }
+      grid.append(card);
     }
     container.append(grid);
     return [container];

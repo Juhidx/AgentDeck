@@ -1,3 +1,7 @@
+import type { HookSessionActivity } from '../../shared/analytics';
+import { hash } from '../files';
+import { validProjectLabel } from '../project-label';
+import { redactCredentials } from '../private-text';
 import type { AgentEvent } from '../../shared/events';
 import { agentDeckHome } from '../paths';
 import { readStoredSessions } from '../session-store';
@@ -6,8 +10,11 @@ import { HookActivityAnalyticsCollector } from './collector';
 type HookActivityProvider = 'cursor' | 'kimi';
 
 interface SessionPrompts {
-  primary: Set<string>;
-  fallback: Set<string>;
+  primary: Map<string, number>;
+  fallback: Map<string, number>;
+  times: Set<number>;
+  project?: string;
+  parentKey?: string;
 }
 
 const promptSources = {
@@ -27,30 +34,49 @@ export class StoredHookActivityCollector extends HookActivityAnalyticsCollector 
 
   private readonly sources: (typeof promptSources)[HookActivityProvider];
 
-  protected async readActivity(signal: AbortSignal): Promise<{ sessions: number; turns: number }> {
+  protected async readActivity(signal: AbortSignal): Promise<{ sessions: number; turns: number; history: HookSessionActivity[] }> {
     const { events } = await this.readSessions(this.home);
     signal.throwIfAborted();
     const sessions = new Map<string, SessionPrompts>();
     for (const event of events) {
       if (event.provider !== this.provider) continue;
+      const time = Date.parse(event.occurredAt);
+      if (!Number.isFinite(time)) continue;
       let prompts = sessions.get(event.sessionId);
       if (!prompts) {
-        prompts = { primary: new Set(), fallback: new Set() };
+        prompts = { primary: new Map(), fallback: new Map(), times: new Set() };
         sessions.set(event.sessionId, prompts);
       }
-      this.recordPrompt(event, prompts);
+      if (event.parentSessionId && event.parentSessionId !== event.sessionId) {
+        prompts.parentKey = hash(this.provider + ':' + event.parentSessionId);
+      }
+      if (validProjectLabel(event.projectLabel) && redactCredentials(event.projectLabel) === event.projectLabel) {
+        prompts.project = event.projectLabel;
+      }
+      this.recordPrompt(event, prompts, time);
     }
     let turns = 0;
     // Kimi may emit both prompt callbacks for one turn without a common ID.
     // Prefer the turn-start stream when the session has it.
-    for (const { primary, fallback } of sessions.values()) turns += primary.size || fallback.size;
-    return { sessions: sessions.size, turns };
+    const history: HookSessionActivity[] = [];
+    for (const [id, { primary, fallback, times, parentKey, project }] of sessions) {
+      const turnStarts = [...(primary.size ? primary : fallback).values()].sort((a, b) => a - b);
+      turns += turnStarts.length;
+      for (const time of turnStarts) times.add(time);
+      if (times.size) history.push({ key: hash(this.provider + ':' + id), ...(parentKey && { parentKey }),
+        project: project ?? 'Unattributed', observations: [...times].sort((a, b) => a - b), turnStarts });
+    }
+    return { sessions: history.length, turns, history };
   }
 
-  private recordPrompt(event: AgentEvent, prompts: SessionPrompts): void {
-    if (event.kind !== 'agent.active' || event.startsTurn === false) return;
+  private recordPrompt(event: AgentEvent, prompts: SessionPrompts, time: number): void {
+    const source = event.sourceEvent === this.sources.primary ? prompts.primary :
+      event.sourceEvent === this.sources.fallback ? prompts.fallback : undefined;
+    if (!source || event.kind !== 'agent.active' || event.startsTurn === false) {
+      prompts.times.add(time);
+      return;
+    }
     const identity = event.turnId ? `turn:${event.turnId}` : event.dedupeId ? `event:${event.dedupeId}` : event.occurredAt;
-    if (event.sourceEvent === this.sources.primary) prompts.primary.add(identity);
-    if (event.sourceEvent === this.sources.fallback) prompts.fallback.add(identity);
+    source.set(identity, Math.min(time, source.get(identity) ?? time));
   }
 }

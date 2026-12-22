@@ -178,7 +178,14 @@ export class AnalyticsExplorer {
         this.store.setAdviceResult(message);
         if (this.activeTab === 'insights') this.queueView();
         return;
+      case 'analytics:comparisonWeek':
+        if (this.activeProvider === 'compare') {
+          this.views.compare.weekly.set(message.provider, message.outcome);
+          this.queueView();
+        }
+        return;
       case 'analytics:compare':
+        this.views.compare.weekly.clear();
         this.snapshots.clear();
         for (const snapshot of message.compare.providers) this.snapshots.set(snapshot.provider, snapshot);
         this.updateProviderTabs();
@@ -212,6 +219,7 @@ export class AnalyticsExplorer {
     this.saveState();
     this.renderAccounts();
     if (changed) {
+      this.views.compare.weekly.clear();
       this.views.reset();
       this.renderStatus();
     }

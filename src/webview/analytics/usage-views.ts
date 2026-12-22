@@ -3,6 +3,7 @@ import type { ImplementedAnalyticsTab } from '../../shared/analytics-rpc.js';
 import { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
 import type { AnalyticsCalendarDay, AnalyticsPreferences, ProviderAnalyticsSnapshot, UtcBucketAggregate } from '../../shared/analytics.js';
 import { keyed } from '../patch.js';
+import { hookActivity, premiumTrends } from './activity-view.js';
 import { AnalyticsView } from './analytics-view.js';
 import { BranchesView } from './branches-view.js';
 import { CompareView } from './compare-view.js';
@@ -33,6 +34,17 @@ function formatModelEffort(entry: UtcBucketAggregate['byModel'][string]): string
 }
 
 abstract class CalendarView extends AnalyticsView {
+  override supports(snapshot: ProviderAnalyticsSnapshot): boolean {
+    return snapshot.capabilities.tokens || Boolean(snapshot.hookSessions || snapshot.quotaHistory);
+  }
+
+  protected activity(snapshot: ProviderAnalyticsSnapshot, timeline: AnalyticsTimeline, format: UsageFormat,
+    period: 'today' | '7d' | '30d' | 'all'): HTMLElement[] {
+    if (snapshot.quotaHistory) return [premiumTrends(snapshot.quotaHistory.series, timeline, period, format)];
+    return [hookActivity(snapshot.hookSessions ?? [], timeline, period,
+      period === 'today' ? 'hour' : period === 'all' ? 'month' : 'day', format)];
+  }
+
   protected readonly kpis = new KpiStrip();
   protected readonly chart = new StackedBarChart();
   protected readonly table = new DataTable();
@@ -78,7 +90,8 @@ class TodayView extends CalendarView {
   readonly label = 'Today';
   private readonly drillDown = new DrillDownChart(this.chart);
 
-  render(timeline: AnalyticsTimeline, format: UsageFormat): HTMLElement[] {
+  render(timeline: AnalyticsTimeline, format: UsageFormat, _update: () => void, snapshot: ProviderAnalyticsSnapshot): HTMLElement[] {
+    if (!snapshot.capabilities.tokens) return this.activity(snapshot, timeline, format, 'today');
     const day = timeline.day(timeline.asOfDay);
     return [this.kpis.render(day.usage, format), this.drillDown.render(timeline, day.day, format), this.models(day.usage, format)];
   }
@@ -87,7 +100,7 @@ class TodayView extends CalendarView {
 class DailyUsageView extends CalendarView {
   constructor(private readonly count: 7 | 30) { super(); }
 
-  readonly label = `${this.count} Days`;
+  get label(): string { return `${this.count} Days`; }
   private readonly drillDown = new DrillDownChart(this.chart);
   private day: string | undefined;
   private metric: UsageMetric = 'composition';
@@ -96,7 +109,8 @@ class DailyUsageView extends CalendarView {
     this.day = undefined;
   }
 
-  render(timeline: AnalyticsTimeline, format: UsageFormat, update: () => void): HTMLElement[] {
+  render(timeline: AnalyticsTimeline, format: UsageFormat, update: () => void, snapshot: ProviderAnalyticsSnapshot): HTMLElement[] {
+    if (!snapshot.capabilities.tokens) return this.activity(snapshot, timeline, format, this.count === 7 ? '7d' : '30d');
     const days = timeline.recentDays(this.count);
     const usage = this.summarize(days);
     const selected = days.find(day => day.day === this.day);
@@ -142,7 +156,8 @@ class AllTimeView extends CalendarView {
     this.day = undefined;
   }
 
-  render(timeline: AnalyticsTimeline, format: UsageFormat, update: () => void): HTMLElement[] {
+  render(timeline: AnalyticsTimeline, format: UsageFormat, update: () => void, snapshot: ProviderAnalyticsSnapshot): HTMLElement[] {
+    if (!snapshot.capabilities.tokens) return this.activity(snapshot, timeline, format, 'all');
     const months = timeline.months();
     const selected = months.find(month => month.month === this.month);
     const usage = this.summarize(months);

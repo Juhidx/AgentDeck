@@ -214,6 +214,7 @@ export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext 
  * export/import reconciliation, cross-provider project aggregation, and milestones.
  */
 export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionContext = AnalyticsSessionContext> {
+  private previewGeneration = 0;
   private readonly portableExtractor = new PortableUsageExtractor();
   private readonly crossProjects = new CrossProviderProjectAggregator();
   private readonly workspaceProjectPaths = new Map<string, string>();
@@ -239,18 +240,32 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
 
   clearPendingSeals(): void {
     this.archiveStore.clearPendingSeals();
+    this.previewGeneration++;
     this.exporter.clearPreviews?.();
   }
 
-  previewExport(session: TSession, options: ExportOptions): void {
+  async previewExport(session: TSession, options: ExportOptions): Promise<void> {
+    const generation = ++this.previewGeneration;
     const snapshots = this.host.collectLoadedSnapshots(session);
-    const sealed = this.exporter.preview({
+    const input = {
       snapshots,
       options,
       preferences: session.preferences,
       dataRevision: session.revision,
       pricingRevision: session.pricingRevision,
-    });
+    };
+    const current = () => this.host.isVisible(session) && generation === this.previewGeneration &&
+      session.revision === input.dataRevision && session.pricingRevision === input.pricingRevision;
+    let sealed;
+    try {
+      sealed = options.kind === 'amount-heatmap'
+        ? await this.exporter.previewWithLocalPrices(input) : this.exporter.preview(input);
+    } catch {
+      if (current()) this.host.post(session, { type: 'analytics:feedback', scope: 'export', level: 'warn',
+        message: 'Could not prepare this export. Check the local pricing catalog and try again.' });
+      return;
+    }
+    if (!current()) return;
     this.host.post(session, {
       type: 'analytics:exportPreview',
       previewId: sealed.previewId,

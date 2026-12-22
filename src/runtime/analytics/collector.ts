@@ -99,15 +99,16 @@ export abstract class HookActivityAnalyticsCollector implements UsageAnalyticsCo
   async refresh(request: AnalyticsRefresh): Promise<ProviderAnalyticsSnapshot> {
     request.signal.throwIfAborted();
     const activity = await this.readActivity(request.signal);
+    const hookSessions = activity.history;
     request.signal.throwIfAborted();
     return {
       provider: this.provider,
       capabilities: {
-        tokens: false, costs: false, sessions: true, projects: false, content: false, branches: false, quotaHistory: false,
+        tokens: false, costs: false, sessions: true, projects: Boolean(hookSessions), content: false, branches: false, quotaHistory: false,
       },
-      activity,
+      ...(hookSessions ? { hookSessions, activity: { sessions: activity.sessions, turns: activity.turns ?? 0 } } : { activity }),
     };
   }
 
-  protected abstract readActivity(signal: AbortSignal): Promise<NonNullable<ProviderAnalyticsSnapshot['activity']>>;
+  protected abstract readActivity(signal: AbortSignal): Promise<NonNullable<ProviderAnalyticsSnapshot['activity']> & { history?: ProviderAnalyticsSnapshot['hookSessions'] }>;
 }

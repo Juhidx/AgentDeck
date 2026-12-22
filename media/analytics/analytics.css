@@ -324,6 +324,12 @@ input:focus-visible {
   gap: 0.25rem;
 }
 
+.analytics-card meter {
+  display: block;
+  inline-size: min(7rem, 12cqi);
+  margin-inline-start: auto;
+}
+
 .project-controls select { padding: 0.25rem 0.4rem; }
 .project-heatmap-scroll,
 .project-summary-scroll { overflow: auto; }

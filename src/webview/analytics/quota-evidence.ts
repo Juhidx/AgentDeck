@@ -6,7 +6,7 @@ import { keyed } from '../patch.js';
 import { analyticsCard, DataTable, textNode, type UsageFormat } from './usage-components.js';
 
 type QuotaHistoryMessage = Extract<AnalyticsExtensionToWebview, { type: 'analytics:quotaHistory' }>;
-type WeeklyValueMessage = Extract<AnalyticsExtensionToWebview, { type: 'analytics:weeklyValue' }>;
+export type WeeklyValueMessage = Extract<AnalyticsExtensionToWebview, { type: 'analytics:weeklyValue' }>;
 
 export class QuotaEvidenceView {
   private readonly table = new DataTable();

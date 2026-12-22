@@ -30,6 +30,7 @@ export function validateScanRequest(request: AnalyticsScanRequest): ValidatedSca
   if ((request.antigravity !== undefined && (request.antigravity !== true || request.codex || request.claude)) ||
       (request.codex?.projectNamespace !== undefined && !scanHandlePattern.test(request.codex.projectNamespace)) ||
       (request.claude && (request.codex || !scanHandlePattern.test(request.claude.identityNamespace) ||
+      (request.claude.trackTurns !== undefined && request.claude.trackTurns !== true) ||
       (request.claude.analyzeContent !== undefined && request.claude.analyzeContent !== true)))) {
     throw new RuntimeError('Invalid analytics decoder configuration.');
   }

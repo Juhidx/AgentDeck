@@ -272,7 +272,7 @@ export class AnalyticsTimeline {
     return this.localTimeIntl(timestamp).day === targetDay && this.localTimeIntl(timestamp - 1).day < targetDay;
   }
 
-  private localTime(timestamp: number): LocalTime {
+  localTime(timestamp: number): LocalTime {
     if (this.isUtc) return utcLocalTime(timestamp);
     const offset = this.utcDayOffset(timestamp);
     if (offset !== 'dst') return utcLocalTime(timestamp + offset);

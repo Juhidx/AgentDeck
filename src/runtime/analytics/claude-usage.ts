@@ -1,4 +1,4 @@
-import type { ClaudeIndexedInput, ClaudeIndexedUsage, ClaudeProjectAttribution } from '../../shared/analytics';
+import type { ClaudeTurnBoundary, ClaudeIndexedInput, ClaudeIndexedUsage, ClaudeProjectAttribution } from '../../shared/analytics';
 import { claudeOwner } from '../portable-owner';
 import { eventIdentifier } from '../../shared/events';
 import { object, zonedIsoTimestamp } from '../../shared/validation';
@@ -18,7 +18,8 @@ export class ClaudeUsageDecoder {
   private readonly workflow?: ClaudeIndexedUsage['workflow'];
 
   constructor(private readonly namespace: string, private readonly resolver: ClaudeProjectResolver, relativePath: string,
-    private readonly analyzeContent = false) {
+    private readonly analyzeContent = false, private readonly trackTurns = false,
+    private turn: ClaudeTurnBoundary | null = null) {
     const source = claudeWorkflowSource(relativePath);
     if (source) {
       // Copies of the same session in another Claude home share the workflow identity.
@@ -34,7 +35,7 @@ export class ClaudeUsageDecoder {
       if ('event' in row) inputs.push(row);
       else records.push(row);
     }
-    return { records, projects: this.projects, ...(this.analyzeContent && { inputs }) };
+    return { records, projects: this.projects, ...(this.trackTurns && { turn: this.turn }), ...(this.analyzeContent && { inputs }) };
   }
 
   decode(line: Buffer): ClaudeDecodedRecord | undefined {
@@ -47,11 +48,18 @@ export class ClaudeUsageDecoder {
     }
 
     const record = object(value);
-    if (!record || (record.type !== 'assistant' && !(this.analyzeContent && record.type === 'user'))) return;
+    if (!record || (record.type !== 'assistant' && record.type !== 'user')) return;
     const message = object(record.message);
     const observedAt = zonedIsoTimestamp(record.timestamp);
+    if (record.type === 'user') {
+      if (this.trackTurns && !record.isMeta && !record.isCompactSummary && isClaudeUserPrompt(message?.content)) {
+        const session = eventIdentifier(record.sessionId);
+        const uuid = eventIdentifier(record.uuid);
+        this.turn = session && uuid && observedAt ? { session: this.handle('session', session), turn: this.handle('turn', uuid), observedAt } : null;
+      }
+      return this.analyzeContent && observedAt ? this.decodeInput(record, message?.content, observedAt) : undefined;
+    }
     if (!observedAt) return;
-    if (record.type === 'user') return this.decodeInput(record, message?.content, observedAt);
     const id = eventIdentifier(message?.id);
     const usage = object(message?.usage);
     if (!id || !usage) return;
@@ -78,6 +86,7 @@ export class ClaudeUsageDecoder {
     if (project) this.projects[project.handle] = project.attribution;
     return {
       message: this.handle('message', id), observedAt, tokens,
+      ...(this.trackTurns && this.turn && session && this.turn.session === this.handle('session', session) && { turn: this.turn }),
       ...(request && { request: this.handle('request', request) }),
       ...(portableOwner && { portableOwner }),
       ...(session && { session: this.handle('session', session), portableSession: AccountOwnershipResolver.entryDigest('claude', session) }),
@@ -99,6 +108,15 @@ export class ClaudeUsageDecoder {
   private handle(kind: string, value: string): string {
     return claudeUsageHandle(this.namespace, kind, value);
   }
+}
+
+// Tool responses continue the preceding prompt, even when accompanied by text.
+export function isClaudeUserPrompt(content: unknown): boolean {
+  if (typeof content === 'string') return Boolean(content.trim());
+  if (!Array.isArray(content)) return false;
+  const blocks = content.map(object);
+  return !blocks.some(block => block?.type === 'tool_result') &&
+    blocks.some(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim());
 }
 
 function tokenCount(value: unknown): number {

@@ -5,6 +5,8 @@ import { eventIdentifier } from '../../shared/events';
 import { errorCode, object, readBoundedFile } from '../files';
 import { claudeHomes } from '../paths';
 import { claudeTranscriptPaths } from '../sources/claude-source';
+import { redactPrompt } from '../private-text';
+import { promptContent, userText } from '../sources/transcript-prompt';
 import { absoluteLocalPath, canonicalDirectory } from '../workspace-paths';
 import { claudeUsageHandle, claudeUsageIdentityNamespace, maxClaudeTranscriptFiles } from './claude-identities';
 import { AnalyticsStateStore } from './state';
@@ -47,6 +49,24 @@ export class ClaudeSessionSource {
         // The configured profile can be linked. Transcript paths inside it must stay canonical.
         if (await existingPath(path) !== path) continue;
         yield { id, path, profile };
+      }
+    }
+  }
+
+  async turnSnippet(sessionKey: string, turnKey: string, signal: AbortSignal): Promise<string | undefined> {
+    const namespace = await this.state.handle('home', claudeUsageIdentityNamespace);
+    for await (const { id, path } of this.files(sessionKey, signal)) {
+      const { offset, bytes } = await readBoundedFile(path, { maxBytes: 2 * 1024 * 1024, tail: true });
+      signal.throwIfAborted();
+      const lines = bytes.toString('utf8').split('\n');
+      if (offset > 0) lines.shift();
+      for (const line of lines) {
+        const row = claudeTranscriptRecord(line);
+        if (!row || row.sessionId !== id || row.type !== 'user' || row.isMeta || row.isCompactSummary) continue;
+        const uuid = eventIdentifier(row.uuid);
+        if (!uuid || claudeUsageHandle(namespace, 'turn', uuid) !== turnKey) continue;
+        const text = userText(promptContent(object(row.message)?.content, 'text') ?? '');
+        if (text) return redactPrompt(text).replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]').replace(/\s+/gu, ' ').slice(0, 240);
       }
     }
   }
