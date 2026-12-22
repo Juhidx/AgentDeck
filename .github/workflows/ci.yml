@@ -45,3 +45,9 @@ jobs:
         # Shared runner timing is informational. Release thresholds use idle-host measurements.
         continue-on-error: true
         run: npm run benchmark:hooks -- --vsix
+      - name: Smoke test packaged extension in VS Code
+        if: matrix.node == 22 && runner.os != 'Linux'
+        run: node scripts/smoke.cjs --download --keep
+      - name: Smoke test packaged extension under Xvfb
+        if: matrix.node == 22 && runner.os == 'Linux'
+        run: xvfb-run -a node scripts/smoke.cjs --download --keep

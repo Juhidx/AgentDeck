@@ -1,9 +1,9 @@
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { isAbsolute, join, relative, resolve, sep } = require('node:path');
+const { basename, dirname, isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { parseArgs } = require('node:util');
 const { cleanupOptions, eventually, fixtureEnvironment, runCli } = require('../test/helpers/fixture.cjs');
 const { extractVsix } = require('./extract-vsix.cjs');
@@ -24,7 +24,7 @@ const scenarios = {
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { code: { type: 'string' }, list: { type: 'boolean' }, keep: { type: 'boolean' }, 'native-desktop': { type: 'boolean' } },
+    options: { download: { type: 'boolean' }, code: { type: 'string' }, list: { type: 'boolean' }, keep: { type: 'boolean' }, 'native-desktop': { type: 'boolean' } },
   });
   if (values.list) {
     for (const [name, description] of Object.entries(scenarios)) console.log(`${name.padEnd(10)} ${description}`);
@@ -34,13 +34,13 @@ async function main() {
   const unknown = selection.find(name => !Object.hasOwn(scenarios, name));
   assert.equal(unknown, undefined, `Unknown scenario ${unknown}. Use --list to see the available scenarios.`);
   assert.ok(!values['native-desktop'] || selection.includes('cutover'), '--native-desktop requires the cutover scenario.');
-  const code = values.code ?? process.env.AGENTDECK_VSCODE ?? (process.platform === 'win32' ? 'Code.exe' : 'code');
-  if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(code)) {
-    throw new Error('Pass the path to Code.exe with --code when running smoke tests on Windows.');
-  }
-  const fixture = await mkdtemp(join(tmpdir(), 'AgentDeck VS Code smoke '));
+  assert.ok(!(values.download && values.code), 'Choose either --download or --code.');
+  // Keep the macOS test profile short enough for Electron's Unix socket names.
+  const scratch = values.download && process.platform === 'darwin' ? '/private/tmp' : tmpdir();
+  const fixture = await mkdtemp(join(scratch, 'AgentDeck VS Code smoke '));
   const env = fixtureEnvironment(fixture, { AGENTDECK_SMOKE_ROOT: fixture, AGENTDECK_SMOKE_SCENARIOS: selection.join(',') });
   try {
+    const code = await resolveHost(values, fixture);
     const profile = join(fixture, 'profile');
     const extensions = join(fixture, 'extensions');
     const extension = join(fixture, 'extension');
@@ -50,6 +50,11 @@ async function main() {
     await extractVsix(join(root, 'dist', 'agentdeck.vsix'), extension);
     console.log(`Running packaged VS Code smoke from ${fixture}`);
     await runHost(code, [
+      // Hosted Ubuntu restricts user namespaces and the downloaded archive has no setuid helper.
+      // Limit this Electron test flag to the disposable GitHub runner and downloaded fixture host.
+      ...(values.download && process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true' ? ['--no-sandbox'] : []),
+      ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
+      '--disable-updates', '--new-window',
       '--user-data-dir', profile, '--extensions-dir', extensions,
       '--extensionDevelopmentPath', extension, '--extensionTestsPath', join(root, 'test', 'vscode-smoke.cjs'),
       '--disable-extensions', '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--disable-gpu',
@@ -62,11 +67,30 @@ async function main() {
     if (selection.includes('runtime')) await releaseRelayAfterHost(fixture, env.FLEET_DIR).catch(() => undefined);
     if (values.keep) console.log(`Kept smoke fixtures at ${fixture}`);
     else {
-      const location = relative(resolve(tmpdir()), resolve(fixture));
+      const location = relative(resolve(scratch), resolve(fixture));
       assert.ok(location && !isAbsolute(location) && !location.includes(sep) && location.startsWith('AgentDeck VS Code smoke '));
       await rm(fixture, cleanupOptions);
     }
   }
+}
+
+async function resolveHost(values, fixture) {
+  let downloaded = values.download
+    ? await require('@vscode/test-electron').downloadAndUnzipVSCode({ version: '1.151.1', cachePath: join(fixture, 'host') })
+    : undefined;
+  if (downloaded && process.platform === 'darwin') {
+    // The test downloader assumes Electron, but recent bundles use the product name.
+    const binaries = dirname(downloaded);
+    const executable = execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleExecutable', 'raw', '-o', '-',
+      join(dirname(binaries), 'Info.plist')], { encoding: 'utf8' }).trim();
+    assert.ok(executable && basename(executable) === executable);
+    downloaded = join(binaries, executable);
+  }
+  const code = downloaded ?? values.code ?? process.env.AGENTDECK_VSCODE ?? (process.platform === 'win32' ? 'Code.exe' : 'code');
+  if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(code)) {
+    throw new Error('Pass the path to Code.exe with --code when running smoke tests on Windows.');
+  }
+  return code;
 }
 
 async function prepareRuntimeUpgrade(fixture, env) {
@@ -229,16 +253,22 @@ async function prepareQuotaNexusHistory(profile, env, now) {
 }
 
 async function runHost(code, args, env) {
-  const child = spawn(code, args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 180_000 });
+  const child = spawn(code, args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 180_000, killSignal: 'SIGKILL' });
   let stdout = '';
   let stderr = '';
   child.stdout.setEncoding('utf8').on('data', chunk => { stdout = (stdout + chunk).slice(-200_000); });
   child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-200_000); });
-  const [status, signal] = await once(child, 'close');
+  // macOS helpers may retain the pipes after the test host exits.
+  const closed = new Promise(resolve => child.once('close', resolve));
+  const [status, signal] = await once(child, 'exit');
+  await Promise.race([closed, new Promise(resolve => setTimeout(resolve, 1000).unref())]);
+  child.stdout.destroy();
+  child.stderr.destroy();
   for (const line of stdout.split(/\r?\n/)) {
     if (line.startsWith('AgentDeck ')) console.log(line);
   }
   if (status !== 0 || !stdout.split(/\r?\n/).includes('AgentDeck extension host smoke passed.')) {
+    process.stderr.write(stdout.slice(-4000));
     process.stderr.write(stderr);
     throw new Error(`VS Code smoke did not complete (status ${status ?? signal}).`);
   }

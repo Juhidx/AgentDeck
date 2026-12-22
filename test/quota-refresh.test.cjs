@@ -158,6 +158,27 @@ test('a manual refresh queues one forced collection behind an in-flight cached r
   scheduler.dispose();
 });
 
+test('manual refresh after a settings change waits for the new provider configuration', async () => {
+  const calls = [];
+  let release;
+  const updated = { ...empty, accounts: [{ provider: 'codex', windows: [], accountId: 'acct_enabled' }] };
+  const scheduler = new QuotaRefreshScheduler(force => {
+    calls.push(force);
+    if (calls.length > 1) return Promise.resolve(updated);
+    return new Promise(resolve => { release = resolve; });
+  }, settings, true, fakeClock());
+  const old = scheduler.refresh();
+  const changed = scheduler.refreshAfterCurrent();
+  const again = scheduler.refreshAfterCurrent();
+  const manual = scheduler.refresh();
+  assert.notEqual(manual, old);
+  release(empty);
+  assert.equal(await manual, updated);
+  await Promise.all([changed, again]);
+  assert.deepEqual(calls, [true, true]);
+  scheduler.dispose();
+});
+
 test('card refreshes share the collection queue, coalesce by target, and keep the full refresh cadence', async () => {
   const clock = fakeClock();
   const calls = [];
