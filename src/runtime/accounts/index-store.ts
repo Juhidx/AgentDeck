@@ -232,11 +232,13 @@ function parseAccount(input: unknown, provider: MultiAccountProvider): AccountSu
   if (storageMode !== 'vault-file' && storageMode !== 'macos-keychain' && storageMode !== 'hub-managed') return;
   if (!accountProviderPolicies[provider].storageModes.includes(storageMode)) return;
   if (authState !== 'ok' && authState !== 'expired' && authState !== 'missing' && authState !== 'unsupported') return;
+  const portableOwner = typeof value.portableOwner === 'string' && value.portableOwner.startsWith(provider + ':') &&
+    /^[a-z]+:[a-f0-9]{24}$/.test(value.portableOwner) ? value.portableOwner : undefined;
   const planTier = accountPlan(value.planTier);
   const lastObservedAt = isoTimestamp(value.lastObservedAt);
   try {
     return { provider, accountId, label: accountLabel(value.label), storageMode, authState, resetGrantCount, isActive: false,
-      ...(planTier && { planTier }), ...(lastObservedAt && { lastObservedAt }) };
+      ...(portableOwner && { portableOwner }), ...(planTier && { planTier }), ...(lastObservedAt && { lastObservedAt }) };
   } catch {
     return;
   }

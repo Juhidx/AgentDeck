@@ -310,6 +310,7 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
     const current = sessions.get(usage.session) ?? {
       row: {
         sessionKey: usage.session,
+        ...(usage.portableOwner && { portableOwner: usage.portableOwner }),
         ...(usage.portableSession && { portableSessionDigest: usage.portableSession }),
         role: 'unknown',
         startedAt: usage.observedAt,
@@ -318,6 +319,7 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
       },
       firstBucket: bucket,
     };
+    if (current.row.portableOwner !== usage.portableOwner) delete current.row.portableOwner;
     if (usage.portableSession && !current.row.portableSessionDigest) {
       current.row.portableSessionDigest = usage.portableSession;
     }

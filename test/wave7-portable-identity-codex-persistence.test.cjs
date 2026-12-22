@@ -72,7 +72,7 @@ test('Wave 7 C1: portable identity, overlay deduplication, exportProject, and le
   const codexSessionDir = join(codexHome, 'sessions', '2026', '12', '10');
   await mkdir(codexSessionDir, { recursive: true });
   await writeFile(join(codexSessionDir, 'rollout-1.jsonl'), [
-    JSON.stringify({ type: 'session_meta', timestamp: '2026-12-10T10:00:00.000Z', payload: { id: 'codex-sess-1', cwd: subDir } }),
+    JSON.stringify({ type: 'session_meta', timestamp: '2026-12-10T10:00:00.000Z', payload: { id: 'codex-sess-1', cwd: subDir, chatgpt_account_id: 'org', chatgpt_user_id: 'user' } }),
     JSON.stringify({ type: 'turn_context', timestamp: '2026-12-10T10:00:01.000Z', payload: { model: 'gpt-5.4', turn_id: 'turn-1' } }),
     JSON.stringify({
       type: 'event_msg',
@@ -91,7 +91,7 @@ test('Wave 7 C1: portable identity, overlay deduplication, exportProject, and le
   await mkdir(claudeProjectsDir, { recursive: true });
   await writeFile(join(claudeProjectsDir, 'sess.jsonl'), JSON.stringify({
     type: 'assistant',
-    sessionId: 'claude-sess-1',
+    sessionId: 'claude-sess-1', account_uuid: 'fixture-claude',
     cwd: subDir,
     timestamp: '2026-12-10T11:00:00.000Z',
     requestId: 'req-1',
@@ -108,7 +108,7 @@ test('Wave 7 C1: portable identity, overlay deduplication, exportProject, and le
   await mkdir(agLogs, { recursive: true });
   await writeFile(join(agLogs, 'transcript.jsonl'), JSON.stringify({
     type: 'PLANNER_RESPONSE',
-    step_index: 1,
+    step_index: 1, oauth_sub: 'fixture-ag',
     created_at: '2026-12-10T12:00:00.000Z',
     model: 'gemini-2.5-pro',
     usage: { input_tokens: 300, cache_read_tokens: 200, output_tokens: 100 },
@@ -140,7 +140,8 @@ test('Wave 7 C1: portable identity, overlay deduplication, exportProject, and le
   });
 
   const extractor = new PortableUsageExtractor();
-  const accountKeys = new Set(['codex:aaaaaaaaaaaaaaaaaaaaaaaa', 'claude:bbbbbbbbbbbbbbbbbbbbbbbb', 'antigravity:cccccccccccccccccccccccc']);
+  const { codexOwner, claudeOwner, antigravityOwner } = require('../dist/runtime/portable-owner');
+  const accountKeys = new Set([codexOwner('org', 'user'), claudeOwner('fixture-claude'), antigravityOwner('fixture-ag')]);
 
   const refreshContext = () => ({ signal: new AbortController().signal, reportProgress() {} });
   await state.updatePreferences({ projectGrouping: 'repo' });
@@ -437,7 +438,7 @@ test('Wave 7 C4: overlayImportedUsage avoids double-counting Tier-1 entries with
   // Two overlapping owned fallbacks (500 and 650) for the same cell must converge to max(650), not sum deltas.
   const fallbackHigher = {
     ...fallbackExact,
-    ownerAccountKey: 'unattributed',
+    originId: '7777777777777777',
     inputTokens: 325,
     outputTokens: 325,
     pricedTokens: 650,

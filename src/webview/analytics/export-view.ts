@@ -142,7 +142,7 @@ export class ExportView extends AnalyticsView {
     const importPreview = this.store.importPreview;
     if (importPreview) {
       const p = importPreview;
-      card.append(textNode('p', `Matrix Preview (#${p.importSealId.slice(0, 8)}): +${p.addedCells} added · ${p.updatedCells} updated · ${p.skippedDuplicates} duplicates skipped · ${p.skippedForeignAccountCells} foreign skipped · ${p.ambiguousOverlaps} ambiguous`));
+      card.append(textNode('p', `Matrix Preview (#${p.importSealId.slice(0, 8)}): +${p.addedCells} added · ${p.updatedCells} updated · ${p.skippedDuplicates} duplicates skipped · ${p.skippedForeignAccountCells} foreign or unmatched owners skipped · ${p.skippedUnattributedCells ?? 0} missing ownership evidence · ${p.ambiguousOverlaps} ambiguous`));
       if (p.ambiguousOverlaps > 0) {
         card.append(analyticsPicker('Overlap policy', 'export-overlap-policy',
           [['keep-higher', 'Keep higher (default)'], ['combine', 'Combine distinct origins']] as const,

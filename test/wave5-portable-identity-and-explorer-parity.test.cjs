@@ -65,7 +65,7 @@ function makeCodexRolloutLines(sessionId, cwd, timestamp, inputTokens, outputTok
     JSON.stringify({
       timestamp,
       type: 'session_meta',
-      payload: { id: sessionId, timestamp, cwd, originator: 'codex_cli_rs' },
+      payload: { id: sessionId, timestamp, cwd, chatgpt_account_id: 'workspace', chatgpt_user_id: 'dev-a-codex', originator: 'codex_cli_rs' },
     }),
     JSON.stringify({
       timestamp,
@@ -93,6 +93,7 @@ function makeClaudeTranscriptLines(sessionId, cwd, timestamp, inputTokens, outpu
       type: 'assistant',
       timestamp,
       sessionId,
+      account_uuid: 'dev-a-claude',
       requestId: `req-${sessionId}-1`,
       cwd,
       message: {
@@ -181,7 +182,7 @@ test('Wave 5 B3: Real Git repo through Claude and Codex collectors emits portabl
   assert.doesNotMatch(JSON.stringify({ codexSnap, claudeSnap }), /github\.com|Juhidx|packages|worktrees|gitdir/u);
 
   // PortableUsageExtractor emits git:<24-hex> keys so syncProjectLedger writes owned entries to .agentdeck/usage.json!
-  const myCodexKey = AccountOwnershipResolver.ownerAccountKey('codex', 'dev-a-codex');
+  const myCodexKey = AccountOwnershipResolver.ownerAccountKey('codex', JSON.stringify(['workspace', 'dev-a-codex']));
   const myClaudeKey = AccountOwnershipResolver.ownerAccountKey('claude', 'dev-a-claude');
   const myAccountKeys = new Set([myCodexKey, myClaudeKey]);
   const entries = new PortableUsageExtractor().extract([codexSnap, claudeSnap], '1111111111111111', myAccountKeys);
@@ -270,17 +271,21 @@ test('Wave 5 B3: Multi-PC same-UTC-hour sessions union cleanly with zero loss, r
   const reinstallSnap = await collectCodex(pc1CodexHome, reinstallDir);
 
   const acctPrimary = AccountOwnershipResolver.ownerAccountKey('codex', 'acct-primary');
-  const acctSecondary = AccountOwnershipResolver.ownerAccountKey('codex', 'acct-secondary');
+  const acctSecondary = AccountOwnershipResolver.ownerAccountKey('codex', JSON.stringify(['workspace', 'dev-a-codex']));
   const multiKeys = new Set([acctPrimary, acctSecondary]);
   const activeMap = new Map([['codex', acctSecondary]]);
 
   const extractor = new PortableUsageExtractor();
-  // Multi-account disambiguation picks activeAccountKeys over arbitrary Set insertion order,
-  // and falls back to 'unattributed' when ambiguous with no active account.
+  // Logged-in account selection must not change the recorded owner.
   const pc1Entries = extractor.extract([pc1Snap], '1111111111111111', multiKeys, activeMap);
   const pc2Entries = extractor.extract([pc2Snap], '2222222222222222', multiKeys, activeMap);
   const reinstallEntries = extractor.extract([reinstallSnap], '3333333333333333', multiKeys, activeMap);
-  const ambiguousEntries = extractor.extract([pc1Snap], '1111111111111111', multiKeys);
+  const switched = extractor.extract([pc1Snap], '1111111111111111', multiKeys, new Map([['codex', acctPrimary]]));
+  assert.deepEqual(switched, pc1Entries);
+  assert.deepEqual(extractor.extract([pc1Snap], '1111111111111111', new Set([acctPrimary])), []);
+  const missing = structuredClone(pc1Snap);
+  delete missing.sessionRows[0].portableOwner;
+  const ambiguousEntries = extractor.extract([missing], '1111111111111111', multiKeys, activeMap);
 
   assert.equal(pc1Entries[0].ownerAccountKey, acctSecondary);
   assert.equal(ambiguousEntries[0].ownerAccountKey, 'unattributed');
@@ -369,7 +374,7 @@ test('Wave 5 B9: Single-provider imported backup overlay merges historical sessi
     apiEquivalentCost: { usd: 0.75, pricedTokens: 1500, totalTokens: 1500, pricingCoverage: 1 },
     sessionRows: [{
       sessionKey: 'b'.repeat(32),
-      portableSessionDigest: liveSessionDigest,
+      portableOwner: myKey, portableSessionDigest: liveSessionDigest,
       role: 'root',
       startedAt: '2026-03-20T10:00:00.000Z',
       lastActiveAt: '2026-03-20T10:05:00.000Z',
@@ -513,6 +518,11 @@ test('Wave 5 B3 CLI: archive export --project resolves both repo path and plain 
     USERPROFILE: join(root, 'empty-home'),
   };
 
+  const claims = { 'https://api.openai.com/auth': { chatgpt_account_id: 'workspace', chatgpt_user_id: 'dev-a-codex' } };
+  const idToken = 'fixture.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.signature';
+  await writeFile(join(codexHomeDir, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt',
+    tokens: { account_id: 'workspace', id_token: idToken, access_token: 'fixture-access-token' } }));
+  await execFileAsync(process.execPath, [cliPath, 'accounts', 'import', 'codex'], { env, cwd: repoDir });
   const outByPath = join(root, 'by-path.json');
   for (const selector of ['--project=', '--project=missing-project']) {
     await assert.rejects(execFileAsync(process.execPath, [
@@ -624,7 +634,7 @@ test('Wave 5 B9 Explorer: Compare -> Projects reads workspace .agentdeck/usage.j
     apiEquivalentCost: { usd: 1.25, pricedTokens: 1500, totalTokens: 1500, pricingCoverage: 1 },
     sessionRows: [{
       sessionKey: 'd'.repeat(32),
-      portableSessionDigest: AccountOwnershipResolver.entryDigest('codex', 'explorer-sess-1'),
+      portableOwner: myKey, portableSessionDigest: AccountOwnershipResolver.entryDigest('codex', 'explorer-sess-1'),
       role: 'root',
       startedAt: '2026-03-20T10:00:00.000Z',
       lastActiveAt: '2026-03-20T10:05:00.000Z',
@@ -944,6 +954,8 @@ test('Wave 5 review fixes: multi-day session buckets, residual unsessioned turns
     sessionRows: [],
   };
   const myCodexKey = `codex:${'a'.repeat(24)}`;
+  extSnap.sessionRows.push({ sessionKey: 'fixture', portableOwner: myCodexKey, portableSessionDigest: 'a'.repeat(24),
+    startedAt: '2026-04-05T14:00:00Z', lastActiveAt: '2026-04-05T14:00:00Z', usage: extSnap.buckets['2026-04-05T14'] });
   const controller = new AnalyticsExportArchiveController(
     {
       isEnabled: () => true,

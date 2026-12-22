@@ -388,7 +388,7 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
       }
       const confirm = 'Import Backup';
       const choice = await vscode.window.showWarningMessage(
-        `Import portable backup? +${preview.addedCells} added, ${preview.updatedCells} updated, ${preview.skippedDuplicates} duplicates skipped, ${preview.skippedForeignAccountCells} foreign skipped.`,
+        `Import portable backup? +${preview.addedCells} added, ${preview.updatedCells} updated, ${preview.skippedDuplicates} duplicates skipped, ${preview.skippedForeignAccountCells} foreign or unmatched owners skipped, ${preview.skippedUnattributedCells ?? 0} missing ownership evidence.`,
         { modal: true },
         confirm,
       );

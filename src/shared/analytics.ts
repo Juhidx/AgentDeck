@@ -72,6 +72,7 @@ export interface AnalyticsUtcHourIndexV1 {
 }
 
 export interface AntigravityIndexedStep {
+  portableOwner?: string;
   step: number;
   observedAt: string;
   model?: string;
@@ -80,6 +81,7 @@ export interface AntigravityIndexedStep {
 }
 
 export interface ClaudeIndexedUsage {
+  portableOwner?: string;
   message: string;
   request?: string;
   session?: string;
@@ -187,6 +189,7 @@ export interface CodexHistoryProof {
 }
 
 export interface CodexRolloutLineage {
+  portableOwner?: string;
   inspected?: true;
   session?: string;
   portableSession?: string;
@@ -327,6 +330,7 @@ export type CopilotPremiumObservation = Extract<CopilotQuotaSnapshot, { status: 
 };
 
 export interface SessionAnalyticsRow {
+  portableOwner?: string;
   sessionKey: string;
   portableSessionDigest?: string;
   role: AnalyticsSessionRole;

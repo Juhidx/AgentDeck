@@ -74,7 +74,9 @@ test('PortableUsageExtractor emits salt-independent keys and preserves multi-mod
     assert.ok(entry.cacheReadTokens > 0, 'cacheReadTokens must be preserved');
   }
 
-  // Reconciling PC1 backup against PC2 live entries deduplicates 100% cleanly.
+  // Aggregate-only data has no owner evidence. Simulate an explicitly owned archive for reconciliation.
+  assert.ok([...pc1Entries, ...pc2Entries].every(entry => entry.ownerAccountKey === 'unattributed'));
+  for (const entry of [...pc1Entries, ...pc2Entries]) entry.ownerAccountKey = ownerKey;
   const matrix = new AnalyticsReconciliationMatrix();
   const preview = matrix.preview({
     bundle: { schemaVersion: 1, scope: 'overall', exportedAt: '2026-04-01T15:00:00.000Z', originId: '1111111111111111', entries: pc1Entries },

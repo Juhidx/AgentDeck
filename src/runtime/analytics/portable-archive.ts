@@ -291,7 +291,6 @@ export class AnalyticsArchiveStore {
       const finalEntries = [...foreignEntries, ...reconciled.mergedEntries].sort(comparePortableEntries);
       if (existing &&
           existing.scope === 'project' &&
-          !existing.bucketFallbacks?.length &&
           existing.project?.projectKey === project.projectKey &&
           existing.project.label === project.label &&
           portableEntriesEqual(existingEntries, finalEntries)) {
@@ -311,6 +310,7 @@ export class AnalyticsArchiveStore {
         originId: origin,
         project,
         entries: finalEntries,
+        ...(existing?.bucketFallbacks?.length && { bucketFallbacks: existing.bucketFallbacks }),
       };
 
       await mkdir(dirname(ledgerPath), { recursive: true });

@@ -1,3 +1,4 @@
+import { codexOwner } from '../portable-owner';
 import { createHash } from 'node:crypto';
 import type { CodexAnalyticsResume, CodexProjectIdentity, CodexRolloutLineage } from '../../shared/analytics';
 import { eventIdentifier } from '../../shared/events';
@@ -143,6 +144,8 @@ export class CodexUsageDecoder {
     if (!id || !startedAt) return;
     this.lineage.session = this.sessionHandle(id);
     this.lineage.portableSession = AccountOwnershipResolver.entryDigest('codex', id);
+    const owner = codexOwner(payload?.chatgpt_account_id ?? payload?.account_id, payload?.chatgpt_user_id);
+    if (owner) this.lineage.portableOwner = owner;
     this.lineage.startedAt = startedAt;
     const role = codexSessionRole(payload);
     this.lineage.role = role;

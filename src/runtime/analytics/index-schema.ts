@@ -156,8 +156,9 @@ function claudeUsage(value: unknown): boolean {
   const row = object(value);
   const branch = object(row?.branch);
   const workflow = object(row?.workflow);
-  return !!row && onlyKeys(row, ['message', 'request', 'session', 'portableSession', 'observedAt', 'model', 'tokens', 'project', 'branch', 'workflow',
+  return !!row && onlyKeys(row, ['message', 'request', 'session', 'portableOwner', 'portableSession', 'observedAt', 'model', 'tokens', 'project', 'branch', 'workflow',
     'outputContent']) &&
+    (row.portableOwner === undefined || (typeof row.portableOwner === 'string' && /^claude:[a-f0-9]{24}$/.test(row.portableOwner))) &&
     fingerprint(row.message) && (row.request === undefined || fingerprint(row.request)) &&
     (row.session === undefined || fingerprint(row.session)) &&
     (row.portableSession === undefined || portableDigest(row.portableSession)) &&
@@ -192,7 +193,8 @@ function antigravitySteps(value: unknown): boolean {
 
 function antigravityStep(value: unknown): boolean {
   const row = object(value);
-  return !!row && onlyKeys(row, ['step', 'observedAt', 'model', 'effort', 'tokens']) && count(row.step) &&
+  return !!row && onlyKeys(row, ['step', 'observedAt', 'model', 'effort', 'tokens', 'portableOwner']) && count(row.step) &&
+    (row.portableOwner === undefined || (typeof row.portableOwner === 'string' && /^antigravity:[a-f0-9]{24}$/.test(row.portableOwner))) &&
     typeof row.observedAt === 'string' && isoTimestamp(row.observedAt) === row.observedAt && numericVector(row.tokens, 3) &&
     (row.model === undefined || (typeof row.model === 'string' && antigravityModelId(row.model))) &&
     (row.effort === undefined || (typeof row.effort === 'string' && /^(?:minimal|low|medium|high|xhigh)$/.test(row.effort)));
@@ -279,7 +281,8 @@ function historyProof(value: unknown): boolean {
 
 function lineage(value: unknown): boolean {
   const row = object(value);
-  if (!row || !onlyKeys(row, ['inspected', 'session', 'portableSession', 'startedAt', 'history', 'fork', 'role', 'parent']) ||
+  if (!row || !onlyKeys(row, ['inspected', 'session', 'portableOwner', 'portableSession', 'startedAt', 'history', 'fork', 'role', 'parent']) ||
+    (row.portableOwner !== undefined && (typeof row.portableOwner !== 'string' || !/^codex:[a-f0-9]{24}$/.test(row.portableOwner))) ||
     (row.inspected !== undefined && row.inspected !== true) ||
     (row.session !== undefined && !fingerprint(row.session)) ||
     (row.portableSession !== undefined && !portableDigest(row.portableSession)) ||

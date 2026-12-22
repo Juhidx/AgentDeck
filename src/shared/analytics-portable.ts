@@ -45,9 +45,14 @@ export interface ReconciliationPreview {
   updatedCells: number;
   skippedDuplicates: number;
   skippedForeignAccountCells: number;
+  skippedUnattributedCells?: number;
   ambiguousOverlaps: number;
   providers: readonly Provider[];
   dateRange?: { oldest: string; newest: string };
+}
+
+export function allowsUnattributedHistory(provider: Provider): boolean {
+  return provider === 'cursor' || provider === 'kimi';
 }
 
 export interface CrossProviderProjectSnapshot {
@@ -117,6 +122,7 @@ function parseEntryBase(raw: unknown): PortableBucketFallback | undefined {
     ? data.ownerAccountKey : undefined;
   const originId = typeof data.originId === 'string' && hex16.test(data.originId) ? data.originId : undefined;
   const provider = isProvider(data.provider) ? data.provider : undefined;
+  if (ownerAccountKey && ownerAccountKey !== 'unattributed' && !ownerAccountKey.startsWith(provider + ':')) return;
   const utcBucket = typeof data.utcBucket === 'string' && utcBucketPattern.test(data.utcBucket) ? data.utcBucket : undefined;
   const model = typeof data.model === 'string' && data.model.length > 0 && data.model.length <= 160 && !data.model.includes('\0')
     ? data.model : undefined;

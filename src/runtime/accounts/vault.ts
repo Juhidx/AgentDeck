@@ -107,6 +107,7 @@ export class FileAccountVault implements AccountVault, AutoSwitchCapableVault, B
       const resolvedLabel = displayLabel ?? existing?.label ?? `${this.source.name} account ${state.accounts.length + 1}`;
       verifyCredentialLabel(label, credential);
       const account: AccountSummary = {
+        ...(credential.portableOwner && { portableOwner: credential.portableOwner }),
         accountId, provider: this.provider, label: resolvedLabel, isActive: true, storageMode: 'vault-file',
         authState: credential.authState, resetGrantCount: existing?.resetGrantCount ?? 0,
         ...(credential.planTier && { planTier: credential.planTier }),
@@ -145,6 +146,7 @@ export class FileAccountVault implements AccountVault, AutoSwitchCapableVault, B
         if (active) verifyCredentialLabel(entry.label, active);
         const label = entry.label ?? `${this.source.name} account ${known.size + 1}`;
         accounts.push({
+          ...(credential.portableOwner && { portableOwner: credential.portableOwner }),
           accountId, provider: this.provider, label: accountLabel(label), isActive: !!active, storageMode: 'vault-file',
           authState: credential.authState, resetGrantCount: 0, ...(credential.planTier && { planTier: credential.planTier }),
         });

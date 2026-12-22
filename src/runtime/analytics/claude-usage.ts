@@ -1,4 +1,5 @@
 import type { ClaudeIndexedInput, ClaudeIndexedUsage, ClaudeProjectAttribution } from '../../shared/analytics';
+import { claudeOwner } from '../portable-owner';
 import { eventIdentifier } from '../../shared/events';
 import { object, zonedIsoTimestamp } from '../../shared/validation';
 import { claudeWorkflowSource } from '../sources/claude-source';
@@ -65,6 +66,7 @@ export class ClaudeUsageDecoder {
     if (!total || !Number.isSafeInteger(total)) return;
     const request = eventIdentifier(record.requestId);
     const session = eventIdentifier(record.sessionId);
+    const portableOwner = claudeOwner(record.account_uuid ?? record.accountUuid);
     const model = message?.model;
     const outputContent = this.analyzeContent && claudeOutputContent(message?.content);
     const project = this.resolver.resolve(record.cwd);
@@ -77,6 +79,7 @@ export class ClaudeUsageDecoder {
     return {
       message: this.handle('message', id), observedAt, tokens,
       ...(request && { request: this.handle('request', request) }),
+      ...(portableOwner && { portableOwner }),
       ...(session && { session: this.handle('session', session), portableSession: AccountOwnershipResolver.entryDigest('claude', session) }),
       ...(project && { project: project.handle }),
       ...(branch && { branch }),
