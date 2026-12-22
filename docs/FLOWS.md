@@ -388,7 +388,11 @@ runner continues. Read and write calls share the per-server waiting limit.
 
 ## 8. Simple Sidebar → Deep Usage Explorer Handoff & UTC-Hour Worker Indexing
 
-The Activity Bar sidebar (`agentDeck.dashboard`) stays completely dormant with respect to historical log scanning. Opening the singleton Main Editor `WebviewPanel` (`"AgentDeck: Usage Analytics"`) hydrates immediately from `~/.agentdeck/analytics/{provider}-{homeHash}.index.json` and offloads incremental byte-offset scanning to `node:worker_threads`.
+With the default `whenExplorerOpen` policy, opening the sidebar starts zero historical scans.
+The singleton editor sends cached in-memory state first, then hydrates available checkpoints and
+offloads incremental scanning to workers. The opt-in `idle` policy can schedule background indexing.
+The following flows describe the design target. See [I–L](DESIGN-PARITY.md) for open gates,
+including seven-day drill-downs, weekly comparison and active-account badges.
 
 ```mermaid
 sequenceDiagram
@@ -449,10 +453,10 @@ flowchart TD
   end
 
   subgraph PRICE["PricingCatalog — 4 Explicit Policies (USD Storage Invariant)"]
-    M_EXACT["1. Exact Mode (Codex & Weekly Value)\nBuilt-in exact table only (excludes custom overrides & LiteLLM)\nUnknown stays Unpriced (—) and lowers pricingCoverage%"]
-    M_STRICT["2. Strict Mode (Antigravity)\nCustom JSON -> LiteLLM cache -> Built-in exact\nNo family fallback; unknown stays Unpriced (—)"]
+    M_EXACT["1. Exact Mode (Weekly Value)\nBuilt-in exact table only (excludes custom overrides & LiteLLM)\nUnknown stays Unpriced (—) and lowers pricingCoverage%"]
+    M_STRICT["2. Strict Mode (Codex and Antigravity interactive views)\nCustom JSON -> LiteLLM cache -> Built-in exact\nUnknown stays Unpriced (—)"]
     M_EST["3. Estimated Mode (Claude Interactive Views)\nAnthropic direct or AWS Bedrock (+10%)\nFamily fallback allowed with capped diagnostics"]
-    M_HEAT["4. Heatmap Estimate Mode (Amount Heatmaps)\nDedicated fallback policy for per-provider stacked blocks\nNever sums USD across providers"]
+    M_HEAT["4. Amount Heatmap target (J6)\nExact for Codex, Strict for Claude and Antigravity\nSeparate per-provider blocks"]
   end
 
   subgraph PROJ["Projections & Honesty Guards"]
@@ -461,18 +465,23 @@ flowchart TD
     CMP["Compare View\n· NEVER sums USD or quotas across providers\n· Combined Activity Heatmap sums processed tokens only with caveat\n· Amount Heatmaps render separate stacked per-provider blocks"]
   end
 
-  P_CC --> M_EST & M_STRICT
-  P_CX --> M_EXACT
-  P_AG --> M_STRICT
-  M_EXACT & M_STRICT & M_EST --> WV & INS & CMP
-  M_EXACT & M_STRICT & M_EST --> M_HEAT
-  M_HEAT --> CMP
+  P_CC --> M_EST
+  P_CX & P_AG --> M_STRICT
+  P_CC & P_CX & P_AG --> M_EXACT & M_HEAT
+  M_EXACT --> WV
+  M_STRICT & M_EST --> INS & CMP
+  WV --> CMP
+  M_HEAT --> EXPORT["Amount heatmap preview"]
   P_OT --> CMP
 ```
 
 ---
 
 ## 10. Preview-First Export, Sealed Opt-In BYOK Advice & Local Data Controls
+
+The shipped host prepares aggregate advice previews. I5 adds the optional sample path.
+I4 adds the separate quota-history action to the existing maintenance flow.
+Both require explicit user input and regression coverage before release.
 
 ```mermaid
 flowchart LR
@@ -484,14 +493,42 @@ flowchart LR
   end
 
   subgraph ADV["Opt-In BYOK AI Advice & Optimizer (Default OFF)"]
-    A1["Local Numeric Aggregates\n(21 metrics; prompt samples OFF by default)"] --> A2["AdviceOrchestrator.prepare()\n· WeakMap-seals exact UTF-8 bodyBuffer + sha256 + consentGeneration"]
+    A1["Local numeric aggregates"] --> A2["AdviceOrchestrator.prepare()\n· WeakMap-seals exact UTF-8 bodyBuffer + sha256 + consentGeneration"]
+    S1["I5: Separate sample consent"] --> S2["Resolve bounded, redacted excerpts in memory"]
+    S2 --> A2
     A2 --> A3["User inspects exact request preview"]
     A3 -- "Consent or data changed" --> A4["Invalidate seal (send blocked)"]
     A3 -- "Explicit Send" --> A5["Transmit exact sealed Buffer using SecretStorage key -> local feedback & snooze"]
   end
 
   subgraph DATA["Local Data & Privacy Controls"]
-    D1["Value-Free Inventory Table\n(schema, size, counts, date range, network)"] --> D2["Modal-Confirmed Granular Actions\nRebuild Index / Clear Quota History / Clear Advice / Clear BYOK Key / Reset UI / Clear All Derived"]
+    D1["Value-Free Inventory Table\n(schema, size, counts, date range, network)"] --> D2["Modal-Confirmed Granular Actions\nRebuild Index / Clear Advice / Clear BYOK Key / Reset UI / Clear Imported Backups / Clear All Derived"]
+    D1 --> D4["I4: Preview scope and confirm quota history deletion"]
+    D4 --> D3
     D2 --> D3["Never modifies provider source logs or Claude credentials"]
   end
 ```
+
+## 11. Portable ownership and reconciliation
+
+The current CLI and Explorer use the saved-account index for ownership. That index derives IDs
+with a vault-local key. The portable extractor also chooses an owner for an entire provider snapshot.
+I1 and I2 require the following checks before relying on identity across installations.
+
+```mermaid
+flowchart TD
+  E["Usage entry or imported record"] --> V{"Verified account attribution?"}
+  V -- Yes --> O{"Portable owner matches a locally verified account?"}
+  V -- No --> U["Report unresolved ownership and preserve the original record"]
+  O -- No --> F["Skip in personal totals and preserve foreign ledger partitions"]
+  O -- Yes --> R["Reconcile session digests and aggregate overlaps"]
+  R --> P["Show counts, exclusions and ambiguous overlaps in preview"]
+  U --> P
+  F --> P
+  P --> C{"Valid seal and explicit confirmation?"}
+  C -- Yes --> W["Write owned changes atomically and verify bytes"]
+  C -- No --> N["Leave stored data intact"]
+```
+
+H7 permits unattributed activity in personal Overall backups for account-less providers.
+Whole-project costs use a separate aggregate and never reveal individual contributors' usage.

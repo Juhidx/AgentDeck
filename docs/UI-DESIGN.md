@@ -80,11 +80,11 @@ The canonical shipped sidebar protocol lives in [`src/shared/rpc.ts`](../src/sha
 - **Relay health** uses `relay:healthUpdate` with `adapters: McpAdapterStatus[]` and `advisories: QuotaAdvisory[]`. Job updates stream independently of readiness probes. The runtime shares one probe across callers and caches adapter status for 60 seconds when the companion is installed. Fresh active-account weekly usage warns at 80% and becomes critical at 90%.
 - **Instant alert settings** send one field in each `alerts:patchSettings` request. The host replies with a matching `requestId` in `alerts:settingsResult`. If a write fails, the webview restores the affected field's last confirmed value and shows inline feedback.
 
-### 3.2 Milestone H Planned RPC Extension
+### 3.2 Sidebar handoff to Usage Analytics
 
 After `ready`, cached sidebar state hydrates incrementally while provider reads run asynchronously.
 
-| `type` | Planned Payload | Purpose |
+| `type` | Payload | Purpose |
 | :--- | :--- | :--- |
 | `ui:openAnalytics` *(Milestone H)* | `{ provider?: Provider, accountId?: string, tab?: AnalyticsViewTab }` | Open or reveal the singleton Main Editor `"AgentDeck: Usage Analytics"` `WebviewPanel` pre-selected to the requested provider, account, and view. |
 
@@ -269,6 +269,21 @@ To preserve the simplicity and instant responsiveness of the Activity Bar sideba
 
 ### 7.1 Two-Level Navigation & View Availability
 
+The matrix below is the binding target. At `d67c8e5` the Explorer registers ten tabs and
+a separate Compare view. The [open milestones](DESIGN-PARITY.md) cover the following differences.
+
+| Surface | Shipped behavior | Open work |
+| --- | --- | --- |
+| Accounts and header | Saved labels, viewed-account selection, scope note, refresh and pause | K1 adds active-login and weekly badges plus utility state. |
+| Calendar and Compare | Token providers have Today, 30 Days and All Time. Compare has provider cards and activity bars. | J4–J5 add weekly comparisons and seven-day usage. K2 adds the remaining calendar details. |
+| Copilot, Cursor and Kimi | Copilot has quota observations. Hook-based activity currently supplies totals. | J2–J3 add historical views backed by recorded activity. |
+| Sessions and Insights | Codex shows session handles. Claude ranks sessions. Attribution and efficiency appear in Insights. | I3, J1 and K2–K3 cover consent, turn ranking, Today and titles. |
+| Advice and maintenance | The sample checkbox passes a flag to the host. The request currently contains aggregates. The maintenance picker omits quota history. | I4–I5 add scoped clearing and optional, previewed samples. |
+| Export and Milestones | The picker offers quantile and log scales. Share cards have themes. Badges render in the view. | J6 and K4–K6 cover pricing, sharing controls, badge export and remaining backup actions. |
+
+Last 7 Days must be reachable in the usage calendar. A range selector within the existing daily view
+preserves the tab order in the mockup. Session filters and export periods alone do not satisfy J5.
+
 1. **Primary Bar — Provider Switcher (`role="tablist"`):** `[CC] Claude Code` · `[CX] Codex` · `[AG] Antigravity` · `[CP] Copilot` · `[CR] Cursor` · `[KM] Kimi Code` | `Compare` (shown when `>=2` providers have indexed data), paired with a compact utility strip (`Index Status / Progress + Cancel`, `Refresh`, `Auto-Refresh Pause`, `Timezone · Currency`).
 2. **Always-Visible Multi-Account Strip (shown whenever the selected provider has `>1` saved accounts — never hidden in a dropdown):** Compact horizontal pill bar directly under the Provider Switcher listing `All Accounts` plus each saved account with its live weekly remaining/used % badge (e.g., `[All Accounts]` · `[● Juho (Plus) · 84% wk]` · `[○ Juho (Work) · 31% wk]`), allowing instant single-click filtering of quota timelines via `analytics:selectAccount`. Home-wide token/project logs are annotated transparently, and account-filtered **Weekly API-Equivalent Value** is computed only when both cost and quota evidence carry matching verified account attribution (otherwise marked unavailable rather than pairing mixed-account costs with one account's quota).
 3. **Secondary Bar — Contextual Analytical Views (`role="tablist"`):** Dynamically exposes only tabs backed by each provider's `AnalyticsCapabilities` (never rendering fabricated token/cost tabs):
@@ -294,7 +309,12 @@ To preserve the simplicity and instant responsiveness of the Activity Bar sideba
 - **Non-Destructive Live Patching:** Incoming background index checkpoints update only live data regions without replacing the full document; active scrolling defers patches (`120ms` quiet / `500ms` max) while preserving horizontal/vertical scroll offsets, active focus, `<details>` state, and text selection ranges.
 - **Sandboxed Conversation Viewer (`conversation-viewer.ts`):** Strictly isolated in a separate `enableScripts: false` `WebviewPanel` (never inside the script-enabled Explorer), HTML-escaped, secret-redacted, and capped to the last 10 turns.
 
-### 7.3 Scoped Explorer RPC Contract (`src/shared/rpc.ts`)
+### 7.3 Scoped Explorer RPC Contract
+
+These are the current messages in [analytics-rpc.ts](../src/shared/analytics-rpc.ts), re-exported by
+[`rpc.ts`](../src/shared/rpc.ts). Check the parser and the host handler before exposing actions.
+The I4 target `clearQuotaHistory` is declared in the union and still needs runtime support.
+K6 retains explicit ledger enable/disable and selection requirements beyond the current sync action.
 
 #### Host → Explorer (`AnalyticsExtensionToWebview`)
 | `type` | Payload | Purpose |
@@ -313,7 +333,9 @@ To preserve the simplicity and instant responsiveness of the Activity Bar sideba
 | `analytics:inventory` | `{ entries: LocalDataInventoryEntry[] }` | Value-free live local derived-data inventory (category, location class, schema, size, counts, date range, network behavior). |
 | `analytics:preferences` | `{ preferences: AnalyticsPreferences }` | Confirmed update to shared `~/.agentdeck/analytics/preferences.json`. |
 | `analytics:feedback` | `{ scope: string, level: 'info' \| 'warn' \| 'error', message: string }` | Inline non-blocking feedback (always re-enables pending controls). |
-| `analytics:projectSnapshot` | `{ project: CrossProviderProjectSnapshot, availableProjects: Array<{ projectKey: string, label: string, ledgerEnabled: boolean }> }` | H7 cross-provider Git project overview (combined + individual provider breakdowns) and ledger status. |
+| `analytics:adviceState` | `{ hasApiKey: boolean, feedback: AdviceFeedbackSummary }` | Show configuration status and local feedback without exposing the key. |
+| `analytics:milestones` | `{ earnedDates: Record<string, string> }` | Restore earned dates for local badges. |
+| `analytics:crossProjects` | `{ projects: CrossProviderProjectSnapshot[] }` | Populate Compare → Projects with personal usage, whole-project aggregates and ledger status. |
 | `analytics:importPreview` | `{ preview: ReconciliationPreview }` | H7 Matrix Compare dry-run preview (`addedCells`, `updatedCells`, `skippedDuplicates`, `skippedForeignAccountCells`, `ambiguousOverlaps`, `importSealId`) shown before applying an archive import. |
 
 #### Explorer → Host (`AnalyticsWebviewToExtension`)
@@ -327,7 +349,8 @@ To preserve the simplicity and instant responsiveness of the Activity Bar sideba
 | `analytics:cancelIndexing` | `{ provider?: Provider }` | Cancel active worker indexing pass cleanly (leaving last atomic checkpoint intact). |
 | `analytics:openConversation` | `{ provider: Provider, sessionKey: string }` | From Sessions, open a separate **`enableScripts: false`** Claude viewer for a current indexed handle. Read up to ten recent rounds on demand and redact credentials before rendering. |
 | `analytics:resumeSession` | `{ provider: 'claude', sessionKey: string, target: 'extension' \| 'cli' }` | Resolve an indexed Claude handle on the host. Resume through the Claude Code URI for an open project in the primary profile, or run the CLI in the recorded local project with its matching profile. |
-| `analytics:patchPreferences` | `{ patch: Partial<AnalyticsPreferences> }` | Persist shared `~/.agentdeck/analytics/preferences.json` (in-memory re-projection on timezone/currency change). |
+| `analytics:patchPreferences` | `{ patch: AnalyticsPreferencesPatch }` | Validate the complete patch before saving shared preferences. |
+| `analytics:configureByokKey` | `{}` | Ask the host to configure the key in VS Code SecretStorage. |
 | `analytics:refreshPricing` | `{}` | Explicit manual single-flight LiteLLM pricing catalog refresh. |
 | `analytics:previewExport` | `{ kind: 'activity-heatmap' \| 'amount-heatmap' \| 'share-card' \| 'markdown' \| 'csv' \| 'json', options: ExportOptions }` | Materialize zero-network preview from indexed aggregates and seal `previewId`. |
 | `analytics:saveExport` | `{ previewId: string }` | Verify `previewId` freshness, save via `writeAtomically`, and verify post-write `Buffer.equals` read-back. |
@@ -335,9 +358,8 @@ To preserve the simplicity and instant responsiveness of the Activity Bar sideba
 | `analytics:prepareAdvice` | `{ provider: Provider, mode: 'advice' \| 'optimizer', includePromptSamples: boolean }` | Build and `WeakMap`-seal exact BYOK UTF-8 request buffer for user inspection. |
 | `analytics:sendAdvice` | `{ sealId: string }` | Transmit exact `WeakMap`-sealed buffer using `SecretStorage` key (rejected if consent or data revision changed). |
 | `analytics:feedbackAdvice` | `{ adviceId: string, verdict: 'helpful' \| 'not-helpful' \| 'applied' \| 'snooze', snoozeDays?: number }` | Record bounded local feedback/snooze/effectiveness state in `advice-feedback.json`. |
-| `analytics:dataAction` | `{ action: 'rebuildIndex' \| 'clearQuotaHistory' \| 'clearAdvice' \| 'clearByokKey' \| 'resetUi' \| 'clearAllDerived' \| 'clearImportedBackups', provider?: Provider }` | Execute modal-confirmed derived-data maintenance (never modifies provider source logs or Claude credentials). |
-| `analytics:selectProject` | `{ projectKey: string }` | H7 select a Git project in `Compare` → `Projects` to inspect combined and per-provider usage. |
-| `analytics:exportBundle` | `{ scope: 'overall' \| 'project', projectKey?: string }` | H7 open native save dialog and write a verified `AnalyticsPortableBundleV1` file (Overall or Per-Project) for cloud/Git transfer. |
-| `analytics:previewImport` | `{ overlapPolicy?: 'keep-higher' \| 'combine' }` | H7 open native file picker, parse bounded (`<=16 MiB`) archive, and run Matrix Compare preview without writing yet. |
-| `analytics:confirmImport` | `{ importSealId: string, overlapPolicy: 'keep-higher' \| 'combine' }` | H7 commit the sealed Matrix Compare import into `~/.agentdeck/analytics/imported/`. |
-| `analytics:projectLedgerAction` | `{ projectKey: string, action: 'enable' \| 'disable' \| 'sync' }` | H7 toggle opt-in `{project}/.agentdeck/usage.json` tracking or write an immediate reconciled ledger sync (never auto-commits). |
+| `analytics:dataAction` | `{ action: 'rebuildIndex' \| 'clearAdvice' \| 'clearByokKey' \| 'resetUi' \| 'clearAllDerived' \| 'clearImportedBackups', provider?: Provider }` | Execute confirmed maintenance within the chosen scope. |
+| `analytics:exportBackup` | `{ scope: 'overall' \| 'project', projectKey?: string }` | Choose a destination and write a verified portable bundle. I6 closes the current fallback to Overall if a project key is missing. |
+| `analytics:previewImportBackup` | `{}` | Choose a file, enforce the 16 MiB limit and preview reconciliation before writing. |
+| `analytics:commitImportBackup` | `{ importSealId: string, overlapPolicy?: 'keep-higher' \| 'combine' }` | Commit the sealed preview to `~/.agentdeck/analytics/imported/`. |
+| `analytics:syncProjectLedger` | `{ projectKey: string }` | Request opt-in synchronization of `{project}/.agentdeck/usage.json`. Git commits stay under user control. |
