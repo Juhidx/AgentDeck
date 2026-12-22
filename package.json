@@ -284,6 +284,7 @@
     "smoke": "node scripts/smoke.cjs",
     "package:vsix": "npm run build && node scripts/package-vsix.cjs",
     "package:runtime": "npm run build && node scripts/package-runtime.cjs",
+    "verify:ui": "node scripts/verify-ui.cjs",
     "verify:packages": "node scripts/verify-packages.cjs"
   },
   "devDependencies": {

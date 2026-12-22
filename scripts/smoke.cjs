@@ -1,9 +1,9 @@
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { isAbsolute, join, relative, resolve, sep } = require('node:path');
+const { basename, dirname, isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { parseArgs } = require('node:util');
 const { cleanupOptions, eventually, fixtureEnvironment, runCli } = require('../test/helpers/fixture.cjs');
 const { extractVsix } = require('./extract-vsix.cjs');
@@ -34,9 +34,17 @@ async function main() {
   const unknown = selection.find(name => !Object.hasOwn(scenarios, name));
   assert.equal(unknown, undefined, `Unknown scenario ${unknown}. Use --list to see the available scenarios.`);
   assert.ok(!values['native-desktop'] || selection.includes('cutover'), '--native-desktop requires the cutover scenario.');
-  const downloaded = values.download
+  let downloaded = values.download
     ? await require('@vscode/test-electron').downloadAndUnzipVSCode({ version: '1.151.1', cachePath: join(tmpdir(), 'agentdeck-vscode') })
     : undefined;
+  if (downloaded && process.platform === 'darwin') {
+    // The test downloader assumes Electron, but recent bundles use the product name.
+    const binaries = dirname(downloaded);
+    const executable = execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleExecutable', 'raw', '-o', '-',
+      join(dirname(binaries), 'Info.plist')], { encoding: 'utf8' }).trim();
+    assert.ok(executable && basename(executable) === executable);
+    downloaded = join(binaries, executable);
+  }
   const code = downloaded ?? values.code ?? process.env.AGENTDECK_VSCODE ?? (process.platform === 'win32' ? 'Code.exe' : 'code');
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(code)) {
     throw new Error('Pass the path to Code.exe with --code when running smoke tests on Windows.');
@@ -53,6 +61,9 @@ async function main() {
     await extractVsix(join(root, 'dist', 'agentdeck.vsix'), extension);
     console.log(`Running packaged VS Code smoke from ${fixture}`);
     await runHost(code, [
+      // Hosted Ubuntu restricts user namespaces and the downloaded archive has no setuid helper.
+      // Limit this Electron test flag to the disposable GitHub runner and downloaded fixture host.
+      ...(downloaded && process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true' ? ['--no-sandbox'] : []),
       '--user-data-dir', profile, '--extensions-dir', extensions,
       '--extensionDevelopmentPath', extension, '--extensionTestsPath', join(root, 'test', 'vscode-smoke.cjs'),
       '--disable-extensions', '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--disable-gpu',
@@ -242,6 +253,7 @@ async function runHost(code, args, env) {
     if (line.startsWith('AgentDeck ')) console.log(line);
   }
   if (status !== 0 || !stdout.split(/\r?\n/).includes('AgentDeck extension host smoke passed.')) {
+    process.stderr.write(stdout.slice(-4000));
     process.stderr.write(stderr);
     throw new Error(`VS Code smoke did not complete (status ${status ?? signal}).`);
   }
