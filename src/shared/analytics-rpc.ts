@@ -17,7 +17,7 @@ import type { QuotaSample } from './quotas';
 import { object } from './validation';
 
 export const implementedAnalyticsTabs = [
-  'today', '30d', 'allTime', 'sessions', 'projects', 'insights', 'branches', 'export', 'milestones', 'settings',
+  'today', '7d', '30d', 'allTime', 'sessions', 'projects', 'insights', 'branches', 'export', 'milestones', 'settings',
 ] as const;
 export type ImplementedAnalyticsTab = (typeof implementedAnalyticsTabs)[number];
 export type ClaudeResumeTarget = 'extension' | 'cli';
@@ -160,6 +160,13 @@ export function parseAnalyticsWebviewMessage(input: unknown): AnalyticsWebviewTo
       }
       return;
     }
+    case 'analytics:showTurnSnippet': {
+      const { sessionKey, turnKey } = value;
+      if (onlyFields(value, 'sessionKey', 'turnKey') && isClaudeConversationKey(sessionKey) && isClaudeConversationKey(turnKey)) {
+        return { type, sessionKey, turnKey };
+      }
+      return;
+    }
     case 'analytics:openConversation': {
       const { sessionKey } = value;
       if (onlyFields(value, 'provider', 'sessionKey') && isProvider(provider) && typeof sessionKey === 'string' &&
@@ -288,6 +295,7 @@ export type AnalyticsExtensionToWebview =
       outcome: { status: 'available'; samples: readonly QuotaSample[] } | { status: 'unreadable' } }
   | { type: 'analytics:weeklyValue'; provider: MultiAccountProvider; accountId: string;
       outcome: WeeklyEquivalentValue | { status: 'unreadable' } }
+  | { type: 'analytics:comparisonWeek'; provider: MultiAccountProvider; outcome: WeeklyEquivalentValue | { status: 'unreadable' } }
   | { type: 'analytics:compare'; compare: CompareAnalyticsSnapshot }
   | { type: 'analytics:exportPreview'; previewId: string; format: 'svg-heatmap' | 'svg-amount' | 'svg-card' | 'markdown' | 'csv' | 'json';
       content: string; dataRevision: number; pricingRevision: number }
@@ -310,6 +318,7 @@ export type AnalyticsWebviewToExtension =
   | { type: 'analytics:selectTab'; tab: AnalyticsViewTab }
   | { type: 'analytics:refresh'; provider?: Provider; force?: boolean }
   | { type: 'analytics:cancelIndexing'; provider?: Provider }
+  | { type: 'analytics:showTurnSnippet'; sessionKey: string; turnKey: string }
   | { type: 'analytics:openConversation'; provider: Provider; sessionKey: string }
   | { type: 'analytics:resumeSession'; provider: 'claude'; sessionKey: string; target: ClaudeResumeTarget }
   | { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch }

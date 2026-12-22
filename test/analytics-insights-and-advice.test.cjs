@@ -123,6 +123,8 @@ function claudeSnapshot() {
         },
       },
     ],
+    claudeTurns: [{ sessionKey: 'd'.repeat(32), turnKey: 'e'.repeat(32), observedAt: '2026-12-13T14:00:00.000Z',
+      model: 'claude-sonnet-4-6', tokens: 500, pricedTokens: 500, costUsd: 0.02, driver: 'Output' }],
     branchRows: [
       { handle: 'br1', label: 'feat/h4', projectLabel: 'AgentDeck', firstActiveAt: '2026-12-12T10:00:00.000Z',
         lastActiveAt: '2026-12-13T14:00:00.000Z', turns: 12, tokens: 240_000, pricedTokens: 240_000, costUsd: 1.9 },

@@ -182,7 +182,7 @@ function makeBadge(input: {
   };
 }
 
-function computeLongestStreak(sortedDays: readonly string[]): number {
+export function computeLongestStreak(sortedDays: readonly string[]): number {
   if (!sortedDays.length) return 0;
   let longest = 1;
   let current = 1;

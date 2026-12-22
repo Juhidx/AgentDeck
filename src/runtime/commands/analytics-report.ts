@@ -1,3 +1,4 @@
+import { activityCoverage, activityTimeline } from '../../shared/activity-timeline';
 import type {
   AnalyticsCalendarDay, AnalyticsPreferences, AnalyticsTimelinePeriod, ProviderAnalyticsSnapshot, UtcBucketAggregate,
   WeeklyEquivalentValue,
@@ -20,6 +21,7 @@ export interface AnalyticsReportScope {
   currency: AnalyticsPreferences['displayCurrency'];
   costDecimals: AnalyticsPreferences['costDecimals'];
   weeklyValue: boolean;
+  preferences?: AnalyticsPreferences;
 }
 
 interface ProviderReport {
@@ -100,6 +102,17 @@ class ProviderAnalyticsReport {
     private readonly now = Date.now()) {}
 
   build(kind: AnalyticsReportKind): ProviderReport {
+    if (this.snapshot.hookSessions && kind !== 'insights') {
+      const scale = kind === 'projects' ? 'project' : kind === 'sessions' ? 'session' : kind === 'monthly' ? 'month' : 'day';
+      const report = activityTimeline(this.snapshot.hookSessions, this.timeline, this.scope.period, scale);
+      return {
+        data: { activity: { sessions: report.sessions, turns: report.turns }, capabilities: this.snapshot.capabilities,
+          activeDays: report.activeDays, longestStreak: report.longestStreak, scale, groups: report.groups, coverage: activityCoverage },
+        columns: [scale, 'Active sessions', 'Observed turns'],
+        rows: report.groups.map(group => [group.label, String(group.sessions), String(group.turns)]),
+        notes: [activityCoverage],
+      };
+    }
     if (kind === 'insights') return this.insights();
     if (kind === 'sessions') return this.sessions();
     if (!this.snapshot.buckets) return this.activity(kind);
@@ -167,6 +180,7 @@ class ProviderAnalyticsReport {
     const report = new UsageInsightEngine(() => this.now).analyze(this.snapshot, {
       period: this.scope.period,
       timeZone: this.scope.timeZone,
+      ...(this.scope.preferences && { preferences: this.scope.preferences }),
     });
     const notes: string[] = [];
     if (report.claudeEfficiency) {

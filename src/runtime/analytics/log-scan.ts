@@ -152,7 +152,8 @@ function usageScan(request: AnalyticsScanRequest, { handle, relativePath }: Mani
     }, () => decoder.proofsComplete);
   }
   if (request.claude && projects) {
-    const decoder = new ClaudeUsageDecoder(request.claude.identityNamespace, projects, relativePath, request.claude.analyzeContent);
+    const decoder = new ClaudeUsageDecoder(request.claude.identityNamespace, projects, relativePath, request.claude.analyzeContent,
+      request.claude.trackTurns, resume ? request.previous[handle]?.claudeTurn : null);
     return new UsageScan(line => decoder.decode(line), records => ({ claude: decoder.checkpoint(records) }));
   }
   if (request.antigravity) return new UsageScan(decodeAntigravityStep, records => ({ antigravity: records }));

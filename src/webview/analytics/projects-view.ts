@@ -2,6 +2,7 @@ import { projectActivityMatrix, type ProjectMatrixRow, type ProjectMatrixScale }
 import type { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
 import type { AnalyticsPreferences, ProviderAnalyticsSnapshot } from '../../shared/analytics.js';
 import { keyed } from '../patch.js';
+import { hookActivity } from './activity-view.js';
 import { AnalyticsView } from './analytics-view.js';
 import { ProjectMatrix, type ProjectChart } from './project-matrix.js';
 import { analyticsCard, analyticsPicker, DataTable, textNode, type UsageFormat } from './usage-components.js';
@@ -37,6 +38,7 @@ export class ProjectsView extends AnalyticsView {
 
   render(timeline: AnalyticsTimeline, format: UsageFormat, update: () => void,
     snapshot: ProviderAnalyticsSnapshot, preferences: AnalyticsPreferences): HTMLElement[] {
+    if (snapshot.hookSessions) return [hookActivity(snapshot.hookSessions, timeline, 'all', 'project', format)];
     const matrix = projectActivityMatrix(timeline.recentDays(this.range), this.scale);
     if (!matrix.rows.some(row => row.handle === this.selectedProject)) this.selectedProject = '';
     const rows = this.selectedProject ? matrix.rows.filter(row => row.handle === this.selectedProject) : matrix.rows;

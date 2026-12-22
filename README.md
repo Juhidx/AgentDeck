@@ -19,7 +19,7 @@ with VS Code closed.
 - Enable desktop alerts for completion, input requests, failures,
   low quota, and reported 5-hour or weekly reset deadlines.
 - Open **Usage Analytics** in a dedicated main editor tab to explore local
-  usage across Today, 30 Days, All Time (with Weekly API-Equivalent Value),
+  usage across Today, 7 Days, 30 Days, All Time (with Weekly API-Equivalent Value),
   Sessions, Projects, Insights & Branches (with optional BYOK AI Advice),
   Side-by-Side Compare & Cross-Provider Git Projects, Preview-First Exports
   (SVG heatmaps, share cards, Markdown/CSV/JSON, optional public GitHub

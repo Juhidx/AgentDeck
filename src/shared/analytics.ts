@@ -6,7 +6,7 @@ export type IndexedAnalyticsProvider = Extract<Provider, 'claude' | 'codex' | 'a
 export function isClaudeConversationKey(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 }
-export type AnalyticsViewTab = 'today' | '30d' | 'allTime' | 'sessions' | 'projects' |
+export type AnalyticsViewTab = 'today' | '7d' | '30d' | 'allTime' | 'sessions' | 'projects' |
   'insights' | 'branches' | 'export' | 'milestones' | 'settings';
 
 export interface UtcBucketAggregate {
@@ -61,6 +61,7 @@ export interface AnalyticsUtcHourIndexV1 {
     claudeProjects?: Record<string, ClaudeProjectAttribution>;
     claudeAttribution?: true;
     claudePortableAttribution?: true;
+    claudeTurn?: ClaudeTurnBoundary | null;
     claudeInputs?: readonly ClaudeIndexedInput[];
     antigravity?: { session: string; portableSession?: string; steps: readonly AntigravityIndexedStep[] };
     inheritedUsage?: Record<string, UtcBucketAggregate>;
@@ -80,7 +81,25 @@ export interface AntigravityIndexedStep {
   tokens: readonly [freshInput: number, cacheRead: number, output: number];
 }
 
+export interface ClaudeTurnBoundary {
+  session: string;
+  turn: string;
+  observedAt: string;
+}
+
+export interface ClaudeTurnSummary {
+  sessionKey: string;
+  turnKey: string;
+  observedAt: string;
+  model: string;
+  tokens: number;
+  pricedTokens: number;
+  costUsd: number;
+  driver: string;
+}
+
 export interface ClaudeIndexedUsage {
+  turn?: ClaudeTurnBoundary;
   portableOwner?: string;
   message: string;
   request?: string;
@@ -283,7 +302,17 @@ export interface IndexingProgress {
   bytesRead: number;
 }
 
+export interface HookSessionActivity {
+  key: string;
+  parentKey?: string;
+  project: string;
+  observations: readonly number[];
+  turnStarts: readonly number[];
+}
+
 export interface ProviderAnalyticsSnapshot {
+  hookSessions?: readonly HookSessionActivity[];
+  claudeTurns?: readonly ClaudeTurnSummary[];
   provider: Provider;
   capabilities: AnalyticsCapabilities;
   updatedAt?: string;

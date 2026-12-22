@@ -2,7 +2,7 @@ import { bucketInputStats, emptyUsageBucket, mergeUsageBucket } from './analytic
 import { AnalyticsTimeline } from './analytics-timeline';
 import type {
   AdviceRecommendation, AnalyticsPreferences, AnalyticsSessionRole, AnalyticsTimelinePeriod,
-  ClaudeContentAttribution, ProviderAnalyticsSnapshot, SessionAnalyticsRow, UtcBucketAggregate,
+  ClaudeContentAttribution, ClaudeTurnSummary, ProviderAnalyticsSnapshot, SessionAnalyticsRow, UtcBucketAggregate,
 } from './analytics';
 import type { Provider } from './providers';
 
@@ -33,15 +33,7 @@ export interface ClaudeTodayAttributionItem {
   sharePercent: number;
 }
 
-export interface ClaudeCostliestTurnRow {
-  sessionKey: string;
-  lastActiveAt: string;
-  model: string;
-  turns: number;
-  tokens: number;
-  costUsd: number;
-  driver: string;
-}
+export type ClaudeCostliestTurnRow = ClaudeTurnSummary;
 
 export interface ClosedDayModelDelta {
   model: string;
@@ -161,7 +153,10 @@ export class ClaudeInsightsBuilder implements ProviderInsightsBuilder {
     const claudeEfficiency = preferences.showEfficiency ? buildClaudeEfficiency(usage) : undefined;
     const claudeTodayAttribution = buildClaudeTodayAttribution(timeline, snapshot.contentAttribution);
     const rules = preferences.showInsights ? buildClaudeExperimentalInsights(timeline, usage, sessions, snapshot.contentAttribution) : [];
-    const claudeCostliestTurns = preferences.showCostliestTurns ? buildClaudeCostliestTurns(sessions) : undefined;
+    const claudeCostliestTurns = preferences.showCostliestTurns ? snapshot.claudeTurns
+      ?.filter(row => timeline.includes(Date.parse(row.observedAt), period))
+      .sort((a, b) => b.costUsd - a.costUsd || b.tokens - a.tokens || a.turnKey.localeCompare(b.turnKey))
+      .slice(0, 8) : undefined;
     return {
       provider: 'claude',
       period,
@@ -590,34 +585,6 @@ function buildClaudeExperimentalInsights(
   }
 
   return cards;
-}
-
-function buildClaudeCostliestTurns(sessions: readonly SessionAnalyticsRow[]): ClaudeCostliestTurnRow[] {
-  return [...sessions]
-    .filter(row => row.usage.totalTokens > 0)
-    .sort((left, right) => right.usage.costUsd - left.usage.costUsd || right.usage.totalTokens - left.usage.totalTokens)
-    .slice(0, 8)
-    .map(row => {
-      const topModel = Object.entries(row.usage.byModel)
-        .sort((left, right) => right[1].tokens - left[1].tokens)[0]?.[0] ?? 'unknown';
-      const writes = (row.usage.cacheWrite5mTokens ?? 0) + (row.usage.cacheWrite1hTokens ?? 0) + (row.usage.cacheWriteUnknownTokens ?? 0);
-      const drivers: readonly [string, number][] = [
-        ['Cache writes', writes],
-        ['Output tokens', row.usage.outputTokens],
-        ['Fresh input', row.usage.inputTokens],
-        ['Cache reads', row.usage.cacheReadTokens],
-      ];
-      const driver = [...drivers].sort((left, right) => right[1] - left[1])[0]?.[0] ?? 'Fresh input';
-      return {
-        sessionKey: row.sessionKey,
-        lastActiveAt: row.lastActiveAt,
-        model: topModel,
-        turns: row.usage.turns,
-        tokens: row.usage.totalTokens,
-        costUsd: row.usage.costUsd,
-        driver,
-      };
-    });
 }
 
 function buildAntigravitySummary(usage: UtcBucketAggregate, sessions: readonly SessionAnalyticsRow[]): AntigravityEfficiencySummary {

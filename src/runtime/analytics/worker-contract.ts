@@ -8,7 +8,7 @@ export interface AnalyticsScanFile {
   handle: string;
 }
 
-export type ScanCursor = Pick<AnalyticsFileCheckpoint, 'dev' | 'ino' | 'size' | 'mtimeMs' | 'byteOffset' | 'discardingLine' | 'content'>;
+export type ScanCursor = Pick<AnalyticsFileCheckpoint, 'dev' | 'ino' | 'size' | 'mtimeMs' | 'byteOffset' | 'discardingLine' | 'content' | 'claudeTurn'>;
 
 export function sameScanCursor(left: ScanCursor, right: ScanCursor): boolean {
   return left.dev === right.dev && left.ino === right.ino && left.size === right.size && left.mtimeMs === right.mtimeMs &&
@@ -26,7 +26,7 @@ export interface AnalyticsScanRequest {
     verifyCopies?: true;
     proofTargets?: Readonly<Record<string, readonly number[]>>;
   };
-  claude?: { identityNamespace: string; analyzeContent?: true };
+  claude?: { identityNamespace: string; analyzeContent?: true; trackTurns?: true };
   antigravity?: true;
   maxBytes?: number;
 }
@@ -39,6 +39,7 @@ export interface AnalyticsScannedFile {
   antigravity?: readonly AntigravityIndexedStep[];
   claude?: {
     records: readonly ClaudeIndexedUsage[];
+    turn?: AnalyticsFileCheckpoint['claudeTurn'];
     projects: Readonly<Record<string, ClaudeProjectAttribution>>;
     inputs?: readonly ClaudeIndexedInput[];
   };

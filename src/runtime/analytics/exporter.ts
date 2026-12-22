@@ -9,6 +9,8 @@ import { formatAnalyticsCost } from '../../shared/analytics-currency';
 import { escapeXml } from '../../shared/analytics-milestones';
 import { AnalyticsTimeline } from '../../shared/analytics-timeline';
 import { PROVIDER_CATALOG } from '../../shared/providers';
+import { PricingCatalog, priceUsageTokens } from './pricing';
+import { PricingOverrides } from './pricing-rates';
 import { writeAtomically } from '../files';
 
 export type PreviewFormat = 'svg-heatmap' | 'svg-amount' | 'svg-card' | 'markdown' | 'csv' | 'json';
@@ -32,6 +34,7 @@ export interface ExportMaterializeInput {
 }
 
 export interface ExportRenderContext {
+  pricing: PricingCatalog;
   snapshots: readonly ProviderAnalyticsSnapshot[];
   options: ExportOptions;
   timeZone: string;
@@ -84,8 +87,8 @@ export function createDefaultExportRendererRegistry(): ExportRendererRegistry {
     .register('svg:amount-heatmap', {
       format: 'svg-amount',
       extension: 'svg',
-      render: ({ snapshots, rangeDays, scale, palette, theme, timeZone, currency, costDecimals, now }) =>
-        renderAmountHeatmapSvg(snapshots, { rangeDays, scale, palette, theme, timeZone, currency, costDecimals, now }),
+      render: ({ snapshots, rangeDays, scale, palette, theme, timeZone, currency, costDecimals, now, pricing }) =>
+        renderAmountHeatmapSvg(snapshots, { pricing, rangeDays, scale, palette, theme, timeZone, currency, costDecimals, now }),
     })
     .register('svg:share-card', {
       format: 'svg-card',
@@ -139,7 +142,13 @@ export class SvgArtifactExporter {
     this.previews.clear();
   }
 
-  preview(input: ExportMaterializeInput): SealedExportPreview {
+  async previewWithLocalPrices(input: ExportMaterializeInput): Promise<SealedExportPreview> {
+    const pricing = new PricingCatalog(new PricingOverrides(input.preferences.customModelPricingJson));
+    await pricing.load();
+    return this.preview(input, pricing);
+  }
+
+  preview(input: ExportMaterializeInput, pricing = new PricingCatalog(new PricingOverrides(input.preferences.customModelPricingJson))): SealedExportPreview {
     const { snapshots, options, preferences, dataRevision, pricingRevision } = input;
     const timeZone = options.timeZone ?? preferences.timeZone;
     const currency = options.currency ?? preferences.displayCurrency;
@@ -157,6 +166,7 @@ export class SvgArtifactExporter {
     const renderer = this.renderers.resolve(options);
     const { format, extension } = renderer;
     const content = renderer.render({
+      pricing,
       snapshots: selected,
       options,
       timeZone,
@@ -299,7 +309,7 @@ function renderActivityHeatmapSvg(
 function renderAmountHeatmapSvg(
   snapshots: readonly ProviderAnalyticsSnapshot[],
   opts: {
-    rangeDays: 30 | 90 | 365; scale: ExportScale; palette: ExportPalette; theme: ExportTheme;
+    pricing: PricingCatalog; rangeDays: 30 | 90 | 365; scale: ExportScale; palette: ExportPalette; theme: ExportTheme;
     timeZone: string; currency: AnalyticsPreferences['displayCurrency']; costDecimals: AnalyticsPreferences['costDecimals']; now: number;
   },
 ): string {
@@ -308,7 +318,7 @@ function renderAmountHeatmapSvg(
   const gap = 3;
   const panelHeight = 7 * (cell + gap) + 34;
   const cols = Math.max(1, Math.ceil(opts.rangeDays / 7));
-  const width = Math.max(440, cols * (cell + gap) + 40);
+  const width = Math.max(560, cols * (cell + gap) + 40);
   const height = Math.max(120, 56 + indexed.length * panelHeight + 24);
   const bg = opts.theme === 'dark' ? '#0d1117' : '#ffffff';
   const fg = opts.theme === 'dark' ? '#e6edf3' : '#1f2328';
@@ -318,19 +328,41 @@ function renderAmountHeatmapSvg(
   const panels: string[] = [];
   indexed.forEach((snap, idx) => {
     const yOffset = 44 + idx * panelHeight;
-    const days = resolveDays(snap, opts.rangeDays, opts.timeZone, opts.now);
-    const totalUsd = days.reduce((sum, d) => sum + d.usage.costUsd, 0);
-    const nonZero = days.map(d => d.usage.costUsd).filter(v => v > 0).sort((a, b) => a - b);
-    const label = `${PROVIDER_CATALOG[snap.provider].name} · ${formatAnalyticsCost(totalUsd, opts.currency, opts.costDecimals)} est.`;
+    const provider = snap.provider;
+    if (provider !== 'codex' && provider !== 'claude' && provider !== 'antigravity') return;
+    const days = resolveDays(snap, opts.rangeDays, opts.timeZone, opts.now).map(({ day, usage }) => {
+      let cost = 0;
+      let priced = 0;
+      for (const [model, row] of Object.entries(usage.byModel)) {
+        if (!row.pricingTokens) continue;
+        const resolution = opts.pricing.resolve(model, { mode: 'heatmap-estimate', provider });
+        const price = priceUsageTokens(row.pricingTokens, resolution);
+        cost += price.costUsd;
+        priced += price.pricedTokens;
+      }
+      return { day, cost, priced, total: usage.totalTokens };
+    });
+    const describe = (cost: number, priced: number, total: number) => {
+      if (!total) return 'No usage';
+      if (!priced) return 'Unpriced · 0% coverage';
+      const amount = formatAnalyticsCost(cost, opts.currency, opts.costDecimals);
+      return `${amount} est. · ${(priced / total * 100).toFixed(1)}% coverage`;
+    };
+    const totalUsd = days.reduce((sum, d) => sum + d.cost, 0);
+    const priced = days.reduce((sum, d) => sum + d.priced, 0);
+    const total = days.reduce((sum, d) => sum + d.total, 0);
+    const nonZero = days.map(d => d.cost).filter(v => v > 0).sort((a, b) => a - b);
+    const label = `${PROVIDER_CATALOG[provider].name} · ${describe(totalUsd, priced, total)}`;
     panels.push(`  <text x="20" y="${yOffset + 12}" fill="${fg}" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">${escapeXml(label)}</text>`);
     days.forEach((day, i) => {
       const col = Math.floor(i / 7);
       const row = i % 7;
-      const level = quantizeLevel(day.usage.costUsd, nonZero, opts.scale);
+      const level = quantizeLevel(day.cost, nonZero, opts.scale);
       const x = 20 + col * (cell + gap);
       const y = yOffset + 20 + row * (cell + gap);
-      const costText = formatAnalyticsCost(day.usage.costUsd, opts.currency, opts.costDecimals);
-      panels.push(`  <rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="2" fill="${colors[level]}"><title>${escapeXml(day.day)}: ${escapeXml(costText)}</title></rect>`);
+      const costText = describe(day.cost, day.priced, day.total);
+      const outline = day.total && !day.priced ? ` stroke="${muted}" stroke-dasharray="2 2"` : '';
+      panels.push(`  <rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="2" fill="${colors[level]}"${outline}><title>${escapeXml(day.day)}: ${escapeXml(costText)}</title></rect>`);
     });
   });
 

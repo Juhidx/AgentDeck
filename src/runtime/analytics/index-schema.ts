@@ -118,12 +118,13 @@ const providerCheckpointCodecs: Record<IndexedAnalyticsProvider, ProviderCheckpo
     },
   },
   claude: {
-    fields: ['claudeUsage', 'claudeProjects', 'claudeAttribution', 'claudePortableAttribution', 'claudeInputs'],
+    fields: ['claudeUsage', 'claudeProjects', 'claudeAttribution', 'claudePortableAttribution', 'claudeInputs', 'claudeTurn'],
     validate(row) {
       return (row.claudeUsage === undefined || (Array.isArray(row.claudeUsage) && row.claudeUsage.every(claudeUsage))) &&
         (row.claudeProjects === undefined || rows(row.claudeProjects, key => digest.test(key), claudeProject)) &&
         (row.claudeAttribution === undefined || row.claudeAttribution === true) &&
         (row.claudePortableAttribution === undefined || row.claudePortableAttribution === true) &&
+        (row.claudeTurn === undefined || row.claudeTurn === null || turnBoundary(row.claudeTurn)) &&
         (row.claudeInputs === undefined || (Array.isArray(row.claudeInputs) && row.claudeInputs.every(claudeInput)));
     },
   },
@@ -152,13 +153,20 @@ function checkpoint(value: unknown, provider: IndexedAnalyticsProvider): value i
     usageBuckets(row.buckets, bucketGranularity);
 }
 
+function turnBoundary(value: unknown): boolean {
+  const row = object(value);
+  return !!row && onlyKeys(row, ['session', 'turn', 'observedAt']) && fingerprint(row.session) &&
+    fingerprint(row.turn) && typeof row.observedAt === 'string' && isoTimestamp(row.observedAt) === row.observedAt;
+}
+
 function claudeUsage(value: unknown): boolean {
   const row = object(value);
   const branch = object(row?.branch);
   const workflow = object(row?.workflow);
-  return !!row && onlyKeys(row, ['message', 'request', 'session', 'portableOwner', 'portableSession', 'observedAt', 'model', 'tokens', 'project', 'branch', 'workflow',
+  return !!row && onlyKeys(row, ['message', 'request', 'session', 'turn', 'portableOwner', 'portableSession', 'observedAt', 'model', 'tokens', 'project', 'branch', 'workflow',
     'outputContent']) &&
     (row.portableOwner === undefined || (typeof row.portableOwner === 'string' && /^claude:[a-f0-9]{24}$/.test(row.portableOwner))) &&
+    (row.turn === undefined || (turnBoundary(row.turn) && object(row.turn)?.session === row.session)) &&
     fingerprint(row.message) && (row.request === undefined || fingerprint(row.request)) &&
     (row.session === undefined || fingerprint(row.session)) &&
     (row.portableSession === undefined || portableDigest(row.portableSession)) &&

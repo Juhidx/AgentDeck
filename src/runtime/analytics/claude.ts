@@ -6,6 +6,7 @@ import { errorCode } from '../files';
 import { claudeHomes } from '../paths';
 import { claudeTranscriptPaths } from '../sources/claude-source';
 import { addModelUsage, addPortableProjectUsage, addProjectUsage, emptyUsageBucket } from '../../shared/analytics-buckets';
+import { ClaudeTurns } from './claude-turns';
 import { ClaudeAttribution } from './claude-attribution';
 import { ClaudeContentProjection, mergeClaudeOutput, preferredClaudeInput } from './claude-content';
 import { claudeUsageIdentityNamespace, maxClaudeTranscriptFiles } from './claude-identities';
@@ -74,7 +75,7 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
   protected async scanRoot(root: AnalyticsLogRoot, current: AnalyticsUtcHourIndexV1 | undefined,
     refresh: AnalyticsRefresh): Promise<AnalyticsRootScan> {
     const { signal } = refresh;
-    const { enableContentAnalysis } = await this.state.preferences();
+    const { enableContentAnalysis, showCostliestTurns } = await this.state.preferences();
     const files: AnalyticsScanFile[] = [];
     let bounded = false;
     for await (const path of claudeTranscriptPaths(root.directory, true)) {
@@ -95,9 +96,9 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
       if (!file) continue;
       checkpoints[handle] = file;
       if (file.claudeUsage && file.claudeProjects && file.claudeAttribution && file.claudePortableAttribution &&
-          (!enableContentAnalysis || file.claudeInputs)) {
+          (!showCostliestTurns || file.claudeTurn !== undefined) && (!enableContentAnalysis || file.claudeInputs)) {
         const { dev, ino, size, mtimeMs, byteOffset, discardingLine } = file;
-        previous[handle] = { dev, ino, size, mtimeMs, byteOffset, ...(discardingLine && { discardingLine }) };
+        previous[handle] = { dev, ino, size, mtimeMs, byteOffset, ...(showCostliestTurns && { claudeTurn: file.claudeTurn ?? null }), ...(discardingLine && { discardingLine }) };
       }
     }
 
@@ -106,7 +107,7 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
     if (files.length) {
       const identityNamespace = await this.state.handle('home', claudeUsageIdentityNamespace);
       const result = await this.worker.scan({ root: root.directory, files, previous,
-        claude: { identityNamespace, ...(enableContentAnalysis && { analyzeContent: true }) } },
+        claude: { identityNamespace, ...(showCostliestTurns && { trackTurns: true }), ...(enableContentAnalysis && { analyzeContent: true }) } },
         signal, progress => refresh.reportProgress(progress));
       budgetExhausted = result.budgetExhausted;
       for (const [handle, scanned] of Object.entries(result.files)) {
@@ -116,7 +117,7 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
         if (before && !scanned.reset && sameScanCursor(before, cursor)) continue;
         const existing = checkpoints[handle];
         const baseline = (before && !scanned.reset) ||
-          (scanned.claude.inputs && canBackfillContent(existing, cursor)) ? existing : undefined;
+          canBackfill(existing, cursor, scanned.claude) ? existing : undefined;
         checkpoints[handle] = updateClaudeCheckpoint(cursor, scanned.claude, baseline);
         changed = true;
       }
@@ -128,34 +129,39 @@ export class ClaudeAnalyticsCollector extends IncrementalLogAnalyticsCollector {
 
   protected async project(indices: readonly AnalyticsUtcHourIndexV1[]): Promise<ProviderAnalyticsSnapshot> {
     const { customModelPricingJson, claudePricingBackend, projectGrouping,
-      enableContentAnalysis, calibrateContentFigures } = await this.state.preferences();
+      enableContentAnalysis, calibrateContentFigures, showCostliestTurns } = await this.state.preferences();
     const pricing = this.options.createPricing?.(customModelPricingJson) ?? new PricingCatalog(new PricingOverrides(customModelPricingJson));
     await pricing.load();
     const policy = { mode: 'estimated', backend: claudePricingBackend } as const;
     const [flatHandle, unattributedHandle] = await Promise.all([
       this.state.handle('project', 'Claude analytics all projects'), this.state.handle('project', 'Claude analytics unattributed'),
     ]);
-    const { buckets, sessionRows, branchRows, workflowRows, contentAttribution, apiEquivalentCost } = projectClaudeUsage(indices, {
+    const { buckets, sessionRows, claudeTurns, branchRows, workflowRows, contentAttribution, apiEquivalentCost } = projectClaudeUsage(indices, {
       projectGrouping,
       flatHandle,
       unattributedHandle,
       resolveModel: model => pricing.resolve(model, policy),
+      showCostliestTurns,
       enableContentAnalysis,
       calibrateContentFigures,
     });
     const updatedAt = indices.map(index => index.updatedAt).sort().at(-1);
     return {
       provider: 'claude', buckets, sessionRows, branchRows, workflowRows, apiEquivalentCost, ...(updatedAt && { updatedAt }),
-      ...(contentAttribution && { contentAttribution }),
+      ...(contentAttribution && { contentAttribution }), ...(claudeTurns && { claudeTurns }),
       capabilities: { tokens: true, costs: true, sessions: true, projects: true, content: enableContentAnalysis,
         branches: true, quotaHistory: false },
     };
   }
 }
 
-function canBackfillContent(file: AnalyticsFileCheckpoint | undefined, cursor: ScanCursor): boolean {
-  // Keep already indexed usage visible while the content scan catches up.
-  return !!file?.claudeAttribution && !!file.claudePortableAttribution && !file.claudeInputs &&
+function canBackfill(file: AnalyticsFileCheckpoint | undefined, cursor: ScanCursor,
+  scanned: NonNullable<AnalyticsScannedFile['claude']>): boolean {
+  // Retain totals while a bounded opt-in pass adds evidence to the same transcript.
+  if (!file?.claudeAttribution || !file.claudePortableAttribution) return false;
+  const needsEvidence = (scanned.inputs && !file.claudeInputs) ||
+    (scanned.turn !== undefined && file.claudeTurn === undefined);
+  return needsEvidence &&
     file.dev === cursor.dev && file.ino === cursor.ino &&
     (cursor.size > file.size || (cursor.size === file.size && cursor.mtimeMs === file.mtimeMs));
 }
@@ -175,7 +181,10 @@ function updateClaudeCheckpoint(cursor: ScanCursor, scanned: NonNullable<Analyti
     const outputContent = mergeClaudeOutput(rows.get(key)?.outputContent, row.outputContent);
     retainRow(rows, row, key);
     const canonical = rows.get(key);
-    if (canonical && outputContent) rows.set(key, { ...canonical, outputContent });
+    if (!canonical) continue;
+    const turn = !canonical.turn && row.turn && canonical.session === row.session && canonical.observedAt === row.observedAt
+      ? row.turn : undefined;
+    if (turn || outputContent) rows.set(key, { ...canonical, ...(turn && { turn }), ...(outputContent && { outputContent }) });
   }
   const claudeUsage = [...rows.values()];
   const projects = { ...baseline?.claudeProjects, ...scanned.projects };
@@ -188,6 +197,7 @@ function updateClaudeCheckpoint(cursor: ScanCursor, scanned: NonNullable<Analyti
   }
   const claudeInputs = scanned.inputs && mergeInputs(baseline?.claudeInputs ?? [], scanned.inputs);
   return { ...cursor, claudeUsage, claudeProjects, claudeAttribution: true, claudePortableAttribution: true,
+    ...(scanned.turn !== undefined && { claudeTurn: scanned.turn }),
     ...(claudeInputs && { claudeInputs }),
     buckets: {}, bucketGranularity: hours.size > maxHours ? 'utc-day' : 'utc-hour' };
 }
@@ -225,6 +235,7 @@ interface ClaudeProjectOptions {
   flatHandle: string;
   unattributedHandle: string;
   enableContentAnalysis: boolean;
+  showCostliestTurns: boolean;
   calibrateContentFigures: boolean;
   resolveModel(model: string): PricingResolution;
 }
@@ -234,6 +245,7 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
   const canonical = new Map<string, ClaudeIndexedUsage>();
   const locations = new Map<string, { timeKey: string; project?: ClaudeProjectAttribution; analyzedContent: boolean }>();
   const attribution = new ClaudeAttribution();
+  const turns = options.showCostliestTurns ? new ClaudeTurns() : undefined;
   const content = options.enableContentAnalysis ? new ClaudeContentProjection() : undefined;
   for (const file of transcriptCheckpoints(indices)) {
     for (const row of file.claudeUsage ?? []) {
@@ -281,6 +293,7 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
     const resolution = usage.model ? options.resolveModel(usage.model) : { source: 'unpriced' } as const;
     const rowPricingTokens = pricingTokens(usage);
     const price = priceUsageTokens(rowPricingTokens, resolution);
+    turns?.add(usage, resolution, price);
     const tokens = usageTotal(usage);
     const projectUsage = {
       label: project.display.label,
@@ -362,6 +375,7 @@ function projectClaudeUsage(indices: readonly AnalyticsUtcHourIndexV1[], options
   return {
     buckets,
     sessionRows,
+    claudeTurns: turns?.rows(),
     ...attribution.rows(),
     contentAttribution: content?.project(options.calibrateContentFigures),
     apiEquivalentCost,

@@ -178,7 +178,14 @@ export class AnalyticsExplorer {
         this.store.setAdviceResult(message);
         if (this.activeTab === 'insights') this.queueView();
         return;
+      case 'analytics:comparisonWeek':
+        if (this.activeProvider === 'compare') {
+          this.views.compare.weekly.set(message.provider, message.outcome);
+          this.queueView();
+        }
+        return;
       case 'analytics:compare':
+        this.views.compare.weekly.clear();
         this.snapshots.clear();
         for (const snapshot of message.compare.providers) this.snapshots.set(snapshot.provider, snapshot);
         this.updateProviderTabs();
@@ -212,6 +219,7 @@ export class AnalyticsExplorer {
     this.saveState();
     this.renderAccounts();
     if (changed) {
+      this.views.compare.weekly.clear();
       this.views.reset();
       this.renderStatus();
     }
@@ -346,7 +354,7 @@ export class AnalyticsExplorer {
     const content = this.views.get(selected).render(projection, format, () => this.renderView(), activeSnapshot, this.preferences);
     if (selected === 'sessions' && activeSnapshot.quotaHistory) content.push(providerOverview(activeSnapshot, timeZone, format));
     const period = selected === 'allTime' ? 'all' : selected;
-    if ((period === 'today' || period === '30d' || period === 'all') &&
+    if ((period === 'today' || period === '7d' || period === '30d' || period === 'all') &&
         multiAccountProviders.some(provider => provider === this.activeProvider)) {
       content.push(this.quotaEvidence.history(this.quotaHistory, this.activeAccountId, projection, period, format));
       if (this.activeTab === 'allTime' && this.preferences.showWeeklyEquivalentValue) {
