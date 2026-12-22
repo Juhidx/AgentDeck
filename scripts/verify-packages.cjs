@@ -1,3 +1,4 @@
+const { createHash } = require('node:crypto');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
@@ -221,6 +222,10 @@ async function main() {
   assert(thirdParty.toString('utf8').includes('GrowthJack'), 'THIRD-PARTY-NOTICES.md must include GrowthJack MIT attribution.');
   await verifyVsix(expected);
   verifyRuntime(expected);
+  for (const archive of ['agentdeck.vsix', `${name}-${version}.tgz`]) {
+    const digest = createHash('sha256').update(await readFile(join(dist, archive))).digest('hex');
+    console.log(`SHA256 ${archive} ${digest}`);
+  }
   console.log('Verified contents, entry points, licenses, and third-party notices in the VSIX and runtime package.');
 }
 

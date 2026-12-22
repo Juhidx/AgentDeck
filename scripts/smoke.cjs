@@ -24,7 +24,7 @@ const scenarios = {
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { code: { type: 'string' }, list: { type: 'boolean' }, keep: { type: 'boolean' }, 'native-desktop': { type: 'boolean' } },
+    options: { download: { type: 'boolean' }, code: { type: 'string' }, list: { type: 'boolean' }, keep: { type: 'boolean' }, 'native-desktop': { type: 'boolean' } },
   });
   if (values.list) {
     for (const [name, description] of Object.entries(scenarios)) console.log(`${name.padEnd(10)} ${description}`);
@@ -34,7 +34,10 @@ async function main() {
   const unknown = selection.find(name => !Object.hasOwn(scenarios, name));
   assert.equal(unknown, undefined, `Unknown scenario ${unknown}. Use --list to see the available scenarios.`);
   assert.ok(!values['native-desktop'] || selection.includes('cutover'), '--native-desktop requires the cutover scenario.');
-  const code = values.code ?? process.env.AGENTDECK_VSCODE ?? (process.platform === 'win32' ? 'Code.exe' : 'code');
+  const downloaded = values.download
+    ? await require('@vscode/test-electron').downloadAndUnzipVSCode({ version: '1.151.1', cachePath: join(tmpdir(), 'agentdeck-vscode') })
+    : undefined;
+  const code = downloaded ?? values.code ?? process.env.AGENTDECK_VSCODE ?? (process.platform === 'win32' ? 'Code.exe' : 'code');
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(code)) {
     throw new Error('Pass the path to Code.exe with --code when running smoke tests on Windows.');
   }
