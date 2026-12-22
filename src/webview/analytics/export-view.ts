@@ -47,6 +47,7 @@ const rangeChoices: readonly (readonly ['30' | '90' | '365', string])[] = [
 ];
 
 const scaleChoices: readonly (readonly [ExportScale, string])[] = [
+  ['linear', 'Linear'],
   ['quantile', 'Quantile buckets'],
   ['log', 'Logarithmic'],
 ];
@@ -69,6 +70,7 @@ export class ExportView extends AnalyticsView {
   private format: ExportOptions['format'] = 'svg';
   private period: ExportOptions['period'] = '30d';
   private rangeDays: 30 | 90 | 365 = 90;
+  private readonly sections = new Set<NonNullable<ExportOptions['sections']>[number]>(['tokens', 'cost', 'coverage']);
   private scale: ExportScale = 'quantile';
   private palette: ExportPalette = 'ocean';
   private theme: ExportTheme = 'dark';
@@ -209,14 +211,14 @@ export class ExportView extends AnalyticsView {
     );
 
     if (this.format === 'svg') {
-      grid.append(
+      if (this.kind !== 'share-card') grid.append(
         analyticsPicker('Range', 'export-range', rangeChoices, String(this.rangeDays), value => {
           this.rangeDays = value === '30' ? 30 : value === '365' ? 365 : 90;
           this.store.clearExportPreview();
           update();
         }),
         analyticsPicker('Scale', 'export-scale', scaleChoices, this.scale, value => {
-          this.scale = value === 'log' ? 'log' : 'quantile';
+          this.scale = value === 'linear' || value === 'log' ? value : 'quantile';
           this.store.clearExportPreview();
           update();
         }),
@@ -225,6 +227,8 @@ export class ExportView extends AnalyticsView {
           this.store.clearExportPreview();
           update();
         }),
+      );
+      grid.append(
         analyticsPicker('Theme', 'export-theme', themeChoices, this.theme, value => {
           this.theme = value === 'light' ? 'light' : 'dark';
           this.store.clearExportPreview();
@@ -232,12 +236,31 @@ export class ExportView extends AnalyticsView {
         }),
       );
     }
+    if (this.kind === 'share-card') {
+      for (const [section, title] of [['tokens', 'Tokens'], ['cost', 'API-equivalent cost'], ['coverage', 'Pricing coverage']] as const) {
+        const label = textNode('label', title);
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.dataset.focusId = 'export-section-' + section;
+        box.checked = this.sections.has(section);
+        box.onchange = () => {
+          if (box.checked) this.sections.add(section);
+          else this.sections.delete(section);
+          this.store.clearExportPreview();
+          update();
+        };
+        label.prepend(box);
+        grid.append(label);
+      }
+      if (!this.sections.size) grid.append(textNode('p', 'Select at least one section.'));
+    }
     card.append(grid);
 
     const actions = document.createElement('div');
     actions.className = 'analytics-actions export-actions';
 
     const generate = textNode('button', 'Generate Preview');
+    generate.disabled = this.kind === 'share-card' && !this.sections.size;
     generate.type = 'button';
     generate.dataset.focusId = 'export-generate';
     generate.onclick = () => {
@@ -253,6 +276,7 @@ export class ExportView extends AnalyticsView {
           format: this.format,
           rangeDays: this.rangeDays,
           scale: this.scale,
+          ...(this.kind === 'share-card' && { sections: [...this.sections] }),
           palette: this.palette,
           theme: this.theme,
           timeZone: preferences.timeZone,

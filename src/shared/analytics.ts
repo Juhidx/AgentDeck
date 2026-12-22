@@ -268,6 +268,7 @@ export interface ExportOptions {
   period: 'today' | '7d' | '30d' | 'all';
   previewId?: string;                 // Immutable preview seal verified before writing/publishing
   rangeDays?: 30 | 90 | 365;
+  sections?: readonly ('tokens' | 'cost' | 'coverage')[];
   scale?: ExportScale;
   palette?: ExportPalette;
   theme?: ExportTheme;

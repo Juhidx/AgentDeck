@@ -72,13 +72,17 @@ const exportThemes: readonly ExportTheme[] = ['dark', 'light'];
 function parseExportOptions(input: unknown): ExportOptions | undefined {
   const data = object(input);
   if (!data) return;
-  if (!onlyFields(data, 'kind', 'format', 'provider', 'period', 'previewId', 'rangeDays', 'scale', 'palette', 'theme',
+  if (!onlyFields(data, 'kind', 'format', 'provider', 'period', 'previewId', 'rangeDays', 'sections', 'scale', 'palette', 'theme',
       'timeZone', 'currency', 'costDecimals')) return;
   const kind = exportOptionKinds.find(k => k === data.kind);
   const format = exportFormats.find(f => f === data.format);
   const period = exportPeriods.find(p => p === data.period);
   const provider = data.provider === 'compare' || isProvider(data.provider) ? data.provider : undefined;
   if (!kind || !format || !period || !provider) return;
+  const sections = data.sections;
+  if (sections !== undefined && (kind !== 'share-card' || format !== 'svg' || !Array.isArray(sections) ||
+      !sections.length || sections.length > 3 || new Set(sections).size !== sections.length ||
+      sections.some(section => !['tokens', 'cost', 'coverage'].includes(section)))) return;
   const rangeDays = data.rangeDays === undefined ? undefined : exportRanges.find(r => r === data.rangeDays);
   if (data.rangeDays !== undefined && rangeDays === undefined) return;
   const scale = data.scale === undefined ? undefined : exportScales.find(s => s === data.scale);
@@ -95,7 +99,7 @@ function parseExportOptions(input: unknown): ExportOptions | undefined {
     : (data.costDecimals === 2 || data.costDecimals === 3 || data.costDecimals === 4 ? data.costDecimals : undefined);
   if (data.costDecimals !== undefined && costDecimals === undefined) return;
   return {
-    kind, format, provider, period,
+    kind, format, provider, period, ...(sections && { sections }),
     ...(rangeDays !== undefined && { rangeDays }),
     ...(scale && { scale }),
     ...(palette && { palette }),
