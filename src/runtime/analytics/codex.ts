@@ -242,6 +242,7 @@ function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsF
   const { session: sessionKey, portableSession, role = 'unknown', startedAt, parent: parentSessionKey } = lineage;
   const row = sessions.get(sessionKey) ?? {
     sessionKey,
+    ...(lineage.portableOwner && { portableOwner: lineage.portableOwner }),
     ...(portableSession && { portableSessionDigest: portableSession }),
     role,
     startedAt,
@@ -250,6 +251,7 @@ function addSession(sessions: Map<string, SessionAnalyticsRow>, file: AnalyticsF
     ...(parentSessionKey && { parentSessionKey }),
   };
   if (portableSession && !row.portableSessionDigest) row.portableSessionDigest = portableSession;
+  if (row.portableOwner !== lineage.portableOwner) delete row.portableOwner;
   if (row.role !== role) row.role = 'unknown';
   if (row.parentSessionKey !== parentSessionKey) delete row.parentSessionKey;
   if (row.startedAt > startedAt) row.startedAt = startedAt;

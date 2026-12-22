@@ -1,5 +1,7 @@
 import * as vscode from 'vscode';
+import { AdviceSamples } from '../runtime/analytics/advice-samples';
 import type { AdviceFeedbackStore, AdviceOrchestrator, ByokSecretProvider } from '../runtime/analytics/advice';
+import { BackupSelection } from '../runtime/analytics/backup-selection';
 import type { SvgArtifactExporter } from '../runtime/analytics/exporter';
 import type { UsageInsightEngine } from '../runtime/analytics/insights';
 import type { MilestoneEvaluator } from '../runtime/analytics/milestones';
@@ -17,10 +19,13 @@ import type { AnalyticsPortableBundleV1, OverlapPolicy, PortableUsageEntry } fro
 import type { ImplementedAnalyticsTab } from '../shared/analytics-rpc';
 import type { Provider } from '../shared/providers';
 import type { AnalyticsExtensionToWebview } from '../shared/rpc';
+import type { AnalyticsEvidenceSession } from './analytics-evidence-loader';
 import type { GitHubHeatmapPublisher } from './github-publish';
 
 export interface AnalyticsSessionContext {
   readonly provider: Provider | 'compare';
+  readonly accountId: string;
+  readonly accounts: AnalyticsEvidenceSession['accounts'];
   readonly tab: ImplementedAnalyticsTab;
   readonly ready: boolean;
   readonly revision: number;
@@ -48,15 +53,20 @@ export interface AnalyticsPanelActionHost<TSession extends AnalyticsSessionConte
  * and advice effectiveness feedback for `AnalyticsPanel`.
  */
 export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext = AnalyticsSessionContext> {
+  private pending: AbortController | undefined;
+
   constructor(
     private readonly host: AnalyticsPanelActionHost<TSession>,
     private readonly secrets: ByokSecretProvider,
     private readonly advice: AdviceOrchestrator,
     private readonly adviceFeedback: AdviceFeedbackStore,
     private readonly insights: UsageInsightEngine,
+    private readonly samples: Pick<AdviceSamples, 'read'> = new AdviceSamples(),
   ) {}
 
   invalidateConsent(): void {
+    this.pending?.abort();
+    this.pending = undefined;
     this.advice.invalidateConsent();
   }
 
@@ -95,12 +105,19 @@ export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext 
     }, () => undefined);
   }
 
-  prepare(
+  async prepare(
     session: TSession,
     provider: Provider,
     mode: 'advice' | 'optimizer',
     includePromptSamples: boolean,
-  ): void {
+  ): Promise<void> {
+    this.invalidateConsent();
+    if (!session.preferences.advice.enabled) return;
+    const pending = new AbortController();
+    this.pending = pending;
+    const { accountId, revision } = session;
+    const current = () => session.accountId === accountId && !pending.signal.aborted && this.host.isVisible(session) && session.provider === provider &&
+      session.tab === 'insights' && session.revision === revision;
     const snapshot = this.host.snapshot(session, provider);
     if (!snapshot) {
       this.host.post(session, {
@@ -117,8 +134,23 @@ export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext 
         timeZone: session.preferences.timeZone,
         preferences: session.preferences,
       });
+      let promptSamples: string[] = [];
+      if (includePromptSamples) {
+        const selected = accountId && accountId !== 'all';
+        const owner = selected ? Object.values(session.accounts).flat()
+          .find(row => row.provider === provider && row.accountId === accountId)?.portableOwner : undefined;
+        if (!selected || owner) {
+          promptSamples = await this.samples.read(snapshot, pending.signal, owner).catch(() => []);
+        }
+      }
+      if (!current()) return;
+      if (includePromptSamples && !promptSamples.length) {
+        this.host.post(session, { type: 'analytics:feedback', scope: 'advice', level: 'warn',
+          message: 'No eligible prompt samples are available. Turn off samples to preview aggregates only.' });
+        return;
+      }
       const preview = this.advice.prepare({
-        provider, mode, includePromptSamples, report, preferences: session.preferences, sourceRevision: session.revision,
+        provider, mode, includePromptSamples, promptSamples, report, preferences: session.preferences, sourceRevision: session.revision,
       });
       this.host.post(session, { type: 'analytics:advicePreview', ...preview });
     } catch (error) {
@@ -128,7 +160,10 @@ export class AnalyticsAdviceController<TSession extends AnalyticsSessionContext 
   }
 
   send(session: TSession, sealId: string): void {
-    void this.advice.send(sealId, session.preferences, session.revision).then(result => {
+    const { accountId, revision, provider } = session;
+    const current = () => session.accountId === accountId && session.provider === provider &&
+      this.host.isVisible(session) && session.revision === revision && session.tab === 'insights';
+    void this.advice.send(sealId, session.preferences, revision, current).then(result => {
       if (!this.host.isVisible(session)) return;
       this.host.post(session, { type: 'analytics:adviceResult', ...result });
       if (result.status === 'ok') {
@@ -204,6 +239,7 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
 
   clearPendingSeals(): void {
     this.archiveStore.clearPendingSeals();
+    this.exporter.clearPreviews?.();
   }
 
   previewExport(session: TSession, options: ExportOptions): void {
@@ -298,30 +334,33 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
 
   async exportPortableBackup(scope: 'overall' | 'project' = 'overall', projectKey?: string): Promise<void> {
     if (!this.host.isEnabled()) return;
-    const uri = await vscode.window.showSaveDialog({
-      defaultUri: vscode.Uri.file(`agentdeck-analytics-${scope}-backup.json`),
-      filters: { JSON: ['json'] },
-    });
-    if (!uri) return;
     const session = this.host.currentSession();
     try {
+      if (scope !== 'overall' && scope !== 'project') return;
+      if (scope === 'overall' && projectKey !== undefined) return;
+      if (scope === 'project' && !projectKey) return;
       const origin = await this.archiveStore.originId();
       const { myAccountKeys, activeAccountKeys } = await this.readOwnership();
       const liveEntries = await this.collectPortableEntriesWithHydration(session, origin, myAccountKeys, activeAccountKeys);
       const imported = await this.archiveStore.loadImported();
-      const entries = [...liveEntries, ...imported.entries];
-      const matchedLabel = projectKey
-        ? entries.find(entry => entry.projectKey === projectKey)?.projectLabel
-          ?? imported.bucketFallbacks.find(fb => fb.projectKey === projectKey)?.projectLabel
-        : undefined;
-      const result = scope === 'project' && projectKey
-        ? await this.archiveStore.exportProject(
-          { projectKey, label: matchedLabel ?? (projectKey.startsWith('folder:') ? projectKey.slice('folder:'.length) : 'project') },
-          entries,
-          uri.fsPath,
-          imported.bucketFallbacks,
-        )
-        : await this.archiveStore.exportOverall(entries, uri.fsPath, imported.bucketFallbacks);
+      const selection = new BackupSelection(liveEntries, imported, myAccountKeys, scope);
+      const project = scope === 'project' ? selection.project(projectKey) : undefined;
+      if (!this.host.isEnabled() || (session && this.host.currentSession() !== session)) return;
+      const uri = await vscode.window.showSaveDialog({
+        defaultUri: vscode.Uri.file(`agentdeck-analytics-${scope}-backup.json`),
+        filters: { JSON: ['json'] },
+      });
+      if (!uri || !this.host.isEnabled() || (session && this.host.currentSession() !== session)) return;
+      const current = await this.readOwnership();
+      if (!this.host.isEnabled() || (session && this.host.currentSession() !== session)) return;
+      if (myAccountKeys.size !== current.myAccountKeys.size || [...myAccountKeys].some(key => !current.myAccountKeys.has(key)) ||
+          activeAccountKeys.size !== current.activeAccountKeys.size ||
+          [...activeAccountKeys].some(([provider, key]) => current.activeAccountKeys.get(provider) !== key)) {
+        throw new Error('Saved accounts changed. Review your selection and export again.');
+      }
+      const result = project
+        ? await this.archiveStore.exportProject(project, selection.entries, uri.fsPath, selection.bucketFallbacks)
+        : await this.archiveStore.exportOverall(selection.entries, uri.fsPath, selection.bucketFallbacks);
       const message = `Exported ${result.bundle.entries.length} portable analytics entries (${result.bytesWritten.toLocaleString()} bytes).`;
       if (session && this.host.isVisible(session)) {
         this.host.post(session, { type: 'analytics:feedback', scope: 'export', level: 'info', message });
@@ -361,12 +400,12 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
       }
       const confirm = 'Import Backup';
       const choice = await vscode.window.showWarningMessage(
-        `Import portable backup? +${preview.addedCells} added, ${preview.updatedCells} updated, ${preview.skippedDuplicates} duplicates skipped, ${preview.skippedForeignAccountCells} foreign skipped.`,
+        `Import portable backup? +${preview.addedCells} added, ${preview.updatedCells} updated, ${preview.skippedDuplicates} duplicates skipped, ${preview.skippedForeignAccountCells} foreign or unmatched owners skipped, ${preview.skippedUnattributedCells ?? 0} missing ownership evidence.`,
         { modal: true },
         confirm,
       );
       if (choice !== confirm) return;
-      await this.archiveStore.commitImport(preview.importSealId, 'keep-higher');
+      await this.archiveStore.commitImport(preview.importSealId, 'keep-higher', async () => (await this.readOwnership()).myAccountKeys);
       this.host.onImportedChanged?.(this.host.currentSession());
       void vscode.window.showInformationMessage(`Imported ${preview.addedCells} new and ${preview.updatedCells} updated analytics entries.`);
     } catch (error) {
@@ -380,7 +419,8 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
   }
 
   commitImportBackup(session: TSession, importSealId: string, overlapPolicy?: OverlapPolicy): void {
-    void this.archiveStore.commitImport(importSealId, overlapPolicy ?? 'keep-higher').then(preview => {
+    void this.archiveStore.commitImport(importSealId, overlapPolicy ?? 'keep-higher',
+      async () => (await this.readOwnership()).myAccountKeys).then(preview => {
       if (!this.host.isVisible(session)) return;
       this.host.post(session, {
         type: 'analytics:feedback',

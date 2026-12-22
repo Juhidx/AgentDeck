@@ -7,9 +7,9 @@ import { promisify } from 'node:util';
 import { multiAccountProviders, type MultiAccountProvider } from '../../shared/accounts';
 import type { AnalyticsPreferences } from '../../shared/analytics';
 import type { Provider } from '../../shared/providers';
-import { AccountIndexStore } from '../accounts/index-store';
+import { ownerAccountKey } from '../portable-owner';
+import { portableAccountOwners } from '../accounts/ownership';
 import { readBoundedFile, readBoundedTextSync } from '../files';
-import { agentDeckHome } from '../paths';
 import { canonicalDirectory, folderLabel, repositoryRoot, validProjectLabel } from '../project-label';
 
 const execFileAsync = promisify(execFile);
@@ -87,13 +87,7 @@ export class AccountOwnershipResolver {
   }
 
   static ownerAccountKey(provider: Provider, canonicalAccountId: string): string {
-    const trimmed = canonicalAccountId.trim();
-    if (!trimmed) return 'unattributed';
-    const digest = createHash('sha256')
-      .update(`agentdeck-account:v1:${provider}:${trimmed}`)
-      .digest('hex')
-      .slice(0, 24);
-    return `${provider}:${digest}`;
+    return ownerAccountKey(provider, canonicalAccountId);
   }
 
   static entryDigest(provider: Provider, immutableSessionId: string): string {
@@ -124,22 +118,15 @@ export class AccountOwnershipResolver {
         ]);
         return { provider, ids, activeId };
       }
-      const listed = await new AccountIndexStore(agentDeckHome(), provider).list().catch(() => ({
-        accounts: [],
-        activeAccountId: undefined,
-      }));
-      const ids = listed.accounts.map(account => account.accountId);
-      const activeId = this.readActiveAccount
-        ? await this.readActiveAccount(provider)
-        : (listed.activeAccountId ?? listed.accounts.find(account => account.isActive)?.accountId);
+      const { ids, activeId } = await portableAccountOwners(provider).catch(() => ({ ids: [], activeId: undefined }));
       return { provider, ids, activeId };
     }));
     for (const { provider, ids, activeId } of results) {
       for (const id of ids) {
-        if (id) myAccountKeys.add(AccountOwnershipResolver.ownerAccountKey(provider, id));
+        if (id) myAccountKeys.add(this.customSavedReader ? ownerAccountKey(provider, id) : id);
       }
       if (activeId) {
-        const activeKey = AccountOwnershipResolver.ownerAccountKey(provider, activeId);
+        const activeKey = this.customSavedReader ? ownerAccountKey(provider, activeId) : activeId;
         if (activeKey !== 'unattributed') activeAccountKeys.set(provider, activeKey);
       }
     }

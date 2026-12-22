@@ -70,24 +70,6 @@ function scaledInt(value: number | undefined, ratio: number): number {
   return Math.round(value * ratio);
 }
 
-function resolveOwnerAccountKey(
-  provider: Provider,
-  myAccountKeys: ReadonlySet<string>,
-  activeAccountKeys?: ReadonlyMap<Provider, string>,
-): string {
-  const prefix = `${provider}:`;
-  const matching: string[] = [];
-  for (const key of myAccountKeys) {
-    if (key.startsWith(prefix)) matching.push(key);
-  }
-  if (matching.length === 1) return matching[0]!;
-  if (matching.length > 1) {
-    const active = activeAccountKeys?.get(provider);
-    if (active && myAccountKeys.has(active)) return active;
-  }
-  return 'unattributed';
-}
-
 function utcHourBucketFromTimestamp(timestamp: string): string | undefined {
   const hour = timestamp.slice(0, 13);
   if (/^\d{4}-\d{2}-\d{2}T\d{2}$/.test(hour)) return hour;
@@ -330,11 +312,11 @@ export class PortableUsageExtractor {
     snapshots: readonly ProviderAnalyticsSnapshot[],
     originId: string,
     myAccountKeys: ReadonlySet<string>,
-    activeAccountKeys?: ReadonlyMap<Provider, string>,
+    _activeAccountKeys?: ReadonlyMap<Provider, string>,
   ): PortableUsageEntry[] {
     const entries: PortableUsageEntry[] = [];
     for (const snapshot of snapshots) {
-      const ownerAccountKey = resolveOwnerAccountKey(snapshot.provider, myAccountKeys, activeAccountKeys);
+      // A current login cannot establish who produced earlier usage in a shared provider home.
       const activeSessions = (snapshot.sessionRows ?? []).filter(row => row.usage.totalTokens > 0 || row.usage.turns > 0);
       const coveredByBucket = new Map<string, UtcBucketAggregate>();
 
@@ -350,12 +332,14 @@ export class PortableUsageExtractor {
           })();
         if (!perBucket.length) continue;
 
+        const ownerAccountKey = row.portableOwner ?? 'unattributed';
+        const eligible = !row.portableOwner || (ownerAccountKey.startsWith(snapshot.provider + ':') && myAccountKeys.has(ownerAccountKey));
         let assignedSession = false;
         for (const [utcBucket, slice] of perBucket) {
           if (slice.totalTokens <= 0 && slice.turns <= 0) continue;
           const sessionCount = assignedSession ? 0 : 1;
           assignedSession = true;
-          entries.push(...extractBucketEntries(
+          if (eligible) entries.push(...extractBucketEntries(
             snapshot.provider,
             ownerAccountKey,
             originId,
@@ -372,7 +356,7 @@ export class PortableUsageExtractor {
         const covered = coveredByBucket.get(utcBucket);
         const residual = covered ? subtractBucket(bucket, covered) : bucket;
         if (residual.totalTokens <= 0 && residual.turns <= 0) continue;
-        entries.push(...extractBucketEntries(snapshot.provider, ownerAccountKey, originId, utcBucket, residual));
+        entries.push(...extractBucketEntries(snapshot.provider, 'unattributed', originId, utcBucket, residual));
       }
     }
     return entries;

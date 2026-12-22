@@ -181,7 +181,8 @@ export class AnalyticsArchiveStore {
     });
   }
 
-  async commitImport(importSealId: string, overlapPolicy: OverlapPolicy = 'keep-higher'): Promise<ReconciliationPreview> {
+  async commitImport(importSealId: string, overlapPolicy: OverlapPolicy = 'keep-higher',
+    readOwners?: () => Promise<ReadonlySet<string>>): Promise<ReconciliationPreview> {
     if (!this.matrix.hasValidSeal(importSealId)) {
       throw new Error('Import preview seal is unknown or expired. Preview the bundle before importing.');
     }
@@ -192,7 +193,7 @@ export class AnalyticsArchiveStore {
       const result = this.matrix.applySealed(importSealId, overlapPolicy, {
         entries: current.entries,
         fallbacks: current.bucketFallbacks,
-      });
+      }, await readOwners?.());
       const bundle: AnalyticsPortableBundleV1 = {
         schemaVersion: 1,
         scope: 'overall',
@@ -264,6 +265,11 @@ export class AnalyticsArchiveStore {
     return withFileLock(this.lockFile, async () => {
       const ledgerPath = join(resolve(repoRoot), '.agentdeck', 'usage.json');
       const existing = await this.readProjectLedger(repoRoot);
+      if (existing && (existing.scope !== 'project' || existing.project?.projectKey !== project.projectKey ||
+          existing.entries.some(entry => entry.projectKey !== project.projectKey) ||
+          existing.bucketFallbacks?.some(entry => entry.projectKey !== project.projectKey))) {
+        throw new RuntimeError('The existing ledger belongs to a different project. Sync cancelled.');
+      }
       const existingEntries = existing?.entries ?? [];
 
       // Separate foreign partitions (preserved verbatim!) from local user's partition.
@@ -291,7 +297,6 @@ export class AnalyticsArchiveStore {
       const finalEntries = [...foreignEntries, ...reconciled.mergedEntries].sort(comparePortableEntries);
       if (existing &&
           existing.scope === 'project' &&
-          !existing.bucketFallbacks?.length &&
           existing.project?.projectKey === project.projectKey &&
           existing.project.label === project.label &&
           portableEntriesEqual(existingEntries, finalEntries)) {
@@ -311,6 +316,7 @@ export class AnalyticsArchiveStore {
         originId: origin,
         project,
         entries: finalEntries,
+        ...(existing?.bucketFallbacks?.length && { bucketFallbacks: existing.bucketFallbacks }),
       };
 
       await mkdir(dirname(ledgerPath), { recursive: true });

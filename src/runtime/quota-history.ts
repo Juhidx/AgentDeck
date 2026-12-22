@@ -71,7 +71,7 @@ export class QuotaHistory {
     }
   }
 
-  private path(provider: QuotaProvider, providerHome: string, accountId: string): string {
+  path(provider: QuotaProvider, providerHome: string, accountId = defaultQuotaAccount): string {
     const stem = basename(quotaSnapshotPath(this.home, provider, providerHome, accountId), '.json');
     return join(this.home, 'quotas', 'history', `${stem}.jsonl`);
   }

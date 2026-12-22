@@ -23,6 +23,7 @@ export interface AnalyticsEvidenceSession {
 
 export interface AnalyticsEvidenceHost<TSession extends AnalyticsEvidenceSession = AnalyticsEvidenceSession> {
   isVisible(session: TSession): boolean;
+  onAccountChanged?(): void;
   post(session: TSession, message: AnalyticsExtensionToWebview): void;
 }
 
@@ -58,7 +59,9 @@ export class AnalyticsEvidenceLoader<TSession extends AnalyticsEvidenceSession =
       if (!current()) return;
       session.accounts[provider] = accounts;
       const { preferredAccountId } = session;
-      session.accountId = this.hasAccount(session, preferredAccountId) ? preferredAccountId : 'all';
+      const selected = this.hasAccount(session, preferredAccountId) ? preferredAccountId : 'all';
+      if (session.accountId !== selected) this.host.onAccountChanged?.();
+      session.accountId = selected;
       session.preferredAccountId = session.accountId;
       this.host.post(session, { type: 'analytics:accounts', provider, accounts, activeAccountId: session.accountId });
       this.loadQuotaHistory(session);

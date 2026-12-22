@@ -479,9 +479,9 @@ flowchart TD
 
 ## 10. Preview-First Export, Sealed Opt-In BYOK Advice & Local Data Controls
 
-The shipped host prepares aggregate advice previews. I5 adds the optional sample path.
-I4 adds the separate quota-history action to the existing maintenance flow.
-Both require explicit user input and regression coverage before release.
+Aggregate advice is the default. Explicit sample selection permits up to three redacted prompts of
+240 characters each. Unavailable samples require a fresh selection. Changing scope or consent invalidates
+the preview. Quota history clearing confirms one named target at a time and rechecks its stamp under the writer lock.
 
 ```mermaid
 flowchart LR
@@ -511,9 +511,10 @@ flowchart LR
 
 ## 11. Portable ownership and reconciliation
 
-The current CLI and Explorer use the saved-account index for ownership. That index derives IDs
-with a vault-local key. The portable extractor also chooses an owner for an entire provider snapshot.
-I1 and I2 require the following checks before relying on identity across installations.
+The CLI and Explorer derive portable owner digests from immutable provider identifiers. Local vault IDs
+continue to identify sign-ins on the current machine. An active login alone cannot establish historical
+ownership. Older archives with machine-specific owner keys remain readable and surface as unmatched.
+Conflicting or missing session evidence leaves usage unattributed.
 
 ```mermaid
 flowchart TD

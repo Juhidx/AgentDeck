@@ -15,7 +15,7 @@ export type ExportAction =
   | { type: 'analytics:previewExport'; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json'; options: ExportOptions }
   | { type: 'analytics:saveExport'; previewId: string }
   | { type: 'analytics:publishGitHub'; previewId: string; owner: string; repo: string; branch: string; path: string }
-  | { type: 'analytics:exportBackup'; scope: 'overall' | 'project'; projectKey?: string }
+  | { type: 'analytics:exportBackup'; scope: 'overall' }
   | { type: 'analytics:previewImportBackup' }
   | { type: 'analytics:commitImportBackup'; importSealId: string; overlapPolicy?: OverlapPolicy };
 
@@ -125,7 +125,7 @@ export class ExportView extends AnalyticsView {
 
   private portableBackupCard(update: () => void): HTMLElement {
     const card = keyed(analyticsCard('Portable Backups & Matrix Import'), 'export-portable-backup');
-    card.append(textNode('p', 'Export zero-PII portable JSON backups (no paths, emails, or prompts) for cross-machine transfer or cloud backup. Matrix Compare merges only your signed-in accounts with 0% duplication.'));
+    card.append(textNode('p', 'Review unmatched owners and missing account evidence before importing. Project exports include only usage linked to your accounts.'));
     const actions = document.createElement('div');
     actions.className = 'analytics-actions export-actions';
     const exportBtn = textNode('button', 'Export Overall Backup…');
@@ -142,7 +142,7 @@ export class ExportView extends AnalyticsView {
     const importPreview = this.store.importPreview;
     if (importPreview) {
       const p = importPreview;
-      card.append(textNode('p', `Matrix Preview (#${p.importSealId.slice(0, 8)}): +${p.addedCells} added · ${p.updatedCells} updated · ${p.skippedDuplicates} duplicates skipped · ${p.skippedForeignAccountCells} foreign skipped · ${p.ambiguousOverlaps} ambiguous`));
+      card.append(textNode('p', `Matrix Preview (#${p.importSealId.slice(0, 8)}): +${p.addedCells} added · ${p.updatedCells} updated · ${p.skippedDuplicates} duplicates skipped · ${p.skippedForeignAccountCells} foreign or unmatched owners skipped · ${p.skippedUnattributedCells ?? 0} missing ownership evidence · ${p.ambiguousOverlaps} ambiguous`));
       if (p.ambiguousOverlaps > 0) {
         card.append(analyticsPicker('Overlap policy', 'export-overlap-policy',
           [['keep-higher', 'Keep higher (default)'], ['combine', 'Combine distinct origins']] as const,

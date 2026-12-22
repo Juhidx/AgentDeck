@@ -55,9 +55,9 @@ export function parseAnalyticsOpenTarget(input: unknown): AnalyticsOpenTarget | 
   return { ...(provider && { provider }), ...(typeof accountId === 'string' && { accountId }), ...(tab && { tab }) };
 }
 
-type ImplementedDataAction = 'rebuildIndex' | 'clearAdvice' | 'clearByokKey' | 'clearImportedBackups' | 'resetUi' | 'clearAllDerived';
+type ImplementedDataAction = 'rebuildIndex' | 'clearQuotaHistory' | 'clearAdvice' | 'clearByokKey' | 'clearImportedBackups' | 'resetUi' | 'clearAllDerived';
 const dataActions: readonly ImplementedDataAction[] = [
-  'rebuildIndex', 'clearAdvice', 'clearByokKey', 'clearImportedBackups', 'resetUi', 'clearAllDerived',
+  'rebuildIndex', 'clearQuotaHistory', 'clearAdvice', 'clearByokKey', 'clearImportedBackups', 'resetUi', 'clearAllDerived',
 ];
 const adviceVerdicts: readonly AdviceFeedbackVerdict[] = ['helpful', 'not-helpful', 'applied', 'snooze'];
 const exportPreviewKinds = ['activity-heatmap', 'amount-heatmap', 'share-card', 'markdown', 'csv', 'json'] as const;
@@ -129,6 +129,7 @@ export function parseAnalyticsWebviewMessage(input: unknown): AnalyticsWebviewTo
   switch (type) {
     case 'analytics:ready':
     case 'analytics:refreshPricing':
+    case 'analytics:invalidateAdvice':
     case 'analytics:configureByokKey':
       if (onlyFields(value)) return { type };
       return;
@@ -183,6 +184,7 @@ export function parseAnalyticsWebviewMessage(input: unknown): AnalyticsWebviewTo
     case 'analytics:dataAction': {
       const action = dataActions.find(candidate => candidate === value.action);
       if (!onlyFields(value, 'action', 'provider') || !action || (provider !== undefined && !isProvider(provider))) return;
+      if (action === 'clearQuotaHistory' && !provider) return;
       return { type, action, ...(provider && { provider }) };
     }
     case 'analytics:prepareAdvice': {
@@ -235,11 +237,11 @@ export function parseAnalyticsWebviewMessage(input: unknown): AnalyticsWebviewTo
       return;
     }
     case 'analytics:exportBackup': {
-      const scope = value.scope === 'overall' || value.scope === 'project' ? value.scope : undefined;
-      const projectKey = typeof value.projectKey === 'string' && value.projectKey.length > 0 && value.projectKey.length <= 120
-        ? value.projectKey : undefined;
-      if (onlyFields(value, 'scope', 'projectKey') && scope && (value.projectKey === undefined || projectKey !== undefined)) {
-        return { type, scope, ...(projectKey && { projectKey }) };
+      const { scope, projectKey } = value;
+      if (scope === 'overall' && onlyFields(value, 'scope')) return { type, scope };
+      if (scope === 'project' && onlyFields(value, 'scope', 'projectKey') &&
+          typeof projectKey === 'string' && portableProjectKeyPattern.test(projectKey)) {
+        return { type, scope, projectKey };
       }
       return;
     }
@@ -312,12 +314,14 @@ export type AnalyticsWebviewToExtension =
   | { type: 'analytics:resumeSession'; provider: 'claude'; sessionKey: string; target: ClaudeResumeTarget }
   | { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch }
   | { type: 'analytics:refreshPricing' }
+  | { type: 'analytics:invalidateAdvice' }
   | { type: 'analytics:configureByokKey' }
   | { type: 'analytics:previewExport'; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json';
       options: ExportOptions }
   | { type: 'analytics:saveExport'; previewId: string }
   | { type: 'analytics:publishGitHub'; previewId: string; owner: string; repo: string; branch: string; path: string }
-  | { type: 'analytics:exportBackup'; scope: 'overall' | 'project'; projectKey?: string }
+  | { type: 'analytics:exportBackup'; scope: 'overall'; projectKey?: never }
+  | { type: 'analytics:exportBackup'; scope: 'project'; projectKey: string }
   | { type: 'analytics:previewImportBackup' }
   | { type: 'analytics:commitImportBackup'; importSealId: string; overlapPolicy?: OverlapPolicy }
   | { type: 'analytics:syncProjectLedger'; projectKey: string }

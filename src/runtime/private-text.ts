@@ -35,3 +35,10 @@ export function contextModelDetails(modelValue: unknown, effort: unknown): Conte
     /^(?:none|minimal|low|medium|high|xhigh|max|ultra|persistent)$/.test(effort) ? effort : undefined;
   return { ...(model && { model }), ...(reasoningEffort && { reasoningEffort }) };
 }
+
+const namedSecret = /(\b(?:[a-z][a-z0-9]*[_-])*(?:api[_-]?key|access[_-]?token|password|client[_-]?secret)["']?\s*[:=]\s*)(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*'|[^\s,;"']+)/gi;
+
+export function redactPrompt(text: string, clippedStart = false): string {
+  const clean = text.replace(/[\p{Cc}\p{Cf}]/gu, char => char === '\n' || char === '\t' ? char : '');
+  return redactCredentials(clean, { clippedStart }).replace(namedSecret, '$1[redacted]');
+}

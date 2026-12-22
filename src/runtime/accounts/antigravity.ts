@@ -100,9 +100,10 @@ function evaluateObservation(
     const displayLabel = (reading.identity === active?.identity ? label : undefined) ??
       previous?.label ?? `Antigravity account ${accounts.size + 1}`;
     ids.set(reading.identity, accountId);
-    if (previous?.label === displayLabel && previous?.planTier === planTier) continue;
+    const portableOwner = reading.portableOwner ?? previous?.portableOwner;
+    if (previous?.label === displayLabel && previous?.planTier === planTier && previous?.portableOwner === portableOwner) continue;
     accounts.set(accountId, {
-      ...previous, provider, accountId, label: displayLabel, isActive: false, authState: 'ok',
+      ...previous, ...(portableOwner && { portableOwner }), provider, accountId, label: displayLabel, isActive: false, authState: 'ok',
       storageMode: 'hub-managed', resetGrantCount: previous?.resetGrantCount ?? 0, ...(planTier && { planTier }),
     });
     updated = true;

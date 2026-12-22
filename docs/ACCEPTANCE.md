@@ -521,14 +521,14 @@ H5 comparison and sharing, and H7 ownership. Recheck H6 on the release candidate
   5. **Fallback overlap handling**: Pre-digest bucket-only overlap across distinct `originId`s within owned accounts surfaces in `ReconciliationPreview.ambiguousOverlaps`, defaults to `keep-higher`, and respects explicit `combine` only when confirmed with a valid `importSealId`.
   6. **Opt-in & zero-leakage security**: Disabled repos write `0` files to `.agentdeck/usage.json`; recursive grep over exported Overall archives, `.agentdeck/usage.json`, and `~/.agentdeck/analytics/imported/` asserts `0` raw prompts, transcripts, credentials, emails, usernames, hostnames, or absolute filesystem paths; oversized (`>16 MiB`) or prototype-polluted imports fail closed; `npm run check:arch` and `npm run check:docs` pass.
 
-## 5. Open milestones and release evidence
+## 5. Design parity milestones and release evidence
 
 Use the [I–L acceptance checklists](DESIGN-PARITY.md) to track implementation and verification.
 Each milestone depends on the preceding one. Link the merged work and evidence there as each gate passes.
 
 | Milestone | Status | Required outcome |
 | --- | --- | --- |
-| I | Open | Prove account ownership across independent vaults, protect mixed history and enforce consent and deletion scope. |
+| I | [PR #71](https://github.com/Juhidx/AgentDeck/pull/71) | Prove account ownership across independent vaults, protect mixed history and enforce consent and deletion scope. |
 | J | Open | Verify turn-level costs, provider-specific histories, seven-day drill-downs and weekly comparisons. |
 | K | Open | Complete the Explorer, privacy-aware session metadata, sharing, badges and portable data controls. |
 | L | Open | Trace A–K to the release candidate and record packaged, platform, privacy and visual results. |

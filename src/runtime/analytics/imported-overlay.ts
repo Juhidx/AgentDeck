@@ -39,9 +39,7 @@ function cloneBucket(bucket: UtcBucketAggregate): UtcBucketAggregate {
   };
 }
 
-function isOwnedForOverlay(ownerAccountKey: string, myAccountKeys: ReadonlySet<string>): boolean {
-  return ownerAccountKey === 'unattributed' || myAccountKeys.has(ownerAccountKey);
-}
+
 
 interface UsageDelta {
   turns: number;
@@ -233,14 +231,14 @@ export function overlayImportedUsage(
   const ownedByDigest = new Map<string, PortableUsageEntry>();
   for (const entry of dedupePortableEntries(
     imported.entries.filter(entry =>
-      entry.provider === snapshot.provider && isOwnedForOverlay(entry.ownerAccountKey, myAccountKeys)),
+      entry.provider === snapshot.provider && myAccountKeys.has(entry.ownerAccountKey)),
   )) {
     const existing = ownedByDigest.get(entry.entryDigest);
     ownedByDigest.set(entry.entryDigest, existing ? maxEntryCounters(existing, entry) : entry);
   }
   const ownedEntries = [...ownedByDigest.values()];
   const ownedFallbacks = imported.bucketFallbacks.filter(fb =>
-    fb.provider === snapshot.provider && isOwnedForOverlay(fb.ownerAccountKey, myAccountKeys));
+    fb.provider === snapshot.provider && myAccountKeys.has(fb.ownerAccountKey));
 
   if (!ownedEntries.length && !ownedFallbacks.length) return snapshot;
 

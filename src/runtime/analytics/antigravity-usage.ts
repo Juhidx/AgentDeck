@@ -1,4 +1,5 @@
 import type { AntigravityIndexedStep } from '../../shared/analytics';
+import { antigravityOwner } from '../portable-owner';
 import { object, zonedIsoTimestamp } from '../../shared/validation';
 import { redactCredentials } from '../private-text';
 import { antigravityModel, antigravityTokenCount, antigravityUsageFields } from '../sources/antigravity-usage';
@@ -22,7 +23,8 @@ export function decodeAntigravityStep(line: Buffer): AntigravityIndexedStep | un
   const tokens = [freshInput ?? 0, cacheRead ?? 0, output ?? 0] as const;
   if (!Number.isSafeInteger(tokens[0] + tokens[1] + tokens[2])) return;
   const context = antigravityModel(row);
-  return { step, observedAt, tokens, ...(context && antigravityModelId(context.model) && context) };
+  const portableOwner = antigravityOwner(row.oauth_sub);
+  return { step, observedAt, tokens, ...(portableOwner && { portableOwner }), ...(context && antigravityModelId(context.model) && context) };
 }
 
 export function antigravityModelId(model: string): boolean {

@@ -19,40 +19,57 @@ GitHub milestone open until its exit criteria pass.
 
 ## Milestone I — Account ownership and privacy controls
 
-- [ ] **I1. Portable ownership across installations.** The default [ownership resolver](../src/runtime/analytics/project-identity.ts)
+Delivered in [PR #71](https://github.com/Juhidx/AgentDeck/pull/71). The findings below describe the
+original audit baseline. The [self-review](https://github.com/Juhidx/AgentDeck/pull/71#issuecomment-7937309490)
+and [follow-up commit](https://github.com/Juhidx/AgentDeck/commit/1c25917) record the corrections.
+
+| Gates | Verification evidence |
+| --- | --- |
+| I1, I2 | [Independent vaults and CLI/Explorer reconciliation](../test/analytics-privacy.test.cjs), [session attribution and account switches](../test/wave5-portable-identity-and-explorer-parity.test.cjs), [foreign ledger partitions](../test/analytics-h7-portable-matrix-projects.test.cjs) |
+| I3 | [Legacy preference migration](../test/analytics-core.test.cjs) and [opt-in insight projections](../test/analytics-insights-and-advice.test.cjs) |
+| I4, I7 | [Scoped history races](../test/analytics-privacy.test.cjs) and [modal cancellation, reload and reset](../test/analytics-settings-and-background.test.cjs) |
+| I5 | [Delayed sample reads, redaction and revocation](../test/analytics-privacy.test.cjs) and [exact preview bytes](../test/analytics-insights-and-advice.test.cjs) |
+| I6 | [Request validation](../test/rpc.test.cjs), [file contents and stale ownership](../test/analytics-h7-portable-matrix-projects.test.cjs) and [CLI selectors](../test/wave5-portable-identity-and-explorer-parity.test.cjs) |
+
+Provider records can omit immutable identity fields. Those sessions stay visible in local home-wide usage.
+They cannot establish ownership for project exports, personal imports or ledger writes. Older machine-specific
+archive keys are reported as unmatched. Rebuild an older index to recover evidence present in source logs.
+Live credentials, external advice endpoints and third-party accounts were outside the isolated fixture runs.
+
+- [x] **I1. Portable ownership across installations.** The default [ownership resolver](../src/runtime/analytics/project-identity.ts)
   hashes saved account IDs. The [vault](../src/runtime/accounts/index-store.ts) derives those IDs with a local random key.
   At the baseline, the same fixture identity with two different vault keys produced different owner keys.
   Derive the portable key from verified, immutable provider identity at the adapter boundary. Preserve workspace and user
   distinctions, local vault IDs and existing archives. Describe how older keys are matched or reported as unresolved.
   Test two independently initialized homes with different vault keys, salts and origins through the production resolver.
   Import an overlapping backup twice, keep distinct work, and reject a foreign account. Exercise both CLI and Explorer.
-- [ ] **I2. Ownership of mixed history.** The [extractor](../src/runtime/analytics/portable-extractor.ts)
+- [x] **I2. Ownership of mixed history.** The [extractor](../src/runtime/analytics/portable-extractor.ts)
   chooses one owner per provider snapshot using the sole or active saved account. Require evidence for each attributed
   entry. Switching accounts must never reassign historical work. Keep unresolved records out of shared personal totals,
   explain skipped records in the preview and retain H7's personal backup rules for account-less providers. Verify
   a mixed home, a logout, a switch, and a shared ledger with a foreign partition. Preserve foreign entries on sync.
-- [ ] **I3. Opt-in defaults.** [Shared defaults](../src/shared/analytics-preferences.ts) and
+- [x] **I3. Opt-in defaults.** [Shared defaults](../src/shared/analytics-preferences.ts) and
   [insight fallbacks](../src/shared/analytics-insights.ts) enable usage diagnostics and costliest-session analysis.
   Default Usage Diagnostics and Costliest Turns to off in every entry point. Test a new profile, missing fields,
   explicit choices, upgrade from automatically saved defaults, and reset. Where prior consent is ambiguous,
   require a fresh choice. Keep BYOK, prompt samples and local snippets independently controlled.
-- [ ] **I4. Clear Quota History.** The [RPC union](../src/shared/analytics-rpc.ts) names the action but the
+- [x] **I4. Clear Quota History.** The [RPC union](../src/shared/analytics-rpc.ts) names the action but the
   parser, Settings and maintenance dispatcher omit it. Show the provider, account and targeted history categories
   before native modal confirmation. Distinguish native, imported Quota Nexus and Copilot histories. Recheck scope
   at commit, coordinate with writers, invalidate affected views and report partial failures. Verify cancel, retry,
   concurrent recording and isolation of unrelated accounts, reset schedules, credentials and provider logs.
-- [ ] **I5. Optional advice samples.** The [advice host](../src/extension/analytics-panel-actions.ts)
+- [x] **I5. Optional advice samples.** The [advice host](../src/extension/analytics-panel-actions.ts)
   passes the checkbox value without sample content. Keep default previews aggregate-only. With explicit sample
   consent, resolve bounded, redacted excerpts in memory, report unavailable samples, and show exactly what will
   be sent. Verify that preview performs zero network requests, sent bytes equal preview bytes and changing consent,
   selection, endpoint or data invalidates the seal. Test that logs, state files, feedback, exports and backups
   contain no prompt samples or secrets. Keep the CLI local-only.
-- [ ] **I6. Enforce backup scope.** The [project export handler](../src/extension/analytics-panel-actions.ts)
+- [x] **I6. Enforce backup scope.** The [project export handler](../src/extension/analytics-panel-actions.ts)
   falls back to Overall when the parser accepts project scope without a key. Require a valid, available project
   for project exports. Reject a missing, stale or unknown key before showing the save dialog or writing bytes.
   Verify that a two-project fixture exports only the selected project's eligible entries, including imported
   fallback cells. Check that explicit Overall exports still work and skip foreign owners.
-- [ ] **I7. Reset UI and sharing state.** The [maintenance controller](../src/extension/analytics-maintenance.ts)
+- [x] **I7. Reset UI and sharing state.** The [maintenance controller](../src/extension/analytics-maintenance.ts)
   currently targets shared preferences for `resetUi`. Define the exact affected settings and transient sharing
   state in the confirmation. Invalidate pending previews and restore the documented defaults after confirmation.
   Verify cancel, reload, preservation of BYOK keys and provider logs, and independent clearing of imported backups.

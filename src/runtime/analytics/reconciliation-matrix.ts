@@ -1,3 +1,4 @@
+import { allowsUnattributedHistory } from '../../shared/analytics-portable';
 import { createHash } from 'node:crypto';
 import {
   comparePortableEntries, comparePortableFallbacks,
@@ -86,7 +87,7 @@ export class AnalyticsReconciliationMatrix {
       if (!oldest) break;
       this.seals.delete(oldest);
     }
-    this.seals.set(importSealId, { input, preview, createdAt: this.clock() });
+    this.seals.set(importSealId, { input: { ...input, myAccountKeys: new Set(input.myAccountKeys) }, preview, createdAt: this.clock() });
     return preview;
   }
 
@@ -99,11 +100,17 @@ export class AnalyticsReconciliationMatrix {
     importSealId: string,
     overlapPolicy: OverlapPolicy = 'keep-higher',
     refreshedExisting?: { entries: readonly PortableUsageEntry[]; fallbacks: readonly PortableBucketFallback[] },
+    currentOwners?: ReadonlySet<string>,
   ): ReconciliationResult {
     this.evictExpired();
     const sealed = this.seals.get(importSealId);
     if (!sealed) {
       throw new Error('Import preview seal is unknown or expired. Preview the bundle before importing.');
+    }
+    const owners = sealed.input.myAccountKeys;
+    if (currentOwners && (owners.size !== currentOwners.size || [...owners].some(key => !currentOwners.has(key)))) {
+      this.seals.delete(importSealId);
+      throw new Error('Account ownership changed after preview. Preview the backup again.');
     }
     const input = refreshedExisting
       ? { ...sealed.input, existingEntries: refreshedExisting.entries, existingFallbacks: refreshedExisting.fallbacks }
@@ -141,6 +148,7 @@ export class AnalyticsReconciliationMatrix {
     let updatedCells = 0;
     let skippedDuplicates = 0;
     let skippedForeignAccountCells = 0;
+    let skippedUnattributedCells = 0;
     let ambiguousOverlaps = 0;
     const providers = new Set<Provider>();
     let oldest: string | undefined;
@@ -152,17 +160,20 @@ export class AnalyticsReconciliationMatrix {
       if (!newest || bucket > newest) newest = bucket;
     };
 
-    const isOwned = (ownerKey: string): boolean => {
-      if (ownerKey === 'unattributed') return allowUnattributed && bundle.scope === 'overall';
-      return myAccountKeys.has(ownerKey);
+    const isOwned = ({ ownerAccountKey, provider }: PortableBucketFallback): boolean => {
+      if (ownerAccountKey === 'unattributed') {
+        if (allowUnattributed && bundle.scope === 'overall' && allowsUnattributedHistory(provider)) return true;
+        skippedUnattributedCells++;
+        return false;
+      }
+      if (ownerAccountKey.startsWith(provider + ':') && myAccountKeys.has(ownerAccountKey)) return true;
+      skippedForeignAccountCells++;
+      return false;
     };
 
     // Tier 1: Primary digest-keyed entries (exact monotonic max within matching ownerAccountKey).
     for (const incoming of bundle.entries) {
-      if (!isOwned(incoming.ownerAccountKey)) {
-        skippedForeignAccountCells++;
-        continue;
-      }
+      if (!isOwned(incoming)) continue;
       recordMeta(incoming.provider, incoming.utcBucket);
       const key = tier1Key(incoming);
       const persisted = entryMap.get(key);
@@ -189,10 +200,7 @@ export class AnalyticsReconciliationMatrix {
     }
 
     for (const incoming of bundle.bucketFallbacks ?? []) {
-      if (!isOwned(incoming.ownerAccountKey)) {
-        skippedForeignAccountCells++;
-        continue;
-      }
+      if (!isOwned(incoming)) continue;
       recordMeta(incoming.provider, incoming.utcBucket);
       const key = tier2CellKey(incoming);
       const existing = fallbackMap.get(key);
@@ -239,6 +247,7 @@ export class AnalyticsReconciliationMatrix {
         updatedCells,
         skippedDuplicates,
         skippedForeignAccountCells,
+        ...(skippedUnattributedCells && { skippedUnattributedCells }),
         ambiguousOverlaps,
         providers: [...providers].sort(),
         ...(oldest && newest && { dateRange: { oldest, newest } }),

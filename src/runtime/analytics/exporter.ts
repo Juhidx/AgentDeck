@@ -135,6 +135,10 @@ export class SvgArtifactExporter {
     private readonly renderers: ExportRendererRegistry = defaultExportRendererRegistry,
   ) {}
 
+  clearPreviews(): void {
+    this.previews.clear();
+  }
+
   preview(input: ExportMaterializeInput): SealedExportPreview {
     const { snapshots, options, preferences, dataRevision, pricingRevision } = input;
     const timeZone = options.timeZone ?? preferences.timeZone;

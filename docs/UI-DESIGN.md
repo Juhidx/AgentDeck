@@ -270,15 +270,15 @@ To preserve the simplicity and instant responsiveness of the Activity Bar sideba
 ### 7.1 Two-Level Navigation & View Availability
 
 The matrix below is the binding target. At `d67c8e5` the Explorer registers ten tabs and
-a separate Compare view. The [open milestones](DESIGN-PARITY.md) cover the following differences.
+a separate Compare view. The [design parity register](DESIGN-PARITY.md) tracks changes since that audit.
 
-| Surface | Shipped behavior | Open work |
+| Surface | Shipped behavior | Follow-up |
 | --- | --- | --- |
 | Accounts and header | Saved labels, viewed-account selection, scope note, refresh and pause | K1 adds active-login and weekly badges plus utility state. |
 | Calendar and Compare | Token providers have Today, 30 Days and All Time. Compare has provider cards and activity bars. | J4–J5 add weekly comparisons and seven-day usage. K2 adds the remaining calendar details. |
 | Copilot, Cursor and Kimi | Copilot has quota observations. Hook-based activity currently supplies totals. | J2–J3 add historical views backed by recorded activity. |
-| Sessions and Insights | Codex shows session handles. Claude ranks sessions. Attribution and efficiency appear in Insights. | I3, J1 and K2–K3 cover consent, turn ranking, Today and titles. |
-| Advice and maintenance | The sample checkbox passes a flag to the host. The request currently contains aggregates. The maintenance picker omits quota history. | I4–I5 add scoped clearing and optional, previewed samples. |
+| Sessions and Insights | Codex shows session handles. Claude ranks sessions. Attribution and efficiency appear in Insights. | J1 and K2–K3 cover turn ranking, Today and titles. |
+| Advice and maintenance | Separate consent enables bounded redacted samples in the exact preview. Settings supports independent history clearing and UI reset. | K6 covers portable data controls. |
 | Export and Milestones | The picker offers quantile and log scales. Share cards have themes. Badges render in the view. | J6 and K4–K6 cover pricing, sharing controls, badge export and remaining backup actions. |
 
 Last 7 Days must be reachable in the usage calendar. A range selector within the existing daily view
@@ -313,7 +313,7 @@ preserves the tab order in the mockup. Session filters and export periods alone 
 
 These are the current messages in [analytics-rpc.ts](../src/shared/analytics-rpc.ts), re-exported by
 [`rpc.ts`](../src/shared/rpc.ts). Check the parser and the host handler before exposing actions.
-The I4 target `clearQuotaHistory` is declared in the union and still needs runtime support.
+Quota history clearing requires a matching provider on the Settings tab and a native selection and confirmation.
 K6 retains explicit ledger enable/disable and selection requirements beyond the current sync action.
 
 #### Host → Explorer (`AnalyticsExtensionToWebview`)
@@ -350,6 +350,7 @@ K6 retains explicit ledger enable/disable and selection requirements beyond the 
 | `analytics:openConversation` | `{ provider: Provider, sessionKey: string }` | From Sessions, open a separate **`enableScripts: false`** Claude viewer for a current indexed handle. Read up to ten recent rounds on demand and redact credentials before rendering. |
 | `analytics:resumeSession` | `{ provider: 'claude', sessionKey: string, target: 'extension' \| 'cli' }` | Resolve an indexed Claude handle on the host. Resume through the Claude Code URI for an open project in the primary profile, or run the CLI in the recorded local project with its matching profile. |
 | `analytics:patchPreferences` | `{ patch: AnalyticsPreferencesPatch }` | Validate the complete patch before saving shared preferences. |
+| `analytics:invalidateAdvice` | `{}` | Discard pending sample reads and preview seals on consent or mode changes. |
 | `analytics:configureByokKey` | `{}` | Ask the host to configure the key in VS Code SecretStorage. |
 | `analytics:refreshPricing` | `{}` | Explicit manual single-flight LiteLLM pricing catalog refresh. |
 | `analytics:previewExport` | `{ kind: 'activity-heatmap' \| 'amount-heatmap' \| 'share-card' \| 'markdown' \| 'csv' \| 'json', options: ExportOptions }` | Materialize zero-network preview from indexed aggregates and seal `previewId`. |
@@ -358,8 +359,8 @@ K6 retains explicit ledger enable/disable and selection requirements beyond the 
 | `analytics:prepareAdvice` | `{ provider: Provider, mode: 'advice' \| 'optimizer', includePromptSamples: boolean }` | Build and `WeakMap`-seal exact BYOK UTF-8 request buffer for user inspection. |
 | `analytics:sendAdvice` | `{ sealId: string }` | Transmit exact `WeakMap`-sealed buffer using `SecretStorage` key (rejected if consent or data revision changed). |
 | `analytics:feedbackAdvice` | `{ adviceId: string, verdict: 'helpful' \| 'not-helpful' \| 'applied' \| 'snooze', snoozeDays?: number }` | Record bounded local feedback/snooze/effectiveness state in `advice-feedback.json`. |
-| `analytics:dataAction` | `{ action: 'rebuildIndex' \| 'clearAdvice' \| 'clearByokKey' \| 'resetUi' \| 'clearAllDerived' \| 'clearImportedBackups', provider?: Provider }` | Execute confirmed maintenance within the chosen scope. |
-| `analytics:exportBackup` | `{ scope: 'overall' \| 'project', projectKey?: string }` | Choose a destination and write a verified portable bundle. I6 closes the current fallback to Overall if a project key is missing. |
+| `analytics:dataAction` | `{ action: 'rebuildIndex' \| 'clearQuotaHistory' \| 'clearAdvice' \| 'clearByokKey' \| 'resetUi' \| 'clearAllDerived' \| 'clearImportedBackups', provider?: Provider }` | Execute confirmed maintenance within the chosen scope. |
+| `analytics:exportBackup` | `{ scope: 'overall' \| 'project', projectKey?: string }` | Choose a destination and write a verified portable bundle. Project scope requires a valid key with eligible records. Overall scope rejects project keys. |
 | `analytics:previewImportBackup` | `{}` | Choose a file, enforce the 16 MiB limit and preview reconciliation before writing. |
 | `analytics:commitImportBackup` | `{ importSealId: string, overlapPolicy?: 'keep-higher' \| 'combine' }` | Commit the sealed preview to `~/.agentdeck/analytics/imported/`. |
 | `analytics:syncProjectLedger` | `{ projectKey: string }` | Request opt-in synchronization of `{project}/.agentdeck/usage.json`. Git commits stay under user control. |

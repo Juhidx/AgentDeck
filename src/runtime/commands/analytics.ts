@@ -2,9 +2,10 @@ import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import type { AnalyticsPreferences, AnalyticsPreferencesPatch, ExportOptions, LocalDataInventoryEntry, ProviderAnalyticsSnapshot } from '../../shared/analytics';
-import type { AnalyticsPortableBundleV1, OverlapPolicy, PortableBucketFallback, PortableUsageEntry } from '../../shared/analytics-portable';
+import type { AnalyticsPortableBundleV1, OverlapPolicy, PortableUsageEntry } from '../../shared/analytics-portable';
 import { isProvider, type Provider } from '../../shared/providers';
 import { UsageAnalyticsCoordinator } from '../analytics/coordinator';
+import { BackupSelection } from '../analytics/backup-selection';
 import { SvgArtifactExporter } from '../analytics/exporter';
 import { createImportedUsageOverlay } from '../analytics/imported-overlay';
 import { analyticsDirectory } from '../analytics/index-store';
@@ -16,7 +17,7 @@ import { LiteLlmPricingCache } from '../analytics/pricing-cache';
 import { builtInPrices } from '../analytics/pricing-rates';
 import { PricingCatalog } from '../analytics/pricing';
 import { CrossProviderProjectAggregator } from '../analytics/project-aggregator';
-import { AccountOwnershipResolver, GitProjectResolver, type PortableProjectIdentity } from '../analytics/project-identity';
+import { AccountOwnershipResolver, GitProjectResolver } from '../analytics/project-identity';
 import { createUsageAnalyticsRegistry } from '../analytics/registry';
 import { analyticsCurrencies, analyticsTimeZone } from '../../shared/analytics-preferences';
 import { AnalyticsStateStore } from '../analytics/state';
@@ -329,26 +330,6 @@ async function isExistingDirectory(candidate: string): Promise<boolean> {
   }
 }
 
-async function resolveProjectSelection(
-  selector: string,
-  entries: readonly PortableUsageEntry[],
-  fallbacks: readonly PortableBucketFallback[] = [],
-): Promise<PortableProjectIdentity> {
-  if (await isExistingDirectory(selector)) {
-    return new GitProjectResolver().resolve(resolve(selector));
-  }
-  const exactKey = entries.find(entry => entry.projectKey === selector) ??
-    fallbacks.find(fb => fb.projectKey === selector);
-  if (exactKey) return { projectKey: exactKey.projectKey, label: exactKey.projectLabel };
-
-  const normalized = selector.trim().toLowerCase();
-  const byLabel = entries.find(entry => entry.projectLabel.toLowerCase() === normalized) ??
-    fallbacks.find(fb => fb.projectLabel.toLowerCase() === normalized);
-  if (byLabel) return { projectKey: byLabel.projectKey, label: byLabel.projectLabel };
-
-  return new GitProjectResolver().resolve(selector);
-}
-
 async function readLedgerFromDirectory(
   archive: AnalyticsArchiveStore,
   directory: string,
@@ -404,20 +385,22 @@ async function archiveCommand(action: string | undefined,
   const archive = new AnalyticsArchiveStore();
   const { myAccountKeys, activeAccountKeys } = await new AccountOwnershipResolver().resolveOwnership();
   if (action === 'export') {
-    if (!values.out) return invalidArguments();
+    if (!values.out || (values.project !== undefined && !values.project.trim())) return invalidArguments();
     const origin = await archive.originId();
     const [live, imported] = await Promise.all([
       collectPortableLiveEntries(origin, myAccountKeys, activeAccountKeys),
       archive.loadImported(),
     ]);
-    const entries = [...live, ...imported.entries];
-    if (values.project) {
-      const identity = await resolveProjectSelection(values.project, entries, imported.bucketFallbacks);
-      const result = await archive.exportProject(identity, entries, values.out, imported.bucketFallbacks, { createOnly: true });
+    const selection = new BackupSelection(live, imported, myAccountKeys, values.project === undefined ? 'overall' : 'project');
+    if (values.project !== undefined) {
+      const identity = await isExistingDirectory(values.project)
+        ? selection.project((await new GitProjectResolver().resolve(resolve(values.project))).projectKey)
+        : selection.projectByNameOrKey(values.project);
+      const result = await archive.exportProject(identity, selection.entries, values.out, selection.bucketFallbacks, { createOnly: true });
       return output(asJson, { status: 'exported', scope: 'project', project: identity, entries: result.bundle.entries.length, bytes: result.bytesWritten },
         `Exported ${result.bundle.entries.length} entries (${result.bytesWritten} bytes) for ${identity.label}.`);
     }
-    const result = await archive.exportOverall(entries, values.out, imported.bucketFallbacks, { createOnly: true });
+    const result = await archive.exportOverall(selection.entries, values.out, selection.bucketFallbacks, { createOnly: true });
     return output(asJson, { status: 'exported', scope: 'overall', entries: result.bundle.entries.length, bytes: result.bytesWritten },
       `Exported ${result.bundle.entries.length} portable entries (${result.bytesWritten} bytes).`);
   }
@@ -433,9 +416,9 @@ async function archiveCommand(action: string | undefined,
     const preview = await archive.previewImport(bundle, myAccountKeys, liveEntries);
     if (values['dry-run']) {
       return output(asJson, { dryRun: true, preview },
-        `Dry run: +${preview.addedCells} added, ${preview.updatedCells} updated, ${preview.skippedDuplicates} duplicates skipped, ${preview.skippedForeignAccountCells} foreign skipped, ${preview.ambiguousOverlaps} ambiguous.`);
+        `Dry run: +${preview.addedCells} added, ${preview.updatedCells} updated, ${preview.skippedDuplicates} duplicates skipped, ${preview.skippedForeignAccountCells} foreign or unmatched owners skipped, ${preview.skippedUnattributedCells ?? 0} missing ownership evidence, ${preview.ambiguousOverlaps} ambiguous.`);
     }
-    const committed = await archive.commitImport(preview.importSealId, overlap);
+    const committed = await archive.commitImport(preview.importSealId, overlap, () => new AccountOwnershipResolver().resolveMyAccountKeys());
     return output(asJson, { dryRun: false, preview: committed },
       `Imported portable archive: +${committed.addedCells} added, ${committed.updatedCells} updated, ${committed.skippedDuplicates} duplicates skipped.`);
   }

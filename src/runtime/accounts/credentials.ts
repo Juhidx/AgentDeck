@@ -7,6 +7,7 @@ import { claudeHome, codexHome, useClaudeKeychain } from '../paths';
 import { codexTokenClaims } from '../sources/codex-auth';
 import { CodexTokenRefresh, TokenRefreshStrategy } from '../sources/codex-refresh';
 import type { CredentialStore, CredentialStoreContext } from './capabilities';
+import { claudeOwner, codexOwner } from '../portable-owner';
 import { accountPlan } from './index-store';
 import { readAccountFile } from './private-files';
 
@@ -16,6 +17,7 @@ const openAiClaims = 'https://api.openai.com/auth';
 export interface CapturedCredential {
   content: Buffer;
   identity: string;
+  portableOwner?: string;
   accessToken: string;
   workspaceId?: string;
   authState: Extract<AccountSummary['authState'], 'ok' | 'expired'>;
@@ -118,12 +120,15 @@ export class CodexCredentialFile extends ProviderCredentialFile {
     // Claims are hints for local deduplication. No authentication decision is based on them.
     const identity = workspace && user ? json(['workspace-user', workspace, user]) :
       owner ? json(['login', owner]) : json(['credential', validBearer(tokens?.refresh_token) ? tokens.refresh_token : access]);
+    const portableOwner = workspace && accountClaims?.chatgpt_account_id === workspace
+      ? codexOwner(workspace, user) : undefined;
     const recordedRefresh = typeof body?.last_refresh === 'string' ? Date.parse(body.last_refresh) : NaN;
     const latestAllowed = now + 60_000;
     const refreshedAt = recordedRefresh > 0 && recordedRefresh <= latestAllowed ? recordedRefresh : expireAt(accessClaims?.iat, 1000);
     return {
       ...captured(content, identity, access, expireAt(accessClaims?.exp, 1000), accountPlan(accountClaims?.chatgpt_plan_type), now),
       ...(workspace && { workspaceId: workspace }),
+      ...(portableOwner && { portableOwner }),
       ...(refreshedAt !== undefined && refreshedAt > 0 && refreshedAt <= latestAllowed && { refreshedAt }),
       privateLabelValues: [access, tokens?.refresh_token, tokens?.id_token, workspace, user, owner],
     };
@@ -155,7 +160,8 @@ export class ClaudeCredentialFile extends ProviderCredentialFile {
     const access = oauth?.accessToken;
     if (!validBearer(access)) throw new RuntimeError('The credential must contain a Claude Code subscription sign-in.');
     const identity = json(['credential', validBearer(oauth?.refreshToken) ? oauth.refreshToken : access]);
-    return { ...captured(content, identity, access, expireAt(oauth?.expiresAt, 1), accountPlan(oauth?.subscriptionType), now),
+    const portableOwner = claudeOwner(oauth?.account_uuid ?? oauth?.accountUuid);
+    return { ...(portableOwner && { portableOwner }), ...captured(content, identity, access, expireAt(oauth?.expiresAt, 1), accountPlan(oauth?.subscriptionType), now),
       privateLabelValues: [access, oauth?.refreshToken] };
   }
 }

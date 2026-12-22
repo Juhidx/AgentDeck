@@ -234,7 +234,9 @@ class AntigravityUsageProjection {
     if (!steps.length) return;
     const hours = new Set(steps.map(({ observedAt }) => observedAt.slice(0, 13)));
     const keyLength = hours.size > 720 ? 10 : 13;
+    const owner = steps[0]?.portableOwner;
     const session: SessionAnalyticsRow = {
+      ...(owner && steps.every(step => step.portableOwner === owner) && { portableOwner: owner }),
       sessionKey,
       ...(portableSessionDigest && { portableSessionDigest }),
       role: 'unknown',

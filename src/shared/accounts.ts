@@ -49,6 +49,7 @@ export function isSavedAccountId(value: unknown): value is string {
 }
 
 export interface AccountSummary {
+  portableOwner?: string;
   accountId: string;
   provider: MultiAccountProvider;
   label: string;

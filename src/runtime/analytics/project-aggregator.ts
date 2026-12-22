@@ -1,4 +1,5 @@
 import type { UtcBucketAggregate } from '../../shared/analytics';
+import { allowsUnattributedHistory } from '../../shared/analytics-portable';
 import { addModelUsage, emptyUsageBucket } from '../../shared/analytics-buckets';
 import type {
   AnalyticsPortableBundleV1, CrossProviderProjectSnapshot, PortableBucketFallback, PortableUsageEntry,
@@ -40,7 +41,8 @@ export class CrossProviderProjectAggregator {
     // live and imported copies never double-count.
     const deduplicatedMyEntries = dedupePortableEntries(myEntries);
     for (const entry of [...deduplicatedMyEntries, ...myFallbacks]) {
-      if (entry.ownerAccountKey !== 'unattributed' && !myAccountKeys.has(entry.ownerAccountKey)) continue;
+      if (entry.ownerAccountKey === 'unattributed' ? !allowsUnattributedHistory(entry.provider) :
+        !myAccountKeys.has(entry.ownerAccountKey)) continue;
       ensureProject(entry.projectKey, entry.projectLabel).myRecords.push(entry);
     }
 

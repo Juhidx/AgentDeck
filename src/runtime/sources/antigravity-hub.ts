@@ -1,3 +1,4 @@
+import { antigravityOwner } from '../portable-owner';
 import { lstat, opendir, realpath } from 'node:fs/promises';
 import { Agent, IncomingMessage, request } from 'node:http';
 import { join, resolve } from 'node:path';
@@ -27,6 +28,7 @@ export interface AntigravityHub {
 }
 
 export interface AntigravityHubAccount {
+  portableOwner?: string;
   identity: string;
   plan?: string;
   quotaEvidence: { model: string; remaining: number; resetsAt: string }[];
@@ -72,7 +74,8 @@ export class AntigravityHubSource {
           typeof quota.resetTime !== 'string') return [];
       return [{ model: model.label, remaining: quota.remainingFraction, resetsAt: quota.resetTime }];
     }) : [];
-    return { identity, ...(plan && { plan }), quotaEvidence };
+    const portableOwner = antigravityOwner(status?.sub);
+    return { identity, ...(portableOwner && { portableOwner }), ...(plan && { plan }), quotaEvidence };
   }
 
   async readQuotaSummary(hub: AntigravityHub): Promise<unknown> {

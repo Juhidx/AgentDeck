@@ -30,6 +30,14 @@ test('analytics preferences recover from corrupt JSON and serialize concurrent p
   await assert.rejects(stat(directory), { code: 'ENOENT' });
   await mkdir(directory);
   const path = join(directory, 'preferences.json');
+  await writeFile(path, JSON.stringify({ schemaVersion: 1, showUsageDiagnostics: true, showCostliestTurns: true, displayCurrency: 'EUR' }));
+  const legacy = await first.preferences();
+  assert.equal(legacy.displayCurrency, 'EUR');
+  assert.equal(legacy.showUsageDiagnostics, false);
+  assert.equal(legacy.showCostliestTurns, false);
+  await first.updatePreferences({ showUsageDiagnostics: true });
+  assert.equal((await second.preferences()).showUsageDiagnostics, true);
+  assert.equal((await second.preferences()).showCostliestTurns, false);
   for (const corrupt of ['{broken', '{invalid', '{incomplete', '{truncated']) {
     await writeFile(path, corrupt);
     assert.equal((await first.preferences()).displayCurrency, 'USD');

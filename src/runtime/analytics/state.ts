@@ -47,7 +47,7 @@ export class AnalyticsStateStore {
       const current = await this.readPreferences(path);
       if (typeof patch.customModelPricingJson === 'string') new PricingOverrides(patch.customModelPricingJson);
       const next = normalizePreferences(patch, current);
-      const content = json(next);
+      const content = json({ ...next, explicitInsightChoices: true });
       if (Buffer.byteLength(content) > preferenceLimit) throw new RuntimeError('Analytics preferences exceed the supported size.');
       await writeAtomically(path, content);
       return next;
@@ -86,7 +86,15 @@ export class AnalyticsStateStore {
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
     }
-    if (data?.schemaVersion === 1) return { preferences: normalizePreferences(data) };
+    if (data?.schemaVersion === 1) {
+      // Older versions saved both opt-ins as true even when the user only changed currency.
+      const preferences = normalizePreferences(data);
+      if (data.explicitInsightChoices !== true) {
+        preferences.showUsageDiagnostics = false;
+        preferences.showCostliestTurns = false;
+      }
+      return { preferences };
+    }
     if (typeof data?.schemaVersion === 'number' && data.schemaVersion > 1) {
       throw new RuntimeError('Analytics preferences require a newer AgentDeck version.');
     }

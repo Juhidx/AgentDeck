@@ -12,11 +12,15 @@ const recentObservationLimit = 256;
 const seriesLimit = 8;
 const credentialScope = /^[a-f0-9]{64}$/;
 
+export function copilotHistoryPath(home: string): string {
+  return join(home, 'quotas', 'history', 'copilot-premium.json');
+}
+
 export class CopilotPremiumHistory {
   private readonly path: string;
 
   constructor(home = agentDeckHome(), private readonly clock = Date.now) {
-    this.path = join(home, 'quotas', 'history', 'copilot-premium.json');
+    this.path = copilotHistoryPath(home);
   }
 
   async read(): Promise<CopilotPremiumObservation[][]> {

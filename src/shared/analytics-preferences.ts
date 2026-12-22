@@ -9,7 +9,7 @@ export function defaultAnalyticsPreferences(): AnalyticsPreferences {
     schemaVersion: 1, timeZone: 'local', displayCurrency: 'USD', costDecimals: 2,
     compactNumbers: true, claudePricingBackend: 'anthropic', projectGrouping: 'repo',
     enableContentAnalysis: false, calibrateContentFigures: false, showEfficiency: true,
-    showInsights: true, showUsageDiagnostics: true, showCostliestTurns: true,
+    showInsights: true, showUsageDiagnostics: false, showCostliestTurns: false,
     showWeeklyEquivalentValue: true, enableAchievements: true, autoRefreshExplorer: true,
     customModelPricingJson: '', advice: {
       enabled: false, provider: 'anthropic', model: '', maxTokens: 1024,

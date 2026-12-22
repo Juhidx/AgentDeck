@@ -151,7 +151,9 @@ function claudeSnapshot() {
 
 test('UsageInsightEngine evaluates all 5 Codex structural rules with evidence and constraints', () => {
   const engine = new UsageInsightEngine(() => nowMs);
-  const report = engine.analyze(codexSnapshot(), { period: '30d', timeZone: 'UTC' });
+  assert.equal(engine.analyze(codexSnapshot()).diagnostics, undefined);
+  const report = engine.analyze(codexSnapshot(), { period: '30d', timeZone: 'UTC',
+    preferences: { ...defaultAnalyticsPreferences(), showUsageDiagnostics: true } });
   const rules = report.rules.map(rule => rule.rule);
   assert.deepEqual(rules, [
     'multi-agent-share',
@@ -173,7 +175,9 @@ test('UsageInsightEngine evaluates all 5 Codex structural rules with evidence an
 
 test('UsageInsightEngine computes Claude calibrated content, efficiency, attribution, 5 experimental insights, and costliest turns', () => {
   const engine = new UsageInsightEngine(() => nowMs);
-  const report = engine.analyze(claudeSnapshot(), { period: '30d', timeZone: 'UTC' });
+  assert.equal(engine.analyze(claudeSnapshot()).claudeCostliestTurns, undefined);
+  const report = engine.analyze(claudeSnapshot(), { period: '30d', timeZone: 'UTC',
+    preferences: { ...defaultAnalyticsPreferences(), enableContentAnalysis: true, calibrateContentFigures: true, showCostliestTurns: true } });
   assert.ok(report.claudeEfficiency);
   assert.ok(report.claudeEfficiency.costPerMessageUsd > 0);
   assert.ok(report.claudeEfficiency.realizedCacheSavingsUsd > 0);
