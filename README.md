@@ -25,9 +25,9 @@ with VS Code closed.
   (SVG heatmaps, share cards, Markdown/CSV/JSON, optional public GitHub
   publish), Vector Milestones, and Data & Settings.
 - Export, preview and import portable backups with Matrix Compare and opt in to
-  per-repository `.agentdeck/usage.json` ledgers. Independently initialized
-  vaults can assign the same account different owner keys. Review skipped
-  entries in the import preview before relying on cross-machine totals.
+  per-repository `.agentdeck/usage.json` ledgers. Portable ownership requires
+  matching provider identity and recorded usage evidence. Review the import
+  preview for legacy keys and sessions with missing ownership evidence.
 - Run `agentdeck analytics --help` for standalone usage reports, cross-provider
   Git project rollups (`projects --combined`), portable archives (`archive`),
   project ledgers (`ledger`), exports, pricing controls, and local index

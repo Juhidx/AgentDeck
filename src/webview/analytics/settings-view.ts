@@ -306,7 +306,7 @@ export class SettingsView extends AnalyticsView {
     clearAll.type = 'button';
     clearAll.dataset.focusId = 'settings-clear-all';
     clearAll.onclick = () => this.send({ type: 'analytics:dataAction', action: 'clearAllDerived' });
-    const history = textNode('button', 'Clear quota history?');
+    const history = textNode('button', 'Clear quota history…');
     history.type = 'button';
     history.dataset.focusId = 'settings-clear-history';
     history.onclick = () => this.send({ type: 'analytics:dataAction', action: 'clearQuotaHistory', provider: activeProvider });
