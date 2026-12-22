@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import type { AdviceFeedbackStore, AdviceOrchestrator, ByokSecretProvider } from '../runtime/analytics/advice';
+import { BackupSelection } from '../runtime/analytics/backup-selection';
 import type { SvgArtifactExporter } from '../runtime/analytics/exporter';
 import type { UsageInsightEngine } from '../runtime/analytics/insights';
 import type { MilestoneEvaluator } from '../runtime/analytics/milestones';
@@ -298,30 +299,33 @@ export class AnalyticsExportArchiveController<TSession extends AnalyticsSessionC
 
   async exportPortableBackup(scope: 'overall' | 'project' = 'overall', projectKey?: string): Promise<void> {
     if (!this.host.isEnabled()) return;
-    const uri = await vscode.window.showSaveDialog({
-      defaultUri: vscode.Uri.file(`agentdeck-analytics-${scope}-backup.json`),
-      filters: { JSON: ['json'] },
-    });
-    if (!uri) return;
     const session = this.host.currentSession();
     try {
+      if (scope !== 'overall' && scope !== 'project') return;
+      if (scope === 'overall' && projectKey !== undefined) return;
+      if (scope === 'project' && !projectKey) return;
       const origin = await this.archiveStore.originId();
       const { myAccountKeys, activeAccountKeys } = await this.readOwnership();
       const liveEntries = await this.collectPortableEntriesWithHydration(session, origin, myAccountKeys, activeAccountKeys);
       const imported = await this.archiveStore.loadImported();
-      const entries = [...liveEntries, ...imported.entries];
-      const matchedLabel = projectKey
-        ? entries.find(entry => entry.projectKey === projectKey)?.projectLabel
-          ?? imported.bucketFallbacks.find(fb => fb.projectKey === projectKey)?.projectLabel
-        : undefined;
-      const result = scope === 'project' && projectKey
-        ? await this.archiveStore.exportProject(
-          { projectKey, label: matchedLabel ?? (projectKey.startsWith('folder:') ? projectKey.slice('folder:'.length) : 'project') },
-          entries,
-          uri.fsPath,
-          imported.bucketFallbacks,
-        )
-        : await this.archiveStore.exportOverall(entries, uri.fsPath, imported.bucketFallbacks);
+      const selection = new BackupSelection(liveEntries, imported, myAccountKeys, scope);
+      const project = scope === 'project' ? selection.project(projectKey) : undefined;
+      if (!this.host.isEnabled() || (session && this.host.currentSession() !== session)) return;
+      const uri = await vscode.window.showSaveDialog({
+        defaultUri: vscode.Uri.file(`agentdeck-analytics-${scope}-backup.json`),
+        filters: { JSON: ['json'] },
+      });
+      if (!uri || !this.host.isEnabled() || (session && this.host.currentSession() !== session)) return;
+      const current = await this.readOwnership();
+      if (!this.host.isEnabled() || (session && this.host.currentSession() !== session)) return;
+      if (myAccountKeys.size !== current.myAccountKeys.size || [...myAccountKeys].some(key => !current.myAccountKeys.has(key)) ||
+          activeAccountKeys.size !== current.activeAccountKeys.size ||
+          [...activeAccountKeys].some(([provider, key]) => current.activeAccountKeys.get(provider) !== key)) {
+        throw new Error('Saved accounts changed. Review your selection and export again.');
+      }
+      const result = project
+        ? await this.archiveStore.exportProject(project, selection.entries, uri.fsPath, selection.bucketFallbacks)
+        : await this.archiveStore.exportOverall(selection.entries, uri.fsPath, selection.bucketFallbacks);
       const message = `Exported ${result.bundle.entries.length} portable analytics entries (${result.bytesWritten.toLocaleString()} bytes).`;
       if (session && this.host.isVisible(session)) {
         this.host.post(session, { type: 'analytics:feedback', scope: 'export', level: 'info', message });

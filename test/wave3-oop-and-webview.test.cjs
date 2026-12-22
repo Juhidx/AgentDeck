@@ -13,7 +13,7 @@ const {
 } = require('../dist/shared/analytics-insights');
 const { defaultAnalyticsPreferences } = require('../dist/shared/analytics-preferences');
 const { ExportRendererRegistry, SvgArtifactExporter } = require('../dist/runtime/analytics/exporter');
-const { tempDirectory } = require('./helpers/fixture.cjs');
+const { eventually, tempDirectory } = require('./helpers/fixture.cjs');
 const { EventEmitter, loadExtensionModule, webviewFixture } = require('./helpers/vscode.cjs');
 
 async function loadWebviewModules(t, html = '<!doctype html><html><body></body></html>') {
@@ -177,6 +177,8 @@ test('AnalyticsPanel accepts structured AnalyticsPanelDependencies without posit
 
 test('Explorer Compare -> Projects renders myUsage vs wholeProjectCost and exports project files through host', async t => {
   const opened = panelFixture();
+  const projectKey = 'git:' + 'a'.repeat(24);
+  const ownerAccountKey = 'codex:' + 'b'.repeat(24);
   const saveDialogs = [];
   const exportedProjects = [];
   const { AnalyticsPanel } = loadExtensionModule(t, 'analytics-panel', {
@@ -206,10 +208,14 @@ test('Explorer Compare -> Projects renders myUsage vs wholeProjectCost and expor
       updatePreferences: async () => defaultAnalyticsPreferences(),
     },
     readAccounts: async () => [],
-    ownership: { resolveMyAccountKeys: async () => new Set() },
+    ownership: { resolveMyAccountKeys: async () => new Set([ownerAccountKey]) },
     archiveStore: {
       originId: async () => '1111111111111111',
-      loadImported: async () => ({ entries: [], bucketFallbacks: [] }),
+      loadImported: async () => ({ entries: [], bucketFallbacks: [{
+        projectKey, projectLabel: 'AgentDeck', ownerAccountKey, originId: '1111111111111111',
+        provider: 'codex', utcBucket: '2026-03-20T10', model: 'gpt-5', turns: 1, sessions: 1,
+        inputTokens: 700, outputTokens: 300, cacheReadTokens: 0, totalTokens: 1000, pricedTokens: 1000, costUsd: 0.02,
+      }] }),
       exportProject: async (project, entries, outPath) => {
         exportedProjects.push({ project, outPath, count: entries.length });
         return { bytesWritten: 128, bundle: { entries } };
@@ -259,7 +265,7 @@ test('Explorer Compare -> Projects renders myUsage vs wholeProjectCost and expor
   send({
     type: 'analytics:crossProjects',
     projects: [{
-      projectKey: 'git-abc123',
+      projectKey,
       label: 'AgentDeck',
       myUsage: {
         combined: { processedTokens: 50_000, turns: 12, activeDays: 3, providersPresent: ['codex', 'claude'] },
@@ -290,16 +296,20 @@ test('Explorer Compare -> Projects renders myUsage vs wholeProjectCost and expor
   assert.match(view.textContent, /never exposes per-teammate breakdowns/);
   assert.equal(view.querySelectorAll('tbody tr').length, 2);
 
-  view.querySelector('[data-focus-id="compare-export-project-git-abc123"]').click();
+  view.querySelector(`[data-focus-id="compare-export-project-${projectKey}"]`).click();
   const exportRequest = requests.at(-1);
-  assert.deepEqual(exportRequest, { type: 'analytics:exportBackup', scope: 'project', projectKey: 'git-abc123' });
+  assert.deepEqual(exportRequest, { type: 'analytics:exportBackup', scope: 'project', projectKey });
+
+  await analytics.exportPortableBackup('project');
+  await analytics.exportPortableBackup('project', 'folder:Removed');
+  assert.equal(saveDialogs.length, 0);
 
   // Route the exact Compare -> Projects export request through AnalyticsPanel.receive() while session.tab === 'today'.
   opened.receive(exportRequest);
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await eventually(() => exportedProjects.length === 1, { message: 'Compare project backup was not written.' });
   assert.equal(saveDialogs.length, 1, 'Compare mode must allow analytics:exportBackup even when session.tab is today');
   assert.equal(exportedProjects.length, 1);
-  assert.equal(exportedProjects[0].project.projectKey, 'git-abc123');
+  assert.deepEqual(exportedProjects[0].project, { projectKey, label: 'AgentDeck' });
 });
 
 test('AccountPanel drives provider-specific control visibility from ACCOUNT_PROVIDER_UI', async t => {

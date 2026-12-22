@@ -9,6 +9,8 @@ const { AnalyticsReconciliationMatrix } = require('../dist/runtime/analytics/rec
 const { AnalyticsArchiveStore } = require('../dist/runtime/analytics/portable-archive.js');
 const { CrossProviderProjectAggregator } = require('../dist/runtime/analytics/project-aggregator.js');
 const { AnalyticsMaintenance } = require('../dist/runtime/analytics/maintenance.js');
+const { tempDirectory } = require('./helpers/fixture.cjs');
+const { loadExtensionModule } = require('./helpers/vscode.cjs');
 
 function makeEntry(overrides = {}) {
   return {
@@ -31,6 +33,62 @@ function makeEntry(overrides = {}) {
     ...overrides,
   };
 }
+
+test('Explorer exports only the chosen project and currently owned imported entries and fallback cells', async t => {
+  const root = await tempDirectory(t, 'AgentDeck backup selection ');
+  const archive = new AnalyticsArchiveStore(join(root, 'analytics'));
+  const selected = makeEntry();
+  const other = makeEntry({ projectKey: 'folder:Other', projectLabel: 'Other', entryDigest: 'a'.repeat(24) });
+  const foreign = makeEntry({ ownerAccountKey: AccountOwnershipResolver.ownerAccountKey('claude', 'foreign'),
+    entryDigest: 'b'.repeat(24) });
+  const entries = [selected, other, foreign];
+  const bucketFallbacks = entries.map(entry => {
+    const cell = { ...entry, utcBucket: '2026-03-19T10' };
+    delete cell.entryDigest;
+    return cell;
+  });
+  t.mock.method(archive, 'loadImported', async () => ({ entries, bucketFallbacks }));
+  const warnings = [];
+  const owners = new Set([selected.ownerAccountKey]);
+  let destination;
+  let revoke = false;
+  const { AnalyticsExportArchiveController } = loadExtensionModule(t, 'analytics-panel-actions', {
+    Uri: { file: fsPath => ({ fsPath }) },
+    window: {
+      showSaveDialog: async () => {
+        if (revoke) owners.clear();
+        return { fsPath: destination };
+      },
+      showWarningMessage: message => warnings.push(message),
+      showInformationMessage() {},
+    },
+  });
+  const controller = new AnalyticsExportArchiveController({
+    isEnabled: () => true, currentSession: () => undefined, collectSnapshotsWithHydration: async () => [],
+  }, undefined, undefined, undefined, archive, { resolveMyAccountKeys: async () => new Set(owners) });
+
+  destination = join(root, 'project.json');
+  await controller.exportPortableBackup('project', selected.projectKey);
+  const project = await archive.readBundleFile(destination);
+  assert.equal(project.scope, 'project');
+  assert.deepEqual(project.entries, [selected]);
+  assert.deepEqual(project.bucketFallbacks, [bucketFallbacks[0]]);
+  destination = join(root, 'overall.json');
+  await controller.exportPortableBackup('overall');
+  const overall = await archive.readBundleFile(destination);
+  assert.equal(overall.scope, 'overall');
+  assert.deepEqual(new Set(overall.entries.map(row => row.projectKey)), new Set([selected.projectKey, other.projectKey]));
+  assert.equal(overall.entries.length, 2);
+  assert.equal(overall.bucketFallbacks.length, 2);
+  assert.ok(overall.bucketFallbacks.every(row => owners.has(row.ownerAccountKey)));
+  assert.deepEqual(warnings, []);
+
+  destination = join(root, 'stale.json');
+  revoke = true;
+  await controller.exportPortableBackup('project', selected.projectKey);
+  assert.match(warnings.at(-1), /accounts changed/);
+  await assert.rejects(stat(destination), { code: 'ENOENT' });
+});
 
 test('H7 Pass 1 & 2: Strict account-ownership isolation and partition-preserving multi-developer repo ledger sync', async t => {
   const root = await mkdtemp(join(tmpdir(), 'agentdeck-h7-team-'));

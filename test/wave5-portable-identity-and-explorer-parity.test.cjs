@@ -514,6 +514,12 @@ test('Wave 5 B3 CLI: archive export --project resolves both repo path and plain 
   };
 
   const outByPath = join(root, 'by-path.json');
+  for (const selector of ['--project=', '--project=missing-project']) {
+    await assert.rejects(execFileAsync(process.execPath, [
+      cliPath, 'analytics', 'archive', 'export', selector, '--out', outByPath, '--json',
+    ], { env, cwd: repoDir }));
+    await assert.rejects(readFile(outByPath), { code: 'ENOENT' });
+  }
   const resByPath = await execFileAsync(process.execPath, [
     cliPath, 'analytics', 'archive', 'export', '--project', repoDir, '--out', outByPath, '--json',
   ], { env, cwd: repoDir });
