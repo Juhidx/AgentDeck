@@ -1,4 +1,5 @@
 import { DEFAULT_PROVIDER_ORDER, isProvider, PROVIDER_CATALOG, type Provider } from '../../shared/providers.js';
+import { quotaPoolName } from '../../shared/quotas.js';
 import { multiAccountProviders, type AccountSummary, type MultiAccountProvider } from '../../shared/accounts.js';
 import { defaultAnalyticsPreferences } from '../../shared/analytics-preferences.js';
 import { implementedAnalyticsTabs, isImplementedAnalyticsTab, type ImplementedAnalyticsTab } from '../../shared/analytics-rpc.js';
@@ -22,6 +23,10 @@ export interface ExplorerVsCodeApi {
 }
 
 export class AnalyticsExplorer {
+  private readonly calendarTimer = window.setInterval(() => {
+    this.renderAccounts();
+    if (this.timeline && !this.timeline.projection.includes(Date.now(), 'today')) this.queueView();
+  }, 30_000);
   private readonly accountStrip = element('accounts', HTMLElement);
   private readonly accountScope = element('account-scope', HTMLElement);
   private readonly providerTabs: AnalyticsTabList<ExplorerProvider>;
@@ -86,6 +91,9 @@ export class AnalyticsExplorer {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.store.sessionMetadata = {};
+    this.view.replaceChildren();
+    window.clearInterval(this.calendarTimer);
     window.clearTimeout(this.timer);
     this.timer = undefined;
     window.removeEventListener('message', this.onMessage);
@@ -105,6 +113,7 @@ export class AnalyticsExplorer {
         }
         this.accounts = message.accountsByProvider;
         this.preferences = message.preferences;
+        this.renderUtilities();
         if (isImplementedAnalyticsTab(message.activeTab)) this.activeTab = message.activeTab;
         this.navigate(message.activeProvider, message.activeAccountId);
         this.renderStatus();
@@ -115,6 +124,7 @@ export class AnalyticsExplorer {
       case 'analytics:navigate':
         if (isImplementedAnalyticsTab(message.tab)) {
           if (message.tab !== 'insights') this.views.get('insights').reset();
+          if (message.tab !== 'sessions') this.store.sessionMetadata = {};
           this.activeTab = message.tab;
           this.saveState();
           this.renderView();
@@ -157,6 +167,7 @@ export class AnalyticsExplorer {
       case 'analytics:preferences':
         if (JSON.stringify(this.preferences.advice) !== JSON.stringify(message.preferences.advice)) this.store.clearAdvicePreview();
         this.preferences = message.preferences;
+        this.renderUtilities();
         if (this.activeProvider !== 'compare' && !this.snapshots.has(this.activeProvider)) this.renderStatus();
         this.queueView();
         return;
@@ -192,6 +203,7 @@ export class AnalyticsExplorer {
         if (this.activeProvider === 'compare') this.queueView();
         return;
       case 'analytics:exportPreview':
+        if (message.requestId !== undefined && message.requestId !== this.store.exportRequestId) return;
         this.store.setExportPreview(message);
         if (this.activeTab === 'export') this.queueView();
         return;
@@ -201,7 +213,13 @@ export class AnalyticsExplorer {
         return;
       case 'analytics:crossProjects':
         this.store.setCrossProjects(message.projects);
-        if (this.activeProvider === 'compare') this.queueView();
+        if (this.activeProvider === 'compare' || this.activeTab === 'export' || this.activeTab === 'settings') this.queueView();
+        return;
+      case 'analytics:sessionMetadata':
+        if (this.activeTab === 'sessions' && this.activeProvider === message.provider) {
+          this.store.sessionMetadata = message.entries;
+          this.renderView();
+        }
         return;
       case 'analytics:milestones':
         this.store.setMilestoneEarnedDates(message.earnedDates);
@@ -250,18 +268,39 @@ export class AnalyticsExplorer {
     this.vscode.setState({ provider: this.activeProvider, accountId: this.activeAccountId, tab: this.activeTab });
   }
 
+  private renderUtilities(): void {
+    const node = document.getElementById('analytics-utilities');
+    const { timeZone, displayCurrency, autoRefreshExplorer } = this.preferences;
+    if (node) node.textContent = [timeZone, displayCurrency, autoRefreshExplorer ? 'Auto-refresh on' : 'Auto-refresh off'].join(' · ');
+  }
+
+  private accountLabel(account: AccountSummary): string {
+    const parts = [account.label];
+    if (account.isActive) parts.push('Active login');
+    const pools = account.provider === 'antigravity' ? ['gemini', 'claude-gpt'] as const : [undefined];
+    const now = Date.now();
+    for (const pool of pools) {
+      const row = account.weeklyReadings?.find(sample => sample.pool === pool);
+      const label = pool ? quotaPoolName(pool) + ' weekly' : 'Weekly';
+      if (!row || row.observedAt > now) parts.push(label + ' unavailable');
+      else if (row.resetsAt <= now || now - row.observedAt > 30 * 60_000) parts.push(label + ' stale');
+      else parts.push(label + ' ' + Math.round(row.usedPercent) + '% used');
+    }
+    return parts.join(' · ');
+  }
+
   private renderAccounts(): void {
     const provider = multiAccountProviders.find(candidate => candidate === this.activeProvider);
     const accounts = provider ? this.accounts[provider] : [];
-    const entries = [{ accountId: 'all', label: 'All accounts' }, ...accounts];
-    const show = accounts.length > 1 || (accounts.length === 1 && this.activeAccountId !== 'all');
+    const entries = [{ accountId: 'all', label: 'All accounts' }, ...accounts.map(row => ({ accountId: row.accountId, label: this.accountLabel(row) }))];
+    const show = accounts.length > 0;
     const fallbackFocus = () => this.providerTabs.button(this.activeProvider);
     if (!show && this.accountStrip.contains(document.activeElement)) fallbackFocus()?.focus();
     patch(this.accountStrip, show ? entries.map(({ accountId, label }) => {
       const button = keyed(document.createElement('button'), accountId);
       button.dataset.focusId = accountId;
       button.type = 'button';
-      button.textContent = label;
+      button.textContent = label + (accountId === this.activeAccountId ? ' · Viewing' : '');
       button.setAttribute('aria-pressed', String(accountId === this.activeAccountId));
       button.onclick = () => {
         if (provider) this.vscode.postMessage({ type: 'analytics:selectAccount', provider, accountId });
@@ -269,7 +308,7 @@ export class AnalyticsExplorer {
       return button;
     }) : [], fallbackFocus);
     this.accountStrip.hidden = !show;
-    this.accountScope.hidden = this.activeAccountId === 'all';
+    this.accountScope.hidden = !show;
     this.accountScope.textContent = 'Usage totals cover all sessions recorded in this provider’s local logs.';
   }
 
@@ -283,7 +322,7 @@ export class AnalyticsExplorer {
   }
 
   private renderProgress(progress: IndexingProgress): void {
-    if (progress.state === 'complete') return;
+    if (progress.state === 'complete') { this.renderStatus(); return; }
     if (progress.state === 'cancelled') {
       this.status.textContent = 'Indexing paused.';
       return;
@@ -356,6 +395,9 @@ export class AnalyticsExplorer {
     const period = selected === 'allTime' ? 'all' : selected;
     if ((period === 'today' || period === '7d' || period === '30d' || period === 'all') &&
         multiAccountProviders.some(provider => provider === this.activeProvider)) {
+      if (period === 'today' && (this.activeProvider === 'codex' || this.activeProvider === 'claude')) {
+        content.push(this.quotaEvidence.today(this.quotaHistory, this.activeProvider === 'claude'));
+      }
       content.push(this.quotaEvidence.history(this.quotaHistory, this.activeAccountId, projection, period, format));
       if (this.activeTab === 'allTime' && this.preferences.showWeeklyEquivalentValue) {
         content.push(this.quotaEvidence.weekly(this.weeklyValue, projection, format));

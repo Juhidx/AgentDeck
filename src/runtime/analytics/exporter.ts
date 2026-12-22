@@ -94,7 +94,7 @@ export function createDefaultExportRendererRegistry(): ExportRendererRegistry {
       format: 'svg-card',
       extension: 'svg',
       render: ({ snapshots, options, theme, timeZone, currency, costDecimals, now }) =>
-        renderShareCardSvg(snapshots, { period: options.period, theme, timeZone, currency, costDecimals, now }),
+        renderShareCardSvg(snapshots, { sections: options.sections, period: options.period, theme, timeZone, currency, costDecimals, now }),
     })
     .register('md', {
       format: 'markdown',
@@ -416,9 +416,11 @@ function summarizeProviderRows(
 
 function renderShareCardSvg(
   snapshots: readonly ProviderAnalyticsSnapshot[],
-  opts: { period: ExportOptions['period']; theme: ExportTheme; timeZone: string; currency: AnalyticsPreferences['displayCurrency']; costDecimals: AnalyticsPreferences['costDecimals']; now: number },
+  opts: { sections?: ExportOptions['sections']; period: ExportOptions['period']; theme: ExportTheme; timeZone: string; currency: AnalyticsPreferences['displayCurrency']; costDecimals: AnalyticsPreferences['costDecimals']; now: number },
 ): string {
   const rows = summarizeProviderRows(snapshots, opts);
+  const sections = new Set(opts.sections ?? ['tokens', 'cost', 'coverage']);
+  if (!sections.size) throw new Error('Select at least one share card section.');
   const width = 560;
   const height = Math.max(140, 84 + rows.length * 32 + 24);
   const bg = opts.theme === 'dark' ? '#161b22' : '#ffffff';
@@ -430,10 +432,10 @@ function renderShareCardSvg(
     const y = 76 + idx * 32;
     return [
       `  <text x="24" y="${y}" fill="${fg}" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600">${escapeXml(row.name)}</text>`,
-      `  <text x="220" y="${y}" fill="${fg}" font-family="system-ui, -apple-system, sans-serif" font-size="12">${escapeXml(row.tokens.toLocaleString('en-US'))} tok</text>`,
-      `  <text x="360" y="${y}" fill="${fg}" font-family="system-ui, -apple-system, sans-serif" font-size="12">${escapeXml(row.costText)}</text>`,
-      `  <text x="536" y="${y}" text-anchor="end" fill="${muted}" font-family="system-ui, -apple-system, sans-serif" font-size="12">${escapeXml(row.coverage)}</text>`,
-    ].join('\n');
+      sections.has('tokens') && `  <text x="220" y="${y}" fill="${fg}" font-family="system-ui, -apple-system, sans-serif" font-size="12">${escapeXml(row.tokens.toLocaleString('en-US'))} tok</text>`,
+      sections.has('cost') && `  <text x="360" y="${y}" fill="${fg}" font-family="system-ui, -apple-system, sans-serif" font-size="12">${escapeXml(row.costText)}</text>`,
+      sections.has('coverage') && `  <text x="536" y="${y}" text-anchor="end" fill="${muted}" font-family="system-ui, -apple-system, sans-serif" font-size="12">${escapeXml(row.coverage)}</text>`,
+    ].filter(Boolean).join('\n');
   });
 
   return [

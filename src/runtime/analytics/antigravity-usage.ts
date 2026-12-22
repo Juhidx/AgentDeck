@@ -19,12 +19,12 @@ export function decodeAntigravityStep(line: Buffer): AntigravityIndexedStep | un
   const observedAt = zonedIsoTimestamp(row.created_at);
   if (step === undefined || !observedAt) return;
   const { freshInput, cacheRead, output } = antigravityUsageFields(row);
-  if (freshInput === undefined && cacheRead === undefined && output === undefined) return;
+  if (row.type !== 'CHECKPOINT' && freshInput === undefined && cacheRead === undefined && output === undefined) return;
   const tokens = [freshInput ?? 0, cacheRead ?? 0, output ?? 0] as const;
   if (!Number.isSafeInteger(tokens[0] + tokens[1] + tokens[2])) return;
   const context = antigravityModel(row);
   const portableOwner = antigravityOwner(row.oauth_sub);
-  return { step, observedAt, tokens, ...(portableOwner && { portableOwner }), ...(context && antigravityModelId(context.model) && context) };
+  return { step, observedAt, tokens, checkpoint: row.type === 'CHECKPOINT', ...(portableOwner && { portableOwner }), ...(context && antigravityModelId(context.model) && context) };
 }
 
 export function antigravityModelId(model: string): boolean {

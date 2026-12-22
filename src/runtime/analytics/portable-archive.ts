@@ -211,6 +211,10 @@ export class AnalyticsArchiveStore {
     return this.importedStore.clear();
   }
 
+  enabledLedgerKeys(): Promise<ReadonlySet<string>> {
+    return this.ledgersStore.read();
+  }
+
   async isProjectKeyLedgerEnabled(projectKey: string): Promise<boolean> {
     const enabled = await this.ledgersStore.read();
     return enabled.has(projectKey);
@@ -252,10 +256,10 @@ export class AnalyticsArchiveStore {
     repoRoot: string,
     myEntries: readonly PortableUsageEntry[],
     myAccountKeys: ReadonlySet<string>,
-    options: { forceEnabled?: boolean; project?: PortableProjectIdentity } = {},
+    options: { project?: PortableProjectIdentity } = {},
   ): Promise<LedgerSyncResult> {
     const project = options.project ?? await this.gitProjects.resolve(repoRoot);
-    const enabled = options.forceEnabled ?? (await this.ledgersStore.read()).has(project.projectKey);
+    const enabled = (await this.ledgersStore.read()).has(project.projectKey);
     if (!enabled) {
       return { status: 'disabled', project };
     }
@@ -263,6 +267,8 @@ export class AnalyticsArchiveStore {
     const origin = await this.originId();
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
     return withFileLock(this.lockFile, async () => {
+      // Disable uses this same lock. Consent may have changed while sync was waiting for it.
+      if (!(await this.ledgersStore.readLocked()).has(project.projectKey)) return { status: 'disabled', project };
       const ledgerPath = join(resolve(repoRoot), '.agentdeck', 'usage.json');
       const existing = await this.readProjectLedger(repoRoot);
       if (existing && (existing.scope !== 'project' || existing.project?.projectKey !== project.projectKey ||

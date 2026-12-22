@@ -1,3 +1,5 @@
+import { computeLongestStreak, computePeak7dTokens } from '../../shared/analytics-milestones.js';
+import { buildProviderInsights } from '../../shared/analytics-insights.js';
 import { emptyUsageBucket, mergeUsageBucket } from '../../shared/analytics-buckets.js';
 import type { ImplementedAnalyticsTab } from '../../shared/analytics-rpc.js';
 import { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
@@ -90,10 +92,24 @@ class TodayView extends CalendarView {
   readonly label = 'Today';
   private readonly drillDown = new DrillDownChart(this.chart);
 
-  render(timeline: AnalyticsTimeline, format: UsageFormat, _update: () => void, snapshot: ProviderAnalyticsSnapshot): HTMLElement[] {
+  render(timeline: AnalyticsTimeline, format: UsageFormat, _update: () => void, snapshot: ProviderAnalyticsSnapshot,
+    preferences: AnalyticsPreferences): HTMLElement[] {
     if (!snapshot.capabilities.tokens) return this.activity(snapshot, timeline, format, 'today');
     const day = timeline.day(timeline.asOfDay);
-    return [this.kpis.render(day.usage, format), this.drillDown.render(timeline, day.day, format), this.models(day.usage, format)];
+    const cards = [this.kpis.render(day.usage, format), this.drillDown.render(timeline, day.day, format), this.models(day.usage, format)];
+    if (snapshot.provider === 'claude' && day.usage.totalTokens) {
+      const report = buildProviderInsights(snapshot, { preferences, timeZone: timeline.timeZone, period: 'today' });
+      if (preferences.showInsights && report.claudeTodayAttribution?.length) cards.push(InsightsView.todayAttributionCard(report, format));
+      if (report.claudeEfficiency) cards.push(InsightsView.claudeEfficiencyCard(report, format));
+    }
+    if (snapshot.provider === 'codex') {
+      const quality = analyticsCard('Data quality');
+      const flags = [!day.hours && 'Daily buckets only', day.approximate && 'Approximate timezone boundaries',
+        day.usage.pricedTokens < day.usage.totalTokens && 'Incomplete pricing', !day.usage.totalTokens && 'No indexed tokens'];
+      quality.append(textNode('p', flags.filter(Boolean).join(' · ') || 'Hourly data with complete pricing'));
+      cards.push(quality);
+    }
+    return cards;
   }
 }
 
@@ -170,7 +186,15 @@ class AllTimeView extends CalendarView {
     })), format);
     const daily = selected ? this.daily(timeline.month(selected.month), selected.month, format, update) : undefined;
     const hourly = selected && this.day ? this.drillDown.render(timeline, this.day, format) : undefined;
-    return [this.kpis.render(usage, format), monthly, ...(daily ? [daily] : []),
+    const days = timeline.days('all');
+    const active = days.filter(day => day.usage.totalTokens || day.usage.turns);
+    const records = analyticsCard('Indexed activity');
+    const streak = computeLongestStreak(active.map(day => day.day));
+    const duration = (count: number) => count + (count === 1 ? ' day' : ' days');
+    records.append(textNode('p', 'Active on ' + duration(active.length) + ' · Longest streak ' +
+      duration(streak) + ' · Rolling 7-day peak ' +
+      format.number.format(computePeak7dTokens(days)) + ' tokens'));
+    return [this.kpis.render(usage, format), records, monthly, ...(daily ? [daily] : []),
       paired(this.models(usage, format), hourly)];
   }
 
@@ -221,18 +245,19 @@ export class AnalyticsViewRegistry {
       undefined,
       options.syncProjectLedger ?? noop,
     );
+    const exportsView = new ExportView(options.sendExportAction ?? noop, this.store);
     this.views = {
       today: new TodayView(),
       '7d': new DailyUsageView(7),
       '30d': new DailyUsageView(30),
       allTime: new AllTimeView(),
-      sessions: new SessionsView(options.sendSessionAction),
+      sessions: new SessionsView(options.sendSessionAction, this.store),
       projects: new ProjectsView(options.setProjectGrouping),
       insights: new InsightsView(options.sendInsightsAction ?? noop, this.store),
       branches: new BranchesView(),
-      export: new ExportView(options.sendExportAction ?? noop, this.store),
+      export: exportsView,
       milestones: new MilestonesView(options.sendMilestonesAction ?? noop, this.store),
-      settings: new SettingsView(options.sendSettingsAction, this.store),
+      settings: new SettingsView(options.sendSettingsAction, this.store, update => exportsView.portableBackupCard(update)),
     };
   }
 

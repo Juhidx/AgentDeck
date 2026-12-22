@@ -230,7 +230,9 @@ class AntigravityUsageProjection {
   addConversation(sessionKey: string, entries: Iterable<{ step: AntigravityIndexedStep }>,
     project: { handle: string; label: string }, portableSessionDigest?: string,
     canonicalProject?: { handle: string; label: string }): void {
-    const steps = [...entries].map(({ step }) => step).filter(({ tokens }) => tokens.some(count => count > 0));
+    const recorded = [...entries].map(({ step }) => step);
+    // Checkpoints without usage count as structure only, never as turns or pricing evidence.
+    const steps = recorded.filter(({ tokens }) => tokens.some(count => count > 0));
     if (!steps.length) return;
     const hours = new Set(steps.map(({ observedAt }) => observedAt.slice(0, 13)));
     const keyLength = hours.size > 720 ? 10 : 13;
@@ -240,6 +242,7 @@ class AntigravityUsageProjection {
       sessionKey,
       ...(portableSessionDigest && { portableSessionDigest }),
       role: 'unknown',
+      ...(recorded.every(step => step.checkpoint !== undefined) && { checkpoints: recorded.filter(step => step.checkpoint).length }),
       startedAt: '',
       lastActiveAt: '',
       usage: emptyUsageBucket(),

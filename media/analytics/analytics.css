@@ -81,6 +81,11 @@ textarea:focus-visible,
   outline-offset: 2px;
 }
 
+#accounts button {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 #account-scope {
   color: var(--vscode-descriptionForeground);
 }
@@ -271,6 +276,8 @@ input:focus-visible {
 }
 
 .session-identity {
+  max-inline-size: 30ch;
+  overflow-wrap: anywhere;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -893,6 +900,20 @@ input:focus-visible {
   min-inline-size: 0;
 }
 
+.export-controls-grid .export-section-choice {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+}
+
+[data-patch-key="export-portable-backup"] > label {
+  display: grid;
+  gap: 0.25rem;
+  margin-block: 0.5rem;
+}
+
+[data-patch-key="export-portable-backup"] > label select,
 .export-controls-grid select,
 .export-github-form input {
   min-inline-size: 0;

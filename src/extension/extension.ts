@@ -28,6 +28,7 @@ import { PROVIDER_CATALOG } from '../shared/providers';
 import { AccountQuotaCardSnapshot, ProfileQuotaCardSnapshot, QuotaRefreshResult, type QuotaRefreshTarget,
   type QuotaSample, type UsageQuotaSnapshot } from '../shared/quotas';
 import type { ExtensionToWebview, WebviewToExtension } from '../shared/rpc';
+import { SessionMetadataReader } from '../runtime/analytics/session-metadata';
 import { AccountManager } from './account-manager';
 import { autoSwitchBlock } from './account-ui-adapters';
 import type { ActivityStatus } from './activity';
@@ -182,6 +183,16 @@ class AgentDeckApp {
     const panel = new AnalyticsPanel(this.context.extensionUri, () => this.settings.analyticsEnabled, {
       createReader: () => new UsageAnalyticsCoordinator(createAnalyticsRegistry(), undefined, importedOverlay),
       state: analyticsState,
+      sessionMetadata: new SessionMetadataReader(() => this.settings.chatTitles, antigravityContextRoots),
+      readAccounts: async provider => {
+        const state = await this.vaults.find(provider)?.list();
+        return Promise.all((state?.accounts ?? []).map(async account => {
+          const samples = await evidence.historyFor(provider, account.accountId).catch(() => []);
+          const weekly = samples.filter(row => row.durationMinutes === 10080).sort((a, b) => b.observedAt - a.observedAt);
+          return { ...account, weeklyReadings: weekly.filter((row, index) =>
+            weekly.findIndex(other => other.pool === row.pool) === index) };
+        }));
+      },
       samples: new AdviceSamples(antigravityContextRoots),
       evidence, historyClear: new HistoryClear(undefined, legacyProfile, evidence),
       maintenance,
@@ -293,6 +304,7 @@ class AgentDeckApp {
     const result = this.registry.applyAvailability(collected);
     if (this.disposed) return result;
     this.lastQuotas = result;
+    this.analytics.refreshAccountStrip();
     this.lastHistories = histories;
     for (const snapshot of Object.values(result.profiles)) {
       if (snapshot === profile || snapshot !== collected.profiles[snapshot.provider]) {
@@ -435,6 +447,7 @@ class AgentDeckApp {
       this.scheduler.configure(this.settings.refresh);
       this.dashboard.setPauseWhenUnfocused(this.settings.refresh.pauseWhenUnfocused);
     }
+    if (change.chatTitles || change.antigravityData) this.analytics.refreshSessionMetadata();
     if (change.chatTitles) this.dashboard.updateChatTitleSettings(this.settings.chatTitles);
     if (change.antigravityData) this.dashboard.resetTitles();
     if (change.claudeUsage) this.dashboard.publishAccountMessage({ type: 'accounts:changed', provider: 'claude' });

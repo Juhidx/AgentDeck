@@ -72,13 +72,17 @@ const exportThemes: readonly ExportTheme[] = ['dark', 'light'];
 function parseExportOptions(input: unknown): ExportOptions | undefined {
   const data = object(input);
   if (!data) return;
-  if (!onlyFields(data, 'kind', 'format', 'provider', 'period', 'previewId', 'rangeDays', 'scale', 'palette', 'theme',
+  if (!onlyFields(data, 'kind', 'format', 'provider', 'period', 'previewId', 'rangeDays', 'sections', 'scale', 'palette', 'theme',
       'timeZone', 'currency', 'costDecimals')) return;
   const kind = exportOptionKinds.find(k => k === data.kind);
   const format = exportFormats.find(f => f === data.format);
   const period = exportPeriods.find(p => p === data.period);
   const provider = data.provider === 'compare' || isProvider(data.provider) ? data.provider : undefined;
   if (!kind || !format || !period || !provider) return;
+  const sections = data.sections;
+  if (sections !== undefined && (kind !== 'share-card' || format !== 'svg' || !Array.isArray(sections) ||
+      !sections.length || sections.length > 3 || new Set(sections).size !== sections.length ||
+      sections.some(section => typeof section !== 'string' || !['tokens', 'cost', 'coverage'].includes(section)))) return;
   const rangeDays = data.rangeDays === undefined ? undefined : exportRanges.find(r => r === data.rangeDays);
   if (data.rangeDays !== undefined && rangeDays === undefined) return;
   const scale = data.scale === undefined ? undefined : exportScales.find(s => s === data.scale);
@@ -95,7 +99,7 @@ function parseExportOptions(input: unknown): ExportOptions | undefined {
     : (data.costDecimals === 2 || data.costDecimals === 3 || data.costDecimals === 4 ? data.costDecimals : undefined);
   if (data.costDecimals !== undefined && costDecimals === undefined) return;
   return {
-    kind, format, provider, period,
+    kind, format, provider, period, ...(sections && { sections }),
     ...(rangeDays !== undefined && { rangeDays }),
     ...(scale && { scale }),
     ...(palette && { palette }),
@@ -222,11 +226,17 @@ export function parseAnalyticsWebviewMessage(input: unknown): AnalyticsWebviewTo
     case 'analytics:previewExport': {
       const kind = exportPreviewKinds.find(candidate => candidate === value.kind);
       const options = parseExportOptions(value.options);
-      if (onlyFields(value, 'kind', 'options') && kind && options) {
-        return { type, kind, options };
+      const { requestId } = value;
+      if (requestId !== undefined && (typeof requestId !== 'number' || !Number.isSafeInteger(requestId) || requestId < 1)) return;
+      if (onlyFields(value, 'kind', 'options', 'requestId') && kind && options) {
+        return { type, kind, options, ...(requestId !== undefined && { requestId }) };
       }
       return;
     }
+    case 'analytics:saveBadge':
+      if (onlyFields(value, 'badgeId') && typeof value.badgeId === 'string' &&
+          /^[a-z]+:[a-z0-9-]{1,64}$/.test(value.badgeId)) return { type, badgeId: value.badgeId };
+      return;
     case 'analytics:saveExport': {
       const { previewId } = value;
       if (onlyFields(value, 'previewId') && typeof previewId === 'string' && /^[a-f0-9]{16,64}$/.test(previewId)) {
@@ -265,6 +275,14 @@ export function parseAnalyticsWebviewMessage(input: unknown): AnalyticsWebviewTo
       }
       return;
     }
+    case 'analytics:listProjects':
+    case 'analytics:cancelImport':
+      return onlyFields(value) ? { type } : undefined;
+    case 'analytics:setProjectLedger':
+      if (onlyFields(value, 'projectKey', 'enabled') && typeof value.projectKey === 'string' &&
+          portableProjectKeyPattern.test(value.projectKey) && value.projectKey !== 'unattributed' &&
+          typeof value.enabled === 'boolean') return { type, projectKey: value.projectKey, enabled: value.enabled };
+      return;
     case 'analytics:syncProjectLedger': {
       const projectKey = typeof value.projectKey === 'string' &&
         portableProjectKeyPattern.test(value.projectKey) &&
@@ -297,7 +315,7 @@ export type AnalyticsExtensionToWebview =
       outcome: WeeklyEquivalentValue | { status: 'unreadable' } }
   | { type: 'analytics:comparisonWeek'; provider: MultiAccountProvider; outcome: WeeklyEquivalentValue | { status: 'unreadable' } }
   | { type: 'analytics:compare'; compare: CompareAnalyticsSnapshot }
-  | { type: 'analytics:exportPreview'; previewId: string; format: 'svg-heatmap' | 'svg-amount' | 'svg-card' | 'markdown' | 'csv' | 'json';
+  | { type: 'analytics:exportPreview'; requestId?: number; previewId: string; format: 'svg-heatmap' | 'svg-amount' | 'svg-card' | 'markdown' | 'csv' | 'json';
       content: string; dataRevision: number; pricingRevision: number }
   | { type: 'analytics:advicePreview'; sealId: string; endpoint: string; bodyJson: string; sha256: string;
       metricCount: number; includesPromptSamples: boolean }
@@ -307,6 +325,7 @@ export type AnalyticsExtensionToWebview =
   | { type: 'analytics:inventory'; entries: LocalDataInventoryEntry[] }
   | { type: 'analytics:importPreview'; preview: ReconciliationPreview }
   | { type: 'analytics:crossProjects'; projects: CrossProviderProjectSnapshot[] }
+  | { type: 'analytics:sessionMetadata'; provider: Provider; entries: Record<string, import('./analytics').SessionDisplayMetadata> }
   | { type: 'analytics:milestones'; earnedDates: Record<string, string> }
   | { type: 'analytics:preferences'; preferences: AnalyticsPreferences }
   | { type: 'analytics:feedback'; scope: string; level: 'info' | 'warn' | 'error'; message: string };
@@ -325,14 +344,18 @@ export type AnalyticsWebviewToExtension =
   | { type: 'analytics:refreshPricing' }
   | { type: 'analytics:invalidateAdvice' }
   | { type: 'analytics:configureByokKey' }
-  | { type: 'analytics:previewExport'; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json';
+  | { type: 'analytics:previewExport'; requestId?: number; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json';
       options: ExportOptions }
+  | { type: 'analytics:saveBadge'; badgeId: string }
   | { type: 'analytics:saveExport'; previewId: string }
   | { type: 'analytics:publishGitHub'; previewId: string; owner: string; repo: string; branch: string; path: string }
   | { type: 'analytics:exportBackup'; scope: 'overall'; projectKey?: never }
   | { type: 'analytics:exportBackup'; scope: 'project'; projectKey: string }
   | { type: 'analytics:previewImportBackup' }
   | { type: 'analytics:commitImportBackup'; importSealId: string; overlapPolicy?: OverlapPolicy }
+  | { type: 'analytics:listProjects' }
+  | { type: 'analytics:cancelImport' }
+  | { type: 'analytics:setProjectLedger'; projectKey: string; enabled: boolean }
   | { type: 'analytics:syncProjectLedger'; projectKey: string }
   | { type: 'analytics:prepareAdvice'; provider: Provider; mode: 'advice' | 'optimizer'; includePromptSamples: boolean }
   | { type: 'analytics:sendAdvice'; sealId: string }

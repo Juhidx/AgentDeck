@@ -12,16 +12,21 @@ import { AnalyticsViewStore, type ExportPreviewState } from './view-store.js';
 export type { ExportPreviewState };
 
 export type ExportAction =
-  | { type: 'analytics:previewExport'; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json'; options: ExportOptions }
+  | { type: 'analytics:previewExport'; requestId: number; kind: 'activity-heatmap' | 'amount-heatmap' | 'share-card' | 'markdown' | 'csv' | 'json'; options: ExportOptions }
   | { type: 'analytics:saveExport'; previewId: string }
   | { type: 'analytics:publishGitHub'; previewId: string; owner: string; repo: string; branch: string; path: string }
+  | { type: 'analytics:listProjects' }
+  | { type: 'analytics:cancelImport' }
+  | { type: 'analytics:exportBackup'; scope: 'project'; projectKey: string }
+  | { type: 'analytics:syncProjectLedger'; projectKey: string }
+  | { type: 'analytics:setProjectLedger'; projectKey: string; enabled: boolean }
   | { type: 'analytics:exportBackup'; scope: 'overall' }
   | { type: 'analytics:previewImportBackup' }
   | { type: 'analytics:commitImportBackup'; importSealId: string; overlapPolicy?: OverlapPolicy };
 
 const kindChoices: readonly (readonly [ExportOptions['kind'], string])[] = [
-  ['activity-heatmap', 'Combined Activity Heatmap (tokens)'],
-  ['amount-heatmap', 'API-Equivalent Amount Heatmap (separate rows)'],
+  ['activity-heatmap', 'Activity heatmap'],
+  ['amount-heatmap', 'Amount heatmap'],
   ['share-card', 'Share Card (summary SVG)'],
   ['summary-table', 'Summary Table (data export)'],
 ];
@@ -47,6 +52,7 @@ const rangeChoices: readonly (readonly ['30' | '90' | '365', string])[] = [
 ];
 
 const scaleChoices: readonly (readonly [ExportScale, string])[] = [
+  ['linear', 'Linear'],
   ['quantile', 'Quantile buckets'],
   ['log', 'Logarithmic'],
 ];
@@ -69,9 +75,11 @@ export class ExportView extends AnalyticsView {
   private format: ExportOptions['format'] = 'svg';
   private period: ExportOptions['period'] = '30d';
   private rangeDays: 30 | 90 | 365 = 90;
+  private readonly sections = new Set<NonNullable<ExportOptions['sections']>[number]>(['tokens', 'cost', 'coverage']);
   private scale: ExportScale = 'quantile';
   private palette: ExportPalette = 'ocean';
   private theme: ExportTheme = 'dark';
+  private importSeal?: string;
   private overlapPolicy: OverlapPolicy = 'keep-higher';
   private repo = '';
   private branch = 'main';
@@ -123,7 +131,9 @@ export class ExportView extends AnalyticsView {
     return [workspace, this.portableBackupCard(update)];
   }
 
-  private portableBackupCard(update: () => void): HTMLElement {
+  private selectedProject = '';
+
+  portableBackupCard(update: () => void): HTMLElement {
     const card = keyed(analyticsCard('Portable Backups & Matrix Import'), 'export-portable-backup');
     card.append(textNode('p', 'Review unmatched owners and missing account evidence before importing. Project exports include only usage linked to your accounts.'));
     const actions = document.createElement('div');
@@ -136,12 +146,39 @@ export class ExportView extends AnalyticsView {
     importBtn.type = 'button';
     importBtn.dataset.focusId = 'export-portable-import';
     importBtn.onclick = () => this.send({ type: 'analytics:previewImportBackup' });
-    actions.append(exportBtn, importBtn);
+    const list = textNode('button', 'Load projects');
+    list.type = 'button';
+    list.onclick = () => this.send({ type: 'analytics:listProjects' });
+    actions.append(exportBtn, importBtn, list);
     card.append(actions);
+    const projects = this.store.crossProjects.filter(project => project.projectKey !== 'unattributed');
+    const chosen = projects.find(project => project.projectKey === this.selectedProject) ?? projects[0];
+    if (!chosen && this.store.projectsLoaded) card.append(textNode('p', 'No eligible projects in loaded usage.'));
+    if (chosen) {
+      const { projectKey, ledgerEnabled } = chosen;
+      card.append(analyticsPicker('Project', 'portable-project',
+        projects.map(project => [project.projectKey, project.label + ' · ' + project.projectKey.slice(-6)] as const),
+        projectKey, key => { this.selectedProject = key; update(); }));
+      const controls = document.createElement('div');
+      controls.className = 'analytics-actions';
+      const backup = textNode('button', 'Export project…');
+      backup.onclick = () => this.send({ type: 'analytics:exportBackup', scope: 'project', projectKey });
+      const toggle = textNode('button', ledgerEnabled ? 'Disable ledger' : 'Enable ledger');
+      toggle.onclick = () => this.send({ type: 'analytics:setProjectLedger', projectKey, enabled: !ledgerEnabled });
+      const sync = textNode('button', 'Sync .agentdeck/usage.json');
+      sync.disabled = !ledgerEnabled;
+      sync.onclick = () => this.send({ type: 'analytics:syncProjectLedger', projectKey });
+      controls.append(backup, toggle, sync);
+      card.append(textNode('p', 'Sync writes owned usage to this repository and preserves other contributors’ entries.'), controls);
+    }
 
     const importPreview = this.store.importPreview;
     if (importPreview) {
       const p = importPreview;
+      if (this.importSeal !== p.importSealId) {
+        this.importSeal = p.importSealId;
+        this.overlapPolicy = 'keep-higher';
+      }
       card.append(textNode('p', `Matrix Preview (#${p.importSealId.slice(0, 8)}): +${p.addedCells} added · ${p.updatedCells} updated · ${p.skippedDuplicates} duplicates skipped · ${p.skippedForeignAccountCells} foreign or unmatched owners skipped · ${p.skippedUnattributedCells ?? 0} missing ownership evidence · ${p.ambiguousOverlaps} ambiguous`));
       if (p.ambiguousOverlaps > 0) {
         card.append(analyticsPicker('Overlap policy', 'export-overlap-policy',
@@ -159,7 +196,13 @@ export class ExportView extends AnalyticsView {
         this.store.clearImportPreview();
         update();
       };
-      card.append(commit);
+      const cancel = textNode('button', 'Cancel import');
+      cancel.onclick = () => {
+        this.send({ type: 'analytics:cancelImport' });
+        this.store.clearImportPreview();
+        update();
+      };
+      card.append(commit, cancel);
     }
     return card;
   }
@@ -169,7 +212,7 @@ export class ExportView extends AnalyticsView {
     card.append(textNode('p', 'Previews render locally with zero network calls. Save and GitHub Publish use the exact sealed preview bytes.'));
 
     const scopeChoices: readonly (readonly ['compare' | 'provider', string])[] = [
-      ['compare', 'All indexed providers (Compare)'],
+      ['compare', 'All indexed providers'],
       ['provider', `${PROVIDER_CATALOG[provider].name} only`],
     ];
 
@@ -209,14 +252,14 @@ export class ExportView extends AnalyticsView {
     );
 
     if (this.format === 'svg') {
-      grid.append(
+      if (this.kind !== 'share-card') grid.append(
         analyticsPicker('Range', 'export-range', rangeChoices, String(this.rangeDays), value => {
           this.rangeDays = value === '30' ? 30 : value === '365' ? 365 : 90;
           this.store.clearExportPreview();
           update();
         }),
         analyticsPicker('Scale', 'export-scale', scaleChoices, this.scale, value => {
-          this.scale = value === 'log' ? 'log' : 'quantile';
+          this.scale = value === 'linear' || value === 'log' ? value : 'quantile';
           this.store.clearExportPreview();
           update();
         }),
@@ -225,6 +268,8 @@ export class ExportView extends AnalyticsView {
           this.store.clearExportPreview();
           update();
         }),
+      );
+      grid.append(
         analyticsPicker('Theme', 'export-theme', themeChoices, this.theme, value => {
           this.theme = value === 'light' ? 'light' : 'dark';
           this.store.clearExportPreview();
@@ -232,19 +277,40 @@ export class ExportView extends AnalyticsView {
         }),
       );
     }
+    if (this.kind === 'share-card') {
+      for (const [section, title] of [['tokens', 'Tokens'], ['cost', 'API-equivalent cost'], ['coverage', 'Pricing coverage']] as const) {
+        const label = textNode('label', title);
+        label.className = 'export-section-choice';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.dataset.focusId = 'export-section-' + section;
+        box.checked = this.sections.has(section);
+        box.onchange = event => {
+          if (!(event.currentTarget instanceof HTMLInputElement)) return;
+          if (event.currentTarget.checked) this.sections.add(section);
+          else this.sections.delete(section);
+          this.store.clearExportPreview();
+          update();
+        };
+        label.prepend(box);
+        grid.append(label);
+      }
+      if (!this.sections.size) grid.append(textNode('p', 'Select at least one section.'));
+    }
     card.append(grid);
 
     const actions = document.createElement('div');
     actions.className = 'analytics-actions export-actions';
 
     const generate = textNode('button', 'Generate Preview');
+    generate.disabled = this.kind === 'share-card' && !this.sections.size;
     generate.type = 'button';
     generate.dataset.focusId = 'export-generate';
     generate.onclick = () => {
       const previewKind = this.format === 'md' ? 'markdown' : this.format === 'csv' ? 'csv' : this.format === 'json' ? 'json'
         : (this.kind === 'summary-table' ? 'activity-heatmap' : this.kind);
       this.send({
-        type: 'analytics:previewExport',
+        type: 'analytics:previewExport', requestId: ++this.store.exportRequestId,
         kind: previewKind,
         options: {
           provider: this.scope === 'compare' ? 'compare' : provider,
@@ -253,6 +319,7 @@ export class ExportView extends AnalyticsView {
           format: this.format,
           rangeDays: this.rangeDays,
           scale: this.scale,
+          ...(this.kind === 'share-card' && { sections: [...this.sections] }),
           palette: this.palette,
           theme: this.theme,
           timeZone: preferences.timeZone,

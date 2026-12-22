@@ -41,7 +41,8 @@ test('Antigravity indexes transcript roots, corrects steps and joins only stored
     type: 'CHECKPOINT', created_at: '2026-12-09T08:20:00Z',
   });
   const unknown = step(0, '/private-model/path', 1, 0, 3);
-  await writeTranscript(primary, gemini + claude);
+  const structural = JSON.stringify({ type: 'CHECKPOINT', created_at: '2026-12-09T08:30:00Z', step_index: 2 }) + '\n';
+  await writeTranscript(primary, gemini + claude + structural);
   await writeTranscript(copied, gemini);
   await writeTranscript(other, unknown + step(undefined, 'gemini-2.5-flash', 100, 0, 0));
   await writeFile(join(dirname(other), 'transcript_full.jsonl'), step(1, 'gemini-2.5-flash', 100, 0, 0));
@@ -77,6 +78,7 @@ test('Antigravity indexes transcript roots, corrects steps and joins only stored
   assert.equal(bucket.turns, 3);
   assert.equal(bucket.sessions, 2);
   assert.equal(initial.sessionRows.length, 2);
+  assert.deepEqual(initial.sessionRows.map(row => row.checkpoints).sort(), [0, 2]);
   assert.equal(initial.apiEquivalentCost.pricedTokens, 25);
   assert.equal(bucket.byModel['gemini-2.5-flash'].effort, 'high');
   assert.equal(bucket.byModel['claude-sonnet-4-6'].effort, 'low');

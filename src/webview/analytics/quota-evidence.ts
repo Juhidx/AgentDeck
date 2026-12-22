@@ -1,6 +1,6 @@
 import type { AnalyticsExtensionToWebview } from '../../shared/analytics-rpc.js';
 import type { AnalyticsTimelinePeriod, WeeklyEquivalentPeriod } from '../../shared/analytics.js';
-import { quotaPoolName, quotaWindowName, resetWindow, type QuotaSample } from '../../shared/quotas.js';
+import { calculateQuotaPace, quotaPaceDetails, quotaPoolName, quotaWindowName, resetWindow, type QuotaSample } from '../../shared/quotas.js';
 import type { AnalyticsTimeline } from '../../shared/analytics-timeline.js';
 import { keyed } from '../patch.js';
 import { analyticsCard, DataTable, textNode, type UsageFormat } from './usage-components.js';
@@ -11,6 +11,31 @@ export type WeeklyValueMessage = Extract<AnalyticsExtensionToWebview, { type: 'a
 export class QuotaEvidenceView {
   private readonly table = new DataTable();
   private cachedCalendar?: { timeZone: string; formatter: Intl.DateTimeFormat };
+
+  today(outcome: QuotaHistoryMessage['outcome'] | undefined, weekly: boolean, now = Date.now()): HTMLElement {
+    const card = analyticsCard(weekly ? 'Weekly Pace' : 'Current limits');
+    const samples = outcome?.status === 'available' ? outcome.samples : [];
+    const windows = new Map<number, QuotaSample>();
+    for (const sample of samples) {
+      if (sample.observedAt > now || (weekly && sample.durationMinutes !== 10080)) continue;
+      const previous = windows.get(sample.durationMinutes);
+      if (!previous || sample.observedAt > previous.observedAt) windows.set(sample.durationMinutes, sample);
+    }
+    for (const sample of windows.values()) {
+      const isWeek = sample.durationMinutes === 10080;
+      const label = isWeek ? 'Weekly' : sample.durationMinutes / 60 + 'h';
+      if (sample.resetsAt <= now || now - sample.observedAt > (isWeek ? 30 : 15) * 60_000) {
+        card.append(textNode('p', label + ' unavailable · stale reading'));
+        continue;
+      }
+      const pace = calculateQuotaPace({ ...sample, resetsAt: new Date(sample.resetsAt).toISOString() },
+        new Date(sample.observedAt).toISOString(), samples, now);
+      card.append(textNode('p', label + ' · ' + Math.round(sample.usedPercent) + '% used · ' +
+        (pace?.forecast ? quotaPaceDetails(pace) : 'Pace unavailable')));
+    }
+    if (!windows.size) card.append(textNode('p', 'Unavailable · No current quota evidence.'));
+    return card;
+  }
 
   history(outcome: QuotaHistoryMessage['outcome'] | undefined, accountId: string, timeline: AnalyticsTimeline,
     period: AnalyticsTimelinePeriod, format: UsageFormat): HTMLElement {

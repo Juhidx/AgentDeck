@@ -69,6 +69,9 @@ export class AnalyticsEvidenceLoader<TSession extends AnalyticsEvidenceSession =
     }).catch(() => {
       if (!current()) return;
       session.preferredAccountId = session.accountId;
+      const accounts = session.accounts[provider].map(row => ({ ...row, isActive: false, weeklyReadings: [] }));
+      session.accounts[provider] = accounts;
+      this.host.post(session, { type: 'analytics:accounts', provider, accounts, activeAccountId: session.accountId });
       this.host.post(session, {
         type: 'analytics:feedback',
         scope: 'accounts',

@@ -6,7 +6,7 @@ import { AnalyticsView } from './analytics-view.js';
 import { analyticsCard, textNode, utf8ToBase64, type UsageFormat } from './usage-components.js';
 import { AnalyticsViewStore } from './view-store.js';
 
-export type MilestonesAction = { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch };
+export type MilestonesAction = { type: 'analytics:saveBadge'; badgeId: string } | { type: 'analytics:patchPreferences'; patch: AnalyticsPreferencesPatch };
 
 const maxBadgeSvgCache = 64;
 
@@ -82,6 +82,12 @@ export class MilestonesView extends AnalyticsView {
     progress.append(fill);
 
     body.append(textNode('h3', badge.title), textNode('p', badge.description), status, progress);
+    const save = textNode('button', 'Save SVG…');
+    save.type = 'button';
+    save.dataset.focusId = 'save-' + badge.id;
+    save.setAttribute('aria-label', 'Save ' + badge.title + ' SVG');
+    save.onclick = () => this.send({ type: 'analytics:saveBadge', badgeId: badge.id });
+    body.append(save);
     card.append(img, body);
     return card;
   }

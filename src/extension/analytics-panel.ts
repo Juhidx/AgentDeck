@@ -56,6 +56,7 @@ export interface AnalyticsPanelDependencies {
   state?: Pick<AnalyticsStateStore, 'preferences' | 'updatePreferences'>;
   readAccounts?: (provider: MultiAccountProvider) => Promise<AccountSummary[]>;
   evidence?: Pick<AnalyticsQuotaEvidence, 'historyFor' | 'weeklyFor'>;
+  sessionMetadata?: Pick<import('../runtime/analytics/session-metadata').SessionMetadataReader, 'read'>;
   snippets?: Pick<ClaudeSessionSource, 'turnSnippet'>;
   conversations?: Pick<ConversationViewer, 'open' | 'cancel' | 'dispose'>;
   resumes?: Pick<ClaudeResume, 'open' | 'cancel'>;
@@ -97,6 +98,8 @@ interface PanelSession extends AnalyticsSessionContext, AnalyticsEvidenceSession
 export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Disposable {
   private session: PanelSession | undefined;
   private readonly snippets: Pick<ClaudeSessionSource, 'turnSnippet'>;
+  private readonly metadata: AnalyticsPanelDependencies['sessionMetadata'];
+  private metadataRead?: AbortController;
   private snippetRead: AbortController | undefined;
   private preferenceWrites = Promise.resolve();
   private readonly createReader: () => AnalyticsReader;
@@ -117,6 +120,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     private readonly enabled: () => boolean,
     deps: AnalyticsPanelDependencies = {},
   ) {
+    this.metadata = deps.sessionMetadata;
     this.snippets = deps.snippets ?? new ClaudeSessionSource();
     const resolvedSecrets = deps.secrets ?? emptySecretProvider;
     const resolvedAdvice = deps.advice ?? new AdviceOrchestrator(resolvedSecrets);
@@ -282,6 +286,28 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     this.attach(panel, parseAnalyticsOpenTarget(input) ?? {});
   }
 
+  refreshSessionMetadata(): void {
+    this.metadataRead?.abort();
+    const session = this.session;
+    if (!session || !this.metadata || session.provider === 'compare' || session.tab !== 'sessions' ||
+        !session.ready || !this.isVisible(session)) return;
+    const provider = session.provider;
+    this.post(session, { type: 'analytics:sessionMetadata', provider, entries: {} });
+    const snapshot = session.reader.snapshot(provider);
+    if (!snapshot?.sessionRows?.length) return;
+    const read = new AbortController();
+    this.metadataRead = read;
+    void this.metadata.read(snapshot, read.signal).then(entries => {
+      if (!read.signal.aborted && this.isVisible(session) && session.provider === provider && session.tab === 'sessions') {
+        this.post(session, { type: 'analytics:sessionMetadata', provider, entries });
+      }
+    }, () => undefined);
+  }
+
+  refreshAccountStrip(): void {
+    if (this.session) this.evidenceLoader.loadAccounts(this.session);
+  }
+
   close(): void {
     this.cancelSessionActions();
     const session = this.session;
@@ -364,6 +390,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (request.type === 'analytics:ready') {
       session.ready = true;
       this.sendInit(session);
+      this.refreshSessionMetadata();
       this.evidenceLoader.loadAccounts(session);
       if (session.tab === 'settings') this.loadInventory(session);
       if (session.tab === 'insights') this.adviceController.loadState(session);
@@ -470,7 +497,10 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private handleExportMessage(session: PanelSession, request: AnalyticsWebviewToExtension): boolean {
     switch (request.type) {
       case 'analytics:previewExport':
-        if (session.tab === 'export') void this.exportArchive.previewExport(session, request.options);
+        if (session.tab === 'export') void this.exportArchive.previewExport(session, request.options, request.requestId);
+        return true;
+      case 'analytics:saveBadge':
+        void this.exportArchive.saveBadge(session, request.badgeId);
         return true;
       case 'analytics:saveExport':
         if (session.tab === 'export') this.exportArchive.saveExport(session, request.previewId);
@@ -495,9 +525,20 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
           this.exportArchive.commitImportBackup(session, request.importSealId, request.overlapPolicy);
         }
         return true;
+      case 'analytics:cancelImport':
+        this.exportArchive.cancelImport();
+        return true;
+      case 'analytics:listProjects':
+        if (session.tab === 'settings' || session.tab === 'export') this.exportArchive.loadCrossProjects(session);
+        return true;
+      case 'analytics:setProjectLedger':
+        if (session.tab === 'settings' || session.tab === 'export') {
+          void this.exportArchive.syncProjectLedger(session, request.projectKey, request.enabled ? 'enable' : 'disable');
+        }
+        return true;
       case 'analytics:syncProjectLedger':
-        if (session.provider === 'compare') {
-          void this.exportArchive.syncProjectLedger(session, request.projectKey).catch(() => undefined);
+        if (session.provider === 'compare' || session.tab === 'settings' || session.tab === 'export') {
+          void this.exportArchive.syncProjectLedger(session, request.projectKey, session.provider === 'compare' ? 'confirm' : 'sync').catch(() => undefined);
         }
         return true;
       default:
@@ -566,6 +607,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   }
 
   private cancelSessionActions(): void {
+    this.metadataRead?.abort();
     this.snippetRead?.abort();
     this.conversations.cancel();
     this.resumes.cancel();
@@ -754,6 +796,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
     if (session.tab !== tab) this.cancelSessionActions();
     session.tab = tab;
     this.post(session, { type: 'analytics:navigate', tab });
+    if (tab === 'sessions') this.refreshSessionMetadata();
     if (tab === 'settings') this.loadInventory(session);
     if (tab === 'insights') this.adviceController.loadState(session);
     if (tab === 'milestones' && session.preferences.enableAchievements) void this.exportArchive.syncMilestones(session);
@@ -777,6 +820,7 @@ export class AnalyticsPanel implements vscode.WebviewPanelSerializer, vscode.Dis
   private sendSnapshot(session: PanelSession, snapshot: ProviderAnalyticsSnapshot): void {
     this.post(session, { type: 'analytics:snapshot', provider: snapshot.provider, accountId: session.accountId,
       snapshot, dataRevision: ++session.revision });
+    if (session.tab === 'sessions') this.refreshSessionMetadata();
     this.evidenceLoader.loadWeeklyValue(session);
     if (session.tab === 'milestones' && session.preferences.enableAchievements) {
       void this.exportArchive.syncMilestones(session);

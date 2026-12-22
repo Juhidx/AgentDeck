@@ -49,6 +49,8 @@ export function isSavedAccountId(value: unknown): value is string {
 }
 
 export interface AccountSummary {
+  /** Explorer-only readings attached after loading the saved account list. */
+  weeklyReadings?: readonly import('./quotas').QuotaSample[];
   portableOwner?: string;
   accountId: string;
   provider: MultiAccountProvider;

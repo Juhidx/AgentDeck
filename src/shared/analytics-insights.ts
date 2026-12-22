@@ -462,12 +462,12 @@ function buildClaudeTodayAttribution(
     if (projectEntries.length > 0) {
       for (const entry of projectEntries) {
         const share = pct(entry.tokens, today.totalTokens);
-        if (share >= 5) items.push({ label: entry.label, tokens: entry.tokens, sharePercent: share });
+        if (entry.tokens * 20 >= today.totalTokens) items.push({ label: entry.label, tokens: entry.tokens, sharePercent: share });
       }
     } else {
       for (const [model, entry] of Object.entries(today.byModel)) {
         const share = pct(entry.tokens, today.totalTokens);
-        if (share >= 5) items.push({ label: model, tokens: entry.tokens, sharePercent: share });
+        if (entry.tokens * 20 >= today.totalTokens) items.push({ label: model, tokens: entry.tokens, sharePercent: share });
       }
     }
   } else if (content && content.totalTokens > 0) {

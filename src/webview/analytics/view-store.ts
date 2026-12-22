@@ -33,13 +33,16 @@ export interface ExportPreviewState {
  * do not need to be forwarded through AnalyticsViewRegistry setter chains.
  */
 export class AnalyticsViewStore {
+  sessionMetadata: Record<string, import('../../shared/analytics.js').SessionDisplayMetadata> = {};
   inventory: readonly LocalDataInventoryEntry[] | undefined;
   adviceHasApiKey = false;
   adviceFeedback: AdviceFeedbackSummary = { entries: [], appliedCount: 0, helpfulCount: 0, snoozedIds: [] };
   advicePreview: AdvicePreviewState | undefined;
   adviceResult: AdviceResultState | undefined;
+  exportRequestId = 0;
   exportPreview: ExportPreviewState | undefined;
   importPreview: ReconciliationPreview | undefined;
+  projectsLoaded = false;
   crossProjects: readonly CrossProviderProjectSnapshot[] = [];
   milestoneEarnedDates: Readonly<Record<string, string>> = {};
 
@@ -73,6 +76,7 @@ export class AnalyticsViewStore {
   }
 
   clearExportPreview(): void {
+    this.exportRequestId++;
     this.exportPreview = undefined;
   }
 
@@ -85,6 +89,7 @@ export class AnalyticsViewStore {
   }
 
   setCrossProjects(projects: readonly CrossProviderProjectSnapshot[]): void {
+    this.projectsLoaded = true;
     this.crossProjects = projects;
   }
 
@@ -93,9 +98,10 @@ export class AnalyticsViewStore {
   }
 
   resetProviderScope(): void {
+    this.sessionMetadata = {};
     this.advicePreview = undefined;
     this.adviceResult = undefined;
-    this.exportPreview = undefined;
+    this.clearExportPreview();
     this.importPreview = undefined;
   }
 }

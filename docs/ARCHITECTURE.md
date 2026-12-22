@@ -143,7 +143,7 @@ Module status applies to the responsibility in each row. `[DONE]` means shipped,
 | `relay.ts` | `[DONE]` | Shared Relay job, stage, adapter status, and quota advisory types plus model/prompt bounds. |
 | `analytics.ts` | `[DONE]` | Pure contracts and helpers for Deep Usage Analytics, including provider capabilities, token totals, API-equivalent cost, indexing progress, period and session rows, project usage, Weekly Value, content attribution, comparison, preferences, and inventory. No `vscode` or `fs` dependency. |
 | `analytics-timeline.ts`, `analytics-buckets.ts`, `analytics-utc-buckets.ts`, `analytics-currency.ts` | `[DONE]` | Pure calendar projection, aggregate math, and display currency formatting shared by the standalone CLI and Explorer. Explorer drill-down stays in the webview and uses the loaded snapshot. |
-| `analytics-insights.ts`, `analytics-milestones.ts` | `[EXTEND]` | Shipped `ProviderInsightsReport`, `UsageInsightCard` and `LocalMilestoneBadge`. Claude turn ranking uses opaque prompt boundaries. K5 covers remaining badge requirements. |
+| `analytics-insights.ts`, `analytics-milestones.ts` | `[EXTEND]` | Shipped `ProviderInsightsReport`, `UsageInsightCard` and `LocalMilestoneBadge`. Claude turn ranking uses opaque prompt boundaries. Effort breadth uses three distinct recorded levels. The $100 and $1,000 API-equivalent tiers count only priced usage and mark partial coverage. |
 | `rpc.ts`, `analytics-rpc.ts` | `[EXTEND]` | Separate sidebar and Explorer validation is live. The host validates quota history scope and backup requests before dispatch. See the [Explorer messages](UI-DESIGN.md#73-scoped-explorer-rpc-contract). |
 
 ### Canonical Alert Event Variants & Deduplication Keys
@@ -175,7 +175,7 @@ Module status applies to the responsibility in each row. `[DONE]` means shipped,
 | `relay/*` | `[DONE]` | Shipped OOP `RelayProviderAdapter` & `ProcessSupervisor` subsystem: unified 5-CLI stdio MCP servers (`codex`, `claude`, `agy` with workspace-scoped `read_workspace` MCP reader, `copilot` with piped stdin + session-only `relay-copilot-notify`, `kimi` KAP with read-only OAuth access-token projection), per-call `model`/`reasoning_effort`, `timeout_seconds = 0` + 24h silence + non-breakaway Windows Job Object supervisor cached ONCE under `~/.agentdeck/bin/` (compiled on-demand via `.NET csc.exe`) / POSIX PGID, Windows-only isolated write workspaces (`codex`, `claude` inside Codex's native Windows sandbox, `kimi`) with quiescence/scope/drift/rollback verification, `~/.fleet/jobs/` discovery pointers + child lineage propagation (`AGENTDECK_PARENT_*`, `AGENTDECK_RELAY_JOB_ID`), and MCP migration (`agentdeck mcp ...`). |
 | `analytics/*` | `[EXTEND]` | Copilot keeps independent observation series. Cursor and Kimi use retained hook evidence. Provider collectors, registry, coordinator, worker and worker client, UTC indices under `~/.agentdeck/analytics/{provider}-{homeHash}.index.json`, provider-native token accounting, pricing and manual LiteLLM cache, local calendar projections, Weekly Value, per-provider Compare, and local data controls. Workers resolve relative to `__dirname`. |
 | `analytics/quota-evidence.ts` | `[DONE]` | Read-only Explorer history and Weekly Value source. Use the same provider profile keys as quota recording, including the configured Antigravity data roots. A saved-account selection reads only that account's quota history. |
-| `analytics/insights.ts`, `analytics/exporter.ts`, `analytics/advice.ts`, `analytics/milestones.ts` | `[EXTEND]` | K4–K5 cover export gaps. Deterministic insights, preview-first SVG/Markdown/CSV/JSON exports, optional WeakMap-sealed BYOK advice, and decoupled vector-only milestones. |
+| `analytics/insights.ts`, `analytics/exporter.ts`, `analytics/advice.ts`, `analytics/milestones.ts` | `[EXTEND]` | Share cards filter metrics before sealing. Badge saves regenerate SVG from the selected local snapshot. Deterministic insights, preview-first SVG/Markdown/CSV/JSON exports, optional WeakMap-sealed BYOK advice, and decoupled vector-only milestones. |
 
 ### 3.1 Canonical Shared Domain Contracts (`src/shared/`)
 
@@ -359,6 +359,7 @@ export interface ExportOptions {
   previewId?: string;                 // Immutable preview seal verified before writing/publishing
   rangeDays?: 30 | 90 | 365;
   scale?: 'quantile' | 'log' | 'linear';
+  sections?: readonly ('tokens' | 'cost' | 'coverage')[];  // Nonempty, unique, share cards only
   palette?: 'ocean' | 'amber' | 'violet';
   theme?: 'dark' | 'light';
   timeZone?: string;
@@ -495,8 +496,8 @@ export interface CrossProviderProjectSnapshot {
 | `analytics-panel.ts` | `[EXTEND]` | Singleton VS Code editor `WebviewPanel` with `retainContextWhenHidden: false`, provider and account restoration, cached checkpoint hydration, and worker cancellation on hide or close. Navigation and maintenance are live. Compare loads weekly evidence per eligible provider. |
 | `conversation-viewer.ts` | `[DONE]` | Separate scriptless editor for opt-in Claude conversation excerpts. The host checks snapshot membership before resolving a local transcript by its indexed handle. The viewer shows up to ten rounds of escaped and redacted text. |
 | `claude-resume.ts` | `[DONE]` | Resume an authorized Claude session through the documented extension URI or an interactive terminal. Resolve its native session ID, profile, and project on the host. The extension route requires the project open in VS Code and the primary Claude profile. |
-| `src/webview/*` → `media/modules/`, `media/analytics/*` | `[EXTEND]` | Strict TypeScript ES modules (`tsconfig.webview.json`) bundled into separate sidebar and Analytics Explorer assets. Both panels use strict CSP (`default-src 'none'`, zero inline scripts/handlers). The Explorer ships eleven tabs and a separate Compare view. K tracks remaining UI coverage. |
-| `src/webview/analytics/sessions-view.ts` | `[EXTEND]` | K3 tracks memory-only Codex titles. Filter and page session metadata already present in the Explorer's snapshot. Period filters use civil days and last activity. Usage metrics retain whole-session scope. Recent Codex rows nest known children beneath their parent. |
+| `src/webview/*` → `media/modules/`, `media/analytics/*` | `[EXTEND]` | Strict TypeScript ES modules (`tsconfig.webview.json`) bundled into separate sidebar and Analytics Explorer assets. Both panels use strict CSP (`default-src 'none'`, zero inline scripts/handlers). The Explorer ships eleven tabs and a separate Compare view. |
+| `src/webview/analytics/sessions-view.ts` | `[EXTEND]` | The host resolves Codex thread names and Antigravity roles only for the visible Sessions tab. The webview drops this display metadata on navigation and privacy changes. Older checkpoints can lack checkpoint counts. Period filters use civil days and last activity. Usage metrics retain whole-session scope. Recent Codex rows nest known children beneath their parent. |
 | `src/webview/analytics/projects-view.ts`, `project-matrix.ts` | `[DONE]` | Project matrix and sortable summary for snapshots with project attribution. Range, time scale, chart mode, and opaque project filtering operate on the loaded snapshot. Claude grouping changes save to shared preferences and project the cached index. |
 
 ---
@@ -651,7 +652,7 @@ account change intact.
 | `agentDeck.analytics.exportHeatmap` | `AgentDeck: Export Usage Heatmap…` | `[DONE]` | Opens Explorer directly on the `Export` tab with Activity Heatmap preview selected. |
 | `agentDeck.analytics.refreshPricing` | `AgentDeck: Refresh Token Pricing Catalog` | `[DONE]` | Explicit manual single-flight LiteLLM pricing refresh (zero background network calls). |
 | `agentDeck.analytics.clearDerivedData` | `AgentDeck: Clear Derived Usage Analytics…` | `[DONE]` | Lists exact targets under `~/.agentdeck/analytics/` and clears after modal confirmation (never deletes source logs). |
-| `agentDeck.analytics.exportBackup` | `AgentDeck: Export Portable Analytics Backup…` | `[DONE]` | The command exports an Overall bundle. Compare → Projects supplies the project key for a scoped export. The host rejects missing and unknown project keys. |
+| `agentDeck.analytics.exportBackup` | `AgentDeck: Export Portable Analytics Backup…` | `[DONE]` | The command exports an Overall bundle. Compare → Projects, Export and Data & Settings supply the project key for a scoped export. The host rejects missing and unknown project keys. |
 | `agentDeck.analytics.importBackup` | `AgentDeck: Import Portable Analytics Backup…` | `[DONE]` | Previews Matrix Compare reconciliation (`added`, `updated`, `skippedDuplicates`, `ambiguousOverlaps`) and imports reconciled entries. See I1 for independent-vault identity coverage. |
 
 ### VS Code Settings (`agentDeck.*`)
