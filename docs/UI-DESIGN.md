@@ -274,12 +274,12 @@ a separate Compare view. The [design parity register](DESIGN-PARITY.md) tracks c
 
 | Surface | Shipped behavior | Follow-up |
 | --- | --- | --- |
-| Accounts and header | Saved labels, viewed-account selection, scope note, refresh and pause | K1 adds active-login and weekly badges plus utility state. |
-| Calendar and Compare | Token providers have Today, 7 Days, 30 Days and All Time. Compare shows separate weekly timelines for eligible providers. | K2 adds the remaining calendar details. |
+| Accounts and header | Verified login, viewed account, weekly readings, timezone, currency and refresh state | Selecting a view leaves credentials unchanged. |
+| Calendar and Compare | Token providers have Today, 7 Days, 30 Days and All Time. Compare shows separate weekly timelines for eligible providers. | Today includes pace or limit evidence. All Time shows streaks and a rolling peak. |
 | Copilot, Cursor and Kimi | Copilot separates quota history by credential and unit. Cursor and Kimi show retained activity by period, session and project. | Gaps indicate missing evidence. |
-| Sessions and Insights | Codex shows session handles. Claude ranks deduplicated turns. Attribution and efficiency appear in Insights. | K2–K3 cover Today and titles. |
-| Advice and maintenance | Separate consent enables bounded redacted samples in the exact preview. Settings supports independent history clearing and UI reset. | K6 covers portable data controls. |
-| Export and Milestones | The picker offers quantile and log scales. Share cards have themes. Badges render in the view. | K4–K6 cover sharing controls, badge export and remaining backup actions. |
+| Sessions and Insights | Codex shows privacy-filtered titles with ID fallback. Claude Today reuses Insights attribution and efficiency. | Missing role and checkpoint evidence stays unknown. |
+| Advice and maintenance | Separate consent enables bounded redacted samples in the exact preview. Settings supports independent history clearing and UI reset. | Export and Settings share backup and ledger controls. |
+| Export and Milestones | Linear, quantile and log scales, metric toggles and individual SVG badges | The picker requires at least one share-card metric. |
 
 Last 7 Days must be reachable in the usage calendar. A range selector within the existing daily view
 preserves the tab order in the mockup. Session filters and export periods alone do not satisfy J5.
@@ -315,27 +315,28 @@ preserves the tab order in the mockup. Session filters and export periods alone 
 These are the current messages in [analytics-rpc.ts](../src/shared/analytics-rpc.ts), re-exported by
 [`rpc.ts`](../src/shared/rpc.ts). Check the parser and the host handler before exposing actions.
 Quota history clearing requires a matching provider on the Settings tab and a native selection and confirmation.
-K6 retains explicit ledger enable/disable and selection requirements beyond the current sync action.
+Load projects to select a project in Export or Data & Settings. Enabling or disabling a ledger changes local consent. Only explicit sync writes repository usage.
 
 #### Host → Explorer (`AnalyticsExtensionToWebview`)
 | `type` | Payload | Purpose |
 | :--- | :--- | :--- |
 | `analytics:init` | `{ activeProvider: Provider \| 'compare', activeAccountId: string \| 'all', activeTab: AnalyticsViewTab, accountsByProvider: Record<MultiAccountProvider, AccountSummary[]>, snapshots: Partial<Record<Provider, ProviderAnalyticsSnapshot>>, compare?: CompareAnalyticsSnapshot, preferences: AnalyticsPreferences, capabilities: Record<Provider, AnalyticsCapabilities> }` | Immediate non-blocking hydration from cached indices and saved account summaries (`<100ms` first paint). |
 | `analytics:navigate` | `{ provider?: Provider \| 'compare', accountId?: string \| 'all', tab?: AnalyticsViewTab }` | Deep-link navigation from sidebar `Deep Usage ↗` link, status bar tooltip, or Command Palette when panel is already open. |
-| `analytics:accounts` | `{ provider: MultiAccountProvider, accounts: AccountSummary[], activeAccountId: string }` | Refresh the account strip after reading the local saved-account index and validating the requested selection. |
+| `analytics:accounts` | `{ provider: MultiAccountProvider, accounts: AccountSummary[], activeAccountId: string }` | Refresh the account strip after checking the current login with the vault and reading weekly history per account and pool. The selected ID identifies the viewed scope. |
 | `analytics:snapshot` | `{ provider: Provider, accountId: string \| 'all', snapshot: ProviderAnalyticsSnapshot, dataRevision: number }` | Incremental or refreshed analytical snapshot patched via scroll-deferred live DOM updates. |
 | `analytics:progress` | `{ provider: Provider, progress: IndexingProgress }` | `250ms`-coalesced background backfill status (`"Indexed subtotal"` + cancelable pass state). |
 | `analytics:quotaHistory` | `{ provider: MultiAccountProvider, accountId: string, outcome }` | Send recorded profile readings for `all` or the selected saved account's readings. Keep duration and pool series separate and surface read failures in the history card. |
 | `analytics:comparisonWeek` | `{ provider: MultiAccountProvider, outcome }` | Deliver independent home-wide Weekly Value evidence to Compare. |
 | `analytics:weeklyValue` | `{ provider: MultiAccountProvider, accountId: string, outcome }` | Send Weekly Value to All Time when enabled. Current home-wide indices supply observed usage for `all` and mark saved-account estimates unavailable. |
 | `analytics:compare` | `{ compare: CompareAnalyticsSnapshot }` | Side-by-side non-summing multi-provider comparison snapshot. |
-| `analytics:exportPreview` | `{ previewId: string, format: 'svg-heatmap' \| 'svg-amount' \| 'svg-card' \| 'markdown' \| 'csv' \| 'json', content: string, dataRevision: number, pricingRevision: number }` | Immutable accepted preview artifact sealed to exact revision hashes before local save or GitHub publish. |
+| `analytics:exportPreview` | `{ requestId?: number, previewId: string, format: 'svg-heatmap' \| 'svg-amount' \| 'svg-card' \| 'markdown' \| 'csv' \| 'json', content: string, dataRevision: number, pricingRevision: number }` | Immutable accepted preview artifact sealed to exact revision hashes before local save or GitHub publish. |
 | `analytics:advicePreview` | `{ sealId: string, endpoint: string, bodyJson: string, sha256: string, metricCount: number, includesPromptSamples: boolean }` | Exact UTF-8 preview of a host `WeakMap`-sealed opt-in BYOK request (`PreparedAiInvocation`). |
 | `analytics:adviceResult` | `{ sealId: string, status: 'ok' \| 'error' \| 'invalidated', recommendations?: AdviceRecommendation[], error?: string }` | Confirmed BYOK advice output or seal-invalidation/sanitized error status. |
 | `analytics:inventory` | `{ entries: LocalDataInventoryEntry[] }` | Value-free live local derived-data inventory (category, location class, schema, size, counts, date range, network behavior). |
 | `analytics:preferences` | `{ preferences: AnalyticsPreferences }` | Confirmed update to shared `~/.agentdeck/analytics/preferences.json`. |
 | `analytics:feedback` | `{ scope: string, level: 'info' \| 'warn' \| 'error', message: string }` | Inline non-blocking feedback (always re-enables pending controls). |
 | `analytics:adviceState` | `{ hasApiKey: boolean, feedback: AdviceFeedbackSummary }` | Show configuration status and local feedback without exposing the key. |
+| `analytics:sessionMetadata` | `{ provider, entries }` | Update transient titles or roles by opaque session key. An empty map clears previous labels. |
 | `analytics:milestones` | `{ earnedDates: Record<string, string> }` | Restore earned dates for local badges. |
 | `analytics:crossProjects` | `{ projects: CrossProviderProjectSnapshot[] }` | Populate Compare → Projects with personal usage, whole-project aggregates and ledger status. |
 | `analytics:importPreview` | `{ preview: ReconciliationPreview }` | H7 Matrix Compare dry-run preview (`addedCells`, `updatedCells`, `skippedDuplicates`, `skippedForeignAccountCells`, `ambiguousOverlaps`, `importSealId`) shown before applying an archive import. |
@@ -356,13 +357,17 @@ K6 retains explicit ledger enable/disable and selection requirements beyond the 
 | `analytics:invalidateAdvice` | `{}` | Discard pending sample reads and preview seals on consent or mode changes. |
 | `analytics:configureByokKey` | `{}` | Ask the host to configure the key in VS Code SecretStorage. |
 | `analytics:refreshPricing` | `{}` | Explicit manual single-flight LiteLLM pricing catalog refresh. |
-| `analytics:previewExport` | `{ kind: 'activity-heatmap' \| 'amount-heatmap' \| 'share-card' \| 'markdown' \| 'csv' \| 'json', options: ExportOptions }` | Materialize zero-network preview from indexed aggregates and seal `previewId`. |
+| `analytics:previewExport` | `{ requestId?: number, kind: 'activity-heatmap' \| 'amount-heatmap' \| 'share-card' \| 'markdown' \| 'csv' \| 'json', options: ExportOptions }` | Seal local preview bytes and echo the request ID. Changing a control invalidates outstanding replies. |
 | `analytics:saveExport` | `{ previewId: string }` | Verify `previewId` freshness, save via `writeAtomically`, and verify post-write `Buffer.equals` read-back. |
 | `analytics:publishGitHub` | `{ previewId: string, owner: string, repo: string, branch: string, path: string }` | Optional explicit `public_repo`-scoped GitHub publish after `private === false` check and modal confirmation. |
 | `analytics:prepareAdvice` | `{ provider: Provider, mode: 'advice' \| 'optimizer', includePromptSamples: boolean }` | Build and `WeakMap`-seal exact BYOK UTF-8 request buffer for user inspection. |
 | `analytics:sendAdvice` | `{ sealId: string }` | Transmit exact `WeakMap`-sealed buffer using `SecretStorage` key (rejected if consent or data revision changed). |
 | `analytics:feedbackAdvice` | `{ adviceId: string, verdict: 'helpful' \| 'not-helpful' \| 'applied' \| 'snooze', snoozeDays?: number }` | Record bounded local feedback/snooze/effectiveness state in `advice-feedback.json`. |
 | `analytics:dataAction` | `{ action: 'rebuildIndex' \| 'clearQuotaHistory' \| 'clearAdvice' \| 'clearByokKey' \| 'resetUi' \| 'clearAllDerived' \| 'clearImportedBackups', provider?: Provider }` | Execute confirmed maintenance within the chosen scope. |
+| `analytics:saveBadge` | `{ badgeId }` | Verify a local badge and prompt for its SVG destination. |
+| `analytics:listProjects` | `{}` | Load eligible projects and ledger state into the backup picker. |
+| `analytics:cancelImport` | `{}` | Discard pending import seals. |
+| `analytics:setProjectLedger` | `{ projectKey, enabled }` | Enable or disable sync locally for a resolved repository. |
 | `analytics:exportBackup` | `{ scope: 'overall' \| 'project', projectKey?: string }` | Choose a destination and write a verified portable bundle. Project scope requires a valid key with eligible records. Overall scope rejects project keys. |
 | `analytics:previewImportBackup` | `{}` | Choose a file, enforce the 16 MiB limit and preview reconciliation before writing. |
 | `analytics:commitImportBackup` | `{ importSealId: string, overlapPolicy?: 'keep-higher' \| 'combine' }` | Commit the sealed preview to `~/.agentdeck/analytics/imported/`. |

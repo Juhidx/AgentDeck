@@ -112,29 +112,35 @@ uses fixtures because a live account was unavailable.
 
 ## Milestone K — Explorer and export parity
 
-- [ ] **K1. Account and provider controls.** The [account strip](../src/webview/analytics/explorer.ts) renders labels
+[PR #73](https://github.com/Juhidx/AgentDeck/pull/73) records the verified commit, checks and review.
+[Panel fixtures](../test/analytics-panel.test.cjs) exercise account selection, time boundaries and controls.
+[Explorer parity tests](../test/analytics-explorer-parity.test.cjs) cover local metadata, pricing tiers and SVG files.
+[Portable matrix tests](../test/analytics-h7-portable-matrix-projects.test.cjs) verify ownership and ledger writes.
+The visual checks use synthetic local records. Live GitHub publication is outside these checks.
+
+- [x] **K1. Account and provider controls.** The [account strip](../src/webview/analytics/explorer.ts) renders labels
   and selection. Show the verified active login separately from the viewed account, plus fresh weekly percentages
   per saved account and pool. Label stale and unavailable evidence. Verify two accounts, active-login changes,
   late replies and the home-wide scope annotation. Include the designed timezone, currency and auto-refresh state
   in the utility strip. Selecting an account must never switch credentials.
-- [ ] **K2. Calendar details.** [Today](../src/webview/analytics/usage-views.ts) lacks the Claude attribution,
+- [x] **K2. Calendar details.** [Today](../src/webview/analytics/usage-views.ts) includes the Claude attribution,
   efficiency and Weekly Pace specified in the [view matrix](UI-DESIGN.md#71-two-level-navigation--view-availability).
   Reuse Insights projections, enforce the 5% attribution threshold and enabled preferences, and show unavailable
   pace honestly. Check Codex limits and data-quality flags. Show factual streaks and peaks in All Time independently
   of milestone badges. Test midnight rollover and partial indexing.
-- [ ] **K3. Session metadata.** [Sessions](../src/webview/analytics/sessions-view.ts) shows opaque IDs.
+- [x] **K3. Session metadata.** [Sessions](../src/webview/analytics/sessions-view.ts) retains opaque IDs as fallbacks.
   Resolve Codex titles in memory using the existing visibility, credential-redaction and masking rules.
   Clear cached titles on privacy changes and disposal. Keep the ID fallback. Verify Antigravity role and
   checkpoint evidence where available, including unknown roles. Test both narrow and wide layouts.
-- [ ] **K4. Export controls.** [Export](../src/webview/analytics/export-view.ts) offers quantile and log scales.
+- [x] **K4. Export controls.** [Export](../src/webview/analytics/export-view.ts) offers quantile, log and linear scales.
   Wire the existing linear renderer into the picker. Add share-card section toggles to the validated contract,
   preview and renderer. Exercise each scale, range, theme and section choice, including an empty selection.
   Verify preview invalidation, saved byte equality, zero network on local paths and explicit GitHub confirmation.
-- [ ] **K5. Local milestones.** [Badges](../src/webview/analytics/milestones-view.ts) render as SVG.
+- [x] **K5. Local milestones.** [Badges](../src/webview/analytics/milestones-view.ts) render as SVG.
   Add individual SVG export through a user-selected destination. Verify effort breadth and API-equivalent
   tiers alongside existing model and token badges. Test disabled milestones, partial pricing, escaping,
   cancellation and byte read-back. Keep rendering local and independent of indexing.
-- [ ] **K6. Portable data controls.** Verify Export and Data & Settings against H7. Provide the designed
+- [x] **K6. Portable data controls.** Verify Export and Data & Settings against H7. Provide the designed
   overall backup and preview-first import entry points, project selection, explicit ledger enable/disable and sync.
   Reuse the current backup and ledger handlers. Show ownership exclusions and overlap choices before a sealed
   commit. Disabling sync must prevent repository writes. Test cancellation, stale previews and foreign partitions.
